@@ -2254,6 +2254,9 @@ version = "0.8.3"
 dependencies = [
  "anyhow",
  "koda-config",
+ "regex",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
 ]
@@ -2353,8 +2356,10 @@ dependencies = [
  "nucleo",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
  "zip",

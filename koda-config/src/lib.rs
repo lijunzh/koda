@@ -240,6 +240,174 @@ pub struct ConfigToml {
     /// log database is the only log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_dir: Option<String>,
+    /// Memories Koda generates from past sessions, as Codex's `[memories]`.
+    #[serde(default, skip_serializing_if = "MemoriesToml::is_empty")]
+    pub memories: MemoriesToml,
+}
+
+/// `[memories]`: the background pipeline that turns past sessions into
+/// memory, after Codex's `MemoriesToml` (`codex-rs/config/src/types.rs`),
+/// with Koda's "session" where Codex says "rollout".
+///
+/// Codex turns the pipeline on with `[features] memories` and then
+/// generates and uses memories unless these say otherwise. Koda has no
+/// features table, so `generate_memories` and `use_memories` are the
+/// switches, and both are off when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoriesToml {
+    /// Whether past sessions are extracted from in the background. Off
+    /// when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generate_memories: Option<bool>,
+    /// Whether generated memory is given to new sessions. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_memories: Option<bool>,
+    /// The most session summaries a consolidation takes (1 to 4096).
+    /// 256 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_raw_memories_for_consolidation: Option<usize>,
+    /// Days since a summary was last used, or since its session changed
+    /// when it never was, past which it is dropped (0 to 365). 30 when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_unused_days: Option<i64>,
+    /// How many days back a session may have last changed and still be
+    /// extracted from (0 to 90), Codex's `max_rollout_age_days`. 10 when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_age_days: Option<i64>,
+    /// The most sessions one pass extracts from (1 to 128), Codex's
+    /// `max_rollouts_per_startup`. 2 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sessions_per_startup: Option<usize>,
+    /// Hours a session must have been left alone before it is extracted
+    /// from (1 to 48), Codex's `min_rollout_idle_hours`. 6 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_session_idle_hours: Option<i64>,
+    /// The model extraction runs on: an id or an alias, on the provider of
+    /// the session whose turn starts the pass. That session's own model
+    /// when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_model: Option<String>,
+    /// The model consolidation runs on, named the same way. The session's
+    /// own model when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidation_model: Option<String>,
+    /// Koda's own. Minutes Koda must have had no turn running before a
+    /// pass runs on a local model (1 to 1440): a local server answers one
+    /// request at a time, so a pass there waits until nobody is using it.
+    /// 15 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_idle_minutes: Option<u64>,
+}
+
+impl MemoriesToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// `[memories]` with its defaults and limits applied, as Codex's
+/// `MemoriesConfig`: a value outside its range is brought to the nearest
+/// end of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoriesConfig {
+    /// Whether past sessions are extracted from.
+    pub generate_memories: bool,
+    /// Whether generated memory is given to new sessions.
+    pub use_memories: bool,
+    /// The most session summaries a consolidation takes.
+    pub max_raw_memories_for_consolidation: usize,
+    /// Days unused before a summary is dropped.
+    pub max_unused_days: i64,
+    /// How many days back a session may have last changed.
+    pub max_session_age_days: i64,
+    /// The most sessions one pass extracts from.
+    pub max_sessions_per_startup: usize,
+    /// Hours a session must have been left alone.
+    pub min_session_idle_hours: i64,
+    /// The extraction model, if one is named.
+    pub extract_model: Option<String>,
+    /// The consolidation model, if one is named.
+    pub consolidation_model: Option<String>,
+    /// How long Koda must have had no turn running before a pass runs on
+    /// a local model.
+    pub local_idle: std::time::Duration,
+}
+
+impl MemoriesConfig {
+    /// `max_sessions_per_startup` when unset, Codex's default.
+    pub const DEFAULT_MAX_SESSIONS_PER_STARTUP: usize = 2;
+    /// `max_session_age_days` when unset, Codex's default.
+    pub const DEFAULT_MAX_SESSION_AGE_DAYS: i64 = 10;
+    /// `min_session_idle_hours` when unset, Codex's default.
+    pub const DEFAULT_MIN_SESSION_IDLE_HOURS: i64 = 6;
+    /// `max_raw_memories_for_consolidation` when unset, Codex's default.
+    pub const DEFAULT_MAX_RAW_MEMORIES_FOR_CONSOLIDATION: usize = 256;
+    /// `max_unused_days` when unset, Codex's default.
+    pub const DEFAULT_MAX_UNUSED_DAYS: i64 = 30;
+    /// `local_idle_minutes` when unset.
+    pub const DEFAULT_LOCAL_IDLE_MINUTES: u64 = 15;
+}
+
+impl Default for MemoriesConfig {
+    fn default() -> Self {
+        Self {
+            generate_memories: false,
+            use_memories: false,
+            max_raw_memories_for_consolidation: Self::DEFAULT_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
+            max_unused_days: Self::DEFAULT_MAX_UNUSED_DAYS,
+            max_session_age_days: Self::DEFAULT_MAX_SESSION_AGE_DAYS,
+            max_sessions_per_startup: Self::DEFAULT_MAX_SESSIONS_PER_STARTUP,
+            min_session_idle_hours: Self::DEFAULT_MIN_SESSION_IDLE_HOURS,
+            extract_model: None,
+            consolidation_model: None,
+            local_idle: std::time::Duration::from_secs(Self::DEFAULT_LOCAL_IDLE_MINUTES * 60),
+        }
+    }
+}
+
+impl From<MemoriesToml> for MemoriesConfig {
+    fn from(toml: MemoriesToml) -> Self {
+        let defaults = Self::default();
+        let named = |model: Option<String>| {
+            model
+                .map(|model| model.trim().to_string())
+                .filter(|model| !model.is_empty())
+        };
+        Self {
+            generate_memories: toml.generate_memories.unwrap_or(defaults.generate_memories),
+            use_memories: toml.use_memories.unwrap_or(defaults.use_memories),
+            max_raw_memories_for_consolidation: toml
+                .max_raw_memories_for_consolidation
+                .unwrap_or(defaults.max_raw_memories_for_consolidation)
+                .clamp(1, 4096),
+            max_unused_days: toml
+                .max_unused_days
+                .unwrap_or(defaults.max_unused_days)
+                .clamp(0, 365),
+            max_session_age_days: toml
+                .max_session_age_days
+                .unwrap_or(defaults.max_session_age_days)
+                .clamp(0, 90),
+            max_sessions_per_startup: toml
+                .max_sessions_per_startup
+                .unwrap_or(defaults.max_sessions_per_startup)
+                .clamp(1, 128),
+            min_session_idle_hours: toml
+                .min_session_idle_hours
+                .unwrap_or(defaults.min_session_idle_hours)
+                .clamp(1, 48),
+            extract_model: named(toml.extract_model),
+            consolidation_model: named(toml.consolidation_model),
+            local_idle: std::time::Duration::from_secs(
+                toml.local_idle_minutes
+                    .unwrap_or(Self::DEFAULT_LOCAL_IDLE_MINUTES)
+                    .clamp(1, 1440)
+                    * 60,
+            ),
+        }
+    }
 }
 
 /// `goal_judge`: who decides a goal is achieved.

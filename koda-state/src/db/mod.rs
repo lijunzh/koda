@@ -23,6 +23,9 @@
 //! - **mod.rs** — `Database` struct, init/open, schema migrations, row types
 //! - **queries.rs** — `SessionStore` trait implementation (all SQL queries)
 //! - **goals.rs** — a session's goal
+//!
+//! Generated memory is a domain of its own, in [`crate::memories`], beside
+//! this module.
 
 mod context_cache;
 pub mod goals;
@@ -78,9 +81,9 @@ fn folder_of(path: &Path) -> &Path {
 /// transaction. They only add: an older Koda that opens a newer file runs
 /// its own checks, finds what it needs, and leaves the rest alone, as
 /// Codex's migrator ignores migrations it doesn't know.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 5";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 6";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -186,6 +189,11 @@ impl Database {
         }
         if found < 5 {
             Self::session_confidential_brief(&mut tx).await?;
+        }
+        // Version 6: what the memory pipeline extracts from past sessions,
+        // and its jobs ([`crate::memories`]).
+        if found < 6 {
+            crate::memories::migrate(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;

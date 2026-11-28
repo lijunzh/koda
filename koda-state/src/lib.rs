@@ -8,6 +8,8 @@
 //! - [`db`]: [`db::Database`], the trait's SQLite implementation, which
 //!   also keeps API keys, settings earlier versions stored and the old
 //!   input history;
+//! - [`memories`]: what the background memory pipeline extracted from
+//!   past sessions, and its jobs, as Codex's memory state;
 //! - [`sqlite`]: how Koda opens its SQLite files;
 //! - [`log_db`]: the diagnostic log database.
 //!
@@ -25,6 +27,7 @@
 pub mod busy_retry;
 pub mod db;
 pub mod log_db;
+pub mod memories;
 pub mod session_store;
 pub mod sqlite;
 pub mod writer_lock;

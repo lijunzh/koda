@@ -578,3 +578,70 @@ fn a_turn_token_budget_must_be_at_least_twenty_thousand() {
     let error = file.load().unwrap_err().to_string();
     assert!(error.contains("at least 20000"), "{error}");
 }
+
+/// `[memories]` is off when unset, takes Codex's defaults, and brings a
+/// value outside its range to the nearest end of it, as Codex's does.
+#[test]
+fn memories_are_off_by_default_and_their_limits_are_clamped() {
+    let (_dir, file) = file_with("");
+    let unset = MemoriesConfig::from(file.load().unwrap().config.memories);
+    assert_eq!(unset, MemoriesConfig::default());
+    assert!(!unset.generate_memories && !unset.use_memories);
+    assert_eq!(
+        (
+            unset.max_sessions_per_startup,
+            unset.min_session_idle_hours,
+            unset.max_session_age_days,
+            unset.max_unused_days,
+            unset.max_raw_memories_for_consolidation,
+            unset.local_idle,
+        ),
+        (2, 6, 10, 30, 256, std::time::Duration::from_secs(15 * 60))
+    );
+
+    let (_dir, file) = file_with(
+        "[memories]\ngenerate_memories = true\nuse_memories = true\n\
+         extract_model = \" small \"\nconsolidation_model = \"\"\n",
+    );
+    let loaded = file.load().unwrap();
+    assert!(loaded.unknown_keys.is_empty(), "{:?}", loaded.unknown_keys);
+    let set = MemoriesConfig::from(loaded.config.memories);
+    assert!(set.generate_memories && set.use_memories);
+    assert_eq!(set.extract_model.as_deref(), Some("small"));
+    assert_eq!(set.consolidation_model, None, "an empty name is no name");
+
+    // (key, a value under its range, the low end, one over, the high end)
+    for (key, under, low, over, high) in [
+        ("max_sessions_per_startup", 0, 1, 129, 128),
+        ("min_session_idle_hours", 0, 1, 49, 48),
+        ("max_session_age_days", -1, 0, 91, 90),
+        ("max_unused_days", -1, 0, 366, 365),
+        ("max_raw_memories_for_consolidation", 0, 1, 4097, 4096),
+        ("local_idle_minutes", 0, 1, 1441, 1440),
+    ] {
+        let read = |value: i64| {
+            let file = ConfigFile::new("unused")
+                .with_overrides(vec![Override::new(format!("memories.{key}"), value)]);
+            let config = MemoriesConfig::from(file.load().unwrap().config.memories);
+            match key {
+                "max_sessions_per_startup" => config.max_sessions_per_startup as i64,
+                "min_session_idle_hours" => config.min_session_idle_hours,
+                "max_session_age_days" => config.max_session_age_days,
+                "max_unused_days" => config.max_unused_days,
+                "max_raw_memories_for_consolidation" => {
+                    config.max_raw_memories_for_consolidation as i64
+                }
+                _ => (config.local_idle.as_secs() / 60) as i64,
+            }
+        };
+        assert_eq!(read(under), low, "{key} = {under}");
+        assert_eq!(read(over), high, "{key} = {over}");
+        assert_eq!(read(low), low, "{key} = {low}");
+    }
+    // Codex's name for a key is Koda's with "session" for "rollout".
+    let (_dir, file) = file_with("[memories]\nmax_rollouts_per_startup = 4\n");
+    assert_eq!(
+        file.load().unwrap().unknown_keys,
+        ["memories.max_rollouts_per_startup"]
+    );
+}

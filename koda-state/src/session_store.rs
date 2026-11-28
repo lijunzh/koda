@@ -543,7 +543,8 @@ pub trait SessionStore: Send + Sync {
         project_root: &Path,
         origin: &SessionOrigin,
     ) -> Result<String>;
-    /// Delete a session by ID. Returns `true` if it existed.
+    /// Delete a session by ID, with what the memory pipeline extracted
+    /// from it. Returns `true` if it existed.
     async fn delete_session(&self, session_id: &str) -> Result<bool>;
     /// Archive a session, and with it the sessions of the sub-agents it
     /// ran, and theirs, as Codex's `thread/archive` archives a thread's
@@ -567,7 +568,9 @@ pub trait SessionStore: Send + Sync {
     /// afterwards starts with its source's mark ([`Self::fork_session`]),
     /// and a sub-agent's session with its parent's
     /// ([`Self::create_session_from`]). Taking the mark off takes the
-    /// session's brief and its draft with it.
+    /// session's brief and its draft with it. Marking takes what the
+    /// memory pipeline extracted from the session
+    /// ([`crate::memories`]); archiving doesn't.
     async fn set_session_confidential(
         &self,
         session_id: &str,
@@ -589,7 +592,7 @@ pub trait SessionStore: Send + Sync {
     /// them every stored session forked from it, and from those, each
     /// with its own sub-agents' sessions. A fork holds a copy of the text.
     /// Unmarking doesn't come back this way: each fork is unmarked by
-    /// itself.
+    /// itself. What the memory pipeline extracted from each goes too.
     async fn mark_confidential_with_forks(&self, session_id: &str) -> Result<ConfidentialMarked>;
     /// Every confidential session, the most recently active first: of
     /// every folder and kind, archived ones too. The caller decides which

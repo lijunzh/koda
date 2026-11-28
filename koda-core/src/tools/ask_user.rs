@@ -25,6 +25,9 @@
 use crate::providers::ToolDefinition;
 use serde_json::json;
 
+/// What the model is told when the user answered a question with nothing.
+pub const NO_ANSWER: &str = "User did not provide an answer.";
+
 /// Return tool definitions for the LLM.
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {

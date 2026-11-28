@@ -66,6 +66,50 @@ it keeps the same way, as history that is "not proof of current behavior",
 under a limit of 2,500 tokens. If something must be followed, put it in
 `AGENTS.md`. A project with no notes sends no second block.
 
+## Memory from past sessions
+
+Koda can also build memory by itself, from the sessions you have had, as
+Codex does. **It is off by default, and so far it only collects:** what it
+collects is stored in Koda's database and reaches no prompt yet. Turning
+what is collected into memory files, and giving those to new sessions,
+comes in later versions.
+
+Turn it on in `~/.config/koda/config.toml`:
+
+```toml
+[memories]
+generate_memories = true
+```
+
+With that, when you send a message in the TUI or another client, Koda looks
+for earlier sessions to summarize, in the background:
+
+- **Which sessions:** your own (not `koda exec` runs, sub-agents' sessions or
+  side conversations), last used between 6 hours and 10 days ago, not
+  archived, and never one marked
+  [confidential](./sessions.md#confidential-sessions). The two most recent
+  each time. `koda exec` never starts this, so a script's run costs nothing
+  extra.
+- **What is sent:** one request per session to the model of the session
+  you are in (or `extract_model`), with no tools: the session's text, your
+  own words first, then the assistant's answers, then tool calls and their
+  output, cut to fit 70% of the model's context window. Keys, tokens and
+  passwords that look like ones are replaced with `[REDACTED_SECRET]`
+  before it is sent, and again in the answer.
+- **What is kept:** the model's account of the session's tasks, at most
+  9,000 bytes, one per session. A session you use again is summarized
+  again. Deleting a session, or marking it confidential, deletes its
+  summary; archiving keeps it.
+- **On a local model it waits.** A local server answers one request at a
+  time, so the summaries are asked for only once Koda has run no turn for 15
+  minutes (`local_idle_minutes`), and a turn you start stops the request at
+  once; it is asked again later. Leave Koda open and it happens while you
+  are away. On a remote provider it runs beside your turn, as in Codex.
+
+Each summary is one more model call on your provider, for a session's text
+of up to 70% of the context window. The settings are in
+[Configuration](./configuration.md#the-config-file).
+
 ## Keep it short, especially for small models
 
 The model reads the whole file on every call, and a small model pays for

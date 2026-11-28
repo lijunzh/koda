@@ -305,6 +305,10 @@ pub struct KodaConfig {
     /// stream_idle_timeout_ms`; 0 turns the limit off. `None` keeps the
     /// provider's default.
     pub stream_idle_timeout_ms: Option<u64>,
+    /// The config file's `[memories]`: whether past sessions are
+    /// extracted from in the background, and within what limits. Off by
+    /// default.
+    pub memories: koda_config::MemoriesConfig,
 }
 
 /// Where the context window in force came from.
@@ -479,6 +483,7 @@ impl KodaConfig {
             skip_memory: agent.skip_memory,
             trust: declared_trust,
             stream_idle_timeout_ms: None,
+            memories: koda_config::MemoriesConfig::default(),
         })
     }
 
@@ -787,6 +792,7 @@ impl KodaConfig {
             skip_memory: false,
             trust: crate::trust::TrustMode::Auto,
             stream_idle_timeout_ms: None,
+            memories: koda_config::MemoriesConfig::default(),
         }
     }
 

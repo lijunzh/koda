@@ -16,6 +16,11 @@ categories = ["development-tools"]
 koda-config = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
+# Extraction for the memory pipeline: secret patterns, and the model's
+# JSON answer.
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

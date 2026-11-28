@@ -1,6 +1,6 @@
 # koda-state
 
-The stored state of [Koda](https://github.com/lijunzh/koda), the AI coding agent: its sessions, SQLite files and diagnostic log database.
+The stored state of [Koda](https://github.com/lijunzh/koda), the AI coding agent: its sessions, what its memory pipeline extracted from them, its SQLite files and diagnostic log database.
 
 Where data lives, and how to delete it: the manual's [privacy & data](https://lijunzh.github.io/koda/privacy.html) page.
 

@@ -165,13 +165,42 @@ pub(crate) enum GoalRequest {
 
 /// What the host hears of every session's turns, so it can use a local
 /// model while that model is idle (to draft a confidential session's
-/// brief) and get out of the way of the next turn. Neither call waits.
+/// brief, or to extract memory from past sessions) and get out of the way
+/// of the next turn. No call waits.
 pub(crate) trait TurnWatch: Send + Sync {
+    /// A user's message is starting a new turn in session `session_id`,
+    /// which a person attends and Koda keeps, and whose config has
+    /// memories generated: where Codex starts its memory pass. Followed
+    /// by [`Self::turn_starting`]. Not said of a steer, of a turn Koda
+    /// starts by itself, or of a `koda exec` run's, an ephemeral
+    /// session's or a sub-agent's.
+    fn user_turn(&self, session_id: &str, config: &KodaConfig);
     /// A turn is starting on `config`'s provider and endpoint.
     fn turn_starting(&self, config: &KodaConfig);
+    /// A turn has ended, however it ended.
+    fn turn_ended(&self);
     /// A session has gone idle after a turn that ended without an error:
     /// the model in `config` has just answered and has nothing to do.
     fn went_idle(&self, config: &KodaConfig);
+}
+
+/// Whether a user's turn in a session opened from `origin`, stored as
+/// `stored`, starts a memory pass: only in a session a person attends
+/// (the terminal UI's, or another client's of the server), and never in
+/// an ephemeral session or a sub-agent's, where Codex starts none either.
+/// Codex lets `codex exec` start one; Koda doesn't, so a scripted or an
+/// eval run spends no model call on it.
+pub(crate) fn starts_memory_pass(
+    origin: &koda_state::session_store::SessionOrigin,
+    stored: &koda_state::session_store::SessionInfo,
+) -> bool {
+    use koda_state::session_store::source;
+    matches!(
+        origin.source.as_deref(),
+        Some(source::CLI | source::APP_SERVER)
+    ) && !origin.ephemeral
+        && !stored.ephemeral
+        && stored.parent_session_id.is_none()
 }
 
 /// What every session on a host shares.
@@ -569,6 +598,7 @@ pub(crate) async fn open(
             // A `koda exec` run is over with its turn: nothing is started
             // behind it on its model, for the next run to wait on.
             says_idle: origin.source.as_deref() != Some(koda_state::session_store::source::EXEC),
+            starts_memory_pass: starts_memory_pass(&origin, &stored),
             answered: false,
             turn_ended: false,
             _writer: writer,
@@ -618,6 +648,9 @@ pub(crate) struct SessionTask {
     /// Whether the host is told when this session goes idle after a turn:
     /// not for one `koda exec` opened.
     says_idle: bool,
+    /// Whether a user's turn here starts a memory pass
+    /// ([`starts_memory_pass`]).
+    starts_memory_pass: bool,
     /// The session's model has answered a turn since the session opened
     /// or changed models: it is loaded, as far as Koda can tell.
     answered: bool,
@@ -1253,6 +1286,11 @@ impl SessionTask {
                 items: Vec::new(),
             },
         }));
+        // As Codex starts its memory pass: after a user's turn with input
+        // has started. Off unless the config turns it on.
+        if self.starts_memory_pass && self.config.memories.generate_memories && !input.is_empty() {
+            self.turns.user_turn(&self.session.id, &self.config);
+        }
         self.sink
             .begin_turn(input, client_user_message_id.into_iter().collect());
         self.mark_turn_start(&turn_id, boundary).await;
@@ -1481,6 +1519,7 @@ impl SessionTask {
             checkin,
             answered,
             turn_ended,
+            turns,
             ..
         } = self;
         // For `session/name/set` during the turn, which holds the session.
@@ -1719,6 +1758,7 @@ impl SessionTask {
             *turn_ended = true;
         }
         sink.end_turn(error).await;
+        turns.turn_ended();
         // What the turn did counts toward the session's goal.
         if steerable && config.goals {
             let activity = sink.take_goal_turn();

@@ -1370,6 +1370,9 @@ impl SessionStore for Database {
             ] {
                 sqlx::query(delete).bind(id).execute(&mut *tx).await?;
             }
+            // What was extracted from it for memory goes with it, as
+            // Codex's thread deletion takes a thread's memory rows.
+            crate::memories::forget_session(&mut tx, id).await?;
             let result = sqlx::query("DELETE FROM sessions WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)
@@ -1450,6 +1453,11 @@ impl SessionStore for Database {
             .bind(&id)
             .execute(&mut *tx)
             .await?;
+            // A summary of it made for memory would reach other sessions,
+            // remote ones among them: it goes, and so does a job on it.
+            if confidential {
+                crate::memories::forget_session(&mut tx, &id).await?;
+            }
             changed.push(id);
         }
         tx.commit().await?;
@@ -1519,6 +1527,7 @@ impl SessionStore for Database {
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
+            crate::memories::forget_session(&mut tx, &id).await?;
             marked.forks += usize::from(fork && !ephemeral);
             marked.sessions.push(id);
         }

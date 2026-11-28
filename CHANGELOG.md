@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Koda can summarize your earlier sessions in the background, the first part of memory built from past sessions.** Off by default: `[memories] generate_memories = true` in `config.toml` turns it on. It follows Codex's new memory system (its memories v2). When you send a message in the TUI or another client, Koda takes up to two earlier sessions of yours, last used between 6 hours and 10 days ago, and asks the model for an account of each: one request per session, with no tools. The accounts are stored in Koda's database. **Nothing reads them yet:** the parts that consolidate them into memory files and give those to new sessions come later, so prompts are unchanged. See [Memory from past sessions](docs/src/memory.md#memory-from-past-sessions).
+  - **What is sent is the session's text, your own words first,** then the assistant's answers, then tool calls and their output, cut to 70% of the model's context window. Keys, tokens and passwords that look like ones are replaced with `[REDACTED_SECRET]` before the request, and again in the answer.
+  - **A confidential session is never summarized,** on any model, and marking a session confidential deletes its summary. Deleting a session deletes it too; archiving keeps it.
+  - **On a local model the summaries wait until Koda has run no turn for 15 minutes** (`local_idle_minutes`), and a turn you start stops the request at once, to be asked again later. A local server answers one request at a time, and Codex's way, a pass beside your turn, would keep you waiting. On a remote provider it runs beside the turn, as in Codex.
+  - **`koda exec` never starts it,** unlike `codex exec`, so a script's or an eval's run makes no extra model call.
+  - **With the setting off nothing changes** but the database's schema, which gains two empty tables (version 6).
+
 ### Changed
 
 - **Koda's notes are sent apart from your instruction files, as background.** What Koda saved with `MemoryWrite`, or you with `/memory add`, used to be appended to `AGENTS.md` inside one block that the model was told outranks Koda's own guidance. The notes now have a block of their own, after the instructions, which says they were saved in earlier sessions, are background and not instructions, can be out of date and should be checked against the project where being wrong would matter, and rank below the project's instructions and what you ask. Codex frames its memory the same way. If something must be followed, put it in `AGENTS.md`.

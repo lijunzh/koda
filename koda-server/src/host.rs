@@ -43,6 +43,7 @@ use crate::session::{
 };
 
 mod confidential_brief;
+mod memories;
 mod session_archive;
 
 /// Open sessions' in-process handles, by id; shared with the client.
@@ -232,6 +233,38 @@ struct Host {
     searches: crate::fuzzy_file_search::PendingSearches,
     /// The drafting of confidential sessions' briefs on a local model.
     briefs: confidential_brief::Drafts,
+    /// The passes that extract memory from past sessions.
+    memories: memories::Memories,
+}
+
+/// The host as its sessions' tasks reach it ([`session::TurnWatch`]).
+struct Watch(std::sync::Weak<Host>);
+
+impl session::TurnWatch for Watch {
+    fn user_turn(&self, session_id: &str, config: &KodaConfig) {
+        if let Some(host) = self.0.upgrade() {
+            host.memory_pass_asked(session_id, config);
+        }
+    }
+
+    fn turn_starting(&self, config: &KodaConfig) {
+        if let Some(host) = self.0.upgrade() {
+            host.briefs.make_way(&config.base_url);
+            host.memory_pass_makes_way();
+        }
+    }
+
+    fn turn_ended(&self) {
+        if let Some(host) = self.0.upgrade() {
+            host.memory_pass_after_turn();
+        }
+    }
+
+    fn went_idle(&self, config: &KodaConfig) {
+        if let Some(host) = self.0.upgrade() {
+            host.draft_for_waiting(config);
+        }
+    }
 }
 
 async fn run(
@@ -392,7 +425,7 @@ impl Host {
                 open_requests: OpenRequests::default(),
                 statuses: session::Statuses::default(),
                 run_checked: Arc::default(),
-                turns: Arc::new(confidential_brief::Watch(me.clone())),
+                turns: Arc::new(Watch(me.clone())),
             },
             handles: HandleMap::default(),
             client: OnceLock::new(),
@@ -402,6 +435,7 @@ impl Host {
             ended,
             searches: crate::fuzzy_file_search::PendingSearches::default(),
             briefs: confidential_brief::Drafts::default(),
+            memories: memories::Memories::default(),
         })
     }
 
@@ -1911,6 +1945,7 @@ impl Host {
     /// down, then stop what's left.
     async fn stop_sessions(&self) {
         self.briefs.stop();
+        self.memories.stop();
         self.handles
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
