@@ -28,6 +28,8 @@
 //! (`~/.codex/memories`). `<project>` is the project's path with each
 //! separator turned into `-`, as Claude Code names its project folders.
 
+mod update;
+
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -333,11 +335,20 @@ pub fn project_notes_path_in(config: &Path, project_root: &Path) -> PathBuf {
     project_notes_file(config, project_root)
 }
 
+/// Save `entry` to the notes file at `path`: the one way a notes file is
+/// written. [`update::update`] holds the file's lock over the read, the
+/// merge and the publish, so writers at once each land, and publishes the
+/// new text whole.
+///
+/// Blocks on that lock for up to [`update::LOCK_WAIT`] and on disk: an
+/// async caller runs it with `spawn_blocking`.
 fn write_note(path: &Path, entry: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    write_or_replace_section(path, entry)?;
+    write_note_within(path, entry, update::LOCK_WAIT)
+}
+
+/// [`write_note`], waiting `wait` for the file's lock.
+fn write_note_within(path: &Path, entry: &str, wait: std::time::Duration) -> Result<()> {
+    update::update(path, wait, |existing| merge_entry(existing, entry))?;
     tracing::info!("Wrote to {}: {entry}", path.display());
     Ok(())
 }
@@ -484,32 +495,22 @@ fn first_existing(folder: &Path, names: &[&str]) -> Option<PathBuf> {
 
 // ── Internal helpers ──────────────────────────────────────────────────────
 
-/// Write an entry to a memory file, merging by `## Heading` if possible.
+/// A notes file's text with `entry` merged in, by `## Heading` if possible.
 ///
 /// If `entry` starts with `## <heading>`, we look for an existing section
 /// with the same heading. If found, the old section (heading through to
 /// the next `##` heading or EOF) is replaced with `entry`. If not found, a
 /// new section goes at the end. An entry with no heading goes above the first
 /// section, because replacing a section takes everything up to the next one.
-fn write_or_replace_section(path: &Path, entry: &str) -> Result<()> {
-    let heading = extract_heading(entry);
-    let existing = if path.exists() {
-        std::fs::read_to_string(path)?
-    } else {
-        String::new()
-    };
-
-    let new_content = match heading {
-        Some(ref h) if section_exists(&existing, h) => replace_section(&existing, h, entry),
-        Some(_) => append_block(existing, entry),
-        None => match first_section_start(&existing) {
+fn merge_entry(existing: &str, entry: &str) -> String {
+    match extract_heading(entry) {
+        Some(ref h) if section_exists(existing, h) => replace_section(existing, h, entry),
+        Some(_) => append_block(existing.to_string(), entry),
+        None => match first_section_start(existing) {
             Some(at) => format!("{}- {entry}\n\n{}", &existing[..at], &existing[at..]),
-            None => append_block(existing, &format!("- {entry}")),
+            None => append_block(existing.to_string(), &format!("- {entry}")),
         },
-    };
-
-    std::fs::write(path, new_content)?;
-    Ok(())
+    }
 }
 
 /// Add `block` to the end of `content`, after a blank line.
@@ -897,6 +898,143 @@ mod tests {
         let content = std::fs::read_to_string(&notes).unwrap();
         assert!(content.contains("just a plain note"));
         assert!(content.contains("another plain note"));
+    }
+
+    // ── Writers at once ──
+
+    /// A wait for the notes file's lock that no test should reach.
+    const PATIENT: std::time::Duration = std::time::Duration::from_secs(50);
+
+    /// Two `MemoryWrite` calls of one approved batch run at once, and so do
+    /// other sessions and processes: every note saved is in the file
+    /// afterwards. Reading, merging and writing with no lock lost most.
+    #[test]
+    fn notes_saved_at_once_are_all_kept() {
+        const WRITERS: usize = 8;
+        const EACH: usize = 10;
+        let (root, config) = project();
+        let notes = project_notes_file(config.path(), root.path());
+        // Sections already there, so plain notes go above them and headed
+        // ones below: both merges run against each other.
+        write(
+            &notes,
+            "## Build\n- cargo build\n\n## Test\n- cargo nextest run\n",
+        );
+
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let notes = notes.clone();
+                std::thread::spawn(move || {
+                    for n in 0..EACH {
+                        let entry = if n % 2 == 0 {
+                            format!("plain note {writer}-{n}")
+                        } else {
+                            format!("## Section {writer}-{n}\n- body {writer}-{n}")
+                        };
+                        write_note_within(&notes, &entry, PATIENT).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&notes).unwrap();
+        let lost: Vec<String> = (0..WRITERS)
+            .flat_map(|writer| (0..EACH).map(move |n| (writer, n)))
+            .filter_map(|(writer, n)| {
+                let line = if n % 2 == 0 {
+                    format!("- plain note {writer}-{n}")
+                } else {
+                    format!("- body {writer}-{n}")
+                };
+                (!content.lines().any(|seen| seen == line)).then_some(line)
+            })
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{} of {} notes lost: {lost:?}",
+            lost.len(),
+            WRITERS * EACH
+        );
+        assert!(content.contains("- cargo build") && content.contains("- cargo nextest run"));
+    }
+
+    /// Writers replacing one section while others add their own: the section
+    /// is there once, whole, as one writer left it, and nothing else is lost.
+    #[test]
+    fn a_section_replaced_by_many_at_once_stays_one_whole_section() {
+        const WRITERS: usize = 6;
+        const EACH: usize = 8;
+        let (root, config) = project();
+        let notes = project_notes_file(config.path(), root.path());
+        write(
+            &notes,
+            "## Shared\n- the first version\n\n## Kept\n- stays\n",
+        );
+        let shared = |writer: usize, n: usize| {
+            format!("## Shared\n- by {writer}-{n}\n- end of {writer}-{n}")
+        };
+
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let notes = notes.clone();
+                std::thread::spawn(move || {
+                    for n in 0..EACH {
+                        write_note_within(&notes, &shared(writer, n), PATIENT).unwrap();
+                        let own = format!("## Own {writer}-{n}\n- own {writer}-{n}");
+                        write_note_within(&notes, &own, PATIENT).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&notes).unwrap();
+        assert_eq!(content.matches("## Shared").count(), 1, "{content}");
+        assert!(!content.contains("the first version"), "{content}");
+        // The section is one writer's last-but-any version, both its lines.
+        let section: Vec<&str> = content
+            .lines()
+            .skip_while(|line| *line != "## Shared")
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .filter(|line| !line.is_empty())
+            .collect();
+        let [first, last] = section[..] else {
+            panic!("the shared section isn't one writer's: {section:?}");
+        };
+        let version = first.strip_prefix("- by ").expect(first);
+        assert_eq!(last, format!("- end of {version}"));
+        assert!(content.contains("## Kept\n- stays\n"), "{content}");
+        for writer in 0..WRITERS {
+            for n in 0..EACH {
+                assert!(
+                    content.contains(&format!("## Own {writer}-{n}\n- own {writer}-{n}\n")),
+                    "writer {writer}'s section {n} was lost"
+                );
+            }
+        }
+    }
+
+    /// The lock and temp files beside a notes file are never loaded as notes.
+    #[test]
+    fn the_files_beside_the_notes_are_not_read_as_notes() {
+        let (root, config) = project();
+        let notes = project_notes_file(config.path(), root.path());
+        write(
+            &notes.with_file_name("MEMORY.md.tmp"),
+            "half a note from a crash",
+        );
+        append_in(config.path(), root.path(), "a real note").unwrap();
+        write(&notes.with_file_name("MEMORY.md.tmp"), "another crash");
+
+        assert!(notes.with_file_name("MEMORY.md.lock").exists());
+        let loaded = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(loaded, "\n- a real note\n");
     }
 
     // ── Memoization tests (#1232 §3b) ──────────────────────────────────

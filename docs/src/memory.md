@@ -22,6 +22,12 @@ it would land in a file your team reads. `/memory global` and
 `<project>` is the project's path with each `/` turned into `-`. The notes
 are sent after the instruction files.
 
+A save takes a lock and replaces the file whole, so notes saved at the same
+moment by two sessions, or by two tool calls of one step, are all kept, and a
+crash can't leave half a file. The lock is the empty `MEMORY.md.lock` beside
+the notes; leave it there. A save that finds the lock held for five seconds
+fails and says so.
+
 **Older names.** A project `MEMORY.md` and a global `~/.config/koda/memory.md`
 are still read where nothing newer exists, with a warning to rename them to
 `AGENTS.md`. Notes Koda wrote into a project file before this stay there as

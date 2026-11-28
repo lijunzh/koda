@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Notes saved at the same moment are all kept.** Two `MemoryWrite` calls in one step, or two sessions saving to the same notes file, each read the file and wrote it back, so one note replaced the other; a crash during a save could leave half a file. A save now takes a lock (an empty `MEMORY.md.lock` beside the notes) and replaces the file whole. A save that finds the lock held for five seconds fails and names the file.
+
 ## [0.8.3] - 2026-11-28
 
 Search across sessions: by what was said in them, from the desktop app, the TUI's session picker and the model itself, with a confidential mark that keeps a session's text with local models. Also Koda's logo, and fixes from a review of timing races. Nothing to change in configs or flags. Stored sessions are upgraded on first start, by adding columns only. After `brew upgrade koda`, run `koda app` once to get the new app.

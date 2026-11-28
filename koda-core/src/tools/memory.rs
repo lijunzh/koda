@@ -90,8 +90,15 @@ fn memory_read_in(config: Option<&Path>, project_root: &Path) -> Result<String> 
 }
 
 /// Write a memory entry to Koda's notes, outside the project.
+///
+/// Off the runtime's threads: the write waits for the notes file's lock,
+/// seconds at worst, when another writer has it.
 pub async fn memory_write(project_root: &Path, args: &Value) -> Result<String> {
-    memory_write_in(&koda_config::config_dir()?, project_root, args)
+    let config = koda_config::config_dir()?;
+    let (project_root, args) = (project_root.to_path_buf(), args.clone());
+    tokio::task::spawn_blocking(move || memory_write_in(&config, &project_root, &args))
+        .await
+        .map_err(|e| anyhow::anyhow!("the notes writer stopped: {e}"))?
 }
 
 fn memory_write_in(config: &Path, project_root: &Path, args: &Value) -> Result<String> {
