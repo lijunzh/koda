@@ -30,7 +30,7 @@ are collected or transmitted anywhere.
 - With `[memories] generate_memories` on (it is off by default), Koda sends
   the text of your earlier sessions to the provider of the session you are
   in, one request per session, to have each summarized, and keeps the
-  summaries in the database (see
+  summaries in a database file of their own, `db/memories_1.db` (see
   [Memory from past sessions](./memory.md#memory-from-past-sessions)). A
   confidential session is never sent for this, to any model, and what looks
   like a key, a token or a password is taken out first
@@ -54,6 +54,9 @@ SQLite browser or the `sqlite3` CLI.
 ```bash
 # Delete all sessions
 rm ~/.config/koda/db/koda.db
+
+# Delete the summaries of past sessions (there only with [memories] on)
+rm ~/.config/koda/db/memories_1.db
 
 # Delete what you typed (the TUI's ↑ / ↓ history)
 rm ~/.config/koda/history.jsonl

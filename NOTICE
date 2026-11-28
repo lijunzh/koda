@@ -67,7 +67,8 @@ Memory pipeline (at upstream commit 065e18b04021008e2e7d504db8dc50275f589f73):
   koda-state/src/memories.rs (the job claim's SQL, and the tables' columns)
       from codex-rs/state/src/runtime/memories.rs and
       codex-rs/state/memory_migrations/0001_memories.sql (adapted: Koda's
-      table and column names, one check added)
+      column names, the session's row checked as a job is claimed and as
+      a result is stored)
   koda-memory/src/redact.rs (secret patterns)
       from codex-rs/secrets/src/sanitizer.rs (widened)
   koda-memory/src/extraction.rs (row selection by tier)

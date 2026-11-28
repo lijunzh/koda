@@ -164,27 +164,27 @@ async fn past(bench: &Bench, origin: SessionOrigin, said: &str, ago: &str) -> St
 /// Session `id`'s job: its status, the tries it has left and its last
 /// error. `None` without a job.
 async fn job(bench: &Bench, id: &str) -> Option<(String, i64, Option<String>)> {
-    sqlx::query_as(
-        "SELECT status, retry_remaining, last_error FROM memory_jobs
-          WHERE kind = 'memory_stage1' AND job_key = ?",
-    )
-    .bind(id)
-    .fetch_optional(bench.db.pool())
-    .await
-    .unwrap()
+    let job = bench.db.memories().stage1_job(id).await.unwrap();
+    job.map(|job| (job.status, job.retry_remaining, job.last_error))
 }
 
-/// How many jobs there are, of any session.
-async fn jobs(bench: &Bench) -> i64 {
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM memory_jobs")
-        .fetch_one(bench.db.pool())
-        .await
-        .unwrap();
-    count
+/// Whether the memory store's file exists.
+fn store_exists(bench: &Bench) -> bool {
+    bench.db.memories().path().exists()
 }
 
 async fn stored(bench: &Bench, id: &str) -> Option<koda_state::memories::Stage1Output> {
-    bench.db.stage1_output(id).await.unwrap()
+    bench.db.memories().stage1_output(id).await.unwrap()
+}
+
+/// Mark session `id` confidential in the sessions' database alone, as if
+/// Koda had stopped before the cleanup that follows the mark.
+async fn mark_without_cleanup(bench: &Bench, id: &str) {
+    sqlx::query("UPDATE sessions SET confidential = 1 WHERE id = ?")
+        .bind(id)
+        .execute(bench.db.pool())
+        .await
+        .unwrap();
 }
 
 fn from(source: &str) -> SessionOrigin {
@@ -195,42 +195,59 @@ fn from(source: &str) -> SessionOrigin {
 }
 
 /// With memories off, which is how Koda starts, a user's turn starts no
-/// pass and asks the model for nothing but the turn, and a pass asked for
-/// on demand does nothing either. Turned on, the turn's own request is
-/// the same, byte for byte, and no file is written.
+/// pass and asks the model for nothing but the turn, a pass asked for on
+/// demand does nothing, and nothing new is written to disk: not by a
+/// turn, and not by deleting a session or marking one confidential.
+/// Turned on, the turn's own request is the same, byte for byte, and the
+/// one new file is the memory store's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_runs_while_memories_are_off() {
     let mut bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    let doomed = past(&bench, cli(), "delete me", "-7 hours").await;
+    let marked = past(&bench, cli(), "mark me", "-7 hours").await;
     let root = bench.root.clone();
+    // Every file under Koda's folder but a session's writer lock, which
+    // comes and goes with the session.
     let files = move || {
-        let mut files: Vec<String> = std::fs::read_dir(&root)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        let mut files = Vec::new();
+        let mut folders = vec![root.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_none_or(|kind| kind != "lock") {
+                    files.push(path.strip_prefix(&root).unwrap().display().to_string());
+                }
+            }
+        }
         files.sort();
         files
     };
-    let before = files();
 
     let off = bench.open_at("openai", &server.url(), &bench.root).await;
+    let before = files();
     turn(&mut bench, &off, "hello").await;
     settled(&bench, &off).await;
     assert_eq!(bench.host.memories.passes(), 0);
     assert!(!bench.host.memories.is_waiting());
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 1, "the turn's own request and no other");
-    assert_eq!(jobs(&bench).await, 0);
 
     let mut config = config(ProviderType::OpenAI, &server.url());
     config.memories.generate_memories = false;
     let stats = bench.host.extract_memories_now(&config, None).await;
     assert_eq!(stats, PassStats::default());
     assert_eq!(chat_requests(&server).await.len(), 1);
-    assert_eq!(jobs(&bench).await, 0);
+    let delete = bench.request("session/delete", json!({"sessionId": doomed}));
+    delete.await.unwrap();
+    bench.mark(&marked, true).await;
     assert_eq!(stored(&bench, &due).await, None);
-    assert_eq!(files(), before);
+    assert_eq!(job(&bench, &due).await, None);
+    assert!(!store_exists(&bench));
+    assert_eq!(files(), before, "nothing new on disk");
 
     // On: the pass runs, and the turn's request is what it was.
     memories_on(&bench, "");
@@ -261,9 +278,16 @@ async fn nothing_runs_while_memories_are_off() {
         undated(turns[1]),
         "the turn's request is unchanged"
     );
-    let mut after = files();
-    after.retain(|name| name != "config.toml");
-    assert_eq!(after, before, "a pass writes no file");
+    // The store's file, with SQLite's own beside it, and nothing else.
+    let new: Vec<String> = files()
+        .into_iter()
+        .filter(|name| !before.contains(name) && name != "config.toml")
+        .collect();
+    assert!(
+        new.contains(&"db/memories_1.db".to_string())
+            && new.iter().all(|name| name.starts_with("db/memories_1.db")),
+        "{new:?}"
+    );
 }
 
 /// On a remote provider a user's turn starts a pass beside it, as Codex's
@@ -495,7 +519,7 @@ async fn a_koda_exec_run_never_starts_a_pass() {
         assert!(!bench.host.memories.is_waiting(), "{what}");
     }
     assert!(extractions(&server).await.is_empty());
-    assert_eq!(jobs(&bench).await, 0);
+    assert!(!store_exists(&bench), "nothing was claimed");
 
     let tui = open(None, cli()).await;
     turn(&mut bench, &tui, "hello").await;
@@ -517,6 +541,11 @@ async fn a_steer_starts_no_pass() {
     let session = bench.open_at("openai", &gate.url(), &bench.root).await;
 
     let turn_id = start_turn(&bench, &session, "hold this turn").await;
+    // The turn is with its model: the pass its message asked for started.
+    until("the turn's request is sent", async || {
+        !chat_requests(&server).await.is_empty()
+    })
+    .await;
     assert_eq!(bench.host.memories.passes(), 1);
     let steer = json!({
         "sessionId": session,
@@ -569,7 +598,7 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
     assert!(bench.host.memories.is_waiting());
     assert_eq!(bench.host.memories.passes(), 0, "not before the quiet time");
     assert!(extractions(&server).await.is_empty());
-    assert_eq!(jobs(&bench).await, 0, "nothing is claimed while it waits");
+    assert!(!store_exists(&bench), "nothing is claimed while it waits");
 
     // A short quiet time, counted from the next turn's end.
     bench
@@ -582,7 +611,8 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
     })
     .await;
     pass_over(&bench).await;
-    assert_eq!(bench.host.memories.passes(), 1);
+    // The pass that stored it, and the next, which found nothing due.
+    assert_eq!(bench.host.memories.passes(), 2);
     assert!(!bench.host.memories.is_waiting());
     let requests = extractions(&server).await;
     assert_eq!(requests.len(), 1);
@@ -652,7 +682,7 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
     })
     .await;
     pass_over(&bench).await;
-    assert_eq!(bench.host.memories.passes(), 2);
+    assert_eq!(bench.host.memories.passes(), 3);
     assert_eq!(extractions(&server).await.len(), 2);
     assert_eq!(job(&bench, &due).await, Some(("done".to_string(), 3, None)));
 }
@@ -861,53 +891,88 @@ async fn a_bad_answer_or_a_refused_request_fails_the_job() {
     assert_eq!(extractions(&server).await.len(), 2);
 }
 
-/// A session marked confidential while its request is with the model
-/// keeps nothing: the answer is dropped, and no job is left.
+/// A session marked confidential, or deleted, while its request is with
+/// the model keeps nothing: the answer is dropped, and no job is left.
+/// That holds when the mark's own cleanup never ran, since the session's
+/// row is read again as the answer is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_for_a_session_marked_confidential_meanwhile_is_dropped() {
+async fn an_answer_for_a_session_marked_or_deleted_meanwhile_is_dropped() {
     let bench = Bench::new().await;
-    let server = model(vec![summary("The household budget.", "budget")]).await;
-    let gate = server.gate(EXTRACTS).await;
-    let id = past(&bench, cli(), "plan the household budget", "-7 hours").await;
-    let config = config(ProviderType::OpenAI, &gate.url());
-
-    let pass = bench.host.extract_memories_now(&config, None);
-    let mark = async {
-        until("the request is sent", async || {
-            extractions(&server).await.len() == 1
-        })
-        .await;
-        bench.mark(&id, true).await;
-        gate.release();
+    let server = model(Vec::new()).await;
+    let dropped = PassStats {
+        claimed: 1,
+        released: 1,
+        ..Default::default()
     };
-    let (stats, ()) = tokio::join!(pass, mark);
-    assert_eq!(
-        stats,
-        PassStats {
-            claimed: 1,
-            released: 1,
-            ..Default::default()
-        }
-    );
-    assert_eq!(stored(&bench, &id).await, None);
-    assert_eq!(job(&bench, &id).await, None);
+    for what in ["marked", "marked, with no cleanup", "deleted"] {
+        // A gate of its own: one that was opened stays open.
+        let gate = server.gate("hold this one").await;
+        let config = config(ProviderType::OpenAI, &gate.url());
+        let id = past(&bench, cli(), "hold this one: the budget", "-7 hours").await;
+        let sent_before = extractions(&server).await.len();
+        let pass = bench.host.extract_memories_now(&config, None);
+        let change = async {
+            until("the request is sent", async || {
+                extractions(&server).await.len() == sent_before + 1
+            })
+            .await;
+            match what {
+                "marked" => bench.mark(&id, true).await,
+                "marked, with no cleanup" => mark_without_cleanup(&bench, &id).await,
+                _ => {
+                    let delete = bench.request("session/delete", json!({"sessionId": id}));
+                    delete.await.unwrap();
+                }
+            }
+            gate.release();
+        };
+        let (stats, ()) = tokio::join!(pass, change);
+        assert_eq!(stats, dropped, "{what}");
+        assert_eq!(stored(&bench, &id).await, None, "{what}");
+        assert_eq!(job(&bench, &id).await, None, "{what}");
+    }
+}
 
-    // Marking a session that was extracted takes its summary; unmarking
-    // doesn't bring it back, and deleting takes it too.
-    let extracted = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+/// Marking a session that was extracted takes its summary and its job,
+/// and so does deleting it; an archived one keeps its summary. Rows that
+/// a crash left behind, the session marked and its cleanup never run, go
+/// when the next pass starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_or_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
+    let bench = Bench::new().await;
+    let server = model(Vec::new()).await;
+    let mut config = config(ProviderType::OpenAI, &server.url());
+    config.memories.max_sessions_per_startup = 64;
+    let marked = past(&bench, cli(), "plan the household budget", "-7 hours").await;
+    let deleted = past(&bench, cli(), "rename the crate", "-7 hours").await;
+    let archived = past(&bench, cli(), "old work", "-7 hours").await;
+    let crashed = past(&bench, cli(), "the tax return", "-7 hours").await;
+    let kept = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     let stats = bench.host.extract_memories_now(&config, None).await;
-    assert_eq!(stats.stored, 1, "{stats:?}");
-    assert!(stored(&bench, &extracted).await.is_some());
-    bench.mark(&extracted, true).await;
-    assert_eq!(stored(&bench, &extracted).await, None);
-    assert_eq!(job(&bench, &extracted).await, None);
-    let other = past(&bench, cli(), "rename the crate", "-7 hours").await;
-    let stats = bench.host.extract_memories_now(&config, None).await;
-    assert_eq!(stats.stored, 1, "{stats:?}");
-    let delete = bench.request("session/delete", json!({"sessionId": other}));
+    assert_eq!(stats.stored, 5, "{stats:?}");
+
+    bench.mark(&marked, true).await;
+    let delete = bench.request("session/delete", json!({"sessionId": deleted}));
     delete.await.unwrap();
-    assert_eq!(stored(&bench, &other).await, None);
-    assert_eq!(job(&bench, &other).await, None);
+    let archive = bench.request("session/archive", json!({"sessionId": archived}));
+    archive.await.unwrap();
+    for id in [&marked, &deleted] {
+        assert_eq!(stored(&bench, id).await, None);
+        assert_eq!(job(&bench, id).await, None);
+    }
+    assert!(stored(&bench, &archived).await.is_some());
+    // Unmarking doesn't bring a summary back; the session is due again.
+    bench.mark(&marked, false).await;
+    assert_eq!(stored(&bench, &marked).await, None);
+
+    mark_without_cleanup(&bench, &crashed).await;
+    assert!(stored(&bench, &crashed).await.is_some(), "left behind");
+    let stats = bench.host.extract_memories_now(&config, None).await;
+    assert_eq!(stats.stored, 1, "the unmarked one again: {stats:?}");
+    assert_eq!(stored(&bench, &crashed).await, None, "swept");
+    assert_eq!(job(&bench, &crashed).await, None);
+    assert!(stored(&bench, &kept).await.is_some());
+    assert!(stored(&bench, &archived).await.is_some());
 }
 
 /// Two passes at once, as two Kodas on one store run them, never ask
@@ -1093,4 +1158,161 @@ async fn a_model_of_another_provider_stops_the_pass_before_it_claims() {
     assert_eq!(stats, PassStats::default());
     assert_eq!(job(&bench, &id).await, None);
     assert!(chat_requests(&server).await.is_empty());
+}
+
+/// Five sessions due on a local model, two a pass: once the host has been
+/// quiet long enough, pass follows pass until all five are done, and the
+/// pass that finds nothing due is the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_host_goes_on_pass_after_pass_until_nothing_is_due() {
+    let mut bench = Bench::new().await;
+    memories_on(&bench, "");
+    let server = model(Vec::new()).await;
+    let mut ids = Vec::new();
+    for n in 1..=5 {
+        let said = format!("task-{n}");
+        ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
+    }
+    let session = bench.open_at("lm-studio", &server.url(), &bench.root).await;
+    bench
+        .host
+        .memories
+        .set_local_idle(Duration::from_millis(50));
+
+    turn(&mut bench, &session, "hello").await;
+    until("every summary is stored", async || {
+        let mut all = true;
+        for id in &ids {
+            all &= stored(&bench, id).await.is_some();
+        }
+        all
+    })
+    .await;
+    pass_over(&bench).await;
+    // Two, two, one, and the pass that claimed nothing.
+    assert_eq!(bench.host.memories.passes(), 4);
+    assert!(!bench.host.memories.is_waiting());
+    let requests = extractions(&server).await;
+    assert_eq!(requests.len(), 5, "each session once");
+    // One at a time, newest first.
+    for (n, request) in requests.iter().enumerate() {
+        let said = format!("[human user]\ntask-{}\n", n + 1);
+        assert!(rows_sent(request).contains(&said), "request {n}");
+    }
+}
+
+/// A turn that starts in the middle of that stops it: the sessions the
+/// running pass had claimed are given back, the ones not reached are left
+/// alone, and the rest is taken up in the next quiet stretch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
+    let mut bench = Bench::new().await;
+    memories_on(&bench, "");
+    let server = model(Vec::new()).await;
+    // Holds the third session's request, in the second pass.
+    let gate = server.gate("task-3").await;
+    let mut ids = Vec::new();
+    for n in 1..=5 {
+        let said = format!("task-{n}");
+        ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
+    }
+    let session = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
+    bench
+        .host
+        .memories
+        .set_local_idle(Duration::from_millis(50));
+
+    turn(&mut bench, &session, "hello").await;
+    until("the second pass asks about the third session", async || {
+        extractions(&server).await.len() == 3
+    })
+    .await;
+    assert_eq!(bench.host.memories.passes(), 2);
+    assert!(stored(&bench, &ids[0]).await.is_some() && stored(&bench, &ids[1]).await.is_some());
+
+    // An hour, so nothing starts again while the test looks.
+    bench
+        .host
+        .memories
+        .set_local_idle(Duration::from_secs(3_600));
+    turn(&mut bench, &session, "back again").await;
+    pass_over(&bench).await;
+    assert_eq!(bench.host.memories.passes(), 2, "no pass after the turn");
+    assert!(bench.host.memories.is_waiting());
+    let pending = Some(("pending".to_string(), 3, None));
+    assert_eq!(
+        job(&bench, &ids[2]).await,
+        pending,
+        "asked about, given back"
+    );
+    assert_eq!(job(&bench, &ids[3]).await, pending, "claimed, given back");
+    assert_eq!(job(&bench, &ids[4]).await, None, "not reached");
+    for id in &ids[2..] {
+        assert_eq!(stored(&bench, id).await, None);
+    }
+
+    gate.release();
+    bench
+        .host
+        .memories
+        .set_local_idle(Duration::from_millis(50));
+    turn(&mut bench, &session, "and done").await;
+    until("the rest is stored", async || {
+        let mut all = true;
+        for id in &ids[2..] {
+            all &= stored(&bench, id).await.is_some();
+        }
+        all
+    })
+    .await;
+    pass_over(&bench).await;
+    // Three and four, five, and the pass that claimed nothing.
+    assert_eq!(bench.host.memories.passes(), 5);
+    assert_eq!(
+        extractions(&server).await.len(),
+        6,
+        "the third was asked twice"
+    );
+}
+
+/// A pass whose sessions all fail ends the run of passes: the sessions
+/// left aren't claimed, and the model isn't asked again until the next
+/// quiet stretch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_that_settles_nothing_is_not_followed_by_another() {
+    let mut bench = Bench::new().await;
+    memories_on(&bench, "");
+    let server = model(vec![
+        text("not the object"),
+        text("not the object"),
+        text("not the object"),
+    ])
+    .await;
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let said = format!("task-{n}");
+        ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
+    }
+    let session = bench.open_at("lm-studio", &server.url(), &bench.root).await;
+    bench
+        .host
+        .memories
+        .set_local_idle(Duration::from_millis(50));
+
+    turn(&mut bench, &session, "hello").await;
+    until("the second session's job has failed", async || {
+        job(&bench, &ids[1])
+            .await
+            .is_some_and(|job| job.0 == "error")
+    })
+    .await;
+    pass_over(&bench).await;
+    assert_eq!(bench.host.memories.passes(), 1);
+    assert!(!bench.host.memories.is_waiting());
+    assert_eq!(extractions(&server).await.len(), 2);
+    for id in &ids[..2] {
+        let (status, tries, _) = job(&bench, id).await.unwrap();
+        assert_eq!((status.as_str(), tries), ("error", 2));
+    }
+    assert_eq!(job(&bench, &ids[2]).await, None, "left for another time");
 }

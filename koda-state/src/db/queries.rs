@@ -1370,9 +1370,6 @@ impl SessionStore for Database {
             ] {
                 sqlx::query(delete).bind(id).execute(&mut *tx).await?;
             }
-            // What was extracted from it for memory goes with it, as
-            // Codex's thread deletion takes a thread's memory rows.
-            crate::memories::forget_session(&mut tx, id).await?;
             let result = sqlx::query("DELETE FROM sessions WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)
@@ -1394,6 +1391,12 @@ impl SessionStore for Database {
         for (id,) in &doomed {
             self.context_cache.invalidate(id);
         }
+
+        // What was extracted from them for memory goes too, as Codex's
+        // thread deletion takes a thread's memory rows: after the
+        // sessions, since it is another file.
+        let ids: Vec<&str> = doomed.iter().map(|(id,)| id.as_str()).collect();
+        self.memories.forget_after_write(&ids).await;
 
         Ok(existed)
     }
@@ -1453,14 +1456,15 @@ impl SessionStore for Database {
             .bind(&id)
             .execute(&mut *tx)
             .await?;
-            // A summary of it made for memory would reach other sessions,
-            // remote ones among them: it goes, and so does a job on it.
-            if confidential {
-                crate::memories::forget_session(&mut tx, &id).await?;
-            }
             changed.push(id);
         }
         tx.commit().await?;
+        // A summary of it made for memory would reach other sessions,
+        // remote ones among them: it goes, and so does a job on it.
+        if confidential {
+            let ids: Vec<&str> = changed.iter().map(String::as_str).collect();
+            self.memories.forget_after_write(&ids).await;
+        }
         Ok(changed)
     }
 
@@ -1527,11 +1531,12 @@ impl SessionStore for Database {
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
-            crate::memories::forget_session(&mut tx, &id).await?;
             marked.forks += usize::from(fork && !ephemeral);
             marked.sessions.push(id);
         }
         tx.commit().await?;
+        let ids: Vec<&str> = marked.sessions.iter().map(String::as_str).collect();
+        self.memories.forget_after_write(&ids).await;
         Ok(marked)
     }
 

@@ -70,7 +70,8 @@ under a limit of 2,500 tokens. If something must be followed, put it in
 
 Koda can also build memory by itself, from the sessions you have had, as
 Codex does. **It is off by default, and so far it only collects:** what it
-collects is stored in Koda's database and reaches no prompt yet. Turning
+collects is stored in a database file of its own
+(`~/.config/koda/db/memories_1.db`) and reaches no prompt yet. Turning
 what is collected into memory files, and giving those to new sessions,
 comes in later versions.
 
@@ -100,11 +101,15 @@ for earlier sessions to summarize, in the background:
   9,000 bytes, one per session. A session you use again is summarized
   again. Deleting a session, or marking it confidential, deletes its
   summary; archiving keeps it.
-- **On a local model it waits.** A local server answers one request at a
-  time, so the summaries are asked for only once Koda has run no turn for 15
-  minutes (`local_idle_minutes`), and a turn you start stops the request at
-  once; it is asked again later. Leave Koda open and it happens while you
-  are away. On a remote provider it runs beside your turn, as in Codex.
+- **On a local model it waits, then uses the idle time.** A local server
+  answers one request at a time, so nothing is asked beside your turn.
+  Once Koda has run no turn for 15 minutes (`local_idle_minutes`), it
+  summarizes two sessions, then the next two, and so on until none is due:
+  leave Koda open and a night takes every session that is waiting. A turn
+  you start stops the request at once, and what is left waits for the next
+  quiet stretch. If the model's answers fail, Koda stops asking until then
+  too. On a remote provider it is two sessions beside each of your turns,
+  as in Codex.
 
 Each summary is one more model call on your provider, for a session's text
 of up to 70% of the context window. The settings are in

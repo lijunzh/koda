@@ -2162,7 +2162,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     let parent = db.get_session("parent").await.unwrap().unwrap();
     assert_eq!(parent.preview.as_deref(), Some("fix the test"));
     assert_eq!(parent.source, None, "who started it was never recorded");
@@ -2184,7 +2184,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     // Opening it again changes nothing.
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
 }
 
 /// Two Kodas opening an older file at once take turns: both open, and the
@@ -2197,7 +2197,7 @@ async fn two_processes_can_open_an_older_file_at_once() {
     let path = tmp.path().join("test.db");
     let (a, b) = tokio::join!(Database::open(&path), Database::open(&path));
     let (a, _b) = (a.unwrap(), b.unwrap());
-    assert_eq!(schema_version(&a).await, 6);
+    assert_eq!(schema_version(&a).await, 5);
 }
 
 /// A newer Koda's file opens as it is: this version adds nothing to it and
@@ -2234,7 +2234,7 @@ async fn a_version_2_file_gains_the_archive_column() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     let listed = db.list_sessions(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].archived_unix, None);
@@ -2262,7 +2262,7 @@ async fn a_version_3_file_gains_the_confidential_column() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     let stored = db.get_session(&session).await.unwrap().unwrap();
     assert_eq!(stored.title.as_deref(), Some("Parser work"));
     assert!(!stored.confidential);
@@ -2282,7 +2282,7 @@ async fn a_version_3_file_gains_the_confidential_column() {
         .unwrap();
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     assert_eq!(db.confidential_sessions().await.unwrap().len(), 1);
 }
 
@@ -2305,7 +2305,7 @@ async fn a_version_4_file_gains_the_brief_columns() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     let stored = db.get_session(&session).await.unwrap().unwrap();
     assert!(stored.confidential);
     assert_eq!(stored.confidential_brief, None);
@@ -2324,7 +2324,7 @@ async fn a_version_4_file_gains_the_brief_columns() {
         .unwrap();
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 5);
     let stored = db.get_session(&session).await.unwrap().unwrap();
     assert_eq!(
         stored.confidential_brief.as_deref(),
@@ -3599,82 +3599,4 @@ async fn a_shortened_id_finds_the_sessions_it_starts() {
     }
     let capped = db.sessions_with_id_prefix("28545", 1).await.unwrap();
     assert_eq!(capped.len(), 1);
-}
-
-/// A file from before the memory pipeline (version 5) gains its two
-/// tables, empty, and keeps every row it had.
-#[tokio::test]
-async fn a_version_5_file_gains_the_memory_tables() {
-    let (db, tmp) = setup().await;
-    let session = db.create_session("default", tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
-        .await
-        .unwrap();
-    db.set_session_confidential(&session, true).await.unwrap();
-    db.set_confidential_brief(&session, Some("Budget planning"))
-        .await
-        .unwrap();
-    db.kv_set("setting:x", "kept").await.unwrap();
-    let before = db.get_session(&session).await.unwrap().unwrap();
-    for sql in [
-        "DROP TABLE memory_jobs",
-        "DROP TABLE memory_stage1_outputs",
-        "PRAGMA user_version = 5",
-    ] {
-        sqlx::query(sql).execute(db.pool()).await.unwrap();
-    }
-    drop(db);
-
-    let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
-    let after = db.get_session(&session).await.unwrap().unwrap();
-    assert_eq!(
-        (after.preview, after.updated_unix, after.confidential_brief),
-        (
-            before.preview,
-            before.updated_unix,
-            before.confidential_brief
-        )
-    );
-    assert!(after.confidential);
-    assert_eq!(db.load_context(&session).await.unwrap().len(), 1);
-    assert_eq!(
-        db.kv_get("setting:x").await.unwrap().as_deref(),
-        Some("kept")
-    );
-    for count in [
-        "SELECT COUNT(*) FROM memory_stage1_outputs",
-        "SELECT COUNT(*) FROM memory_jobs",
-    ] {
-        let (rows,): (i64,) = sqlx::query_as(count).fetch_one(db.pool()).await.unwrap();
-        assert_eq!(rows, 0, "{count}");
-    }
-    // The tables work: a session is claimed and what was extracted kept.
-    db.set_session_confidential(&session, false).await.unwrap();
-    let claimed = db
-        .try_claim_stage1_job(&session, "worker", after.updated_unix, 3_600, 2)
-        .await
-        .unwrap();
-    let crate::memories::Stage1JobClaimOutcome::Claimed { ownership_token } = claimed else {
-        panic!("{claimed:?}");
-    };
-    let stored = db.mark_stage1_job_succeeded(
-        &session,
-        &ownership_token,
-        after.updated_unix,
-        "summary",
-        None,
-    );
-    assert!(stored.await.unwrap());
-
-    // A file whose version was lost has the tables already: opening it
-    // adds nothing and keeps what they hold.
-    sqlx::query("PRAGMA user_version = 5")
-        .execute(db.pool())
-        .await
-        .unwrap();
-    drop(db);
-    let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
-    assert!(db.stage1_output(&session).await.unwrap().is_some());
 }

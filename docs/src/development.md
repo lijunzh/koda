@@ -172,9 +172,9 @@ koda/
 ├── koda-state/             # Stored state, apart from the engine
 │   └── src/
 │       ├── session_store.rs  # SessionStore trait: the session storage contract, and its types
-│       ├── memories.rs     # Generated memory: what was extracted from each session, and the jobs' claims
+│       ├── memories.rs     # Generated memory: what was extracted from each session, and the jobs' claims, in a file of its own (memories_1.db)
 │       ├── db/             # Database: the trait over SQLite (WAL mode), with its context cache and tests
-│       ├── sqlite.rs       # How each SQLite file is opened: one spec per file (koda.db, logs_1.db)
+│       ├── sqlite.rs       # How each SQLite file is opened: one spec per file (koda.db, logs_1.db, memories_1.db)
 │       └── log_db/         # The log database: store, limits, and the tracing layer that fills it
 ├── koda-sandbox/           # Sandbox runtime: kernel-level FS, network and exec policies
 ├── koda-test-utils/        # Shared test helpers

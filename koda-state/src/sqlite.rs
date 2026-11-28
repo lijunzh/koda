@@ -37,6 +37,14 @@ pub const LOGS_DB: DbSpec = DbSpec {
     max_connections: 2,
 };
 
+/// Generated memory ([`crate::memories`]): what was extracted from past
+/// sessions, and the jobs that extract. Codex's `memories_v2_1.sqlite`.
+pub const MEMORIES_DB: DbSpec = DbSpec {
+    label: "memory database",
+    filename: "memories_1.db",
+    max_connections: 2,
+};
+
 impl DbSpec {
     /// Its path under the Koda config directory `config_dir`.
     pub fn path(self, config_dir: &Path) -> PathBuf {
@@ -52,6 +60,15 @@ impl DbSpec {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("Failed to create DB dir: {}", dir.display()))?;
         }
+        let pool = self.open(&path).await?;
+        restrict_permissions(&path);
+        Ok(pool)
+    }
+
+    /// Open it in `folder`, which exists: beside another of Koda's files.
+    /// Owner-only on Unix, as [`Self::open_in`] leaves it.
+    pub(crate) async fn open_beside(self, folder: &Path) -> Result<SqlitePool> {
+        let path = folder.join(self.filename);
         let pool = self.open(&path).await?;
         restrict_permissions(&path);
         Ok(pool)

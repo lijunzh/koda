@@ -6,45 +6,55 @@
 //! otherwise.
 //!
 //! Three crates share the work. `koda_state::memories` holds what was
-//! extracted and the jobs' claims; `koda_core::memory::extraction` turns a
-//! session's rows into the request and reads the answer; this module
-//! decides when a pass runs and runs it.
+//! extracted and the jobs' claims, in a SQLite file of its own;
+//! `koda_core::memory::extraction` turns a session's rows into the request
+//! and reads the answer; this module decides when a pass runs and runs it.
 //!
 //! **When.** After a user's message starts a new turn in a session a
 //! person attends ([`crate::session::starts_memory_pass`]), with
 //! `[memories] generate_memories` on. It is off by default, and then
-//! nothing here runs. A `koda exec` run starts none, where Codex's does: a
-//! script's or an eval's run spends no model call on memory.
+//! nothing here runs and nothing is written. A `koda exec` run starts
+//! none, where Codex's does: a script's or an eval's run spends no model
+//! call on memory.
 //!
 //! **On a remote provider** the pass starts at once, beside the turn, as
-//! Codex's does.
+//! Codex's does: one pass a turn.
 //!
 //! **On a local model** it doesn't, which is Koda's own: a local server
 //! answers one request at a time, so a pass beside the turn would keep
 //! the user waiting and put its prompt in place of the session's in the
 //! server's cache. The pass waits until no turn has run in this host for
-//! `[memories] local_idle_minutes` (15), and a turn that starts stops it
-//! at once: the job it was on is given back unfinished, and the pass waits
-//! for the next quiet stretch. It is the brief draft's rule
+//! `[memories] local_idle_minutes` (15). Then the model is free, and that
+//! is what the rule is for, so passes run back to back for as long as the
+//! host stays quiet and each settles at least one session: a night
+//! without turns takes every session that is due, two at a time, not two
+//! in all. The run of passes ends when one claims nothing; it also ends
+//! when one settles nothing (every session it claimed failed or was given
+//! back), so a server that is down isn't asked in a loop. A turn that
+//! starts stops the pass at once: the sessions it had claimed are given
+//! back unfinished, with their tries, and the rest waits for the next
+//! quiet stretch. It is the brief draft's rule
 //! ([`super::confidential_brief`]) with a longer wait, told of turns the
 //! same way ([`crate::session::TurnWatch`]).
 //!
-//! **A pass**, in Codex's order: rows unused for too long are pruned;
-//! the sessions due are claimed in the database, so several Kodas on one
-//! store never extract the same session twice; then each claimed session
-//! is rendered ([`crate::session_text`]), cut to the model's window with
-//! the user's words first, redacted, and sent with the extraction prompt
-//! as one request with no tools, at low reasoning effort, its answer held
-//! to a JSON schema. The answer is redacted again and stored; an empty one
-//! stores nothing and settles the session until it changes; a failure is
-//! retried an hour later, three times at most.
+//! **A pass**, in Codex's order with one step added: the rows of
+//! sessions deleted or marked confidential since are swept (Koda's step,
+//! for a cleanup a crash cut short), and rows unused for too long are
+//! pruned; the sessions due are claimed in the store, so several Kodas on
+//! one store never extract the same session twice; then each claimed
+//! session is rendered ([`crate::session_text`]), cut to the model's
+//! window with the user's words first, redacted, and sent with the
+//! extraction prompt as one request with no tools, at low reasoning
+//! effort, its answer held to a JSON schema. The answer is redacted again
+//! and stored; an empty one stores nothing and settles the session until
+//! it changes; a failure is retried an hour later, three times at most.
 //!
 //! **What is never extracted:** a confidential session, on any model. Its
 //! summary would be consolidated into what every later session is given,
-//! remote ones among them. The claim checks the mark in its transaction,
-//! the mark is read again before the request is built, and marking a
-//! session deletes its job, so an answer that arrives after the mark is
-//! dropped.
+//! remote ones among them. The claim reads the mark before it commits, the
+//! mark is read again before the request is built and again as the answer
+//! is stored, and marking a session deletes its summary and its job
+//! (`koda_state::memories` says how that holds across two files).
 //!
 //! [`Host::extract_memories_now`] runs one pass on demand, without the
 //! waits.
@@ -143,6 +153,8 @@ struct Running {
 struct State {
     running: Option<Running>,
     runs: u64,
+    /// How many passes the host has started by itself.
+    passes: u64,
     /// A pass asked for on a local model, waiting for the host to have
     /// been without a turn long enough. A later ask replaces it.
     waiting: Option<Asked>,
@@ -165,6 +177,7 @@ impl Default for Memories {
             state: std::sync::Mutex::new(State {
                 running: None,
                 runs: 0,
+                passes: 0,
                 waiting: None,
                 timer: None,
                 #[cfg(test)]
@@ -200,9 +213,9 @@ impl Memories {
         self.lock().local_idle = Some(idle);
     }
 
-    /// How many passes have started.
+    /// How many passes the host has started by itself.
     fn passes(&self) -> u64 {
-        self.lock().runs
+        self.lock().passes
     }
 
     fn is_running(&self) -> bool {
@@ -330,8 +343,10 @@ impl Host {
     }
 
     /// Start `asked`'s pass on a task of its own, unless one is running:
-    /// the host runs one at a time. A pass on a local model that can't
-    /// start, or is stopped by a turn, goes back to waiting.
+    /// the host runs one at a time. On a local model the task runs pass
+    /// after pass while each settles at least one session and no turn
+    /// starts; a pass there that can't start, or is stopped by a turn,
+    /// goes back to waiting.
     fn start_pass(&self, state: &mut State, asked: Asked, local: bool) {
         if state.running.is_some() {
             if local {
@@ -343,6 +358,7 @@ impl Host {
             return;
         };
         state.runs += 1;
+        state.passes += 1;
         let run = state.runs;
         let cancel = CancellationToken::new();
         // Made here, so it is dropped with the task even if the task is
@@ -355,10 +371,28 @@ impl Host {
         tokio::spawn(async move {
             let _finished = finished;
             let current = Some(asked.session_id.as_str());
-            host.extract_pass(&asked.config, current, false, &stop)
-                .await;
-            if local && stop.is_cancelled() {
-                host.memories.lock().waiting.get_or_insert(asked);
+            loop {
+                let stats = host
+                    .extract_pass(&asked.config, current, false, &stop)
+                    .await;
+                // On a remote provider, one pass a turn, as Codex's.
+                if !local {
+                    break;
+                }
+                // Stopped by a turn: what is left waits for the next
+                // quiet stretch.
+                if stop.is_cancelled() {
+                    host.memories.lock().waiting.get_or_insert(asked);
+                    break;
+                }
+                // The host is still quiet, so the model is free: go on
+                // while passes settle sessions. One that claimed nothing
+                // has nothing left to do, and one whose sessions all
+                // failed or were given back must not be run in a loop.
+                if stats.stored + stats.empty == 0 {
+                    break;
+                }
+                host.memories.lock().passes += 1;
             }
         });
         state.running = Some(Running { run, local, cancel });
@@ -402,9 +436,18 @@ impl Host {
         if !memories.generate_memories {
             return stats;
         }
-        let db = &self.context.db;
-        // Free, so it comes first, as in Codex.
-        match db
+        let store = self.context.db.memories();
+        // Free, so both come first, as Codex prunes first. Rows of a
+        // session deleted or marked confidential whose cleanup never ran:
+        // the store is a file of its own, so no transaction ties the two.
+        match store.forget_stale_sessions().await {
+            Ok(0) => {}
+            Ok(swept) => tracing::info!(
+                "memory: removed the rows of {swept} deleted or confidential session(s)"
+            ),
+            Err(e) => tracing::warn!("memory: couldn't sweep stale sessions' rows: {e:#}"),
+        }
+        match store
             .prune_stage1_outputs_for_retention(memories.max_unused_days, PRUNE_BATCH_SIZE)
             .await
         {
@@ -437,7 +480,7 @@ impl Host {
             return stats;
         }
         let worker = current.unwrap_or("on-demand");
-        let claims = match db.claim_stage1_jobs(current, worker, params).await {
+        let claims = match store.claim_stage1_jobs(current, worker, params).await {
             Ok(claims) => claims,
             Err(e) => {
                 tracing::warn!("memory: couldn't claim sessions to extract from: {e:#}");
@@ -483,7 +526,7 @@ impl Host {
         cancel: &CancellationToken,
     ) -> JobOutcome {
         let db = &self.context.db;
-        let id = claim.session.id.as_str();
+        let id = claim.session_id.as_str();
         let token = claim.ownership_token.as_str();
         if cancel.is_cancelled() {
             return self.job_released(&claim).await;
@@ -499,17 +542,18 @@ impl Host {
         if contents.is_empty() {
             return self.job_empty(&claim).await;
         }
-        // Read again now that the request is ready: the session's text
-        // goes to no model once it is marked confidential.
-        match db.get_session(id).await {
-            Ok(Some(stored)) if !stored.confidential => {}
+        // Read now that the request is ready: the session's text goes to
+        // no model once it is marked confidential, and a session deleted
+        // meanwhile has none to send.
+        let session = match db.get_session(id).await {
+            Ok(Some(session)) if !session.confidential => session,
             Ok(_) => return self.job_released(&claim).await,
             Err(e) => {
                 let why = format!("couldn't read the session: {e:#}");
                 return self.job_failed(&claim, &why).await;
             }
-        }
-        let cwd = claim.session.project_root.as_deref().unwrap_or("unknown");
+        };
+        let cwd = session.project_root.as_deref().unwrap_or("unknown");
         let messages = [
             ChatMessage::text("system", extraction::SYSTEM_PROMPT),
             ChatMessage::text(
@@ -552,10 +596,11 @@ impl Host {
         }
         let slug = Some(output.session_slug.trim()).filter(|slug| !slug.is_empty());
         let stored = db
+            .memories()
             .mark_stage1_job_succeeded(
                 id,
                 token,
-                claim.session.updated_unix,
+                claim.source_updated_at,
                 &output.session_summary,
                 slug,
             )
@@ -573,9 +618,9 @@ impl Host {
     }
 
     async fn job_failed(&self, claim: &Stage1JobClaim, why: &str) -> JobOutcome {
-        let id = claim.session.id.as_str();
+        let id = claim.session_id.as_str();
         tracing::warn!(session_id = id, "memory: extraction failed: {why}");
-        let failed = self.context.db.mark_stage1_job_failed(
+        let failed = self.context.db.memories().mark_stage1_job_failed(
             id,
             &claim.ownership_token,
             why,
@@ -591,10 +636,11 @@ impl Host {
     }
 
     async fn job_empty(&self, claim: &Stage1JobClaim) -> JobOutcome {
-        let id = claim.session.id.as_str();
+        let id = claim.session_id.as_str();
         let done = self
             .context
             .db
+            .memories()
             .mark_stage1_job_succeeded_no_output(id, &claim.ownership_token);
         match done.await {
             Ok(true) => JobOutcome::Empty,
@@ -607,10 +653,11 @@ impl Host {
     }
 
     async fn job_released(&self, claim: &Stage1JobClaim) -> JobOutcome {
-        let id = claim.session.id.as_str();
+        let id = claim.session_id.as_str();
         let released = self
             .context
             .db
+            .memories()
             .release_stage1_job(id, &claim.ownership_token);
         if let Err(e) = released.await {
             tracing::warn!(session_id = id, "memory: couldn't give the job back: {e:#}");

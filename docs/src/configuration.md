@@ -181,6 +181,7 @@ Everything lives in `~/.config/koda/`:
 | `config.toml` | Your settings: the model choice, provider endpoints, MCP servers (see [The config file](#the-config-file)) |
 | `db/koda.db` | SQLite — sessions, messages, API keys |
 | `db/logs_1.db` | SQLite — the log, by session, read with `koda-logs` (see [Debugging a run](./debugging.md#the-log)) |
+| `db/memories_1.db` | SQLite — summaries of your earlier sessions; there only once `[memories] generate_memories` is on and a session was due (see [Memory from past sessions](./memory.md#memory-from-past-sessions)) |
 | `history.jsonl` | What you typed in the TUI, for ↑ / ↓: the newest 500 entries, one JSON object per line, readable by you only |
 | `agents/` | Global custom agent JSON definitions |
 | `skills/` | Global custom skill markdown files |

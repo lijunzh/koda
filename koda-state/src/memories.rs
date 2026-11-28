@@ -2,16 +2,16 @@
 //! extracted from each past session, and the jobs that do the extracting.
 //! Codex keeps the same two tables (`stage1_outputs`, `jobs`) with the same
 //! claim, lease, retry and watermark rules
-//! (`codex-rs/state/src/runtime/memories.rs`, its memories v2).
+//! (`codex-rs/state/src/runtime/memories.rs`, its memories v2), in a
+//! SQLite file of their own, and so does Koda.
 //!
-//! - **`memory_stage1_outputs`**: one row per session, Codex's
-//!   `stage1_outputs` with "session" for "thread" and "rollout": the
-//!   summary a model wrote of the session, a slug for a file name, the
-//!   session's updated time the summary was made from
-//!   (`source_updated_at`), and how often and when it was last used. A
-//!   session extracted again replaces its row.
-//! - **`memory_jobs`**: Codex's `jobs`. One row per session for extraction
-//!   (kind [`JOB_KIND_STAGE1`], keyed by the session's id). A claim sets it
+//! - **`stage1_outputs`**: one row per session, Codex's with "session" for
+//!   "thread" and "rollout": the summary a model wrote of the session, a
+//!   slug for a file name, the session's updated time the summary was made
+//!   from (`source_updated_at`), and how often and when it was last used.
+//!   A session extracted again replaces its row.
+//! - **`jobs`**: one row per session for extraction (kind
+//!   [`JOB_KIND_STAGE1`], keyed by the session's id). A claim sets it
 //!   `running` under a random ownership token with a lease; only the
 //!   holder of the token may finish it. A failure waits out a retry delay
 //!   and uses up one of three tries; the tries and the delay start afresh
@@ -19,23 +19,48 @@
 //!   updated time as the job's watermark, so the session isn't looked at
 //!   again until it changes.
 //!
-//! Koda keeps both tables in the sessions' database, where Codex gives
-//! memory a file of its own (`memories_v2_1.sqlite`): which sessions are
-//! due is then one query over `sessions`, and deleting a session or
-//! marking it confidential takes its rows in the same transaction. The
-//! tables carry a `memory_` prefix for it.
+//! **The file** is `memories_1.db` beside the sessions' database
+//! ([`crate::sqlite::MEMORIES_DB`]), opened as Koda's other files are and
+//! readable by its owner only, with its own schema version. It can be
+//! deleted, and its rows rebuilt from the sessions, without touching them.
+//! It is made when a pass first has a session to claim: until then, and
+//! always with memories off, it doesn't exist, and nothing here creates it
+//! to read from it or to clean it.
+//!
+//! **Two files, so no transaction spans a session and its memory.** What
+//! keeps a deleted or confidential session's text out of memory instead:
+//!
+//! - Deleting a session, or marking it confidential, removes its rows
+//!   here right after the sessions' write ([`MemoryStore::forget_sessions`]).
+//! - A claim reads the session's row after it has written the job, inside
+//!   the job's transaction, and gives up when the session is gone, archived
+//!   or confidential. A result is stored the same way: the session's row is
+//!   read inside the transaction that stores it, and a result for a
+//!   session that is gone or confidential is dropped with its job. Either
+//!   the mark was written before that read, and is seen; or its cleanup
+//!   comes after the transaction, and removes what it wrote.
+//! - A crash between the sessions' write and the cleanup leaves rows
+//!   behind; every pass starts by removing rows whose session is gone or
+//!   confidential ([`MemoryStore::forget_stale_sessions`]).
+//! - Whatever reads summaries later (consolidation, the read path) must
+//!   check the session's mark again when it selects them, as Codex's
+//!   selection checks a thread's memory mode: this file alone can't say.
 //!
 //! Times are Unix seconds.
 //!
-//! The claim's SQL is adapted from Codex's `try_claim_stage1_job` (at
-//! 065e18b040, Apache-2.0; see NOTICE).
+//! The claim's SQL is adapted from Codex's `try_claim_stage1_job`, and the
+//! tables from its `0001_memories.sql` (at 065e18b040, Apache-2.0; see
+//! NOTICE).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Result;
 use sqlx::Row as _;
+use sqlx::sqlite::SqlitePool;
 
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
-use crate::db::Database;
-use crate::session_store::{SessionInfo, SessionStore as _};
+use crate::sqlite::MEMORIES_DB;
 
 /// The kind of a job that extracts one session: Codex's.
 pub const JOB_KIND_STAGE1: &str = "memory_stage1";
@@ -43,6 +68,14 @@ pub const JOB_KIND_STAGE1: &str = "memory_stage1";
 /// How many times a session's extraction may fail before it is left alone
 /// until the session changes: Codex's.
 const DEFAULT_RETRY_REMAINING: i64 = 3;
+
+/// The file's schema version, kept in its `user_version`.
+const SCHEMA_VERSION: i64 = 1;
+/// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 1";
+
+/// How many sessions one statement asks the sessions' database about.
+const SESSIONS_PER_QUERY: usize = 500;
 
 /// A session's updated time in Unix seconds, as `session/list` gives it.
 const UPDATED_UNIX: &str =
@@ -68,12 +101,28 @@ pub struct Stage1Output {
 }
 
 /// A session claimed for extraction.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stage1JobClaim {
-    /// The session, as it was when claimed.
-    pub session: SessionInfo,
+    /// The session.
+    pub session_id: String,
+    /// Its updated time when it was claimed: what a result is stored as
+    /// made from.
+    pub source_updated_at: i64,
     /// What finishing the job takes.
     pub ownership_token: String,
+}
+
+/// A session's extraction job, as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage1Job {
+    /// `running`, `done`, `error`, or `pending` for one given back.
+    pub status: String,
+    /// The tries it has left.
+    pub retry_remaining: i64,
+    /// Why it last failed.
+    pub last_error: Option<String>,
+    /// The session's updated time it last succeeded at.
+    pub last_success_watermark: Option<i64>,
 }
 
 /// What came of trying to claim one session's extraction.
@@ -92,8 +141,8 @@ pub enum Stage1JobClaimOutcome {
     SkippedRetryBackoff,
     /// It failed as often as it may; it waits for the session to change.
     SkippedRetryExhausted,
-    /// The session may not be extracted from any more: it was deleted,
-    /// archived or marked confidential since it was listed.
+    /// The session may not be extracted from: it is gone, archived or
+    /// confidential.
     SkippedIneligible,
 }
 
@@ -119,76 +168,74 @@ fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// Version 6 of the schema: the two tables. Called by the migration.
-pub(crate) async fn migrate(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-    for statement in [
-        "CREATE TABLE IF NOT EXISTS memory_stage1_outputs (
-            session_id TEXT PRIMARY KEY NOT NULL,
-            source_updated_at INTEGER NOT NULL,
-            session_summary TEXT NOT NULL,
-            session_slug TEXT,
-            generated_at INTEGER NOT NULL,
-            usage_count INTEGER,
-            last_usage INTEGER
-        )",
-        "CREATE INDEX IF NOT EXISTS idx_memory_stage1_outputs_source_updated_at
-            ON memory_stage1_outputs(source_updated_at DESC, session_id DESC)",
-        "CREATE TABLE IF NOT EXISTS memory_jobs (
-            kind TEXT NOT NULL,
-            job_key TEXT NOT NULL,
-            status TEXT NOT NULL,
-            worker_id TEXT,
-            ownership_token TEXT,
-            started_at INTEGER,
-            finished_at INTEGER,
-            lease_until INTEGER,
-            retry_at INTEGER,
-            retry_remaining INTEGER NOT NULL,
-            last_error TEXT,
-            input_watermark INTEGER,
-            last_success_watermark INTEGER,
-            PRIMARY KEY (kind, job_key)
-        )",
-        "CREATE INDEX IF NOT EXISTS idx_memory_jobs_kind_status_retry_lease
-            ON memory_jobs(kind, status, retry_at, lease_until)",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await?;
+/// Generated memory: the store of what was extracted, and of its jobs,
+/// beside a sessions' database. Cheap to clone; the clones share the
+/// file's connections.
+#[derive(Debug, Clone)]
+pub struct MemoryStore {
+    /// The folder the file is in: the sessions' database's.
+    folder: Arc<PathBuf>,
+    /// The file's connections, once it has been opened.
+    pool: Arc<tokio::sync::OnceCell<SqlitePool>>,
+    /// The sessions' database, read to see which sessions are due and
+    /// what has become of one.
+    sessions: SqlitePool,
+}
+
+impl MemoryStore {
+    /// The store whose file is in `folder`, for the sessions in
+    /// `sessions`. Opens nothing.
+    pub(crate) fn beside(folder: &Path, sessions: SqlitePool) -> Self {
+        Self {
+            folder: Arc::new(folder.to_path_buf()),
+            pool: Arc::default(),
+            sessions,
+        }
     }
-    Ok(())
-}
 
-/// Remove what was extracted from session `session_id`, and its job, so a
-/// claim on it that is still running stores nothing. For a session being
-/// deleted or marked confidential, inside that change's transaction.
-pub(crate) async fn forget_session(
-    conn: &mut sqlx::SqliteConnection,
-    session_id: &str,
-) -> Result<()> {
-    sqlx::query("DELETE FROM memory_stage1_outputs WHERE session_id = ?")
-        .bind(session_id)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DELETE FROM memory_jobs WHERE kind = ? AND job_key = ?")
-        .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
+    /// Where the file is, or will be.
+    pub fn path(&self) -> PathBuf {
+        self.folder.join(MEMORIES_DB.filename)
+    }
 
-impl Database {
+    /// The file's connections, making the file if there is none: for a
+    /// pass that has a session to claim.
+    async fn open(&self) -> Result<&SqlitePool> {
+        self.pool
+            .get_or_try_init(|| async {
+                let pool = MEMORIES_DB.open_beside(&self.folder).await?;
+                crate::busy_retry::retry_on_busy(|| migrate(&pool)).await?;
+                Ok(pool)
+            })
+            .await
+    }
+
+    /// The file's connections if the file exists, and `None`, with
+    /// nothing made, if it doesn't: for reading and for cleaning up.
+    async fn existing(&self) -> Result<Option<&SqlitePool>> {
+        if !self.pool.initialized() && !self.path().exists() {
+            return Ok(None);
+        }
+        self.open().await.map(Some)
+    }
+
     /// Claim the sessions a pass extracts from, the most recently updated
     /// first, `max_claimed` at most.
     ///
-    /// A session is due when it is a person's own and kept: its source is
-    /// one of `allowed_sources`, and it is not ephemeral, not a sub-agent's,
-    /// not archived and not confidential; it has a preview (someone said
-    /// something in it); it isn't `current`, the session whose turn started
-    /// the pass; it was last updated within `max_age_days` and at least
-    /// `min_idle_hours` ago; and neither what is stored for it nor its
-    /// job's watermark is as new as it is. Each one due is then claimed
-    /// ([`Self::try_claim_stage1_job`]), which another Koda may win.
-    /// `worker` names the claimant in the job's row.
+    /// As Codex does across its two files: the sessions' database gives
+    /// the sessions that may be extracted from, newest first up to
+    /// `scan_limit`, and each is then checked against this store and
+    /// claimed ([`Self::try_claim_stage1_job`]), which another Koda may
+    /// win. A session may be extracted from when it is a person's own and
+    /// kept: its source is one of `allowed_sources`, and it is not
+    /// ephemeral, not a sub-agent's, not archived and not confidential; it
+    /// has a preview (someone said something in it); it isn't `current`,
+    /// the session whose turn started the pass; and it was last updated
+    /// within `max_age_days` and at least `min_idle_hours` ago. `worker`
+    /// names the claimant in the job's row.
+    ///
+    /// With no such session nothing is opened, so a store that was never
+    /// needed has no file.
     pub async fn claim_stage1_jobs(
         &self,
         current: Option<&str>,
@@ -213,18 +260,13 @@ impl Database {
         let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
             "SELECT s.id, {UPDATED_UNIX} AS updated_unix
                FROM sessions s
-               LEFT JOIN memory_stage1_outputs o ON o.session_id = s.id
-               LEFT JOIN memory_jobs j ON j.job_key = s.id AND j.kind = "
-        ));
-        sql.push_bind(JOB_KIND_STAGE1);
-        sql.push(
-            " WHERE s.archived_at IS NULL
+              WHERE s.archived_at IS NULL
                 AND s.ephemeral = 0
                 AND s.parent_session_id IS NULL
                 AND s.confidential = 0
                 AND s.preview <> ''
-                AND s.source IN (",
-        );
+                AND s.source IN ("
+        ));
         let mut sources = sql.separated(", ");
         for source in allowed_sources {
             sources.push_bind(*source);
@@ -237,33 +279,39 @@ impl Database {
             .push_bind(max_age_cutoff);
         sql.push(format!(" AND {UPDATED_UNIX} <= "))
             .push_bind(idle_cutoff);
-        sql.push(format!(
-            " AND (o.source_updated_at IS NULL OR o.source_updated_at < {UPDATED_UNIX})
-              AND (j.last_success_watermark IS NULL
-                   OR j.last_success_watermark < {UPDATED_UNIX})
-              ORDER BY updated_unix DESC, s.rowid DESC LIMIT "
-        ));
+        sql.push(" ORDER BY updated_unix DESC, s.rowid DESC LIMIT ");
         sql.push_bind(i64::try_from(scan_limit).unwrap_or(i64::MAX));
-        let due: Vec<(String, i64)> = sql.build_query_as().fetch_all(&self.pool).await?;
+        let listed: Vec<(String, i64)> = sql.build_query_as().fetch_all(&self.sessions).await?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
 
+        let pool = self.open().await?;
         let mut claimed = Vec::new();
-        for (id, updated_unix) in due {
+        for (session_id, updated_unix) in listed {
             if claimed.len() >= max_claimed {
                 break;
             }
-            let outcome = self
-                .try_claim_stage1_job(&id, worker, updated_unix, lease_seconds, max_claimed)
-                .await?;
-            let Stage1JobClaimOutcome::Claimed { ownership_token } = outcome else {
+            // Read before the claim's write transaction: most sessions
+            // listed are done already.
+            if up_to_date(pool, &session_id, updated_unix).await? {
                 continue;
-            };
-            match self.get_session(&id).await? {
-                Some(session) => claimed.push(Stage1JobClaim {
-                    session,
+            }
+            let outcome = self
+                .try_claim_stage1_job(
+                    &session_id,
+                    worker,
+                    updated_unix,
+                    lease_seconds,
+                    max_claimed,
+                )
+                .await?;
+            if let Stage1JobClaimOutcome::Claimed { ownership_token } = outcome {
+                claimed.push(Stage1JobClaim {
+                    session_id,
+                    source_updated_at: updated_unix,
                     ownership_token,
-                }),
-                // Deleted since, and its job with it.
-                None => continue,
+                });
             }
         }
         Ok(claimed)
@@ -272,16 +320,20 @@ impl Database {
     /// Try to claim session `session_id`'s extraction as it stood at
     /// `source_updated_at`, for `lease_seconds`.
     ///
-    /// One transaction. Nothing is claimed for a session that is gone,
-    /// archived or confidential, or when what is stored, or the job's
-    /// watermark, is at least as new as `source_updated_at`. Otherwise the
-    /// job's row is made or taken over as `running`, unless:
+    /// One transaction on this store. Nothing is claimed when what is
+    /// stored, or the job's watermark, is at least as new as
+    /// `source_updated_at`. Otherwise the job's row is made or taken over
+    /// as `running`, unless:
     ///
     /// - `max_running_jobs` extraction jobs already run under a live lease;
     /// - this one runs under a live lease;
     /// - it failed and its retry time hasn't come, or it has no tries
     ///   left. Either is waived when `source_updated_at` is newer than the
     ///   job's last input, and the tries start again at three.
+    ///
+    /// Before the claim is committed the session's own row is read, and
+    /// the claim is given up for a session that is gone, archived or
+    /// confidential (Koda's check; see the module's notes on two files).
     pub async fn try_claim_stage1_job(
         &self,
         session_id: &str,
@@ -295,35 +347,20 @@ impl Database {
         let max_running_jobs = i64::try_from(max_running_jobs).unwrap_or(i64::MAX);
         let ownership_token = uuid::Uuid::new_v4().to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let pool = self.open().await?;
+        let mut tx = pool.begin_immediate().await?;
 
-        // Koda's own check: the session's mark may have changed since it
-        // was listed, and a confidential session's text goes to no model
-        // for this.
-        let extractable: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM sessions
-              WHERE id = ? AND confidential = 0 AND archived_at IS NULL",
-        )
-        .bind(session_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if extractable.is_none() {
-            tx.commit().await?;
-            return Ok(Stage1JobClaimOutcome::SkippedIneligible);
-        }
-
-        let stored: Option<(i64,)> = sqlx::query_as(
-            "SELECT source_updated_at FROM memory_stage1_outputs WHERE session_id = ?",
-        )
-        .bind(session_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let stored: Option<(i64,)> =
+            sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
             tx.commit().await?;
             return Ok(Stage1JobClaimOutcome::SkippedUpToDate);
         }
         let watermark: Option<(Option<i64>,)> = sqlx::query_as(
-            "SELECT last_success_watermark FROM memory_jobs WHERE kind = ? AND job_key = ?",
+            "SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?",
         )
         .bind(JOB_KIND_STAGE1)
         .bind(session_id)
@@ -335,14 +372,14 @@ impl Database {
         }
 
         let claimed = sqlx::query(
-            "INSERT INTO memory_jobs (
+            "INSERT INTO jobs (
                  kind, job_key, status, worker_id, ownership_token, started_at,
                  finished_at, lease_until, retry_at, retry_remaining, last_error,
                  input_watermark, last_success_watermark
              )
              SELECT ?, ?, 'running', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, NULL
               WHERE (
-                  SELECT COUNT(*) FROM memory_jobs
+                  SELECT COUNT(*) FROM jobs
                    WHERE kind = ?
                      AND status = 'running'
                      AND lease_until IS NOT NULL
@@ -357,22 +394,22 @@ impl Database {
                  lease_until = excluded.lease_until,
                  retry_at = NULL,
                  retry_remaining = CASE
-                     WHEN excluded.input_watermark > COALESCE(memory_jobs.input_watermark, -1)
+                     WHEN excluded.input_watermark > COALESCE(jobs.input_watermark, -1)
                          THEN ?
-                     ELSE memory_jobs.retry_remaining
+                     ELSE jobs.retry_remaining
                  END,
                  last_error = NULL,
                  input_watermark = excluded.input_watermark
-              WHERE (memory_jobs.status != 'running'
-                     OR memory_jobs.lease_until IS NULL
-                     OR memory_jobs.lease_until <= excluded.started_at)
-                AND (memory_jobs.retry_at IS NULL
-                     OR memory_jobs.retry_at <= excluded.started_at
-                     OR excluded.input_watermark > COALESCE(memory_jobs.input_watermark, -1))
-                AND (memory_jobs.retry_remaining > 0
-                     OR excluded.input_watermark > COALESCE(memory_jobs.input_watermark, -1))
+              WHERE (jobs.status != 'running'
+                     OR jobs.lease_until IS NULL
+                     OR jobs.lease_until <= excluded.started_at)
+                AND (jobs.retry_at IS NULL
+                     OR jobs.retry_at <= excluded.started_at
+                     OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
+                AND (jobs.retry_remaining > 0
+                     OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
                 AND (
-                    SELECT COUNT(*) FROM memory_jobs AS running_jobs
+                    SELECT COUNT(*) FROM jobs AS running_jobs
                      WHERE running_jobs.kind = excluded.kind
                        AND running_jobs.status = 'running'
                        AND running_jobs.lease_until IS NOT NULL
@@ -397,13 +434,20 @@ impl Database {
         .await?
         .rows_affected();
         if claimed > 0 {
+            // After the job is written and before it is committed: a mark
+            // set before this read is seen here, and the cleanup of one
+            // set after it waits for this transaction and removes the job.
+            if self.session_state(session_id).await? != SessionState::Extractable {
+                tx.rollback().await?;
+                return Ok(Stage1JobClaimOutcome::SkippedIneligible);
+            }
             tx.commit().await?;
             return Ok(Stage1JobClaimOutcome::Claimed { ownership_token });
         }
 
         // Why not, from the row as it stands.
         let job = sqlx::query(
-            "SELECT retry_at, retry_remaining FROM memory_jobs WHERE kind = ? AND job_key = ?",
+            "SELECT retry_at, retry_remaining FROM jobs WHERE kind = ? AND job_key = ?",
         )
         .bind(JOB_KIND_STAGE1)
         .bind(session_id)
@@ -426,9 +470,11 @@ impl Database {
     /// Finish a claimed job with what was extracted: the job is `done`
     /// with its watermark at the claim's input, and the session's row is
     /// stored, replacing an older one. `false`, with nothing stored, when
-    /// `ownership_token` no longer holds the job: another claim took it
-    /// over after its lease ran out, or the session was deleted or marked
-    /// confidential meanwhile.
+    /// `ownership_token` no longer holds the job (another claim took it
+    /// over after its lease ran out, or the session's cleanup removed
+    /// it), or when the session is gone or confidential by now: its row is
+    /// read before the result is committed, and then its job goes too.
+    /// A session archived meanwhile keeps its result.
     pub async fn mark_stage1_job_succeeded(
         &self,
         session_id: &str,
@@ -438,13 +484,22 @@ impl Database {
         session_slug: Option<&str>,
     ) -> Result<bool> {
         let now = now();
-        let mut tx = self.pool.begin_immediate().await?;
+        let pool = self.open().await?;
+        let mut tx = pool.begin_immediate().await?;
         if !finish_owned(&mut tx, session_id, ownership_token, now).await? {
             tx.commit().await?;
             return Ok(false);
         }
+        if matches!(
+            self.session_state(session_id).await?,
+            SessionState::Gone | SessionState::Confidential
+        ) {
+            forget(&mut tx, session_id).await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
         sqlx::query(
-            "INSERT INTO memory_stage1_outputs (
+            "INSERT INTO stage1_outputs (
                  session_id, source_updated_at, session_summary, session_slug, generated_at
              ) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(session_id) DO UPDATE SET
@@ -452,7 +507,7 @@ impl Database {
                  session_summary = excluded.session_summary,
                  session_slug = excluded.session_slug,
                  generated_at = excluded.generated_at
-              WHERE excluded.source_updated_at >= memory_stage1_outputs.source_updated_at",
+              WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at",
         )
         .bind(session_id)
         .bind(source_updated_at)
@@ -475,12 +530,13 @@ impl Database {
         session_id: &str,
         ownership_token: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin_immediate().await?;
+        let pool = self.open().await?;
+        let mut tx = pool.begin_immediate().await?;
         if !finish_owned(&mut tx, session_id, ownership_token, now()).await? {
             tx.commit().await?;
             return Ok(false);
         }
-        sqlx::query("DELETE FROM memory_stage1_outputs WHERE session_id = ?")
+        sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
             .bind(session_id)
             .execute(&mut *tx)
             .await?;
@@ -500,7 +556,7 @@ impl Database {
     ) -> Result<bool> {
         let now = now();
         let failed = sqlx::query(
-            "UPDATE memory_jobs
+            "UPDATE jobs
                 SET status = 'error',
                     finished_at = ?,
                     lease_until = NULL,
@@ -516,7 +572,7 @@ impl Database {
         .bind(JOB_KIND_STAGE1)
         .bind(session_id)
         .bind(ownership_token)
-        .execute_write(&self.pool)
+        .execute_write(self.open().await?)
         .await?
         .rows_affected();
         Ok(failed > 0)
@@ -533,7 +589,7 @@ impl Database {
         ownership_token: &str,
     ) -> Result<bool> {
         let released = sqlx::query(
-            "UPDATE memory_jobs
+            "UPDATE jobs
                 SET status = 'pending', finished_at = ?, lease_until = NULL
               WHERE kind = ? AND job_key = ?
                 AND status = 'running' AND ownership_token = ?",
@@ -542,22 +598,25 @@ impl Database {
         .bind(JOB_KIND_STAGE1)
         .bind(session_id)
         .bind(ownership_token)
-        .execute_write(&self.pool)
+        .execute_write(self.open().await?)
         .await?
         .rows_affected();
         Ok(released > 0)
     }
 
     /// What was extracted from session `session_id`, if anything is
-    /// stored.
+    /// stored. The caller checks the session's mark before it uses it.
     pub async fn stage1_output(&self, session_id: &str) -> Result<Option<Stage1Output>> {
+        let Some(pool) = self.existing().await? else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             "SELECT session_id, source_updated_at, session_summary, session_slug,
                     generated_at, usage_count, last_usage
-               FROM memory_stage1_outputs WHERE session_id = ?",
+               FROM stage1_outputs WHERE session_id = ?",
         )
         .bind(session_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(pool)
         .await?;
         row.map(|row| {
             Ok(Stage1Output {
@@ -573,11 +632,35 @@ impl Database {
         .transpose()
     }
 
+    /// Session `session_id`'s extraction job, if it has one.
+    pub async fn stage1_job(&self, session_id: &str) -> Result<Option<Stage1Job>> {
+        let Some(pool) = self.existing().await? else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            "SELECT status, retry_remaining, last_error, last_success_watermark
+               FROM jobs WHERE kind = ? AND job_key = ?",
+        )
+        .bind(JOB_KIND_STAGE1)
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await?;
+        row.map(|row| {
+            Ok(Stage1Job {
+                status: row.try_get("status")?,
+                retry_remaining: row.try_get("retry_remaining")?,
+                last_error: row.try_get("last_error")?,
+                last_success_watermark: row.try_get("last_success_watermark")?,
+            })
+        })
+        .transpose()
+    }
+
     /// Remove up to `limit` stored rows not used for `max_unused_days`,
     /// the stalest first: by when each was last used, or by its session's
     /// updated time when it never was. The jobs' watermarks stay, so a
     /// pruned session isn't extracted again until it changes. Returns how
-    /// many went.
+    /// many went; none, with no file made, when there is no file.
     pub async fn prune_stage1_outputs_for_retention(
         &self,
         max_unused_days: i64,
@@ -586,11 +669,14 @@ impl Database {
         if limit == 0 {
             return Ok(0);
         }
+        let Some(pool) = self.existing().await? else {
+            return Ok(0);
+        };
         let cutoff = now().saturating_sub(max_unused_days.max(0).saturating_mul(86_400));
         let pruned = sqlx::query(
-            "DELETE FROM memory_stage1_outputs
+            "DELETE FROM stage1_outputs
               WHERE session_id IN (
-                  SELECT session_id FROM memory_stage1_outputs
+                  SELECT session_id FROM stage1_outputs
                    WHERE COALESCE(last_usage, source_updated_at) < ?
                    ORDER BY COALESCE(last_usage, source_updated_at) ASC,
                             source_updated_at ASC, session_id ASC
@@ -599,11 +685,214 @@ impl Database {
         )
         .bind(cutoff)
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .execute_write(&self.pool)
+        .execute_write(pool)
         .await?
         .rows_affected();
         Ok(usize::try_from(pruned).unwrap_or(usize::MAX))
     }
+
+    /// Remove what was extracted from `sessions`, and their jobs, so a
+    /// claim still running on one stores nothing: for sessions just
+    /// deleted or marked confidential. With no file there is nothing to
+    /// remove, and none is made.
+    pub async fn forget_sessions(&self, sessions: &[&str]) -> Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let Some(pool) = self.existing().await? else {
+            return Ok(());
+        };
+        let mut tx = pool.begin_immediate().await?;
+        for session_id in sessions {
+            forget(&mut tx, session_id).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`Self::forget_sessions`] after the sessions' own write has been
+    /// committed. That write stands whatever happens here, so a failure is
+    /// logged, not returned: the next pass's
+    /// [`Self::forget_stale_sessions`] removes what is left.
+    pub(crate) async fn forget_after_write(&self, sessions: &[&str]) {
+        if let Err(e) = self.forget_sessions(sessions).await {
+            tracing::warn!(
+                "couldn't remove {} session(s)' memory rows; the next memory pass will: {e:#}",
+                sessions.len()
+            );
+        }
+    }
+
+    /// Remove the rows of every session that is gone or confidential by
+    /// now: what a crash between a session's deletion or mark and its
+    /// cleanup left behind. Every pass starts with it. Returns how many
+    /// sessions' rows went; none, with no file made, when there is no file.
+    pub async fn forget_stale_sessions(&self) -> Result<usize> {
+        let Some(pool) = self.existing().await? else {
+            return Ok(0);
+        };
+        let known: Vec<(String,)> = sqlx::query_as(
+            "SELECT session_id FROM stage1_outputs
+             UNION
+             SELECT job_key FROM jobs WHERE kind = ?",
+        )
+        .bind(JOB_KIND_STAGE1)
+        .fetch_all(pool)
+        .await?;
+        let mut stale: Vec<&str> = Vec::new();
+        for ids in known.chunks(SESSIONS_PER_QUERY) {
+            let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT id FROM sessions WHERE confidential = 0 AND id IN (",
+            );
+            let mut list = sql.separated(", ");
+            for (id,) in ids {
+                list.push_bind(id.as_str());
+            }
+            sql.push(")");
+            let kept: Vec<(String,)> = sql.build_query_as().fetch_all(&self.sessions).await?;
+            let kept: std::collections::HashSet<&str> =
+                kept.iter().map(|(id,)| id.as_str()).collect();
+            stale.extend(
+                ids.iter()
+                    .map(|(id,)| id.as_str())
+                    .filter(|id| !kept.contains(id)),
+            );
+        }
+        // Each read again as its rows go: a session may have been
+        // unmarked since the list was made.
+        let mut forgotten = 0;
+        for session_id in stale {
+            let mut tx = pool.begin_immediate().await?;
+            if matches!(
+                self.session_state(session_id).await?,
+                SessionState::Gone | SessionState::Confidential
+            ) {
+                forget(&mut tx, session_id).await?;
+                forgotten += 1;
+            }
+            tx.commit().await?;
+        }
+        Ok(forgotten)
+    }
+
+    /// What has become of session `session_id`, by its own row.
+    async fn session_state(&self, session_id: &str) -> Result<SessionState> {
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT confidential, archived_at IS NOT NULL FROM sessions WHERE id = ?",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.sessions)
+        .await?;
+        Ok(match row {
+            None => SessionState::Gone,
+            Some((true, _)) => SessionState::Confidential,
+            Some((false, true)) => SessionState::Archived,
+            Some((false, false)) => SessionState::Extractable,
+        })
+    }
+}
+
+/// What a session's own row says of it, for this store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionState {
+    /// Deleted: nothing of it is kept.
+    Gone,
+    /// Confidential: nothing of it is kept, and it isn't claimed.
+    Confidential,
+    /// Archived: it isn't claimed, and what was extracted stays.
+    Archived,
+    /// None of those.
+    Extractable,
+}
+
+/// Bring a new file to [`SCHEMA_VERSION`], as the sessions' database
+/// brings itself to its own: checked again inside the write transaction,
+/// so two Kodas making the file at once take turns.
+async fn migrate(pool: &SqlitePool) -> Result<()> {
+    let (version,): (i64,) = sqlx::query_as("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let mut tx = pool.begin_immediate().await?;
+    let (found,): (i64,) = sqlx::query_as("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    if found < 1 {
+        for statement in [
+            "CREATE TABLE IF NOT EXISTS stage1_outputs (
+                session_id TEXT PRIMARY KEY NOT NULL,
+                source_updated_at INTEGER NOT NULL,
+                session_summary TEXT NOT NULL,
+                session_slug TEXT,
+                generated_at INTEGER NOT NULL,
+                usage_count INTEGER,
+                last_usage INTEGER
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_stage1_outputs_source_updated_at
+                ON stage1_outputs(source_updated_at DESC, session_id DESC)",
+            "CREATE TABLE IF NOT EXISTS jobs (
+                kind TEXT NOT NULL,
+                job_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                worker_id TEXT,
+                ownership_token TEXT,
+                started_at INTEGER,
+                finished_at INTEGER,
+                lease_until INTEGER,
+                retry_at INTEGER,
+                retry_remaining INTEGER NOT NULL,
+                last_error TEXT,
+                input_watermark INTEGER,
+                last_success_watermark INTEGER,
+                PRIMARY KEY (kind, job_key)
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_kind_status_retry_lease
+                ON jobs(kind, status, retry_at, lease_until)",
+        ] {
+            sqlx::query(statement).execute(&mut *tx).await?;
+        }
+    }
+    if found < SCHEMA_VERSION {
+        sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether what is stored for session `session_id`, or its job's
+/// watermark, is at least as new as `source_updated_at`.
+async fn up_to_date(pool: &SqlitePool, session_id: &str, source_updated_at: i64) -> Result<bool> {
+    let stored: Option<(i64,)> =
+        sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await?;
+    if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
+        return Ok(true);
+    }
+    let watermark: Option<(Option<i64>,)> =
+        sqlx::query_as("SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?")
+            .bind(JOB_KIND_STAGE1)
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(watermark.is_some_and(|(mark,)| mark.is_some_and(|mark| mark >= source_updated_at)))
+}
+
+/// Remove session `session_id`'s stored row and its job.
+async fn forget(conn: &mut sqlx::SqliteConnection, session_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
+        .bind(session_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM jobs WHERE kind = ? AND job_key = ?")
+        .bind(JOB_KIND_STAGE1)
+        .bind(session_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// Mark session `session_id`'s running job `done`, with its watermark at
@@ -615,7 +904,7 @@ async fn finish_owned(
     now: i64,
 ) -> Result<bool> {
     let finished = sqlx::query(
-        "UPDATE memory_jobs
+        "UPDATE jobs
             SET status = 'done',
                 finished_at = ?,
                 lease_until = NULL,
