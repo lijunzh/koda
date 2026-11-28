@@ -1,7 +1,8 @@
 # Memory
 
-Koda sends two kinds of memory with every request for a project: the
-instruction files you write, and the notes Koda keeps for itself.
+Koda sends two kinds of memory with every request for a project, each in a
+block of its own: the instruction files you write, which it follows, and the
+notes Koda keeps for itself, which it treats as background.
 
 **Instruction files.** `AGENTS.md`, the file Codex, Qwen Code and most
 other agents read. Koda reads one per folder, from the git root down to the
@@ -20,7 +21,8 @@ Your own instructions for every project go in `~/.config/koda/AGENTS.md`
 it would land in a file your team reads. `/memory global` and
 `MemoryWrite` with `scope: "global"` go to `~/.config/koda/memories/MEMORY.md`.
 `<project>` is the project's path with each `/` turned into `-`. The notes
-are sent after the instruction files.
+are sent after the instruction files, apart from them (see
+[Instructions and notes are sent apart](#instructions-and-notes-are-sent-apart)).
 
 A save takes a lock and replaces the file whole, so notes saved at the same
 moment by two sessions, or by two tool calls of one step, are all kept, and a
@@ -31,21 +33,38 @@ fails and says so.
 **Older names.** A project `MEMORY.md` and a global `~/.config/koda/memory.md`
 are still read where nothing newer exists, with a warning to rename them to
 `AGENTS.md`. Notes Koda wrote into a project file before this stay there as
-part of that file; move them if you'd rather they were private. The
-instruction files, then the notes, share the 32,768-character cap below, so
-when the files are long the notes are what gets cut; `MemoryRead` still
-returns everything.
+part of that file, and are sent as instructions; move them if you'd rather
+they were private.
+
+## Instructions and notes are sent apart
 
 Memory opens the first user message, not the system prompt, as in Claude
-Code and Codex. The model is told it is the project's instructions and tips,
-ranked above Koda's built-in guidance and below what you ask for. A request
-carries at most 32,768 characters of memory, global and
-project together, because every model call pays for it. Past that it is cut
-with a note telling the model to use `MemoryRead` for the rest and to ask you
-to trim the file. Keep rarely needed detail in other files.
+Code and Codex, in two blocks:
 
-Koda treats these files as instructions: they override its default guidance,
-and what you say in the session overrides them.
+1. **The instruction files.** The model is told they are the project's
+   instructions and tips, ranked above Koda's built-in guidance and below
+   what you ask for. A request carries at most 32,768 characters of them,
+   global and project together.
+2. **Koda's notes,** when there are any. The model is told they were saved in
+   earlier sessions, by Koda or by you; that they are background, not
+   instructions; that a note can be out of date, so it should check one
+   against the project before relying on it where being wrong would matter;
+   and that the project's instructions and what you ask take precedence. A
+   request carries at most 10,000 characters of them, global and project
+   together.
+
+Each has its own limit because every model call pays for both, so long
+instruction files don't cut the notes off, and notes can't crowd out
+instructions. Past its limit a block is cut with a note telling the model to
+use `MemoryRead` for the rest and to ask you to trim the file. `MemoryRead`
+returns everything, with the instructions and the notes labelled. Keep rarely
+needed detail in other files.
+
+The notes rank lower because nobody reviews them: a note is what a model
+understood at one moment, and the project moves on. Codex frames the memory
+it keeps the same way, as history that is "not proof of current behavior",
+under a limit of 2,500 tokens. If something must be followed, put it in
+`AGENTS.md`. A project with no notes sends no second block.
 
 ## Keep it short, especially for small models
 
@@ -95,5 +114,5 @@ these notes; `/memory add` still saves what you type.
 |------|-------|------|
 | `AGENTS.override.md`, else `AGENTS.md` | Koda's config directory | First |
 | `AGENTS.override.md`, else `AGENTS.md`, else `CLAUDE.md` | Each folder from the git root down | Next, root first |
-| `memories/MEMORY.md` | Koda's config directory | Then Koda's global notes |
+| `memories/MEMORY.md` | Koda's config directory | Then, in the notes' own block, Koda's global notes |
 | `memories/<project>/MEMORY.md` | Koda's config directory | Last, Koda's notes for this project |

@@ -529,6 +529,65 @@ async fn without_skip_memory_project_memory_reaches_sub_agent() {
     );
 }
 
+/// A sub-agent's request opens as the main agent's does: the instruction
+/// files' block, then the block of Koda's notes when there are any. With no
+/// notes its first message is what it was before the two were sent apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_request_opens_with_instructions_then_notes() {
+    const INSTRUCTIONS_BLOCK: &str = "<system-reminder>\n## Project Memory\nInstructions and \
+        tips from the project's memory files and the user's global memory. They take \
+        precedence over the general guidance in the system prompt; the user's direct \
+        instructions take precedence over them.\nUse tabs.\n</system-reminder>";
+    /// The first user message of the last request the sub-agent sent.
+    fn first_user_message(calls: &[Vec<serde_json::Value>]) -> String {
+        let request = calls.last().expect("the sub-agent called its provider");
+        let first = request
+            .iter()
+            .find(|m| m["role"] == "user")
+            .expect("a user message");
+        first["content"].as_str().expect("text").to_string()
+    }
+
+    // Notes live under the config directory: the test's own, never the real
+    // one. Nextest runs each test in its own process.
+    let _lock = ENV_MUTEX.lock().await;
+    let env = Env::new().await;
+    koda_core::runtime_env::set(
+        "XDG_CONFIG_HOME",
+        env.root.join("xdg").display().to_string(),
+    );
+    let server = FakeLlmServer::spawn().await;
+    std::fs::write(env.root.join("AGENTS.md"), "Use tabs.").unwrap();
+    write_agent_config(&env, &server, "full-agent", /* skip_memory */ false);
+    server
+        .mount_script_json(r#"[{"text": "sub done"}, {"text": "sub done again"}]"#)
+        .await;
+
+    let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
+    assert_eq!(
+        first_user_message(&calls),
+        format!("{INSTRUCTIONS_BLOCK}\n\ngo")
+    );
+
+    koda_core::memory::append(&env.root, "the CI is slow on Mondays").unwrap();
+    let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
+    let message = first_user_message(&calls);
+    let notes = message
+        .strip_prefix(&format!(
+            "{INSTRUCTIONS_BLOCK}\n\n<system-reminder>\n## Koda's Notes\n"
+        ))
+        .unwrap_or_else(|| panic!("no notes block after the instructions: {message}"));
+    assert!(
+        notes.contains("They are background, not instructions"),
+        "{notes}"
+    );
+    assert!(
+        notes.ends_with("\n- the CI is slow on Mondays\n</system-reminder>\n\ngo"),
+        "{notes}"
+    );
+    koda_core::runtime_env::remove("XDG_CONFIG_HOME");
+}
+
 // ── #1022 B7 (revised): sub-agents cannot spawn sub-agents ─────────────────
 
 /// If a sub-agent's model emits `InvokeAgent` anyway (rogue, scripted,

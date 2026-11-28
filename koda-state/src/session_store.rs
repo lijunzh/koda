@@ -340,7 +340,9 @@ pub struct TurnContextItem {
     /// Koda's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt_sha256: Option<String>,
-    /// SHA-256 of the project memory sent with it; `None` for a compaction.
+    /// SHA-256 of the memory sent with it, as sent: the instruction files'
+    /// block and the block of Koda's notes, after their caps (of an empty
+    /// string when there was neither). `None` for a compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_memory_sha256: Option<String>,
 }

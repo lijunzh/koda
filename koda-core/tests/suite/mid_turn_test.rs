@@ -87,7 +87,7 @@ async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
         tool_defs: ToolCatalog::new().get_definitions(&[], &[]),
         system_prompt: "You are a test assistant.".to_string(),
         prompt_model: String::new(),
-        semantic_memory: String::new(),
+        semantic_memory: Default::default(),
         interactive: false,
     });
     let mut session = KodaSession::new(

@@ -62,10 +62,10 @@ pub struct KodaAgent {
     /// turn on another model has its own named instead
     /// ([`Self::system_prompt_for_model`]).
     pub prompt_model: String,
-    /// Project memory (instruction files and Koda's notes) as loaded in
-    /// `new()`. Each turn reloads it, so changes apply next turn; this copy
-    /// is used only when that reload fails.
-    pub semantic_memory: String,
+    /// Project memory (instruction files and Koda's notes, apart) as loaded
+    /// in `new()`. Each turn reloads it, so changes apply next turn; this
+    /// copy is used only when that reload fails.
+    pub semantic_memory: memory::Memory,
     /// Whether a person answers this session's questions: the prompt's
     /// quick reference, kept for [`Self::rebuild_system_prompt`].
     pub interactive: bool,
@@ -275,7 +275,7 @@ mod tests {
             tool_defs: Vec::new(),
             system_prompt: prompt.to_string(),
             prompt_model: model.to_string(),
-            semantic_memory: String::new(),
+            semantic_memory: Default::default(),
             interactive: false,
         }
     }

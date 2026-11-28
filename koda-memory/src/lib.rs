@@ -5,7 +5,10 @@
 //! API makes no semver promise of its own: it is published for
 //! `cargo install koda-cli`, not as a library to build on.
 //!
-//! Both are Markdown, sent at the start of the first user message.
+//! Both are Markdown, sent at the start of the first user message, apart:
+//! [`load`] returns a [`Memory`] with the two as separate texts, because a
+//! prompt gives them different standing. Instructions outrank Koda's
+//! built-in guidance; notes are background that may be out of date.
 //!
 //! **Instruction files** (written by people, read in this order, Codex's
 //! rules with Claude Code's file as the fallback):
@@ -212,25 +215,40 @@ pub(crate) fn clear_cache_for_tests() {
 #[cfg(test)]
 pub(crate) static MEMORY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
+/// What a prompt carries for a project, in the two parts it frames apart.
+/// Each is its files' texts joined with blank lines, empty when there are
+/// none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// The instruction files people write: the global one, then the
+    /// project's from the git root down.
+    pub instructions: String,
+    /// Koda's own notes (`MemoryWrite`, `/memory add`): the global ones,
+    /// then the project's.
+    pub notes: String,
+}
+
+impl Memory {
+    /// Whether there are neither instructions nor notes.
+    pub fn is_empty(&self) -> bool {
+        self.instructions.is_empty() && self.notes.is_empty()
+    }
+}
+
 /// Load the instruction files and Koda's notes for `project_root`.
-///
-/// Returns them joined with blank lines: global instructions, then the
-/// project's from the git root down, then Koda's global and project notes.
-/// Returns an empty string if there are none.
 ///
 /// **#1232 §3b**: memoized per resolved file path with `(mtime, len)`
 /// invalidation, so parallel sub-agent fan-out reads each file once.
-pub fn load(project_root: &Path) -> Result<String> {
+pub fn load(project_root: &Path) -> Result<Memory> {
     load_in(project_root, koda_config::config_dir().ok().as_deref())
 }
 
 /// [`load`] with an explicit config directory, `None` for none.
-pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut push = |path: &Path, what: &str| -> Result<()> {
+pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<Memory> {
+    let read = |path: &Path, what: &str| -> Result<Option<String>> {
         let (content, was_hit) = read_through_cache(path)?;
         if content.trim().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         if !was_hit {
             tracing::info!(
@@ -239,24 +257,28 @@ pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<String> {
                 content.len()
             );
         }
-        parts.push(content);
-        Ok(())
+        Ok(Some(content))
     };
 
+    let mut instructions: Vec<String> = Vec::new();
     for path in instruction_files_in(project_root, config) {
-        push(&path, "instructions")?;
+        instructions.extend(read(&path, "instructions")?);
     }
+    let mut notes: Vec<String> = Vec::new();
     if let Some(config) = config {
         for path in [
             global_notes_file(config),
             project_notes_file(config, project_root),
         ] {
             if path.is_file() {
-                push(&path, "Koda's notes")?;
+                notes.extend(read(&path, "Koda's notes")?);
             }
         }
     }
-    Ok(parts.join("\n\n"))
+    Ok(Memory {
+        instructions: instructions.join("\n\n"),
+        notes: notes.join("\n\n"),
+    })
 }
 
 /// The instruction files a prompt for `project_root` carries, in the order
@@ -618,18 +640,24 @@ mod tests {
     fn agents_md_is_read_first_and_claude_md_is_the_fallback() {
         let (root, config) = project();
         write(&root.path().join("CLAUDE.md"), "claude-rules");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert!(content.contains("claude-rules"));
 
         write(&root.path().join("AGENTS.md"), "agents-rules");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert!(content.contains("agents-rules"));
         // One file per folder: the eval harness writes the same text under
         // both names, and the model must get it once.
         assert!(!content.contains("claude-rules"), "{content}");
 
         write(&root.path().join("AGENTS.override.md"), "override-rules");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert_eq!(content, "override-rules");
     }
 
@@ -637,11 +665,15 @@ mod tests {
     fn memory_md_is_read_only_when_nothing_newer_exists() {
         let (root, config) = project();
         write(&root.path().join("MEMORY.md"), "legacy-memory");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert!(content.contains("legacy-memory"));
 
         write(&root.path().join("CLAUDE.md"), "claude-rules");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert!(content.contains("claude-rules"));
         assert!(!content.contains("legacy-memory"), "{content}");
     }
@@ -653,7 +685,7 @@ mod tests {
         write(&root.path().join("AGENTS.md"), "root-rules");
         write(&root.path().join("crates/CLAUDE.md"), "crates-rules");
         write(&sub.join("AGENTS.md"), "app-rules");
-        let content = load_in(&sub, Some(config.path())).unwrap();
+        let content = load_in(&sub, Some(config.path())).unwrap().instructions;
         assert_eq!(content, "root-rules\n\ncrates-rules\n\napp-rules");
     }
 
@@ -664,7 +696,7 @@ mod tests {
         let sub = parent.path().join("sub");
         write(&parent.path().join("AGENTS.md"), "parent-rules");
         write(&sub.join("AGENTS.md"), "sub-rules");
-        let content = load_in(&sub, Some(config.path())).unwrap();
+        let content = load_in(&sub, Some(config.path())).unwrap().instructions;
         assert_eq!(content, "sub-rules");
     }
 
@@ -673,16 +705,20 @@ mod tests {
         let (root, config) = project();
         write(&root.path().join("AGENTS.md"), "project-rules");
         write(&config.path().join("memory.md"), "legacy-global");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert_eq!(content, "legacy-global\n\nproject-rules");
 
         write(&config.path().join("AGENTS.md"), "global-rules");
-        let content = load_in(root.path(), Some(config.path())).unwrap();
+        let content = load_in(root.path(), Some(config.path()))
+            .unwrap()
+            .instructions;
         assert_eq!(content, "global-rules\n\nproject-rules");
     }
 
     #[test]
-    fn notes_are_kept_outside_the_project_and_loaded_after_instructions() {
+    fn notes_are_kept_outside_the_project_and_loaded_apart_from_instructions() {
         let (root, config) = project();
         write(&root.path().join("CLAUDE.md"), "project-rules");
         append_in(config.path(), root.path(), "first entry").unwrap();
@@ -698,9 +734,28 @@ mod tests {
             notes.starts_with(config.path().join("memories")),
             "{notes:?}"
         );
-        let content = load_in(root.path(), Some(config.path())).unwrap();
-        assert!(content.starts_with("project-rules\n\n"), "{content}");
-        assert!(content.contains("first entry") && content.contains("second entry"));
+        // Loaded apart: a prompt gives the two different standing.
+        let memory = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(memory.instructions, "project-rules");
+        assert_eq!(memory.notes, "\n- first entry\n\n- second entry\n");
+    }
+
+    #[test]
+    fn global_notes_come_before_the_projects_and_blank_files_count_for_nothing() {
+        let (root, config) = project();
+        write(&global_notes_file(config.path()), "- global note\n");
+        write(&project_notes_file(config.path(), root.path()), "  \n");
+        let memory = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(memory.notes, "- global note\n");
+        assert_eq!(memory.instructions, "");
+        assert!(!memory.is_empty());
+
+        write(
+            &project_notes_file(config.path(), root.path()),
+            "- project note\n",
+        );
+        let memory = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(memory.notes, "- global note\n\n\n- project note\n");
     }
 
     #[test]
@@ -709,10 +764,10 @@ mod tests {
         let b = TempDir::new().unwrap();
         std::fs::create_dir(b.path().join(".git")).unwrap();
         append_in(config.path(), a.path(), "alpha note").unwrap();
-        let in_b = load_in(b.path(), Some(config.path())).unwrap();
+        let in_b = load_in(b.path(), Some(config.path())).unwrap().notes;
         assert!(!in_b.contains("alpha note"), "{in_b}");
         write(&global_notes_file(config.path()), "- shared note\n");
-        let in_b = load_in(b.path(), Some(config.path())).unwrap();
+        let in_b = load_in(b.path(), Some(config.path())).unwrap().notes;
         assert!(in_b.contains("shared note"), "{in_b}");
     }
 
@@ -1034,7 +1089,8 @@ mod tests {
 
         assert!(notes.with_file_name("MEMORY.md.lock").exists());
         let loaded = load_in(root.path(), Some(config.path())).unwrap();
-        assert_eq!(loaded, "\n- a real note\n");
+        assert_eq!(loaded.notes, "\n- a real note\n");
+        assert_eq!(loaded.instructions, "");
     }
 
     // ── Memoization tests (#1232 §3b) ──────────────────────────────────
@@ -1061,14 +1117,14 @@ mod tests {
         let path = tmp.path().join("CLAUDE.md");
         std::fs::write(&path, "# pinned content\n- entry one").unwrap();
 
-        let first = load_in(tmp.path(), None).unwrap();
+        let first = load_in(tmp.path(), None).unwrap().instructions;
         assert!(first.contains("entry one"));
 
         // Hammer the cache. Pre-fix this would have hit disk N times.
         // The output must stay byte-identical to the first read because
         // nothing on disk changed and the cache must serve every call.
         for _ in 0..10 {
-            let again = load_in(tmp.path(), None).unwrap();
+            let again = load_in(tmp.path(), None).unwrap().instructions;
             assert_eq!(again, first, "cache must serve identical bytes");
         }
 
@@ -1095,7 +1151,7 @@ mod tests {
             "## Initial\n- one\n",
         );
 
-        let before = load_in(tmp.path(), Some(config.path())).unwrap();
+        let before = load_in(tmp.path(), Some(config.path())).unwrap().notes;
         assert!(before.contains("- one"));
         assert!(!before.contains("- two"));
 
@@ -1107,7 +1163,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         append_in(config.path(), tmp.path(), "- two").unwrap();
 
-        let after = load_in(tmp.path(), Some(config.path())).unwrap();
+        let after = load_in(tmp.path(), Some(config.path())).unwrap().notes;
         assert!(
             after.contains("- two"),
             "post-append load must surface the new entry; got: {after:?}"
@@ -1128,13 +1184,13 @@ mod tests {
         let path = tmp.path().join("CLAUDE.md");
         std::fs::write(&path, "short").unwrap();
 
-        let before = load_in(tmp.path(), None).unwrap();
+        let before = load_in(tmp.path(), None).unwrap().instructions;
         assert!(before.contains("short"));
 
         // Overwrite with a larger payload. Even on coarse-mtime
         // filesystems the len delta forces a cache refresh.
         std::fs::write(&path, "this is much longer content than before").unwrap();
-        let after = load_in(tmp.path(), None).unwrap();
+        let after = load_in(tmp.path(), None).unwrap().instructions;
         assert!(
             after.contains("much longer"),
             "len-delta must trigger a refresh; got: {after:?}"
@@ -1154,8 +1210,8 @@ mod tests {
         std::fs::write(proj_a.path().join("CLAUDE.md"), "alpha-content").unwrap();
         std::fs::write(proj_b.path().join("CLAUDE.md"), "beta-content").unwrap();
 
-        let a = load_in(proj_a.path(), None).unwrap();
-        let b = load_in(proj_b.path(), None).unwrap();
+        let a = load_in(proj_a.path(), None).unwrap().instructions;
+        let b = load_in(proj_b.path(), None).unwrap().instructions;
 
         assert!(a.contains("alpha-content"));
         assert!(!a.contains("beta-content"));
@@ -1164,8 +1220,8 @@ mod tests {
 
         // Both paths are now cached independently. Toggle-load to
         // confirm neither cache entry was clobbered by the other.
-        assert_eq!(load_in(proj_a.path(), None).unwrap(), a);
-        assert_eq!(load_in(proj_b.path(), None).unwrap(), b);
+        assert_eq!(load_in(proj_a.path(), None).unwrap().instructions, a);
+        assert_eq!(load_in(proj_b.path(), None).unwrap().instructions, b);
     }
 
     /// Concurrent loads on the same project: the cache must serve
@@ -1189,7 +1245,7 @@ mod tests {
                 let pr = project_root.clone();
                 std::thread::spawn(move || {
                     for _ in 0..10 {
-                        let c = load_in(&pr, None).unwrap();
+                        let c = load_in(&pr, None).unwrap().instructions;
                         assert!(c.contains("shared-by-many"));
                     }
                 })

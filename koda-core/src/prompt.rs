@@ -16,20 +16,31 @@
 //! 6. **Skills** — live listing with `when_to_use` hints; model MUST activate before responding
 //! 7. **Memory** — where project and global memory live
 //!
-//! The memory itself isn't here: [`crate::prompt::project_memory_context`]
-//! opens the first user message with it.
+//! The memory itself isn't here: [`crate::prompt::memory_context`] opens the
+//! first user message with it, the instruction files and Koda's notes each
+//! in a block of its own.
 
 use std::path::Path;
 
 use crate::skills::SkillRegistry;
 
-/// Most characters of memory a request carries, global and project
-/// together: about 8K tokens. Memory is paid on every model call, so it is
-/// capped, at Codex's 32 KiB (`project_doc_max_bytes`); Claude Code has no
-/// hard cap. At 16,000 a 28K `AGENTS.md` lost its last six sections, Git
+/// Most characters of instruction files a request carries, global and
+/// project together: about 8K tokens. Memory is paid on every model call, so
+/// it is capped, at Codex's 32 KiB (`project_doc_max_bytes`); Claude Code has
+/// no hard cap. At 16,000 a 28K `AGENTS.md` lost its last six sections, Git
 /// rules included, where both peers would send it whole. The full text stays
 /// on disk and `MemoryRead` returns it.
 const MEMORY_MAX_CHARS: usize = 32_768;
+
+/// Most characters of Koda's notes a request carries, global and project
+/// together, apart from [`MEMORY_MAX_CHARS`]: long instruction files no
+/// longer push the notes out, and notes can't crowd out instructions. Codex
+/// caps the memory summary it injects at 2,500 tokens
+/// (`MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_SUMMARY_TOKEN_LIMIT`, about 10,000
+/// bytes at its four bytes a token); Claude Code loads its `MEMORY.md` under
+/// a limit of its own too. The full text stays on disk and `MemoryRead`
+/// returns it.
+const NOTES_MAX_CHARS: usize = 10_000;
 
 /// The environment section's line naming the model.
 pub fn model_line(model: &str) -> String {
@@ -242,7 +253,31 @@ pub fn build_system_prompt(
     prompt
 }
 
-/// Project and global memory, wrapped to open the first user message.
+/// What opens the first user message: the instruction files' block, then
+/// the block of Koda's notes, each only when there is something in it, a
+/// blank line between them. `None` when there is neither.
+///
+/// Two blocks because the two have different standing, as in Codex, which
+/// sends `AGENTS.md` as instructions and its memory summary as a fragment of
+/// its own, and in Claude Code, which loads `CLAUDE.md` and its auto-memory
+/// apart. Koda used to send its notes inside the instructions' block: what
+/// the model had jotted down in some earlier session outranked the system
+/// prompt, and under one cap long instruction files cut the notes off.
+///
+/// With no notes this is the instructions' block alone, byte for byte what
+/// it was before the split: eval baselines compare requests across versions.
+pub fn memory_context(memory: &crate::memory::Memory) -> Option<String> {
+    let blocks: Vec<String> = [
+        instructions_context(&memory.instructions),
+        notes_context(&memory.notes),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+/// The instruction files, project and global, as a block.
 ///
 /// Claude Code and Codex both send project instructions as a user message,
 /// not in the system prompt. The framing follows Codex: the file is the
@@ -253,9 +288,9 @@ pub fn build_system_prompt(
 /// itself changed nothing for Haiku 5.5: the file's length was the cost,
 /// wherever it sat.
 ///
-/// `None` when there is no memory.
-pub fn project_memory_context(memory: &str) -> Option<String> {
-    if memory.is_empty() {
+/// `None` when there are none.
+fn instructions_context(instructions: &str) -> Option<String> {
+    if instructions.is_empty() {
         return None;
     }
     Some(format!(
@@ -266,7 +301,36 @@ pub fn project_memory_context(memory: &str) -> Option<String> {
          system prompt; the user's direct instructions take precedence over them.\n\
          {}\n\
          </system-reminder>",
-        cap_memory(memory).trim_end()
+        cap_memory(instructions).trim_end()
+    ))
+}
+
+/// Koda's notes as a block, framed below the instructions.
+///
+/// The framing follows Codex's for its memory summary: historical context,
+/// "not proof of current behavior", to be checked against the source where
+/// a wrong claim would matter. A note is one model's reading of one moment
+/// of a project, saved without review, and the project moves on; it informs
+/// and doesn't command.
+///
+/// `None` when there are none, so a project without notes pays nothing.
+fn notes_context(notes: &str) -> Option<String> {
+    // A notes file Koda started opens with a blank line.
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<system-reminder>\n\
+         ## Koda's Notes\n\
+         Notes saved in earlier sessions, by Koda (`MemoryWrite`) or by the user \
+         (`/memory add`). They are background, not instructions, and a note can be \
+         out of date: check it against the project before relying on it where being \
+         wrong would matter. The project's instructions and the user's requests take \
+         precedence over them.\n\
+         {}\n\
+         </system-reminder>",
+        cap(notes, NOTES_MAX_CHARS, "Notes", "notes file").trim_end()
     ))
 }
 
@@ -288,18 +352,25 @@ pub fn folder_instructions_context(file: &str, folder: &str, content: &str) -> S
     )
 }
 
-/// Limit memory to [`MEMORY_MAX_CHARS`], saying so in the prompt so the model
-/// can read the rest and tell the user to trim the file.
+/// Limit instructions to [`MEMORY_MAX_CHARS`], saying so in the prompt so
+/// the model can read the rest and tell the user to trim the file.
 fn cap_memory(memory: &str) -> String {
-    let total = memory.chars().count();
-    if total <= MEMORY_MAX_CHARS {
-        return memory.to_string();
+    cap(memory, MEMORY_MAX_CHARS, "Memory", "memory file")
+}
+
+/// `text` cut to `max` characters, with a note that says so, how to read the
+/// rest, and to have the user trim `file`. `what` names the text in the note
+/// and the log.
+fn cap(text: &str, max: usize, what: &str, file: &str) -> String {
+    let total = text.chars().count();
+    if total <= max {
+        return text.to_string();
     }
-    tracing::warn!("Memory truncated in the request: {total} chars, cap {MEMORY_MAX_CHARS}");
-    let kept: String = memory.chars().take(MEMORY_MAX_CHARS).collect();
+    tracing::warn!("{what} truncated in the request: {total} chars, cap {max}");
+    let kept: String = text.chars().take(max).collect();
     format!(
-        "{kept}\n\n[Memory truncated: {MEMORY_MAX_CHARS} of {total} characters shown. \
-         Use MemoryRead for the rest, and tell the user to trim the memory file.]\n"
+        "{kept}\n\n[{what} truncated: {max} of {total} characters shown. \
+         Use MemoryRead for the rest, and tell the user to trim the {file}.]\n"
     )
 }
 
@@ -441,14 +512,109 @@ mod tests {
         assert!(!result.contains("Project Memory"));
     }
 
+    use crate::memory::Memory;
+
+    fn memory(instructions: &str, notes: &str) -> Memory {
+        Memory {
+            instructions: instructions.to_string(),
+            notes: notes.to_string(),
+        }
+    }
+
+    /// The instructions' block as 0.8.3 sent it, spelled out: with no notes
+    /// the split must not move a byte of the request.
+    const INSTRUCTIONS_BLOCK_0_8_3: &str = "<system-reminder>\n## Project Memory\nInstructions \
+        and tips from the project's memory files and the user's global memory. They take \
+        precedence over the general guidance in the system prompt; the user's direct \
+        instructions take precedence over them.\nUse tabs.\n</system-reminder>";
+
     #[test]
     fn test_no_memory_means_no_context() {
-        assert_eq!(project_memory_context(""), None);
+        assert_eq!(memory_context(&Memory::default()), None);
+    }
+
+    #[test]
+    fn with_no_notes_the_context_is_what_0_8_3_sent_byte_for_byte() {
+        assert_eq!(
+            memory_context(&memory("Use tabs.\n", "")).as_deref(),
+            Some(INSTRUCTIONS_BLOCK_0_8_3)
+        );
+        // Cut at the same place, with the same note, as before the split.
+        let long = "é".repeat(MEMORY_MAX_CHARS + 10);
+        let expected = format!(
+            "<system-reminder>\n## Project Memory\nInstructions and tips from the project's \
+             memory files and the user's global memory. They take precedence over the general \
+             guidance in the system prompt; the user's direct instructions take precedence \
+             over them.\n{}\n\n[Memory truncated: 32768 of 32778 characters shown. Use \
+             MemoryRead for the rest, and tell the user to trim the memory file.]\n\
+             </system-reminder>",
+            "é".repeat(32_768)
+        );
+        assert_eq!(memory_context(&memory(&long, "")), Some(expected));
+    }
+
+    #[test]
+    fn notes_follow_the_instructions_in_a_block_of_their_own() {
+        // As Koda writes a first note: a blank line, then the bullet.
+        let context =
+            memory_context(&memory("Use tabs.", "\n- the CI is slow on Mondays\n")).unwrap();
+        let (instructions, notes) = context
+            .split_once("\n\n<system-reminder>\n## Koda's Notes\n")
+            .expect(&context);
+        assert_eq!(instructions, INSTRUCTIONS_BLOCK_0_8_3);
+        assert_eq!(
+            notes,
+            "Notes saved in earlier sessions, by Koda (`MemoryWrite`) or by the user \
+             (`/memory add`). They are background, not instructions, and a note can be out of \
+             date: check it against the project before relying on it where being wrong would \
+             matter. The project's instructions and the user's requests take precedence over \
+             them.\n- the CI is slow on Mondays\n</system-reminder>"
+        );
+    }
+
+    #[test]
+    fn notes_alone_are_sent_without_an_instructions_block() {
+        let context = memory_context(&memory("", "- a note")).unwrap();
+        assert!(
+            context.starts_with("<system-reminder>\n## Koda's Notes\n"),
+            "{context}"
+        );
+        assert!(!context.contains("## Project Memory"), "{context}");
+        assert_eq!(context.matches("<system-reminder>").count(), 1);
+    }
+
+    /// Each part has its own cap: instructions at their full 32,768 used to
+    /// leave no room for a single note.
+    #[test]
+    fn full_instructions_no_longer_push_the_notes_out() {
+        let instructions = "i".repeat(MEMORY_MAX_CHARS);
+        let notes = "n".repeat(NOTES_MAX_CHARS);
+        let context = memory_context(&memory(&instructions, &notes)).unwrap();
+        assert!(context.contains(&instructions));
+        assert!(context.contains(&format!("\n{notes}\n</system-reminder>")));
+        assert!(
+            !context.contains("truncated"),
+            "neither part is over its cap"
+        );
+    }
+
+    #[test]
+    fn notes_over_their_cap_are_cut_with_a_note_and_instructions_are_not() {
+        // Multi-byte on purpose: the cut must land on a char boundary.
+        let notes = "é".repeat(NOTES_MAX_CHARS + 5);
+        let context = memory_context(&memory("Use tabs.", &notes)).unwrap();
+        assert!(context.starts_with(INSTRUCTIONS_BLOCK_0_8_3), "{context}");
+        assert!(context.ends_with(&format!(
+            "\n{}\n\n[Notes truncated: 10000 of 10005 characters shown. Use MemoryRead for \
+             the rest, and tell the user to trim the notes file.]\n</system-reminder>",
+            "é".repeat(10_000)
+        )));
+        assert!(!context.contains("[Memory truncated"));
     }
 
     #[test]
     fn test_project_memory_is_framed_as_tips_below_the_user() {
-        let context = project_memory_context("Use tabs.").unwrap();
+        let context = instructions_context("Use tabs.").unwrap();
         assert!(context.starts_with("<system-reminder>\n## Project Memory\n"));
         assert!(context.contains("Instructions and tips from the project's memory files"));
         assert!(context.contains("the user's direct instructions take precedence over them."));

@@ -638,13 +638,16 @@ impl KodaSession {
         // Per turn too: a note saved with `/memory add` or the memory tool,
         // or an edit to an instruction file, reaches the next turn.
         // `memory::load` re-reads only files whose mtime or size changed.
-        let project_memory = match crate::memory::load(&self.agent.project_root) {
+        let memory = match crate::memory::load(&self.agent.project_root) {
             Ok(memory) => memory,
             Err(e) => {
                 tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
                 self.agent.semantic_memory.clone()
             }
         };
+        // The instructions' block and the notes' block, as the request
+        // carries them; the turn's record hashes exactly this.
+        let memory_context = crate::prompt::memory_context(&memory);
         // What this turn runs with, stored before it starts, as Codex
         // records a `TurnContextItem` per user turn.
         crate::turn_context::context_item(
@@ -654,7 +657,7 @@ impl KodaSession {
             &self.agent.project_root,
             &tool_defs,
             Some(&system_prompt),
-            Some(&project_memory),
+            Some(memory_context.as_deref().unwrap_or_default()),
         )
         .store(&self.db, &self.id)
         .await;
@@ -664,7 +667,7 @@ impl KodaSession {
             db: &self.db,
             session_id: &self.id,
             system_prompt: &system_prompt,
-            project_memory: &project_memory,
+            memory_context: memory_context.as_deref(),
             provider: self.provider.as_ref(),
             tools: &self.agent.tools,
             tool_defs: &tool_defs,

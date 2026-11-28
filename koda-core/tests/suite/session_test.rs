@@ -41,7 +41,7 @@ async fn make_session(env: &Env, provider: Box<dyn LlmProvider>) -> (KodaSession
         tool_defs: koda_core::tools::ToolCatalog::new().get_definitions(&[], &[]),
         system_prompt: "You are a test assistant.".to_string(),
         prompt_model: String::new(),
-        semantic_memory: String::new(),
+        semantic_memory: Default::default(),
         interactive: false,
     });
 
@@ -626,6 +626,114 @@ async fn each_turn_stores_the_context_it_ran_with() {
     assert_eq!(second.model, "another-model");
     assert_eq!(second.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(second.trust_mode, "plan");
+}
+
+/// The instruction files' block as 0.8.3 sent it for an `AGENTS.md` of
+/// "Use tabs.", spelled out.
+const INSTRUCTIONS_BLOCK: &str = "<system-reminder>\n## Project Memory\nInstructions and tips \
+    from the project's memory files and the user's global memory. They take precedence over \
+    the general guidance in the system prompt; the user's direct instructions take precedence \
+    over them.\nUse tabs.\n</system-reminder>";
+
+/// The block of Koda's notes for the one note "the CI is slow on Mondays".
+const NOTES_BLOCK: &str = "<system-reminder>\n## Koda's Notes\nNotes saved in earlier sessions, \
+    by Koda (`MemoryWrite`) or by the user (`/memory add`). They are background, not \
+    instructions, and a note can be out of date: check it against the project before relying \
+    on it where being wrong would matter. The project's instructions and the user's requests \
+    take precedence over them.\n- the CI is slow on Mondays\n</system-reminder>";
+
+/// A turn's request opens with the instruction files' block and then, when
+/// there are notes, the block of Koda's notes, and the turn's record hashes
+/// exactly what was sent.
+///
+/// With no notes the first user message is byte for byte what 0.8.3 sent:
+/// eval baselines compare requests across versions, so the split may add a
+/// block only where there is a note to put in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_notes() {
+    use sha2::{Digest, Sha256};
+    let sha256 = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    /// The first user message of the last request `calls` recorded.
+    fn first_user_message(calls: &Arc<Mutex<Vec<Vec<ChatMessage>>>>) -> String {
+        let calls = calls.lock().unwrap();
+        let request = calls.last().expect("a request");
+        let first = request
+            .iter()
+            .find(|m| m.role == "user")
+            .expect("a user message");
+        first.content.clone().unwrap()
+    }
+
+    // Notes and global instructions live under the config directory, which
+    // here is the test's own and empty, never the real one. Nextest runs
+    // each test in its own process; the lock is for `cargo test`.
+    let _lock = koda_test_utils::ENV_MUTEX.lock().await;
+    let env = Env::new().await;
+    let xdg = env.root.join("xdg");
+    koda_core::runtime_env::set("XDG_CONFIG_HOME", xdg.display().to_string());
+    std::fs::write(env.root.join("AGENTS.md"), "Use tabs.\n").unwrap();
+    env.insert_user_message("first question").await;
+    let (_, mut cmd_rx) = mpsc::channel::<EngineCommand>(1);
+
+    // No notes on disk: the instructions' block alone, as before the split.
+    let provider = MockProvider::new(vec![MockResponse::Text("one".into())]);
+    let calls = provider.recorded_calls_handle();
+    let (mut session, _cancel) = make_session(&env, Box::new(provider)).await;
+    session
+        .run_turn_as(
+            "t1".into(),
+            &env.config,
+            None,
+            &TestSink::new(),
+            &mut cmd_rx,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first_user_message(&calls),
+        format!("{INSTRUCTIONS_BLOCK}\n\nfirst question")
+    );
+
+    // A note saved: the next turn's request carries it, in its own block
+    // after the instructions.
+    koda_core::memory::append(&env.root, "the CI is slow on Mondays").unwrap();
+    assert!(
+        xdg.join("koda/memories").is_dir(),
+        "the note went to the test's config"
+    );
+    env.insert_user_message("second question").await;
+    let provider = MockProvider::new(vec![MockResponse::Text("two".into())]);
+    let calls = provider.recorded_calls_handle();
+    let (mut session, _cancel) = make_session(&env, Box::new(provider)).await;
+    session
+        .run_turn_as(
+            "t2".into(),
+            &env.config,
+            None,
+            &TestSink::new(),
+            &mut cmd_rx,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first_user_message(&calls),
+        format!("{INSTRUCTIONS_BLOCK}\n\n{NOTES_BLOCK}\n\nfirst question")
+    );
+
+    // One hash a turn, of both blocks as sent.
+    let contexts = stored_contexts(&env).await;
+    assert_eq!(contexts.len(), 2, "{contexts:#?}");
+    assert_eq!(
+        contexts[0].project_memory_sha256.as_deref(),
+        Some(sha256(INSTRUCTIONS_BLOCK).as_str())
+    );
+    assert_eq!(
+        contexts[1].project_memory_sha256.as_deref(),
+        Some(sha256(&format!("{INSTRUCTIONS_BLOCK}\n\n{NOTES_BLOCK}")).as_str())
+    );
+    koda_core::runtime_env::remove("XDG_CONFIG_HOME");
 }
 
 /// A compaction turn stores its context too, as Codex's does: the model

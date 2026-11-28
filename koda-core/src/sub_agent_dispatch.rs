@@ -708,10 +708,12 @@ fn run_sub_agent<'a>(
         db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
             .await?;
 
-        let semantic_memory = if sub_config.skip_memory {
-            String::new()
+        // The same two blocks the main agent's request opens with, the
+        // instruction files' and the notes', unless the agent skips memory.
+        let memory_context = if sub_config.skip_memory {
+            None
         } else {
-            memory::load(project_root)?
+            crate::prompt::memory_context(&memory::load(project_root)?)
         };
 
         let provider = crate::providers::create_provider(&sub_config.provider_settings());
@@ -958,7 +960,7 @@ fn run_sub_agent<'a>(
             effective_root_ref,
             &tool_defs,
             Some(&system_prompt),
-            Some(&semantic_memory),
+            Some(memory_context.as_deref().unwrap_or_default()),
         )
         .store(db, &sub_session)
         .await;
@@ -1014,7 +1016,6 @@ fn run_sub_agent<'a>(
         // failure mode that drove the issue. Subsequent in-loop estimates
         // (`estimate_tokens(&messages)` further down) handle the
         // grow-during-the-conversation case.
-        let memory_context = crate::prompt::project_memory_context(&semantic_memory);
         let first_message = match &memory_context {
             Some(memory) => format!("{memory}\n\n{prompt}"),
             None => prompt.to_string(),

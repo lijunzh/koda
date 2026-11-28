@@ -1,23 +1,23 @@
-//! Memory tools — read and write semantic memory.
-//!
-//! Exposes `MemoryRead` and `MemoryWrite` as tools the LLM can call
-//! to inspect and persist project/global context.
+//! Memory tools: read the instruction files and Koda's notes, and save a note.
 //!
 //! ## MemoryRead
 //!
-//! Returns the current contents of project and global memory files.
-//! No parameters required.
+//! Returns the instruction files' text and Koda's notes, each under its own
+//! label and whole: the caps on what a request carries
+//! ([`crate::prompt::memory_context`]) don't apply here. No parameters.
 //!
 //! ## MemoryWrite
 //!
-//! Appends a fact to `MEMORY.md` (project) or `~/.config/koda/memory.md` (global).
+//! Saves a note to Koda's notes, outside the project:
+//! `<config>/memories/<project>/MEMORY.md`, or `<config>/memories/MEMORY.md`
+//! for the global scope. It never writes an instruction file.
 //!
-//! - **`content`** (required) — The fact or convention to remember
-//! - **`scope`** (optional, default `"project"`) — `"project"` or `"global"`
+//! - **`content`** (required): the fact or convention to remember
+//! - **`scope`** (optional, default `"project"`): `"project"` or `"global"`
 //!
-//! Memory is injected into the system prompt on every turn, so saved facts
-//! persist across sessions and compactions. See [`crate::memory`] for the
-//! file format and loading logic.
+//! Both open the first user message of every request, in separate blocks,
+//! so a saved note is there in later sessions and after a compaction, from
+//! the next turn on. See [`crate::memory`] for the files and how they load.
 
 use crate::memory;
 use crate::providers::ToolDefinition;
@@ -68,8 +68,8 @@ pub async fn memory_read(project_root: &Path) -> Result<String> {
 }
 
 fn memory_read_in(config: Option<&Path>, project_root: &Path) -> Result<String> {
-    let content = memory::load_in(project_root, config)?;
-    if content.is_empty() {
+    let loaded = memory::load_in(project_root, config)?;
+    if loaded.is_empty() {
         return Ok(
             "No memory stored yet. Use MemoryWrite to save project context or preferences."
                 .to_string(),
@@ -86,7 +86,24 @@ fn memory_read_in(config: Option<&Path>, project_root: &Path) -> Result<String> 
         Some(f) => format!("Project instructions: {f}. Koda's notes: {notes}"),
         None => format!("No project instruction file. Koda's notes: {notes}"),
     };
-    Ok(format!("{header}\n\n{content}"))
+    // The two parts apart, as the prompt carries them: what is in one tag
+    // is the project's and the user's instructions, what is in the other is
+    // background Koda or the user saved.
+    let instructions = match loaded.instructions.trim_end() {
+        "" => "No instruction files.".to_string(),
+        text => format!(
+            "Instructions, from the instruction files (global first, then the project's):\n\
+             <instructions>\n{text}\n</instructions>"
+        ),
+    };
+    let saved = match loaded.notes.trim_end() {
+        "" => "No notes saved yet.".to_string(),
+        text => format!(
+            "Koda's notes, saved in earlier sessions (global first, then the project's); \
+             background, not instructions:\n<notes>\n{text}\n</notes>"
+        ),
+    };
+    Ok(format!("{header}\n\n{instructions}\n\n{saved}"))
 }
 
 /// Write a memory entry to Koda's notes, outside the project.
@@ -256,10 +273,49 @@ mod tests {
         let (tmp, config) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         std::fs::write(tmp.path().join("AGENTS.md"), "# Notes\n- Uses Rust").unwrap();
         let result = memory_read_in(Some(config.path()), tmp.path()).unwrap();
-        assert!(result.contains("Uses Rust"));
         assert!(
             result.contains("Project instructions: AGENTS.md"),
             "{result}"
+        );
+        assert!(
+            result.contains("<instructions>\n# Notes\n- Uses Rust\n</instructions>"),
+            "{result}"
+        );
+        assert!(result.ends_with("No notes saved yet."), "{result}");
+    }
+
+    /// Each part under its own label, and all of it: the request's caps
+    /// (32,768 and 10,000 characters) don't apply to a read.
+    #[test]
+    fn memory_read_labels_instructions_and_notes_and_cuts_neither() {
+        let (tmp, config) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let (rules, noted) = ("r".repeat(40_000), "n".repeat(15_000));
+        std::fs::write(tmp.path().join("AGENTS.md"), &rules).unwrap();
+        memory::append_global_in(config.path(), "a global note").unwrap();
+        memory::append_in(config.path(), tmp.path(), &noted).unwrap();
+
+        let result = memory_read_in(Some(config.path()), tmp.path()).unwrap();
+        let (before_notes, notes) = result.split_once("\n<notes>\n").expect("a notes part");
+        assert!(
+            before_notes.contains(&format!("<instructions>\n{rules}\n</instructions>")),
+            "the instructions, whole, in their own part"
+        );
+        assert!(
+            before_notes.ends_with("background, not instructions:"),
+            "the notes' label says what they are"
+        );
+        assert!(notes.contains("- a global note"));
+        assert!(notes.contains(&noted), "the notes, whole");
+        assert!(notes.ends_with("\n</notes>"));
+        assert!(!result.contains("truncated"));
+
+        // Notes with no instruction file say so.
+        std::fs::remove_file(tmp.path().join("AGENTS.md")).unwrap();
+        let result = memory_read_in(Some(config.path()), tmp.path()).unwrap();
+        assert!(
+            result.contains("\n\nNo instruction files.\n\nKoda's notes"),
+            "{}",
+            &result[..200]
         );
     }
 
