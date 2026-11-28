@@ -663,9 +663,10 @@ impl Host {
                 return;
             }
             ClientRequest::SessionMemoryAdd { params, .. } => {
-                let added = self
-                    .project_root(&params.session_id)
-                    .and_then(|root| crate::memory::add(&root, params.scope, &params.text));
+                let added = match self.project_root(&params.session_id) {
+                    Ok(root) => crate::memory::add(root, params.scope, params.text).await,
+                    Err(e) => Err(e),
+                };
                 let _ = reply.send(added.and_then(to_json));
                 return;
             }

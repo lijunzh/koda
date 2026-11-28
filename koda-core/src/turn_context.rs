@@ -174,8 +174,9 @@ impl<'a> ToolExecutionContext<'a> {
 }
 
 /// The record of a turn about to run with `config` in `mode`, offered
-/// `tools`, in `cwd`, sending `system_prompt` and `project_memory`, as the
-/// store keeps one per turn
+/// `tools`, in `cwd`, sending `system_prompt` and `memory_context` (the
+/// instructions' block and the notes' block as sent, an empty string when
+/// there is neither), as the store keeps one per turn
 /// ([`koda_state::session_store::TurnContextItem`]).
 #[allow(clippy::too_many_arguments)]
 pub fn context_item(
@@ -185,7 +186,7 @@ pub fn context_item(
     cwd: &std::path::Path,
     tools: &[crate::providers::ToolDefinition],
     system_prompt: Option<&str>,
-    project_memory: Option<&str>,
+    memory_context: Option<&str>,
 ) -> koda_state::session_store::TurnContextItem {
     use sha2::{Digest, Sha256};
     let sha256 = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
@@ -206,7 +207,7 @@ pub fn context_item(
         trust_mode: mode.as_str().to_string(),
         tools: tools.iter().map(|tool| tool.name.clone()).collect(),
         system_prompt_sha256: system_prompt.map(sha256),
-        project_memory_sha256: project_memory.map(sha256),
+        project_memory_sha256: memory_context.map(sha256),
     }
 }
 

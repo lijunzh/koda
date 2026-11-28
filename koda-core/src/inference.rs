@@ -1023,9 +1023,10 @@ pub struct InferenceContext<'a> {
     pub session_id: &'a str,
     /// System prompt for this session.
     pub system_prompt: &'a str,
-    /// Project and global memory, sent at the start of the first user message.
-    /// Empty when there is none.
-    pub project_memory: &'a str,
+    /// What opens the first user message: the instruction files' block and
+    /// the block of Koda's notes, as [`crate::prompt::memory_context`] made
+    /// them. `None` when there is neither.
+    pub memory_context: Option<&'a str>,
     /// Git context taken once per session, so the prompt prefix stays stable.
     pub git_snapshot: &'a crate::git::GitSnapshot,
     /// LLM provider to use.
@@ -1230,7 +1231,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         db,
         session_id,
         system_prompt,
-        project_memory,
+        memory_context,
         git_snapshot,
         provider,
         tools,
@@ -1350,7 +1351,6 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
 
     // Pre-build the base system message (avoids re-cloning 4-8KB per iteration)
     let base_system_prompt = system_prompt.to_string();
-    let memory_context = crate::prompt::project_memory_context(project_memory);
 
     loop {
         // #1321: bg-task status events normally flow continuously
@@ -1567,7 +1567,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             db,
             session_id,
             system_message: &system_message,
-            memory_context: memory_context.as_deref(),
+            memory_context,
             iteration,
             config,
             max_context_tokens: learned_context.unwrap_or(config.max_context_tokens),

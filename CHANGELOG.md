@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Koda's notes are sent apart from your instruction files, as background.** What Koda saved with `MemoryWrite`, or you with `/memory add`, used to be appended to `AGENTS.md` inside one block that the model was told outranks Koda's own guidance. The notes now have a block of their own, after the instructions, which says they were saved in earlier sessions, are background and not instructions, can be out of date and should be checked against the project where being wrong would matter, and rank below the project's instructions and what you ask. Codex frames its memory the same way. If something must be followed, put it in `AGENTS.md`.
+  - **The notes have their own limit, 10,000 characters,** as Codex's memory summary has (2,500 tokens); the instruction files keep theirs, 32,768. Under the one shared limit the notes came last, so long instruction files cut them off first.
+  - **`MemoryRead` labels which part is instructions and which is notes,** and still returns all of both.
+  - **With no notes, nothing changes:** the request is byte for byte what 0.8.3 sent.
+
+### Fixed
+
+- **Notes saved at the same moment are all kept.** Two `MemoryWrite` calls in one step, or two sessions saving to the same notes file, each read the file and wrote it back, so one note replaced the other; a crash during a save could leave half a file. A save now takes a lock (an empty `MEMORY.md.lock` beside the notes) and replaces the file whole. A save that finds the lock held for five seconds fails and names the file.
+
 ## [0.8.3] - 2026-11-28
 
 Search across sessions: by what was said in them, from the desktop app, the TUI's session picker and the model itself, with a confidential mark that keeps a session's text with local models. Also Koda's logo, and fixes from a review of timing races. Nothing to change in configs or flags. Stored sessions are upgraded on first start, by adding columns only. After `brew upgrade koda`, run `koda app` once to get the new app.

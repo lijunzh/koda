@@ -43,21 +43,25 @@ pub(crate) fn read(project_root: &Path) -> Result<SessionMemoryReadResponse, Err
 }
 
 /// Save `text` to a scope's notes, as `MemoryWrite` does.
-pub(crate) fn add(
-    project_root: &Path,
+///
+/// Off the runtime's threads: the write waits for the notes file's lock,
+/// seconds at worst, when another writer has it.
+pub(crate) async fn add(
+    project_root: PathBuf,
     scope: MemoryScope,
-    text: &str,
+    text: String,
 ) -> Result<SessionMemoryAddResponse, ErrorObject> {
-    let text = text.trim();
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err(invalid("nothing to save: the text is blank"));
     }
-    let path = notes_path(project_root, scope)?;
-    match scope {
-        MemoryScope::Project => koda_core::memory::append(project_root, text),
-        MemoryScope::Global => koda_core::memory::append_global(text),
-    }
-    .map_err(|e| internal(format!("couldn't save to {}: {e:#}", path.display())))?;
+    let path = notes_path(&project_root, scope)?;
+    let saved = tokio::task::spawn_blocking(move || match scope {
+        MemoryScope::Project => koda_core::memory::append(&project_root, text.trim()),
+        MemoryScope::Global => koda_core::memory::append_global(text.trim()),
+    })
+    .await
+    .map_err(|e| internal(format!("the notes writer stopped: {e}")))?;
+    saved.map_err(|e| internal(format!("couldn't save to {}: {e:#}", path.display())))?;
     Ok(SessionMemoryAddResponse {
         path: path.display().to_string(),
     })

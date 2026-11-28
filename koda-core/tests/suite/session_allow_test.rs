@@ -67,7 +67,7 @@ async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
         tool_defs: ToolCatalog::new().get_definitions(&[], &[]),
         system_prompt: "You are a test assistant.".to_string(),
         prompt_model: String::new(),
-        semantic_memory: String::new(),
+        semantic_memory: Default::default(),
         interactive: false,
     });
     let mut session = KodaSession::new(

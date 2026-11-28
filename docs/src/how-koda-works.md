@@ -77,7 +77,8 @@ context and returns only its findings.
   none) from the git root down to the folder you're in, after your own in
   `~/.config/koda/`. Keep them short; see [Memory](./memory.md).
 - **Koda's notes,** which the model writes with `MemoryWrite` when you ask it
-  to remember something.
+  to remember something. They are sent apart from the instructions, as
+  background that may be out of date.
 - **The skills available,** by name and description; the model loads one
   when it needs it.
 
