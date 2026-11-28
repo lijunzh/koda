@@ -73,7 +73,9 @@ commands and keys.
   none; [skills](https://lijunzh.github.io/koda/skills.html), [custom
   agents](https://lijunzh.github.io/koda/agents.html) and [MCP
   servers](https://lijunzh.github.io/koda/mcp.html).
-- **Sessions** saved per project, to resume or fork.
+- **Sessions** saved per project, to resume or fork, and searched by what was
+  said in them, by you and by Koda; a session marked confidential is read by
+  local models only.
 - **For programs:** `koda exec --json` streams the run as JSON-RPC lines, and
   `koda serve --stdio` serves Koda's [client
   protocol](https://lijunzh.github.io/koda/serve.html) to a GUI, an editor or a

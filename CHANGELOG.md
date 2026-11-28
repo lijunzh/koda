@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-11-28
+
+Search across sessions: by what was said in them, from the desktop app, the TUI's session picker and the model itself, with a confidential mark that keeps a session's text with local models. Also Koda's logo, and fixes from a review of timing races. Nothing to change in configs or flags. Stored sessions are upgraded on first start, by adding columns only. After `brew upgrade koda`, run `koda app` once to get the new app.
+
 ### Added
 
 - **The client protocol searches sessions by what was said in them.** `session/search` (Codex's `thread/search`) takes a `searchTerm` and returns the sessions in which it occurs, one result each: the session as `session/list` gives it, a snippet of the text around the first match, and where the match is (`turnId`, `itemId`, and whether it is in what the user typed, what the model answered or a tool call). It looks through what the user typed, the model's answers and each tool call's name and arguments, letters in either case, across every folder unless `cwd` names one; `includeToolOutput` adds what tools returned. Archived sessions are found only with `archived`, sub-agents' only when asked for, and side conversations and reviews never. `session/list` takes a `searchTerm` too, for a session's name and first prompt. See [Searching sessions](docs/src/serve.md#searching-sessions).
