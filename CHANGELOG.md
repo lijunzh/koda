@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-11-29
+
+See what fills the context window (`/context` in the TUI and the desktop app's Context card), the app's Environment card with the git branch and your notes vault, a notes vault setting, and Koda's notes sent apart from your instruction files. Also fixes for a stop that comes at the same moment as what it stops, and, experimental and off by default, background summaries of earlier sessions. The confidential mark from 0.8.3 is removed (see Removed). The release checklist makes a release that removes a command the next minor; this one is 0.8.4 because 0.9.0 is kept for the desktop app's first release for others, and the mark was out for a day. Nothing to change in configs or flags: `notes_vault` and `[memories]` are new and optional, and `/confidential` is gone. Stored sessions are upgraded on first start: a confidential mark is cleared, and nothing else changes. After `brew upgrade koda`, run `koda app` once to get the new app.
+
 ### Added
 
 - **See what fills the context window: `/context` in the TUI, and the Context card in the desktop app,** as Claude Code's `/context` and its Context card show it. Each category has its tokens and its share of the window: messages, System tools (Koda's own), MCP tools, the system prompt, skills, memory files, MCP server instructions and Since last update (a reply that came after the rest was measured; shown only then), then the autocompact buffer and the free space. MCP tools a Claude model finds through tool search are counted apart, as deferred, since they aren't in the window until found. The MCP tools and the memory files are listed one by one (`/context all` for every tool; in the app, open the rows). Koda estimates each part of the request and scales the parts to the provider's count of the last request, so they add up to what the provider counted. The app's card refreshes after each model call and says when it was last updated.
