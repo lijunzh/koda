@@ -64,7 +64,9 @@ Prompt text (at upstream commit 6271f35f527bf7709b9af5e4e752e9f122706a17):
 
 Memory pipeline (at upstream commit 065e18b04021008e2e7d504db8dc50275f589f73):
 
-  koda-state/src/memories.rs (the job claim's SQL, and the tables' columns)
+  koda-state/src/memories.rs (the job claims' SQL, extraction's and the one
+  consolidation job's, the selection of a consolidation's input, and the
+  tables' columns)
       from codex-rs/state/src/runtime/memories.rs and
       codex-rs/state/memory_migrations/0001_memories.sql (adapted: Koda's
       column names, the session's row checked as a job is claimed and as
@@ -79,6 +81,22 @@ Memory pipeline (at upstream commit 065e18b04021008e2e7d504db8dc50275f589f73):
       from codex-rs/memories/write/templates/memories/stage_one_system_v2.md
       and stage_one_input_v2.md (rewritten in Koda's words: the same rules,
       Koda's field names)
+  koda-memory/src/consolidation.rs (the per-session files' names and
+  headers, the diff file, the summary's checks, the removal of symbolic
+  links, the folder's lock)
+      from codex-rs/memories/write/src/storage.rs, workspace.rs and
+      workspace_lock.rs (adapted: Koda's session fields, a draft that is
+      checked before it replaces the summary)
+  koda-memory/src/consolidation/prompt.md (prompt text)
+      from codex-rs/memories/write/templates/memories/consolidation_v2.md
+      (rewritten in Koda's words: the same rules, Koda's file names)
+  koda-memory/src/baseline.rs (a one-commit git baseline with a version
+  marker, replaced by an empty one when incomplete)
+      from codex-rs/git-utils/src/baseline.rs (reimplemented over the git
+      command line; the design is upstream's)
+  koda-server/src/host/consolidation.rs (the order of a consolidation's
+  steps and the names of its failures)
+      from codex-rs/memories/write/src/phase2.rs
 
 These are owned copies: koda does not track upstream changes to them
 (decided 2026-10-27). The upstream paths above are for diffing on demand.

@@ -81,10 +81,19 @@ async fn job<T>(db: &Database, id: &str, column: &str) -> Option<T>
 where
     T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send + Unpin,
 {
+    job_of(db, id, column, JOB_KIND_STAGE1).await
+}
+
+/// One column of the `kind` job with key `key`, or `None` without a row.
+async fn job_of<T>(db: &Database, key: &str, column: &str, kind: &str) -> Option<T>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send + Unpin,
+{
+    let id = key;
     let pool = db.memories().existing().await.unwrap()?;
     let sql = format!("SELECT {column} FROM jobs WHERE kind = ? AND job_key = ?");
     let row: Option<(T,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(JOB_KIND_STAGE1)
+        .bind(kind)
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -905,4 +914,685 @@ async fn a_claim_of_one_counts_against_the_running_cap() {
         claimed_ids(&db, None, one).await.is_empty(),
         "two are running"
     );
+}
+
+/// A session updated `ago` before now whose extraction stored `summary`.
+async fn extracted(db: &Database, tmp: &TempDir, ago: &str, summary: &str) -> String {
+    let id = session(db, tmp, &from(source::CLI), ago).await;
+    let at = updated(db, &id).await;
+    let token = claim_token(db, &id, at).await;
+    let stored = db
+        .memories()
+        .mark_stage1_job_succeeded(&id, &token, at, summary, None);
+    assert!(stored.await.unwrap());
+    id
+}
+
+/// One column of the consolidation job's row, or `None` without a row.
+async fn consolidation<T>(db: &Database, column: &str) -> Option<T>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send + Unpin,
+{
+    job_of(
+        db,
+        CONSOLIDATION_JOB_KEY,
+        column,
+        JOB_KIND_CONSOLIDATE_GLOBAL,
+    )
+    .await
+}
+
+/// Change the consolidation job's row with `set`, an SQL assignment.
+async fn set_consolidation(db: &Database, set: &str) {
+    let sql = format!("UPDATE jobs SET {set} WHERE kind = ?");
+    let changed = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .execute(db.memories().open().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1, "there is a consolidation job");
+}
+
+async fn consolidate(db: &Database, force: bool) -> ConsolidationClaimOutcome {
+    db.memories()
+        .try_claim_consolidation("worker", HOUR, force)
+        .await
+        .unwrap()
+}
+
+async fn consolidation_token(db: &Database, force: bool) -> String {
+    match consolidate(db, force).await {
+        ConsolidationClaimOutcome::Claimed {
+            ownership_token, ..
+        } => ownership_token,
+        other => panic!("consolidation should be claimed: {other:?}"),
+    }
+}
+
+/// Set one stored row's use: how often, and how long ago it was last.
+async fn used(db: &Database, id: &str, count: i64, ago: &str) {
+    sqlx::query(
+        "UPDATE stage1_outputs
+            SET usage_count = ?, last_usage = CAST(strftime('%s', 'now', ?) AS INTEGER)
+          WHERE session_id = ?",
+    )
+    .bind(count)
+    .bind(ago)
+    .bind(id)
+    .execute(db.memories().open().await.unwrap())
+    .await
+    .unwrap();
+}
+
+async fn selected_ids(db: &Database, limit: usize, max_unused_days: i64) -> Vec<String> {
+    let selection = db
+        .memories()
+        .consolidation_selection(limit, max_unused_days);
+    selection
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|selected| selected.output.session_id)
+        .collect()
+}
+
+/// With no store there is nothing to consolidate, and trying makes no
+/// file. Once a session is extracted the job exists, waiting.
+#[tokio::test]
+async fn consolidation_is_not_claimed_and_makes_no_file_before_anything_is_stored() {
+    let (db, tmp) = setup().await;
+    assert_eq!(
+        consolidate(&db, true).await,
+        ConsolidationClaimOutcome::SkippedNothingStored
+    );
+    assert_eq!(db.memories().consolidation_job().await.unwrap(), None);
+    assert_eq!(selected_ids(&db, 10, 30).await, Vec::<String>::new());
+    assert!(!db.memories().path().exists(), "nothing needed the file");
+
+    extracted(&db, &tmp, "-7 hours", "summary").await;
+    let job = db.memories().consolidation_job().await.unwrap().unwrap();
+    assert_eq!(job.status, "pending", "an extraction enqueues it");
+    assert!(matches!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::Claimed { .. }
+    ));
+}
+
+/// The one consolidation job, through each state: held while its lease
+/// runs; six hours' cooldown after a success, changes or none; an hour's
+/// wait after a failure; claimed at once after being given back; and a
+/// run asked for on demand waits for neither the cooldown nor the retry
+/// time, only for a claim that is still running.
+#[tokio::test]
+async fn consolidation_cools_down_after_success_and_waits_after_failure() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    extracted(&db, &tmp, "-7 hours", "summary").await;
+
+    let token = consolidation_token(&db, false).await;
+    for force in [false, true] {
+        assert_eq!(
+            consolidate(&db, force).await,
+            ConsolidationClaimOutcome::SkippedRunning,
+            "force {force}"
+        );
+    }
+    assert!(store.heartbeat_consolidation(&token, HOUR).await.unwrap());
+
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, 7, &[])
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedCooldown
+    );
+    assert_eq!(
+        consolidation::<i64>(&db, "last_success_watermark").await,
+        Some(7)
+    );
+    // Five hours on it still cools; a little over six and it may run.
+    set_consolidation(&db, "finished_at = finished_at - 5 * 3600").await;
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedCooldown
+    );
+    set_consolidation(&db, "finished_at = finished_at - 3600 - 1").await;
+    let token = consolidation_token(&db, false).await;
+
+    assert!(
+        store
+            .mark_consolidation_failed(&token, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedRetryUnavailable
+    );
+    let job = store.consolidation_job().await.unwrap().unwrap();
+    assert_eq!(
+        (job.status.as_str(), job.last_error.as_deref()),
+        ("error", Some("failed_agent"))
+    );
+    let retry_at: i64 = consolidation(&db, "retry_at").await.unwrap();
+    let finished_at: i64 = consolidation(&db, "finished_at").await.unwrap();
+    assert_eq!(retry_at - finished_at, HOUR);
+    set_consolidation(&db, "retry_at = retry_at - 3600 - 1").await;
+    let token = consolidation_token(&db, false).await;
+
+    // Given back: no cooldown and no retry time.
+    assert!(store.release_consolidation(&token).await.unwrap());
+    let token = consolidation_token(&db, false).await;
+
+    // On demand: inside the cooldown, and before the retry time.
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, 7, &[])
+            .await
+            .unwrap()
+    );
+    let token = consolidation_token(&db, true).await;
+    assert!(
+        store
+            .mark_consolidation_failed(&token, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    consolidation_token(&db, true).await;
+}
+
+/// A claim whose lease ran out is another's to take, and then the first
+/// can no longer keep it alive, finish it, fail it or give it back.
+#[tokio::test]
+async fn a_consolidation_taken_over_is_no_longer_its_first_claimants() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let kept = extracted(&db, &tmp, "-7 hours", "summary").await;
+    let at = updated(&db, &kept).await;
+
+    let first = consolidation_token(&db, false).await;
+    set_consolidation(&db, "lease_until = lease_until - 3600 - 1").await;
+    let second = consolidation_token(&db, false).await;
+
+    assert!(!store.heartbeat_consolidation(&first, HOUR).await.unwrap());
+    let taken = [(kept.clone(), at)];
+    assert!(
+        !store
+            .mark_consolidation_succeeded(&first, 9, &taken)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .mark_consolidation_failed(&first, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    assert!(!store.release_consolidation(&first).await.unwrap());
+    let job = store.consolidation_job().await.unwrap().unwrap();
+    assert_eq!(job.status, "running", "the second claim still holds it");
+    let (selected,): (i64,) =
+        sqlx::query_as("SELECT selected_for_phase2 FROM stage1_outputs WHERE session_id = ?")
+            .bind(&kept)
+            .fetch_one(store.open().await.unwrap())
+            .await
+            .unwrap();
+    assert_eq!(selected, 0, "the first claimant recorded nothing");
+    assert!(store.heartbeat_consolidation(&second, HOUR).await.unwrap());
+}
+
+/// Two Kodas claiming at once: one wins and the other finds it running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_consolidation_claims_at_once_one_wins() {
+    let (db, tmp) = setup().await;
+    extracted(&db, &tmp, "-7 hours", "summary").await;
+    // A second connection pool on the same file, as another process has.
+    let other = Database::open(&tmp.path().join("test.db")).await.unwrap();
+    let (a, b) = tokio::join!(consolidate(&db, false), consolidate(&other, false));
+    let won = [&a, &b]
+        .iter()
+        .filter(|outcome| matches!(outcome, ConsolidationClaimOutcome::Claimed { .. }))
+        .count();
+    assert_eq!(won, 1, "{a:?} {b:?}");
+    assert!(
+        [&a, &b].contains(&&ConsolidationClaimOutcome::SkippedRunning),
+        "{a:?} {b:?}"
+    );
+}
+
+/// New input ends a failed consolidation's wait, as in Codex, and leaves
+/// a successful one's cooldown alone; a running one stays running. The
+/// job's input watermark only ever grows.
+#[tokio::test]
+async fn an_extraction_ends_a_failed_consolidations_wait_but_not_a_cooldown() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let first = extracted(&db, &tmp, "-9 hours", "summary").await;
+    let first_at = updated(&db, &first).await;
+    assert_eq!(
+        consolidation::<i64>(&db, "input_watermark").await,
+        Some(first_at)
+    );
+
+    let token = consolidation_token(&db, false).await;
+    extracted(&db, &tmp, "-8 hours", "summary").await;
+    let job = store.consolidation_job().await.unwrap().unwrap();
+    assert_eq!(job.status, "running", "an extraction leaves a claim alone");
+    assert!(store.heartbeat_consolidation(&token, HOUR).await.unwrap());
+
+    assert!(
+        store
+            .mark_consolidation_failed(&token, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedRetryUnavailable
+    );
+    // An older session than the newest seen: the watermark still moves.
+    let before: i64 = consolidation(&db, "input_watermark").await.unwrap();
+    extracted(&db, &tmp, "-3 days", "summary").await;
+    assert_eq!(
+        consolidation::<i64>(&db, "input_watermark").await,
+        Some(before + 1)
+    );
+    let token = consolidation_token(&db, false).await;
+
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, before, &[])
+            .await
+            .unwrap()
+    );
+    extracted(&db, &tmp, "-7 hours", "summary").await;
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedCooldown
+    );
+}
+
+/// What a consolidation takes, as Codex ranks it: summaries with
+/// something in them, used within the limit or never used and recent
+/// enough; the most used first, then the most recently used or updated;
+/// as many as asked for; and handed back by session id whatever the rank.
+#[tokio::test]
+async fn consolidation_takes_the_most_used_then_the_most_recent() {
+    let (db, tmp) = setup().await;
+    let recent = extracted(&db, &tmp, "-1 days", "summary").await;
+    let older = extracted(&db, &tmp, "-2 days", "summary").await;
+    let most_used = extracted(&db, &tmp, "-20 days", "summary").await;
+    used(&db, &most_used, 3, "-1 days").await;
+    let as_used_earlier = extracted(&db, &tmp, "-3 days", "summary").await;
+    used(&db, &as_used_earlier, 3, "-2 days").await;
+    let used_once = extracted(&db, &tmp, "-25 days", "summary").await;
+    used(&db, &used_once, 1, "-3 hours").await;
+    let used_long_ago = extracted(&db, &tmp, "-5 days", "summary").await;
+    used(&db, &used_long_ago, 9, "-40 days").await;
+    let never_used_and_old = extracted(&db, &tmp, "-40 days", "summary").await;
+    let blank = extracted(&db, &tmp, "-1 days", "   ").await;
+
+    let sorted = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    for (limit, taken) in [
+        (0, vec![]),
+        (1, vec![&most_used]),
+        (2, vec![&most_used, &as_used_earlier]),
+        (3, vec![&most_used, &as_used_earlier, &used_once]),
+        (4, vec![&most_used, &as_used_earlier, &used_once, &recent]),
+        (
+            50,
+            vec![&most_used, &as_used_earlier, &used_once, &recent, &older],
+        ),
+    ] {
+        assert_eq!(
+            selected_ids(&db, limit, 30).await,
+            sorted(&taken),
+            "limit {limit}"
+        );
+    }
+    // A longer limit lets the stale ones back in, and never the blank.
+    let all = selected_ids(&db, 50, 60).await;
+    assert!(all.contains(&used_long_ago) && all.contains(&never_used_and_old));
+    assert!(!all.contains(&blank));
+    let mut in_order = all.clone();
+    in_order.sort();
+    assert_eq!(all, in_order, "by session id");
+}
+
+/// What a selected summary carries from its session's row: the folder
+/// the session ran in and when it was made.
+#[tokio::test]
+async fn a_selected_summary_carries_its_sessions_folder_and_start() {
+    let (db, tmp) = setup().await;
+    let id = extracted(&db, &tmp, "-1 days", "what was done").await;
+    let selection = db.memories().consolidation_selection(10, 30).await.unwrap();
+    let [selected] = selection.as_slice() else {
+        panic!("one summary: {selection:?}");
+    };
+    assert_eq!(selected.output.session_id, id);
+    assert_eq!(selected.output.session_summary, "what was done");
+    assert_eq!(selected.output.source_updated_at, updated(&db, &id).await);
+    assert_eq!(
+        selected.cwd.as_deref().map(std::path::Path::new),
+        Some(tmp.path())
+    );
+    let (made,): (i64,) = sqlx::query_as(
+        "SELECT CAST(strftime('%s', created_at) AS INTEGER) FROM sessions WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(selected.created_at, made);
+}
+
+/// Selection asks the sessions' database about each summary it would
+/// take: one whose session was deleted or marked confidential without its
+/// cleanup is not taken and its rows go; an archived session's stays, as
+/// in Codex. Dropping one makes room for the next in rank.
+#[tokio::test]
+async fn consolidation_drops_and_forgets_a_session_gone_or_confidential() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let kept = extracted(&db, &tmp, "-4 days", "summary").await;
+    let archived = extracted(&db, &tmp, "-3 days", "summary").await;
+    db.archive_session(&archived).await.unwrap();
+    let gone = extracted(&db, &tmp, "-2 days", "summary").await;
+    delete_without_cleanup(&db, &gone).await;
+    let marked = extracted(&db, &tmp, "-1 days", "summary").await;
+    mark_without_cleanup(&db, &marked).await;
+
+    for id in [&kept, &archived, &gone, &marked] {
+        assert!(store.session_keeps_memory(id).await.unwrap() == (id == &kept || id == &archived));
+    }
+    // Two are asked for, and the two newest may not be taken.
+    let mut expected = vec![kept.clone(), archived.clone()];
+    expected.sort();
+    assert_eq!(selected_ids(&db, 2, 30).await, expected);
+    for (id, stays) in [
+        (&kept, true),
+        (&archived, true),
+        (&gone, false),
+        (&marked, false),
+    ] {
+        assert_eq!(
+            store.stage1_output(id).await.unwrap().is_some(),
+            stays,
+            "{id}"
+        );
+        assert_eq!(store.stage1_job(id).await.unwrap().is_some(), stays, "{id}");
+    }
+}
+
+/// A successful consolidation records which rows it took, in place of
+/// the last one's, as Codex does. A taken row is not pruned however
+/// stale, and removing one (its session deleted, or nothing found in it
+/// any more) tells the next consolidation there is something to forget
+/// by ending a failed one's wait; removing a row that wasn't taken
+/// doesn't.
+#[tokio::test]
+async fn the_rows_a_consolidation_took_are_kept_from_pruning_and_missed_when_removed() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let taken = extracted(&db, &tmp, "-50 days", "summary").await;
+    let also_taken = extracted(&db, &tmp, "-45 days", "summary").await;
+    let left = extracted(&db, &tmp, "-40 days", "summary").await;
+    let passed_over = extracted(&db, &tmp, "-1 days", "summary").await;
+    let snapshot = async |id: &str| {
+        let row: Option<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT selected_for_phase2, selected_for_phase2_source_updated_at
+               FROM stage1_outputs WHERE session_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(store.open().await.unwrap())
+        .await
+        .unwrap();
+        row
+    };
+    let at = async |id: &str| updated(&db, id).await;
+
+    let token = consolidation_token(&db, false).await;
+    let first = [
+        (taken.clone(), at(&taken).await),
+        (left.clone(), at(&left).await),
+        // Extracted again since it was selected: not the row that was read.
+        (passed_over.clone(), at(&passed_over).await - 1),
+    ];
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, 1, &first)
+            .await
+            .unwrap()
+    );
+    assert_eq!(snapshot(&taken).await, Some((1, Some(at(&taken).await))));
+    assert_eq!(snapshot(&passed_over).await, Some((0, None)));
+
+    // The next one takes two others: the snapshot is replaced.
+    let token = consolidation_token(&db, true).await;
+    let second = [
+        (taken.clone(), at(&taken).await),
+        (also_taken.clone(), at(&also_taken).await),
+    ];
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, 1, &second)
+            .await
+            .unwrap()
+    );
+    assert_eq!(snapshot(&left).await, Some((0, None)));
+    assert_eq!(
+        snapshot(&also_taken).await,
+        Some((1, Some(at(&also_taken).await)))
+    );
+
+    assert_eq!(
+        store
+            .prune_stage1_outputs_for_retention(30, 200)
+            .await
+            .unwrap(),
+        1,
+        "only the stale row no consolidation holds"
+    );
+    assert_eq!(snapshot(&left).await, None);
+    assert!(snapshot(&taken).await.is_some() && snapshot(&also_taken).await.is_some());
+
+    // A failed consolidation waits: removing a row it didn't take changes
+    // nothing, removing one it took ends the wait.
+    let token = consolidation_token(&db, true).await;
+    assert!(
+        store
+            .mark_consolidation_failed(&token, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    assert!(db.delete_session(&passed_over).await.unwrap());
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedRetryUnavailable
+    );
+    assert!(db.delete_session(&taken).await.unwrap());
+    let token = consolidation_token(&db, false).await;
+    assert!(
+        store
+            .mark_consolidation_failed(&token, "failed_agent", HOUR)
+            .await
+            .unwrap()
+    );
+    // Extracted again and found empty: the taken row goes the same way.
+    touch(&db, &also_taken, "-7 hours").await;
+    let again = claim_token(&db, &also_taken, at(&also_taken).await).await;
+    assert!(
+        store
+            .mark_stage1_job_succeeded_no_output(&also_taken, &again)
+            .await
+            .unwrap()
+    );
+    consolidation_token(&db, false).await;
+}
+
+/// A store made before consolidation (schema version 1) gains the
+/// selection columns when it is next opened, and keeps its rows.
+#[tokio::test]
+async fn a_store_from_before_consolidation_gains_its_columns() {
+    let (db, tmp) = setup().await;
+    let id = session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let path = db.memories().path();
+    {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let old = SqlitePool::connect_with(options).await.unwrap();
+        for statement in [
+            "CREATE TABLE stage1_outputs (
+                session_id TEXT PRIMARY KEY NOT NULL,
+                source_updated_at INTEGER NOT NULL,
+                session_summary TEXT NOT NULL,
+                session_slug TEXT,
+                generated_at INTEGER NOT NULL,
+                usage_count INTEGER,
+                last_usage INTEGER
+            )",
+            "CREATE TABLE jobs (
+                kind TEXT NOT NULL,
+                job_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                worker_id TEXT,
+                ownership_token TEXT,
+                started_at INTEGER,
+                finished_at INTEGER,
+                lease_until INTEGER,
+                retry_at INTEGER,
+                retry_remaining INTEGER NOT NULL,
+                last_error TEXT,
+                input_watermark INTEGER,
+                last_success_watermark INTEGER,
+                PRIMARY KEY (kind, job_key)
+            )",
+            "PRAGMA user_version = 1",
+        ] {
+            sqlx::query(statement).execute(&old).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO stage1_outputs
+                 (session_id, source_updated_at, session_summary, generated_at)
+             VALUES (?, CAST(strftime('%s', 'now', '-7 hours') AS INTEGER), 'kept', 0)",
+        )
+        .bind(&id)
+        .execute(&old)
+        .await
+        .unwrap();
+        old.close().await;
+    }
+
+    let store = db.memories();
+    assert_eq!(selected_ids(&db, 10, 30).await, std::slice::from_ref(&id));
+    let pool = store.open().await.unwrap();
+    let (version,): (i64,) = sqlx::query_as("PRAGMA user_version")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let row: (i64, Option<i64>) = sqlx::query_as(
+        "SELECT selected_for_phase2, selected_for_phase2_source_updated_at
+           FROM stage1_outputs WHERE session_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (0, None));
+    let token = consolidation_token(&db, false).await;
+    let at = store
+        .stage1_output(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .source_updated_at;
+    assert!(
+        store
+            .mark_consolidation_succeeded(&token, at, &[(id, at)])
+            .await
+            .unwrap()
+    );
+}
+
+/// Nothing of a deleted or confidential session is kept, so the summary
+/// made from it isn't left for a cooldown's six hours: removing a session
+/// the last consolidation took ends the cooldown, and a consolidation
+/// that finishes after a row it took was removed starts none. Removing a
+/// session it didn't take, or extracting one again, leaves the cooldown.
+#[tokio::test]
+async fn removing_a_consolidated_session_ends_the_cooldown() {
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let taken = extracted(&db, &tmp, "-3 days", "summary").await;
+    let marked = extracted(&db, &tmp, "-2 days", "summary").await;
+    let not_taken = extracted(&db, &tmp, "-1 days", "summary").await;
+    let at = async |id: &str| updated(&db, id).await;
+    let succeed = async |token: &str, selected: &[(String, i64)]| {
+        let done = store.mark_consolidation_succeeded(token, 1, selected);
+        assert!(done.await.unwrap());
+    };
+
+    let token = consolidation_token(&db, false).await;
+    let both = [
+        (taken.clone(), at(&taken).await),
+        (marked.clone(), at(&marked).await),
+    ];
+    succeed(&token, &both).await;
+    assert!(db.delete_session(&not_taken).await.unwrap());
+    touch(&db, &taken, "-7 hours").await;
+    let again = claim_token(&db, &taken, at(&taken).await).await;
+    let stored = store.mark_stage1_job_succeeded(&taken, &again, at(&taken).await, "newer", None);
+    assert!(stored.await.unwrap());
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedCooldown,
+        "neither a session it didn't take nor a newer summary ends it"
+    );
+
+    db.mark_confidential_with_forks(&marked).await.unwrap();
+    let token = consolidation_token(&db, false).await;
+
+    // The row goes while this one runs: no cooldown when it finishes.
+    let read = [(taken.clone(), at(&taken).await)];
+    assert!(db.delete_session(&taken).await.unwrap());
+    succeed(&token, &read).await;
+    let job = store.consolidation_job().await.unwrap().unwrap();
+    assert_eq!(job.status, "pending");
+    let token = consolidation_token(&db, false).await;
+    // With every row it took still there, the cooldown starts.
+    succeed(&token, &[]).await;
+    assert_eq!(
+        consolidate(&db, false).await,
+        ConsolidationClaimOutcome::SkippedCooldown
+    );
+}
+
+/// The sessions a consolidation agent ran in are found by their source,
+/// for the next consolidation to delete what a stopped Koda left.
+#[tokio::test]
+async fn a_consolidation_agents_sessions_are_found_by_source() {
+    let (db, tmp) = setup().await;
+    session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let agents = SessionOrigin {
+        source: Some(source::MEMORY_CONSOLIDATION.to_string()),
+        ephemeral: true,
+        ..Default::default()
+    };
+    let left = session(&db, &tmp, &agents, "-7 hours").await;
+    let store = db.memories();
+    assert_eq!(store.consolidation_agent_sessions().await.unwrap(), [left]);
+    assert!(
+        claimed_ids(&db, None, defaults()).await.len() == 1,
+        "the person's own only"
+    );
+    assert_eq!(store.home().as_deref(), tmp.path().parent());
 }

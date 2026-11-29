@@ -309,6 +309,23 @@ pub struct KodaConfig {
     /// extracted from in the background, and within what limits. Off by
     /// default.
     pub memories: koda_config::MemoriesConfig,
+    /// Set for an agent Koda runs for itself in one folder, its project
+    /// root (memory consolidation): `allowed_tools` are then the only
+    /// tools that run, they see only that folder
+    /// ([`crate::tools::ToolRegistry::confined`]), and the agent is sent
+    /// no instruction files and no notes. `None` for every agent a
+    /// person or a model starts.
+    pub confine: Option<AgentConfinement>,
+}
+
+/// What an agent confined to its folder may not open there, and what it
+/// may write ([`KodaConfig::confine`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentConfinement {
+    /// Names no path the agent gives may have as a component.
+    pub hidden: Vec<String>,
+    /// The only files the agent may write, relative to the folder.
+    pub writable: Vec<String>,
 }
 
 /// Where the context window in force came from.
@@ -484,6 +501,7 @@ impl KodaConfig {
             trust: declared_trust,
             stream_idle_timeout_ms: None,
             memories: koda_config::MemoriesConfig::default(),
+            confine: None,
         })
     }
 
@@ -793,6 +811,7 @@ impl KodaConfig {
             trust: crate::trust::TrustMode::Auto,
             stream_idle_timeout_ms: None,
             memories: koda_config::MemoriesConfig::default(),
+            confine: None,
         }
     }
 

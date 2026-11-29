@@ -46,7 +46,7 @@
 //! window with the user's words first, redacted, and sent with the
 //! extraction prompt as one request with no tools, its answer held to a
 //! JSON schema, at low reasoning effort where a turn would send an effort
-//! ([`extraction_effort`]). On a local model each session is claimed as
+//! ([`effort_for`]). On a local model each session is claimed as
 //! its request is about to be made, so its lease starts with it. The
 //! answer is redacted again and stored; an empty one stores nothing and
 //! settles the session until it changes; a failure is retried an hour
@@ -58,6 +58,15 @@
 //! mark is read again before the request is built and again as the answer
 //! is stored, and marking a session deletes its summary and its job
 //! (`koda_state::memories` says how that holds across two files).
+//!
+//! **Then consolidation.** When a pass has no more to extract, what is
+//! stored is consolidated, if a consolidation is due
+//! ([`super::consolidation`]), as Codex's phase 2 follows its phase 1
+//! whatever that claimed. On a remote provider that is beside the turn. On
+//! a local model it is still the quiet host's time, in the pass's own
+//! task, so a turn that starts stops the agent as it stops a request: the
+//! job is given back, nothing is published, and the pass waits for the
+//! next quiet stretch.
 //!
 //! [`Host::extract_memories_now`] runs one pass on demand, without the
 //! waits.
@@ -78,6 +87,7 @@ use koda_state::session_store::{SessionStore as _, source};
 use tokio_util::sync::CancellationToken;
 
 use super::Host;
+use super::consolidation::Consolidation;
 use crate::session_text::RowKind;
 
 /// How long a claim on a session holds: Codex's.
@@ -169,6 +179,9 @@ struct State {
     /// nothing: stopping a timer's task doesn't stop one already past its
     /// sleep, and a turn that is starting isn't yet a turn that runs.
     turns_started: u64,
+    /// What came of each consolidation a pass tried, for a test.
+    #[cfg(test)]
+    consolidations: Vec<Consolidation>,
     /// In place of the config's `local_idle`, for a test.
     #[cfg(test)]
     local_idle: Option<Duration>,
@@ -193,6 +206,8 @@ impl Default for Memories {
                 waiting: None,
                 timer: None,
                 turns_started: 0,
+                #[cfg(test)]
+                consolidations: Vec::new(),
                 #[cfg(test)]
                 local_idle: None,
                 #[cfg(test)]
@@ -233,30 +248,35 @@ impl Memories {
 impl Memories {
     /// Wait `idle`, not the config's minutes, before a pass on a local
     /// model.
-    fn set_local_idle(&self, idle: Duration) {
+    pub(super) fn set_local_idle(&self, idle: Duration) {
         self.lock().local_idle = Some(idle);
     }
 
     /// Give a session's request `timeout`, not thirty minutes.
-    fn set_request_timeout(&self, timeout: Duration) {
+    pub(super) fn set_request_timeout(&self, timeout: Duration) {
         self.lock().request_timeout = Some(timeout);
     }
 
     /// How many passes the host has started by itself.
-    fn passes(&self) -> u64 {
+    pub(super) fn passes(&self) -> u64 {
         self.lock().passes
     }
 
+    /// What came of each consolidation a pass tried, in order.
+    pub(super) fn consolidations(&self) -> Vec<Consolidation> {
+        self.lock().consolidations.clone()
+    }
+
     /// How many turns the host has heard start.
-    fn turns_started(&self) -> u64 {
+    pub(super) fn turns_started(&self) -> u64 {
         self.lock().turns_started
     }
 
-    fn is_running(&self) -> bool {
+    pub(super) fn is_running(&self) -> bool {
         self.lock().running.is_some()
     }
 
-    fn is_waiting(&self) -> bool {
+    pub(super) fn is_waiting(&self) -> bool {
         self.lock().waiting.is_some()
     }
 }
@@ -330,24 +350,35 @@ impl PassStart {
                 let stats = host
                     .extract_pass(&asked.config, current, false, &cancel)
                     .await;
-                // On a remote provider, one pass a turn, as Codex's.
-                if !local {
-                    break;
-                }
-                // Stopped by a turn: what is left waits for the next
-                // quiet stretch.
+                // Stopped by a turn (or by the host stopping): on a local
+                // model, what is left waits for the next quiet stretch.
                 if cancel.is_cancelled() {
-                    host.memories.lock().waiting.get_or_insert(asked);
+                    if local {
+                        host.memories.lock().waiting.get_or_insert(asked);
+                    }
                     break;
                 }
                 // The host is still quiet, so the model is free: go on
                 // while passes settle sessions. One that claimed nothing
                 // has nothing left to do, and one whose sessions all
                 // failed or were given back must not be run in a loop.
-                if stats.stored + stats.empty == 0 {
-                    break;
+                // On a remote provider, one pass a turn, as Codex's.
+                if local && stats.stored + stats.empty > 0 {
+                    host.memories.lock().passes += 1;
+                    continue;
                 }
-                host.memories.lock().passes += 1;
+                // Extraction is done for now: consolidate what is stored,
+                // if a consolidation is due, as Codex's phase 2 follows
+                // its phase 1 whatever that claimed. On a local model the
+                // host is still quiet, and a turn that starts stops it
+                // like a pass: it waits for the next quiet stretch.
+                let outcome = host.consolidate(&asked.config, false, &cancel).await;
+                #[cfg(test)]
+                host.memories.lock().consolidations.push(outcome.clone());
+                if local && outcome == Consolidation::Stopped {
+                    host.memories.lock().waiting.get_or_insert(asked);
+                }
+                break;
             }
             // No longer the running pass. If one waits for a local model
             // (this one, stopped by a turn that has ended since, or one
@@ -808,11 +839,19 @@ async fn extraction_model(config: &KodaConfig) -> Result<String, String> {
 }
 
 /// What a pass started with `config` asks `model` with, on the session's
-/// provider and endpoint. Another model than the session's has its own
-/// window: it is asked for it, and a window pinned for the session's
-/// model (`model_context_window`) isn't taken for it.
+/// provider and endpoint.
 async fn extraction_for(config: &KodaConfig, model: String) -> Extraction {
-    let effort = extraction_effort(config, &model);
+    let effort = effort_for(config, &model, REASONING_EFFORT);
+    let config = on_model(config, model).await;
+    let provider = koda_core::providers::create_provider(&config.provider_settings());
+    extraction_with(&config, effort, provider)
+}
+
+/// `config` with `model` in place of its own, on the same provider and
+/// endpoint. Another model than the session's has its own window: it is
+/// asked for it, and a window pinned for the session's model
+/// (`model_context_window`) isn't taken for it.
+pub(super) async fn on_model(config: &KodaConfig, model: String) -> KodaConfig {
     let mut config = config.clone();
     if model != config.model {
         config.model = model.clone();
@@ -822,22 +861,22 @@ async fn extraction_for(config: &KodaConfig, model: String) -> Extraction {
         let probe = koda_core::providers::create_provider(&config.provider_settings());
         config.query_and_apply_capabilities(probe.as_ref()).await;
     }
-    let provider = koda_core::providers::create_provider(&config.provider_settings());
-    extraction_with(&config, effort, provider)
+    config
 }
 
-/// The reasoning effort a request to `model` carries, for a pass started
-/// from a session that runs with `session`: Codex's low, where a turn of
-/// that session would send an effort at all. On Anthropic the provider
-/// sends the level the model takes, or none. Elsewhere an effort is sent
-/// as it is set and a server may refuse the parameter, so it is sent only
-/// to the session's own model, and only when the session has one chosen.
-fn extraction_effort(session: &KodaConfig, model: &str) -> Option<String> {
+/// The reasoning effort a request to `model` carries, for memory work
+/// started from a session that runs with `session`: `level` (Codex's low
+/// for extraction, its medium for consolidation), where a turn of that
+/// session would send an effort at all. On Anthropic the provider sends
+/// the level the model takes, or none. Elsewhere an effort is sent as it
+/// is set and a server may refuse the parameter, so it is sent only to
+/// the session's own model, and only when the session has one chosen.
+pub(super) fn effort_for(session: &KodaConfig, model: &str, level: &str) -> Option<String> {
     let takes_one = match session.provider_type {
         koda_core::config::ProviderType::Anthropic => true,
         _ => model == session.model && session.model_settings.reasoning_effort.is_some(),
     };
-    takes_one.then(|| REASONING_EFFORT.to_string())
+    takes_one.then(|| level.to_string())
 }
 
 /// [`extraction_for`], given the provider and the effort.
@@ -986,4 +1025,4 @@ fn evidence(turns: &[Turn]) -> Vec<Evidence> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

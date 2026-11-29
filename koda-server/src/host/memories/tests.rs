@@ -12,21 +12,25 @@ use koda_test_utils::openai::{chat_requests, text};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
-const WAIT: Duration = Duration::from_secs(30);
+pub(in crate::host) const WAIT: Duration = Duration::from_secs(30);
 
 /// How an extraction request's system prompt begins: what tells it from a
 /// turn's request, and what a gate holds it by.
-const EXTRACTS: &str = "You are one step of Koda's memory system";
+pub(in crate::host) const EXTRACTS: &str = "You are one step of Koda's memory system";
+
+/// How the consolidation agent's system prompt begins: what tells its
+/// requests, which follow a pass, from a turn's.
+pub(in crate::host) const CONSOLIDATES: &str = "You are Koda's memory consolidation agent";
 
 /// A model's answer to an extraction request.
-fn summary(summary: &str, slug: &str) -> ResponseTemplate {
+pub(in crate::host) fn summary(summary: &str, slug: &str) -> ResponseTemplate {
     text(&json!({"session_summary": summary, "session_slug": slug}).to_string())
 }
 
 /// A model server: a turn's request is answered "Done.", and each
 /// extraction request with the next of `extractions`, then with a summary
 /// that says so.
-async fn model(extractions: Vec<ResponseTemplate>) -> FakeLlmServer {
+pub(in crate::host) async fn model(extractions: Vec<ResponseTemplate>) -> FakeLlmServer {
     let server = FakeLlmServer::spawn().await;
     let queue = std::sync::Mutex::new(VecDeque::from(extractions));
     server
@@ -89,7 +93,7 @@ fn user_said(request: &Value, said: &str) -> bool {
 }
 
 /// Poll until `done` says so, for 30 s at most.
-async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+pub(in crate::host) async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !done().await {
         assert!(
@@ -101,7 +105,7 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
 }
 
 /// Start a turn in open session `id`; its turn's id.
-async fn start_turn(bench: &Bench, id: &str, prompt: &str) -> String {
+pub(in crate::host) async fn start_turn(bench: &Bench, id: &str, prompt: &str) -> String {
     let params = json!({"sessionId": id, "input": [{"type": "text", "text": prompt}]});
     let started = bench.request("turn/start", params).await;
     let started = started.unwrap_or_else(|e| panic!("turn/start: {}", e.message));
@@ -109,7 +113,7 @@ async fn start_turn(bench: &Bench, id: &str, prompt: &str) -> String {
 }
 
 /// Wait for session `id`'s running turn to end, completed.
-async fn turn_ended(bench: &mut Bench, id: &str) {
+pub(in crate::host) async fn turn_ended(bench: &mut Bench, id: &str) {
     let ended = async {
         loop {
             let message = bench.events.recv().await.expect("the host is running");
@@ -129,7 +133,7 @@ async fn turn_ended(bench: &mut Bench, id: &str) {
     );
 }
 
-async fn turn(bench: &mut Bench, id: &str, prompt: &str) {
+pub(in crate::host) async fn turn(bench: &mut Bench, id: &str, prompt: &str) {
     start_turn(bench, id, prompt).await;
     turn_ended(bench, id).await;
 }
@@ -138,7 +142,7 @@ async fn turn(bench: &mut Bench, id: &str, prompt: &str) {
 /// and that it is idle. The turn's end is said to clients first, so the
 /// end alone doesn't show it; two reads of the session do, each answered
 /// by the session's own task.
-async fn settled(bench: &Bench, id: &str) {
+pub(in crate::host) async fn settled(bench: &Bench, id: &str) {
     for _ in 0..2 {
         let read = json!({"sessionId": id, "includeTurns": true});
         bench.request("session/read", read).await.unwrap();
@@ -146,19 +150,19 @@ async fn settled(bench: &Bench, id: &str) {
 }
 
 /// Wait until no pass runs.
-async fn pass_over(bench: &Bench) {
+pub(in crate::host) async fn pass_over(bench: &Bench) {
     until("the pass ends", async || !bench.host.memories.is_running()).await;
 }
 
 /// Turn memories on, with `more` settings, for sessions opened from now.
-fn memories_on(bench: &Bench, more: &str) {
+pub(in crate::host) fn memories_on(bench: &Bench, more: &str) {
     let config = format!("[memories]\ngenerate_memories = true\n{more}");
     std::fs::write(bench.root.join("config.toml"), config).unwrap();
 }
 
 /// What a pass asked for on demand runs with: memories on, on `provider`
 /// at `endpoint`.
-fn config(provider: ProviderType, endpoint: &str) -> KodaConfig {
+pub(in crate::host) fn config(provider: ProviderType, endpoint: &str) -> KodaConfig {
     let mut config = KodaConfig::default_for_testing(provider);
     config.base_url = endpoint.to_string();
     config.model = "test-model".to_string();
@@ -169,7 +173,7 @@ fn config(provider: ProviderType, endpoint: &str) -> KodaConfig {
 
 /// Set session `id`'s updated time to `ago` before now (SQLite's
 /// modifier, such as `-7 hours`).
-async fn touch(bench: &Bench, id: &str, ago: &str) {
+pub(in crate::host) async fn touch(bench: &Bench, id: &str, ago: &str) {
     sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now', ?) WHERE id = ?")
         .bind(ago)
         .bind(id)
@@ -180,7 +184,12 @@ async fn touch(bench: &Bench, id: &str, ago: &str) {
 
 /// A stored session from `origin` in which the user said `said` and the
 /// assistant answered, last used `ago` before now.
-async fn past(bench: &Bench, origin: SessionOrigin, said: &str, ago: &str) -> String {
+pub(in crate::host) async fn past(
+    bench: &Bench,
+    origin: SessionOrigin,
+    said: &str,
+    ago: &str,
+) -> String {
     let turns = [("t1", vec![user("u1", said), says("m1", "Looking into it.")])];
     let id = bench.session(origin, &turns).await;
     // Its first prompt, as a turn stores it: the session's preview.
@@ -201,17 +210,20 @@ async fn job(bench: &Bench, id: &str) -> Option<(String, i64, Option<String>)> {
 }
 
 /// Whether the memory store's file exists.
-fn store_exists(bench: &Bench) -> bool {
+pub(in crate::host) fn store_exists(bench: &Bench) -> bool {
     bench.db.memories().path().exists()
 }
 
-async fn stored(bench: &Bench, id: &str) -> Option<koda_state::memories::Stage1Output> {
+pub(in crate::host) async fn stored(
+    bench: &Bench,
+    id: &str,
+) -> Option<koda_state::memories::Stage1Output> {
     bench.db.memories().stage1_output(id).await.unwrap()
 }
 
 /// Mark session `id` confidential in the sessions' database alone, as if
 /// Koda had stopped before the cleanup that follows the mark.
-async fn mark_without_cleanup(bench: &Bench, id: &str) {
+pub(in crate::host) async fn mark_without_cleanup(bench: &Bench, id: &str) {
     sqlx::query("UPDATE sessions SET confidential = 1 WHERE id = ?")
         .bind(id)
         .execute(bench.db.pool())
@@ -219,7 +231,7 @@ async fn mark_without_cleanup(bench: &Bench, id: &str) {
         .unwrap();
 }
 
-fn from(source: &str) -> SessionOrigin {
+pub(in crate::host) fn from(source: &str) -> SessionOrigin {
     SessionOrigin {
         source: Some(source.to_string()),
         ..Default::default()
@@ -230,8 +242,8 @@ fn from(source: &str) -> SessionOrigin {
 /// pass and asks the model for nothing but the turn, a pass asked for on
 /// demand does nothing, and nothing new is written to disk: not by a
 /// turn, and not by deleting a session or marking one confidential.
-/// Turned on, the turn's own request is the same, byte for byte, and the
-/// one new file is the memory store's.
+/// Turned on, the turn's own request is the same, byte for byte, and what
+/// is new on disk is the memory store's file and the memory folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_runs_while_memories_are_off() {
     let mut bench = Bench::new().await;
@@ -294,7 +306,10 @@ async fn nothing_runs_while_memories_are_off() {
     let requests = chat_requests(&server).await;
     let turns: Vec<&Value> = requests
         .iter()
-        .filter(|request| !request.to_string().contains(EXTRACTS))
+        .filter(|request| {
+            let request = request.to_string();
+            !request.contains(EXTRACTS) && !request.contains(CONSOLIDATES)
+        })
         .collect();
     assert_eq!(turns.len(), 2);
     // But for the day in the system prompt, should midnight fall between.
@@ -310,14 +325,18 @@ async fn nothing_runs_while_memories_are_off() {
         undated(turns[1]),
         "the turn's request is unchanged"
     );
-    // The store's file, with SQLite's own beside it, and nothing else.
+    // The store's file, with SQLite's own beside it; the memory folder
+    // the consolidation that follows the pass works in; and nothing else.
     let new: Vec<String> = files()
         .into_iter()
         .filter(|name| !before.contains(name) && name != "config.toml")
         .collect();
     assert!(
         new.contains(&"db/memories_1.db".to_string())
-            && new.iter().all(|name| name.starts_with("db/memories_1.db")),
+            && new.iter().any(|name| name.starts_with("memories_v2/"))
+            && new.iter().all(
+                |name| name.starts_with("db/memories_1.db") || name.starts_with("memories_v2/")
+            ),
         "{new:?}"
     );
 }
@@ -1213,7 +1232,7 @@ async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
     let effort = |provider, chosen: Option<&str>, model: &str| {
         let mut session = config(provider, "http://127.0.0.1:9/v1");
         session.model_settings.reasoning_effort = chosen.map(str::to_string);
-        extraction_effort(&session, model)
+        effort_for(&session, model, REASONING_EFFORT)
     };
     let low = Some("low".to_string());
     for (provider, chosen, model, sent) in [

@@ -115,6 +115,12 @@ fn system_prompt_for(
     interactive: bool,
     skills: &crate::skills::SkillRegistry,
 ) -> String {
+    // An agent Koda runs for itself in one folder: its prompt is all it is
+    // told. Koda's instructions for working with a user, the sandbox's
+    // and the skills' are about tools it doesn't have.
+    if config.confine.is_some() {
+        return config.system_prompt.clone();
+    }
     let mut prompt = crate::prompt::build_system_prompt(
         &config.system_prompt,
         env,
@@ -165,11 +171,26 @@ impl KodaAgent {
                 refills,
             ),
         ));
+        // An agent Koda runs for itself in this folder: its tools are held
+        // to it, not only left out of what the model is offered.
+        let tools = match &config.confine {
+            Some(confine) => {
+                let hidden: Vec<&str> = confine.hidden.iter().map(String::as_str).collect();
+                let writable: Vec<&str> = confine.writable.iter().map(String::as_str).collect();
+                tools.confined(&config.allowed_tools, &hidden, &writable)?
+            }
+            None => tools,
+        };
         let mut tool_defs = tools.get_definitions(&config.allowed_tools, &config.disallowed_tools);
         // Built-ins only: `turn_tool_defs` adds the MCP tools each turn.
         tool_defs.retain(|d| !crate::mcp::is_mcp_tool_name(&d.name));
 
-        let semantic_memory = memory::load(&project_root)?;
+        // A confined agent is sent no instruction files and no notes: they
+        // are the user's, and its folder's own files are data to it.
+        let semantic_memory = match &config.confine {
+            Some(_) => memory::Memory::default(),
+            None => memory::load(&project_root)?,
+        };
         let env = crate::prompt::EnvironmentInfo {
             project_root: &project_root,
             model: &config.model,

@@ -638,11 +638,17 @@ impl KodaSession {
         // Per turn too: a note saved with `/memory add` or the memory tool,
         // or an edit to an instruction file, reaches the next turn.
         // `memory::load` re-reads only files whose mtime or size changed.
-        let memory = match crate::memory::load(&self.agent.project_root) {
-            Ok(memory) => memory,
-            Err(e) => {
-                tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
-                self.agent.semantic_memory.clone()
+        // Not for a confined agent: an `AGENTS.md` in its folder would be
+        // a file it wrote itself, read back as instructions.
+        let memory = if config.confine.is_some() {
+            crate::memory::Memory::default()
+        } else {
+            match crate::memory::load(&self.agent.project_root) {
+                Ok(memory) => memory,
+                Err(e) => {
+                    tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
+                    self.agent.semantic_memory.clone()
+                }
             }
         };
         // The instructions' block and the notes' block, as the request

@@ -175,6 +175,10 @@ pub mod source {
     pub const APP_SERVER: &str = "appServer";
     /// Started by a session, for one of its sub-agents.
     pub const SUB_AGENT: &str = "subAgent";
+    /// Koda's own, for the agent that consolidates memory, as Codex's
+    /// internal `MemoryConsolidation` source: ephemeral, and deleted when
+    /// the agent is done.
+    pub const MEMORY_CONSOLIDATION: &str = "memoryConsolidation";
 }
 
 /// Which sessions to list, in what order, and from where, as Codex's

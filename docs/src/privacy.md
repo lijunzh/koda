@@ -34,7 +34,13 @@ are collected or transmitted anywhere.
   [Memory from past sessions](./memory.md#memory-from-past-sessions)). A
   confidential session is never sent for this, to any model, and what looks
   like a key, a token or a password is taken out first, by its shape: one
-  with nothing to mark it isn't caught
+  with nothing to mark it isn't caught. The summaries are then consolidated
+  by an agent on the same provider, which reads them (not the sessions)
+  and writes one summary to `memories_v2/`; it can read and write nothing
+  outside that folder and has no network or command tools. A session you
+  delete or mark confidential afterwards is taken out at the next
+  consolidation; until that runs, its file in `memories_v2/session_summaries/`
+  and what the summary says of it are still on disk
 - Version checks query crates.io only (no Koda-specific server)
 - With an Anthropic key, the Claude aliases ask Anthropic's Models API for the
   newest model ids
@@ -59,6 +65,9 @@ rm ~/.config/koda/db/koda.db
 # Delete the summaries of past sessions (there only with [memories] on).
 # With Koda stopped, and with SQLite's files beside it (-wal, -shm):
 rm ~/.config/koda/db/memories_1.db*
+
+# Delete the memory consolidated from them
+rm -r ~/.config/koda/memories_v2 ~/.config/koda/memories_v2.lock
 
 # Delete what you typed (the TUI's ↑ / ↓ history)
 rm ~/.config/koda/history.jsonl

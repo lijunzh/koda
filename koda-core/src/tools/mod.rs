@@ -335,7 +335,26 @@ pub struct ToolRegistry {
     /// also route through the hostname-filtered proxy. Independent
     /// from `proxy_port` so tests can attach one without the other.
     socks5_port: std::sync::RwLock<Option<u16>>,
+    /// Set for an agent Koda runs for itself in one folder
+    /// ([`Self::confined`]): the only tools that run, and the folder they
+    /// see.
+    confinement: Option<Confinement>,
 }
+
+/// What a confined registry holds its agent to ([`ToolRegistry::confined`]).
+#[derive(Debug, Clone)]
+struct Confinement {
+    /// The only tools that run.
+    tools: Vec<String>,
+    /// The folder, and what in it may be read and written.
+    fs: koda_sandbox::fs::ConfinedFileSystem,
+}
+
+/// The tools a confined agent may be given: the ones that read and write
+/// files through the registry's file system and do nothing else. A shell,
+/// the web, MCP, sub-agents, questions and Koda's notes are not among
+/// them, and `List` reads folders on its own.
+pub const CONFINABLE_TOOLS: [&str; 5] = ["Read", "Write", "Edit", "Glob", "Grep"];
 
 impl ToolRegistry {
     /// Create a new registry with all built-in tools.
@@ -399,7 +418,90 @@ impl ToolRegistry {
             shell_search: std::sync::atomic::AtomicBool::new(false),
             takes_pdfs: std::sync::atomic::AtomicBool::new(false),
             socks5_port: std::sync::RwLock::new(None),
+            confinement: None,
         }
+    }
+
+    /// Hold this registry's agent to its folder (the project root, which
+    /// must exist): only `tools` run, each of [`CONFINABLE_TOOLS`]; they
+    /// read nothing outside the folder, nothing under a `hidden` name in
+    /// it, and through no link; and they write only the `writable` files,
+    /// given relative to the folder. For an agent Koda runs for itself,
+    /// such as memory consolidation.
+    ///
+    /// It is enforced here, not only in what the model is offered: a call
+    /// to any other tool, or with a path that leaves the folder, is
+    /// answered with a refusal ([`Self::refusal`]) before anything of it
+    /// runs, and the file tools' file system refuses the same paths
+    /// ([`koda_sandbox::fs::ConfinedFileSystem`]).
+    pub fn confined(
+        mut self,
+        tools: &[String],
+        hidden: &[&str],
+        writable: &[&str],
+    ) -> Result<Self> {
+        if let Some(other) = tools
+            .iter()
+            .find(|tool| !CONFINABLE_TOOLS.contains(&tool.as_str()))
+        {
+            anyhow::bail!("{other} can't be confined to a folder");
+        }
+        use anyhow::Context as _;
+        let fs = koda_sandbox::fs::ConfinedFileSystem::new(&self.project_root)
+            .with_context(|| format!("no folder {}", self.project_root.display()))?
+            .hiding(hidden)
+            .writing_only(writable);
+        self.project_root = fs.root().to_path_buf();
+        self.fs = Arc::new(fs.clone());
+        self.confinement = Some(Confinement {
+            tools: tools.to_vec(),
+            fs,
+        });
+        Ok(self)
+    }
+
+    /// Why a confined registry won't run the call `name` with
+    /// `arguments`, or `None` when it will (always, for a registry that
+    /// isn't confined): the tool isn't one of its agent's, or one of the
+    /// call's paths is outside the folder, hidden, a link, or not a file
+    /// the agent writes. Checked before a call is validated, previewed,
+    /// approved or run, and again as it runs.
+    pub fn refusal(&self, name: &str, arguments: &str) -> Option<String> {
+        let confinement = self.confinement.as_ref()?;
+        if !confinement.tools.iter().any(|tool| tool == name) {
+            return Some(format!(
+                "{name} is not available to this agent. Its tools are {}, in {} only.",
+                confinement.tools.join(", "),
+                self.project_root.display()
+            ));
+        }
+        let raw = arguments.trim();
+        let args: Value = match serde_json::from_str(if raw.is_empty() { "{}" } else { raw }) {
+            Ok(args) => args,
+            Err(e) => return Some(format!("Invalid JSON arguments: {e}")),
+        };
+        // The path a file tool takes, under either of its names; a search
+        // without one starts at the folder.
+        let given = ["file_path", "path"]
+            .iter()
+            .filter_map(|key| args.get(key).and_then(Value::as_str));
+        for path in given {
+            let path = resolve_path_unrestricted(&self.project_root, path);
+            let checked = match name {
+                "Write" | "Edit" => confinement.fs.writable(&path),
+                _ => confinement.fs.readable(&path),
+            };
+            if let Err(why) = checked {
+                return Some(format!("{name} refused: {why}."));
+            }
+        }
+        if name == "Glob"
+            && let Some(pattern) = args.get("pattern").and_then(Value::as_str)
+            && let Some(why) = koda_sandbox::fs::ConfinedFileSystem::refuses_pattern(pattern)
+        {
+            return Some(format!("{name} refused: {why}."));
+        }
+        None
     }
 
     /// Share an existing file-read cache (e.g. from the parent agent).
@@ -774,6 +876,16 @@ impl ToolRegistry {
         can_ask: bool,
         mode: crate::trust::TrustMode,
     ) -> ToolResult {
+        // A confined registry runs nothing it would refuse, whoever calls.
+        if let Some(refusal) = self.refusal(name, arguments) {
+            return ToolResult {
+                output: format!("Error: {refusal}"),
+                success: false,
+                full_output: None,
+                images: Vec::new(),
+                exit_code: None,
+            };
+        }
         let raw = arguments.trim();
         let raw = if raw.is_empty() { "{}" } else { raw };
         let args: Value = match serde_json::from_str(raw) {
@@ -2326,6 +2438,10 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
         _ => format!("Execute: {tool_name}"),
     }
 }
+
+#[cfg(test)]
+#[path = "confined_tests.rs"]
+mod confined_tests;
 
 #[cfg(test)]
 mod describe_action_tests {

@@ -19,6 +19,18 @@
 //!   updated time as the job's watermark, so the session isn't looked at
 //!   again until it changes.
 //!
+//! **Consolidation** is one more job in `jobs`, a single row for the whole
+//! store (kind [`JOB_KIND_CONSOLIDATE_GLOBAL`]): claimed under a token with
+//! a lease its holder keeps alive, not claimed again for six hours after a
+//! success or for its retry delay after a failure. What it takes is chosen
+//! from `stage1_outputs` ([`MemoryStore::consolidation_selection`]), and a
+//! success records which rows it took (`selected_for_phase2`, with the
+//! `source_updated_at` each had), as Codex does: a row in the last
+//! selection isn't pruned. Storing or removing a summary enqueues the job,
+//! which ends a failure's wait and leaves a cooldown, as in Codex; Koda's
+//! own is that removing a session's row the last consolidation took ends
+//! the cooldown too, so what was made from it isn't kept six hours more.
+//!
 //! **The file** is `memories_1.db` beside the sessions' database
 //! ([`crate::sqlite::MEMORIES_DB`]), opened as Koda's other files are and
 //! readable by its owner only, with its own schema version. It can be
@@ -42,15 +54,17 @@
 //! - A crash between the sessions' write and the cleanup leaves rows
 //!   behind; every pass starts by removing rows whose session is gone or
 //!   confidential ([`MemoryStore::forget_stale_sessions`]).
-//! - Whatever reads summaries later (consolidation, the read path) must
-//!   check the session's mark again when it selects them, as Codex's
-//!   selection checks a thread's memory mode: this file alone can't say.
+//! - The selection for a consolidation reads each chosen session's row
+//!   again and drops and removes one that is gone or confidential, as
+//!   Codex's selection checks a thread's memory mode: this file alone
+//!   can't say. Whatever reads summaries later (the read path) must too.
 //!
 //! Times are Unix seconds.
 //!
-//! The claim's SQL is adapted from Codex's `try_claim_stage1_job`, and the
-//! tables from its `0001_memories.sql` (at 065e18b040, Apache-2.0; see
-//! NOTICE).
+//! The claims' SQL is adapted from Codex's `try_claim_stage1_job` and
+//! `try_claim_global_phase2_job`, the selection from its
+//! `get_phase2_input_selection`, and the tables from its
+//! `0001_memories.sql` (at 065e18b040, Apache-2.0; see NOTICE).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,9 +84,19 @@ pub const JOB_KIND_STAGE1: &str = "memory_stage1";
 const DEFAULT_RETRY_REMAINING: i64 = 3;
 
 /// The file's schema version, kept in its `user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 1";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 2";
+
+/// The kind of the one job that consolidates the whole store: Codex's.
+pub const JOB_KIND_CONSOLIDATE_GLOBAL: &str = "memory_consolidate_global";
+
+/// The key of that job's row: Codex's.
+const CONSOLIDATION_JOB_KEY: &str = "global";
+
+/// How long after a consolidation that succeeded, with or without
+/// changes, the next may start: Codex's six hours.
+pub const CONSOLIDATION_COOLDOWN_SECONDS: i64 = 6 * 60 * 60;
 
 /// How many sessions one statement asks the sessions' database about.
 const SESSIONS_PER_QUERY: usize = 500;
@@ -123,6 +147,39 @@ pub struct Stage1Job {
     pub last_error: Option<String>,
     /// The session's updated time it last succeeded at.
     pub last_success_watermark: Option<i64>,
+}
+
+/// A summary a consolidation takes, with what its session's row says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedOutput {
+    /// The summary.
+    pub output: Stage1Output,
+    /// The folder the session ran in, when recorded.
+    pub cwd: Option<String>,
+    /// When the session was made.
+    pub created_at: i64,
+}
+
+/// What came of trying to claim the consolidation job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsolidationClaimOutcome {
+    /// Claimed, under this token.
+    Claimed {
+        /// What finishing the job takes.
+        ownership_token: String,
+        /// The newest session time enqueued so far: bookkeeping, as in
+        /// Codex.
+        input_watermark: i64,
+    },
+    /// It failed and its retry time hasn't come.
+    SkippedRetryUnavailable,
+    /// It succeeded within the cooldown.
+    SkippedCooldown,
+    /// Another claim holds it.
+    SkippedRunning,
+    /// There is no store: nothing was ever extracted, so there is nothing
+    /// to consolidate, and no file is made to say so. Koda's own.
+    SkippedNothingStored,
 }
 
 /// What came of trying to claim one session's extraction.
@@ -198,6 +255,24 @@ impl MemoryStore {
     /// Where the file is, or will be.
     pub fn path(&self) -> PathBuf {
         self.folder.join(MEMORIES_DB.filename)
+    }
+
+    /// The folder the store's own folder is in: Koda's config folder,
+    /// where the memory made from this store is kept, so every Koda on
+    /// one store has one memory folder.
+    pub fn home(&self) -> Option<PathBuf> {
+        self.folder.parent().map(Path::to_path_buf)
+    }
+
+    /// The sessions a consolidation agent ran in that are still stored:
+    /// each is deleted as its agent ends, so these were left by a Koda
+    /// that stopped mid-run. For the next consolidation to delete.
+    pub async fn consolidation_agent_sessions(&self) -> Result<Vec<String>> {
+        let ids: Vec<(String,)> = sqlx::query_as("SELECT id FROM sessions WHERE source = ?")
+            .bind(crate::session_store::source::MEMORY_CONSOLIDATION)
+            .fetch_all(&self.sessions)
+            .await?;
+        Ok(ids.into_iter().map(|(id,)| id).collect())
     }
 
     /// The file's connections, making the file if there is none: for a
@@ -519,6 +594,7 @@ impl MemoryStore {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        enqueue_consolidation(&mut tx, source_updated_at).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -539,10 +615,14 @@ impl MemoryStore {
             tx.commit().await?;
             return Ok(false);
         }
-        sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
+        let removed = sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
             .bind(session_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+        if removed > 0 {
+            enqueue_consolidation(&mut tx, now()).await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
@@ -659,9 +739,11 @@ impl MemoryStore {
         .transpose()
     }
 
-    /// Remove up to `limit` stored rows not used for `max_unused_days`,
-    /// the stalest first: by when each was last used, or by its session's
-    /// updated time when it never was. The jobs' watermarks stay, so a
+    /// Remove up to `limit` stored rows not used for `max_unused_days`
+    /// and not among those the last consolidation took (its files are
+    /// made from them), the stalest first: by when each was last used, or
+    /// by its session's updated time when it never was. The jobs'
+    /// watermarks stay, so a
     /// pruned session isn't extracted again until it changes. Returns how
     /// many went; none, with no file made, when there is no file.
     pub async fn prune_stage1_outputs_for_retention(
@@ -680,7 +762,8 @@ impl MemoryStore {
             "DELETE FROM stage1_outputs
               WHERE session_id IN (
                   SELECT session_id FROM stage1_outputs
-                   WHERE COALESCE(last_usage, source_updated_at) < ?
+                   WHERE selected_for_phase2 = 0
+                     AND COALESCE(last_usage, source_updated_at) < ?
                    ORDER BY COALESCE(last_usage, source_updated_at) ASC,
                             source_updated_at ASC, session_id ASC
                    LIMIT ?
@@ -778,6 +861,354 @@ impl MemoryStore {
         Ok(forgotten)
     }
 
+    /// Try to claim the store's one consolidation job for `lease_seconds`,
+    /// as Codex claims its global phase 2 job. Not claimed while another
+    /// claim's lease runs, before a failure's retry time, or within
+    /// [`CONSOLIDATION_COOLDOWN_SECONDS`] of a success; `force` waives the
+    /// last two, for a run asked for on demand. Whether there is work is
+    /// not decided here: the memory folder's diff says, once claimed.
+    /// With no file nothing is claimed and none is made.
+    pub async fn try_claim_consolidation(
+        &self,
+        worker: &str,
+        lease_seconds: i64,
+        force: bool,
+    ) -> Result<ConsolidationClaimOutcome> {
+        let now = now();
+        let lease_until = now.saturating_add(lease_seconds.max(0));
+        let cooldown_cutoff = now.saturating_sub(CONSOLIDATION_COOLDOWN_SECONDS);
+        let ownership_token = uuid::Uuid::new_v4().to_string();
+        let Some(pool) = self.existing().await? else {
+            return Ok(ConsolidationClaimOutcome::SkippedNothingStored);
+        };
+        let mut tx = pool.begin_immediate().await?;
+
+        let job = sqlx::query(
+            "SELECT status, lease_until, retry_at, input_watermark, finished_at, last_error
+               FROM jobs WHERE kind = ? AND job_key = ?",
+        )
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(job) = job else {
+            sqlx::query(
+                "INSERT INTO jobs (
+                     kind, job_key, status, worker_id, ownership_token, started_at,
+                     finished_at, lease_until, retry_at, retry_remaining, last_error,
+                     input_watermark, last_success_watermark
+                 ) VALUES (?, ?, 'running', ?, ?, ?, NULL, ?, NULL, ?, NULL, 0, 0)",
+            )
+            .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+            .bind(CONSOLIDATION_JOB_KEY)
+            .bind(worker)
+            .bind(&ownership_token)
+            .bind(now)
+            .bind(lease_until)
+            .bind(DEFAULT_RETRY_REMAINING)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            return Ok(ConsolidationClaimOutcome::Claimed {
+                ownership_token,
+                input_watermark: 0,
+            });
+        };
+        let status: String = job.try_get("status")?;
+        let lease: Option<i64> = job.try_get("lease_until")?;
+        let retry_at: Option<i64> = job.try_get("retry_at")?;
+        let finished_at: Option<i64> = job.try_get("finished_at")?;
+        let last_error: Option<String> = job.try_get("last_error")?;
+        let input_watermark: Option<i64> = job.try_get("input_watermark")?;
+        let outcome = if status == "running" && lease.is_some_and(|lease| lease > now) {
+            Some(ConsolidationClaimOutcome::SkippedRunning)
+        } else if !force && retry_at.is_some_and(|retry_at| retry_at > now) {
+            Some(ConsolidationClaimOutcome::SkippedRetryUnavailable)
+        } else if !force
+            && last_error.is_none()
+            && finished_at.is_some_and(|finished| finished > cooldown_cutoff)
+        {
+            Some(ConsolidationClaimOutcome::SkippedCooldown)
+        } else {
+            None
+        };
+        if let Some(outcome) = outcome {
+            tx.commit().await?;
+            return Ok(outcome);
+        }
+        sqlx::query(
+            "UPDATE jobs
+                SET status = 'running', worker_id = ?, ownership_token = ?, started_at = ?,
+                    finished_at = NULL, lease_until = ?, retry_at = NULL, last_error = NULL
+              WHERE kind = ? AND job_key = ?",
+        )
+        .bind(worker)
+        .bind(&ownership_token)
+        .bind(now)
+        .bind(lease_until)
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ConsolidationClaimOutcome::Claimed {
+            ownership_token,
+            input_watermark: input_watermark.unwrap_or(0),
+        })
+    }
+
+    /// Keep a claimed consolidation's lease alive for another
+    /// `lease_seconds`. `false` when `ownership_token` no longer holds the
+    /// job: its holder must stop and publish nothing.
+    pub async fn heartbeat_consolidation(
+        &self,
+        ownership_token: &str,
+        lease_seconds: i64,
+    ) -> Result<bool> {
+        let kept = sqlx::query(
+            "UPDATE jobs SET lease_until = ?
+              WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?",
+        )
+        .bind(now().saturating_add(lease_seconds.max(0)))
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .bind(ownership_token)
+        .execute_write(self.open().await?)
+        .await?
+        .rows_affected();
+        Ok(kept > 0)
+    }
+
+    /// Finish a claimed consolidation that succeeded, with or without
+    /// changes: the job is `done`, which starts its cooldown, its
+    /// watermark is at least `completed_watermark`, and `selected` (each a
+    /// session and the `source_updated_at` its row had) are recorded as
+    /// the rows this consolidation took, in place of the last one's.
+    /// `false`, with nothing recorded, when `ownership_token` no longer
+    /// holds the job.
+    pub async fn mark_consolidation_succeeded(
+        &self,
+        ownership_token: &str,
+        completed_watermark: i64,
+        selected: &[(String, i64)],
+    ) -> Result<bool> {
+        let pool = self.open().await?;
+        let mut tx = pool.begin_immediate().await?;
+        let finished = sqlx::query(
+            "UPDATE jobs
+                SET status = 'done', finished_at = ?, lease_until = NULL, last_error = NULL,
+                    last_success_watermark = max(COALESCE(last_success_watermark, 0), ?)
+              WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?",
+        )
+        .bind(now())
+        .bind(completed_watermark)
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .bind(ownership_token)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if finished == 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE stage1_outputs
+                SET selected_for_phase2 = 0, selected_for_phase2_source_updated_at = NULL
+              WHERE selected_for_phase2 != 0
+                 OR selected_for_phase2_source_updated_at IS NOT NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let mut removed = false;
+        for (session_id, source_updated_at) in selected {
+            let taken = sqlx::query(
+                "UPDATE stage1_outputs
+                    SET selected_for_phase2 = 1, selected_for_phase2_source_updated_at = ?
+                  WHERE session_id = ? AND source_updated_at = ?",
+            )
+            .bind(source_updated_at)
+            .bind(session_id)
+            .bind(source_updated_at)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if taken == 0 {
+                let still: Option<(i64,)> =
+                    sqlx::query_as("SELECT 1 FROM stage1_outputs WHERE session_id = ?")
+                        .bind(session_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                removed |= still.is_none();
+            }
+        }
+        // A row it took was removed while it ran (its session deleted or
+        // marked confidential, most likely): what it wrote may hold what
+        // must not be kept, so the next one doesn't wait.
+        if removed {
+            waive_consolidation_cooldown(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Fail a claimed consolidation: it is `error` with `failure_reason`
+    /// and not claimed again for `retry_delay_seconds`, unless a session
+    /// is extracted meanwhile. `false` when `ownership_token` no longer
+    /// holds the job.
+    pub async fn mark_consolidation_failed(
+        &self,
+        ownership_token: &str,
+        failure_reason: &str,
+        retry_delay_seconds: i64,
+    ) -> Result<bool> {
+        let now = now();
+        let failed = sqlx::query(
+            "UPDATE jobs
+                SET status = 'error', finished_at = ?, lease_until = NULL, retry_at = ?,
+                    retry_remaining = max(retry_remaining - 1, 0), last_error = ?
+              WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?",
+        )
+        .bind(now)
+        .bind(now.saturating_add(retry_delay_seconds.max(0)))
+        .bind(failure_reason)
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .bind(ownership_token)
+        .execute_write(self.open().await?)
+        .await?
+        .rows_affected();
+        Ok(failed > 0)
+    }
+
+    /// Give a claimed consolidation back unfinished, for a run a turn
+    /// stopped: the job is `pending`, with no retry delay and no cooldown,
+    /// so the next quiet stretch may claim it at once. Koda's own. `false`
+    /// when `ownership_token` no longer holds the job.
+    pub async fn release_consolidation(&self, ownership_token: &str) -> Result<bool> {
+        let released = sqlx::query(
+            "UPDATE jobs SET status = 'pending', lease_until = NULL
+              WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?",
+        )
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .bind(ownership_token)
+        .execute_write(self.open().await?)
+        .await?
+        .rows_affected();
+        Ok(released > 0)
+    }
+
+    /// The consolidation job, as it stands, if there is one.
+    pub async fn consolidation_job(&self) -> Result<Option<Stage1Job>> {
+        let Some(pool) = self.existing().await? else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            "SELECT status, retry_remaining, last_error, last_success_watermark
+               FROM jobs WHERE kind = ? AND job_key = ?",
+        )
+        .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+        .bind(CONSOLIDATION_JOB_KEY)
+        .fetch_optional(pool)
+        .await?;
+        row.map(|row| {
+            Ok(Stage1Job {
+                status: row.try_get("status")?,
+                retry_remaining: row.try_get("retry_remaining")?,
+                last_error: row.try_get("last_error")?,
+                last_success_watermark: row.try_get("last_success_watermark")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// The summaries a consolidation takes, `limit` at most, as Codex
+    /// selects its phase 2 input: those with something in them that were
+    /// used within `max_unused_days`, or never used and made from a
+    /// session updated within them; the most used first, then the most
+    /// recently used (or updated, when never used), then the most recently
+    /// updated; returned by session id, so the files made from them don't
+    /// move as their rank does.
+    ///
+    /// Each one's session is read from the sessions' database as it is
+    /// taken, for the folder it ran in and when it was made, and because
+    /// this store can't say what has become of a session since (Koda's
+    /// check, where Codex checks a thread's memory mode): a summary whose
+    /// session is gone or confidential is not returned, and its rows are
+    /// removed. An archived session's summary is kept, as in Codex.
+    pub async fn consolidation_selection(
+        &self,
+        limit: usize,
+        max_unused_days: i64,
+    ) -> Result<Vec<SelectedOutput>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(pool) = self.existing().await? else {
+            return Ok(Vec::new());
+        };
+        let cutoff = now().saturating_sub(max_unused_days.max(0).saturating_mul(86_400));
+        let ranked: Vec<(String,)> = sqlx::query_as(
+            "SELECT session_id FROM stage1_outputs
+              WHERE length(trim(session_summary)) > 0
+                AND ((last_usage IS NOT NULL AND last_usage >= ?)
+                     OR (last_usage IS NULL AND source_updated_at >= ?))
+              ORDER BY COALESCE(usage_count, 0) DESC,
+                       COALESCE(last_usage, source_updated_at) DESC,
+                       source_updated_at DESC,
+                       session_id DESC",
+        )
+        .bind(cutoff)
+        .bind(cutoff)
+        .fetch_all(pool)
+        .await?;
+        let mut selected = Vec::new();
+        let mut stale: Vec<String> = Vec::new();
+        for (session_id,) in ranked {
+            if selected.len() >= limit {
+                break;
+            }
+            let session: Option<(bool, Option<String>, i64)> = sqlx::query_as(
+                "SELECT confidential, project_root,
+                        CAST(strftime('%s', created_at) AS INTEGER)
+                   FROM sessions WHERE id = ?",
+            )
+            .bind(&session_id)
+            .fetch_optional(&self.sessions)
+            .await?;
+            let Some((false, cwd, created_at)) = session else {
+                stale.push(session_id);
+                continue;
+            };
+            // Read after the session's row: a mark set before that read
+            // was seen, and one set after it removes this row.
+            if let Some(output) = self.stage1_output(&session_id).await? {
+                selected.push(SelectedOutput {
+                    output,
+                    cwd,
+                    created_at,
+                });
+            }
+        }
+        if !stale.is_empty() {
+            let stale: Vec<&str> = stale.iter().map(String::as_str).collect();
+            self.forget_sessions(&stale).await?;
+        }
+        selected.sort_by(|a, b| a.output.session_id.cmp(&b.output.session_id));
+        Ok(selected)
+    }
+
+    /// Whether session `session_id` may still have its summary in memory:
+    /// it exists and isn't confidential. For a consolidation to ask again
+    /// just before it publishes.
+    pub async fn session_keeps_memory(&self, session_id: &str) -> Result<bool> {
+        Ok(!matches!(
+            self.session_state(session_id).await?,
+            SessionState::Gone | SessionState::Confidential
+        ))
+    }
+
     /// What has become of session `session_id`, by its own row.
     async fn session_state(&self, session_id: &str) -> Result<SessionState> {
         let row: Option<(bool, bool)> = sqlx::query_as(
@@ -857,6 +1288,33 @@ async fn migrate(pool: &SqlitePool) -> Result<()> {
             sqlx::query(statement).execute(&mut *tx).await?;
         }
     }
+    // Version 2: which rows the last successful consolidation took, as
+    // Codex's `stage1_outputs` keeps it. Checked, since a file whose
+    // version was lost may have the columns already.
+    if found < 2 {
+        for (column, add) in [
+            (
+                "selected_for_phase2",
+                "ALTER TABLE stage1_outputs
+                   ADD COLUMN selected_for_phase2 INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "selected_for_phase2_source_updated_at",
+                "ALTER TABLE stage1_outputs
+                   ADD COLUMN selected_for_phase2_source_updated_at INTEGER",
+            ),
+        ] {
+            let present: Option<(String,)> = sqlx::query_as(
+                "SELECT name FROM pragma_table_info('stage1_outputs') WHERE name = ?",
+            )
+            .bind(column)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if present.is_none() {
+                sqlx::query(add).execute(&mut *tx).await?;
+            }
+        }
+    }
     if found < SCHEMA_VERSION {
         sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
     }
@@ -886,15 +1344,77 @@ async fn up_to_date(pool: &SqlitePool, session_id: &str, source_updated_at: i64)
 
 /// Remove session `session_id`'s stored row and its job.
 async fn forget(conn: &mut sqlx::SqliteConnection, session_id: &str) -> Result<()> {
+    let selected: Option<(i64,)> =
+        sqlx::query_as("SELECT selected_for_phase2 FROM stage1_outputs WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&mut *conn)
+            .await?;
     sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
         .bind(session_id)
         .execute(&mut *conn)
         .await?;
+    // The last consolidation took it: the next has something to forget,
+    // and doesn't wait out a cooldown to forget it (Koda's own: a session
+    // is deleted or marked confidential so that nothing of it is kept).
+    if selected.is_some_and(|(selected,)| selected != 0) {
+        enqueue_consolidation(conn, now()).await?;
+        waive_consolidation_cooldown(conn).await?;
+    }
     sqlx::query("DELETE FROM jobs WHERE kind = ? AND job_key = ?")
         .bind(JOB_KIND_STAGE1)
         .bind(session_id)
         .execute(&mut *conn)
         .await?;
+    Ok(())
+}
+
+/// Note that consolidation has new input as of `input_watermark`, as
+/// Codex enqueues its global job: the job's row is made if there is none,
+/// and one that isn't running is `pending` again with no retry delay, so a
+/// consolidation that failed is tried again once something has changed.
+/// Its cooldown after a success stays. The watermark is bookkeeping: the
+/// memory folder's diff decides whether there is work.
+async fn enqueue_consolidation(
+    conn: &mut sqlx::SqliteConnection,
+    input_watermark: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO jobs (
+             kind, job_key, status, worker_id, ownership_token, started_at, finished_at,
+             lease_until, retry_at, retry_remaining, last_error, input_watermark,
+             last_success_watermark
+         ) VALUES (?, ?, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, ?, NULL, ?, 0)
+         ON CONFLICT(kind, job_key) DO UPDATE SET
+             status = CASE WHEN jobs.status = 'running' THEN 'running' ELSE 'pending' END,
+             retry_at = CASE WHEN jobs.status = 'running' THEN jobs.retry_at ELSE NULL END,
+             retry_remaining = max(jobs.retry_remaining, excluded.retry_remaining),
+             input_watermark = CASE
+                 WHEN excluded.input_watermark > COALESCE(jobs.input_watermark, 0)
+                     THEN excluded.input_watermark
+                 ELSE COALESCE(jobs.input_watermark, 0) + 1
+             END",
+    )
+    .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+    .bind(CONSOLIDATION_JOB_KEY)
+    .bind(DEFAULT_RETRY_REMAINING)
+    .bind(input_watermark)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Let the consolidation job be claimed without waiting out the cooldown
+/// its last success started, unless it is running: it is `pending`, with
+/// no finish time. A failure's retry time is the enqueue's to lift.
+async fn waive_consolidation_cooldown(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET status = 'pending', finished_at = NULL
+          WHERE kind = ? AND job_key = ? AND status != 'running' AND last_error IS NULL",
+    )
+    .bind(JOB_KIND_CONSOLIDATE_GLOBAL)
+    .bind(CONSOLIDATION_JOB_KEY)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 

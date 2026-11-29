@@ -2254,6 +2254,7 @@ version = "0.8.3"
 dependencies = [
  "anyhow",
  "koda-config",
+ "koda-git",
  "regex",
  "serde",
  "serde_json",

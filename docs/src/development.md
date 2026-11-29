@@ -142,7 +142,7 @@ koda/
 ├── koda-git/               # One hardened way to run git: no hooks, fsmonitor, filters, external diff or textconv
 ├── koda-protocol/          # The client protocol: JSON-RPC messages and their types
 ├── koda-client/            # The client API: Koda in-process, typed requests, the event queue
-├── koda-server/            # Koda's host: sessions, config, MCP, koda serve --stdio, fuzzyFileSearch (host/memories.rs: the memory pipeline's passes)
+├── koda-server/            # Koda's host: sessions, config, MCP, koda serve --stdio, fuzzyFileSearch (host/memories.rs: the memory pipeline's passes; host/consolidation.rs: a consolidation and its agent)
 ├── koda-config/            # config.toml: reading, checking and editing it, keeping comments
 ├── koda-providers/         # Model providers (Anthropic, Gemini, OpenAI-compatible) and the model tables
 │   ├── src/
@@ -168,11 +168,13 @@ koda/
 │       ├── lib.rs          # Loading instruction files and notes
 │       ├── update.rs       # The notes files' one locked, atomic writer
 │       ├── extraction.rs   # Memory from past sessions: choosing a session's rows, the prompt, the answer
+│       ├── consolidation.rs # The memory folder (memories_v2): its lock, its files, the agent's prompt, the summary's checks
+│       ├── baseline.rs     # The memory folder's git baseline: what changed since the last consolidation
 │       └── redact.rs       # Secrets taken out of what the memory pipeline sends and keeps
 ├── koda-state/             # Stored state, apart from the engine
 │   └── src/
 │       ├── session_store.rs  # SessionStore trait: the session storage contract, and its types
-│       ├── memories.rs     # Generated memory: what was extracted from each session, and the jobs' claims, in a file of its own (memories_1.db)
+│       ├── memories.rs     # Generated memory: what was extracted from each session, the jobs' claims (extraction's and the one consolidation's) and which summaries a consolidation takes, in a file of its own (memories_1.db)
 │       ├── db/             # Database: the trait over SQLite (WAL mode), with its context cache and tests
 │       ├── sqlite.rs       # How each SQLite file is opened: one spec per file (koda.db, logs_1.db, memories_1.db)
 │       └── log_db/         # The log database: store, limits, and the tracing layer that fills it

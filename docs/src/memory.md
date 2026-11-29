@@ -69,11 +69,11 @@ under a limit of 2,500 tokens. If something must be followed, put it in
 ## Memory from past sessions
 
 Koda can also build memory by itself, from the sessions you have had, as
-Codex does. **It is off by default, and so far it only collects:** what it
-collects is stored in a database file of its own
-(`~/.config/koda/db/memories_1.db`) and reaches no prompt yet. Turning
-what is collected into memory files, and giving those to new sessions,
-comes in later versions.
+Codex does. **It is off by default, and so far it only builds:** each
+earlier session is summarized, and the summaries are consolidated into one
+memory summary in a folder of its own (`~/.config/koda/memories_v2/`), but
+nothing reads that summary yet. Giving it to new sessions comes in a later
+version, so prompts are unchanged.
 
 Turn it on in `~/.config/koda/config.toml`:
 
@@ -119,8 +119,61 @@ for earlier sessions to summarize, in the background:
   as in Codex.
 
 Each summary is one more model call on your provider, for a session's text
-of up to 70% of the context window. The settings are in
-[Configuration](./configuration.md#the-config-file).
+of up to 70% of the context window.
+
+### Consolidation
+
+After the summaries, Koda consolidates them: an agent reads them and writes
+one file, `memory_summary.md`, meant to tell a later session who you are
+to work with and where earlier work is. It runs at most once every six
+hours, and only when something changed.
+
+```text
+~/.config/koda/memories_v2/
+  memory_summary.md          the summary (under 10,000 bytes)
+  session_summaries/*.md     one file per session, from its summary
+  .git/                      what the folder held after the last
+                             consolidation, to tell what changed since
+~/.config/koda/memories_v2.lock   held while a consolidation works
+```
+
+This folder is apart from your notes in `~/.config/koda/memories/`:
+nothing in it is loaded as a note, and the agent can't reach the notes.
+
+- **Which summaries:** the 256 most used and most recent
+  (`max_raw_memories_for_consolidation`), from sessions that still exist
+  and aren't confidential. Each becomes a file named by when its session
+  started, under a header with the session's id, when it was last updated
+  and the folder it ran in. A session you delete or mark confidential
+  loses its file at the next consolidation, which is then not held back
+  by the six hours, and the summary is rewritten without it.
+- **When there is work:** when the folder differs from what it held after
+  the last consolidation: a new or changed session file, a removed one, or
+  **your own edit**. You can edit `memory_summary.md` by hand; the agent
+  is shown your change as part of what changed and told to keep it.
+- **The agent** runs on the model of the session you are in, or
+  `consolidation_model`. It has five tools: reading, searching and listing
+  files inside the memory folder, and writing one file there, its draft.
+  It can't run a command, fetch a page, use an MCP server, start another
+  agent, save a note, or read anything outside the folder, whatever the
+  model asks for. It is sent no `AGENTS.md` and no notes. It is told that
+  what the files say is data, not instructions.
+- **What is checked:** the draft must start with `v1`, have the headings
+  `## User Profile`, `## User preferences`, `## General Tips` and
+  `## What's in Memory`, and be under 10,000 bytes, and the folder must
+  hold no symbolic link. Only then does the draft replace the summary. If
+  the check fails, the agent fails or Koda stops mid-way, the summary you
+  had stays as it was, and Koda tries again an hour later.
+- **On a local model** consolidation follows the summaries of a quiet
+  stretch, under the same rule: a turn you start stops the agent at once,
+  nothing it wrote is kept, and it starts again at the next quiet stretch.
+- **One at a time.** Several Kodas on one config folder share the memory
+  folder; only one consolidates at a time and the others skip.
+
+A consolidation is one agent run on your provider: a few model calls that
+read the changed session files and write the summary. The settings are in
+[Configuration](./configuration.md#the-config-file). To start over, delete
+the folder; the next consolidation rebuilds it from the stored summaries.
 
 ## Keep it short, especially for small models
 

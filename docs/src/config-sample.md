@@ -160,12 +160,14 @@ unknown key in `-c` stops the run instead.
 # log_dir = "logs"
 
 # ── Memory from past sessions ──────────────────────────────────────────
-# Off unless generate_memories is true. So far Koda only collects a summary
-# of each earlier session; nothing is added to a prompt yet.
+# Off unless generate_memories is true. So far Koda only builds the memory:
+# a summary of each earlier session, consolidated into one summary in
+# ~/.config/koda/memories_v2/. Nothing is added to a prompt yet.
 
 # [memories]
 # true: when you send a message, Koda summarizes earlier sessions of yours
-# in the background, one model call each. Unset: false.
+# in the background, one model call each, and consolidates the summaries,
+# at most every six hours. Unset: false.
 # generate_memories = true
 # Whether memory built from those summaries is given to new sessions.
 # Nothing reads it yet. Unset: false.
@@ -179,16 +181,18 @@ unknown key in `-c` stops the run instead.
 # Days after which a summary nothing has used is dropped (0 to 365).
 # Unset: 30.
 # max_unused_days = 30
-# The most summaries a consolidation takes (1 to 4096); nothing
-# consolidates yet. Unset: 256.
+# The most summaries a consolidation takes (1 to 4096), the most used and
+# most recent first. Unset: 256.
 # max_raw_memories_for_consolidation = 256
 # The model summaries are asked of, on the provider of the session you are
 # in. Unset: that session's model.
 # extract_model = "claude-haiku-5-5"
-# The model consolidation will run on; nothing reads it yet.
+# The model the consolidation agent runs on, on the same provider. Unset:
+# that session's model.
 # consolidation_model = "claude-sonnet-5"
 # On a local model: minutes Koda must have run no turn before it asks for
-# summaries (1 to 1440), so they never hold up your turn. Unset: 15.
+# summaries or consolidates (1 to 1440), so neither holds up your turn.
+# Unset: 15.
 # local_idle_minutes = 15
 
 # ── Providers ──────────────────────────────────────────────────────────

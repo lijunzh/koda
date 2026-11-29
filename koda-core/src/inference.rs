@@ -1541,7 +1541,12 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         // Compaction (`compact.rs`) preserves outstanding tasks and
         // file paths verbatim, which is the durable defense against
         // context-window forgetting.
-        let git_line = git_snapshot.line(project_root);
+        // Not for a confined agent: it runs no git and makes no commits,
+        // and a repository in its folder is bookkeeping it may not open.
+        let git_line = match config.confine {
+            Some(_) => "",
+            None => git_snapshot.line(project_root),
+        };
         let system_prompt_full = format!("{base_system_prompt}{git_line}");
         let system_message = ChatMessage::text("system", &system_prompt_full);
 
@@ -2241,12 +2246,27 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             .cloned()
             .collect();
 
-        // Skill scope enforcement: reject tool calls blocked by the active scope.
-        // Blocked tools get an error result recorded without execution.
-        let remaining_tools = if skill_scope.is_active() {
+        // A confined registry's refusals, and skill scope enforcement:
+        // reject tool calls the registry won't run for its agent, or the
+        // active scope blocks, before anything of them is validated,
+        // previewed, approved or run. Blocked tools get an error result
+        // recorded without execution.
+        let confined = remaining_tools
+            .iter()
+            .any(|tc| tools.refusal(&tc.function_name, &tc.arguments).is_some());
+        let remaining_tools = if skill_scope.is_active() || confined {
             let mut allowed = Vec::with_capacity(remaining_tools.len());
             for tc in remaining_tools {
-                if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
+                let blocked = tools
+                    .refusal(&tc.function_name, &tc.arguments)
+                    .map(|refusal| format!("Error: {refusal}"))
+                    .or_else(|| {
+                        skill_scope
+                            .is_active()
+                            .then(|| skill_scope.check_tool_call(&tc.function_name))
+                            .flatten()
+                    });
+                if let Some(err_msg) = blocked {
                     let parsed_args: serde_json::Value =
                         serde_json::from_str(&tc.arguments).unwrap_or_default();
                     sink.emit(EngineEvent::ToolCallStart {

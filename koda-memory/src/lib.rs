@@ -38,6 +38,8 @@
 //! on the way in and out. The host runs it; nothing here writes a file
 //! yet.
 
+pub mod baseline;
+pub mod consolidation;
 pub mod extraction;
 pub mod redact;
 mod update;

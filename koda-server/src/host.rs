@@ -43,6 +43,7 @@ use crate::session::{
 };
 
 mod confidential_brief;
+mod consolidation;
 mod memories;
 mod session_archive;
 

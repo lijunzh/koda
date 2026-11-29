@@ -21,6 +21,8 @@ anyhow = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The memory folder's baseline, kept with git as Codex keeps its own.
+koda-git = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

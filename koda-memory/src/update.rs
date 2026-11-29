@@ -75,7 +75,7 @@ pub(crate) fn update(
 }
 
 /// The file `<path>.<extension>` beside `path`: its lock or its temp file.
-fn sibling(path: &Path, extension: &str) -> PathBuf {
+pub(crate) fn sibling(path: &Path, extension: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".");
     name.push(extension);
@@ -116,7 +116,7 @@ fn lock(path: &Path, wait: Duration) -> Result<File> {
 /// Write `text` to `temp`, flush it to disk and rename it over `path`.
 /// `permissions` are the ones `path` has now, which the new file keeps; a
 /// first write gets the defaults.
-fn publish(
+pub(crate) fn publish(
     path: &Path,
     temp: &Path,
     text: &str,
