@@ -347,10 +347,16 @@ kernel already allows unprivileged user namespaces, so the `sysctl` lines in
 `ci.yml` aren't needed. The machine sees your Mac's files at the same paths,
 and `orb` keeps the current directory, so run it from the checkout you're
 working in. Keep the build directory on the machine's own disk (faster, and
-Linux builds don't mix with macOS ones):
+Linux builds don't mix with macOS ones), and use that one directory for every
+checkout and worktree: each new directory starts from nothing and grows to tens
+of gigabytes. Run one test run at a time, and start the next after the last
+one's tests have finished: Cargo locks the directory only while it builds, so
+a second run's build can replace `target/debug/koda` while the first run's
+tests are still using it. When the directory grows past what you want to keep,
+`cargo clean` it.
 
 ```bash
-orb -m ubuntu bash -lc 'CARGO_TARGET_DIR=$HOME/target/koda cargo nextest run --workspace'
+orb -m ubuntu bash -lc 'CARGO_TARGET_DIR=$HOME/koda-target cargo nextest run --workspace'
 ```
 
 Pass `-j 4` when local model evals are running, so the build doesn't push their
@@ -362,7 +368,7 @@ credential tests check and set `KODA_REQUIRE_SANDBOX`: a test that can't run
 then fails with what it's missing.
 
 ```bash
-orb -m ubuntu bash -lc 'mkdir -p ~/.ssh ~/.aws ~/.config/koda/db && KODA_REQUIRE_SANDBOX=1 CARGO_TARGET_DIR=$HOME/target/koda cargo nextest run --workspace'
+orb -m ubuntu bash -lc 'mkdir -p ~/.ssh ~/.aws ~/.config/koda/db && KODA_REQUIRE_SANDBOX=1 CARGO_TARGET_DIR=$HOME/koda-target cargo nextest run --workspace'
 ```
 
 ## The desktop app
