@@ -155,7 +155,7 @@ const CALIBRATION_LIMIT: f64 = 2.0;
 
 /// The factor that brings the estimate of a request, `estimated`, to the
 /// provider's count of it, `counted`; `None` when either is zero. Kept
-/// within [`CALIBRATION_LIMIT`].
+/// within a factor of two either way.
 pub fn calibration(counted: u64, estimated: u64) -> Option<f64> {
     if counted == 0 || estimated == 0 {
         return None;
