@@ -100,7 +100,7 @@ describe.skipIf(!koda)('a new session', () => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, vault);
     await settings.getByRole('button', { name: 'Notes' }).click();
-    expect(await settings.getByTestId('notes-vault').textContent()).toBe('Not set');
+    await expect.poll(() => settings.getByTestId('notes-vault').textContent()).toBe('Not set');
     await settings.getByRole('button', { name: 'Choose…' }).click();
     await expect.poll(() => settings.getByTestId('notes-vault').textContent()).toBe(vault);
     const configFile = path.join(home, 'koda', 'config.toml');
