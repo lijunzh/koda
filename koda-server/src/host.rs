@@ -22,8 +22,7 @@ use koda_protocol::ServerNotification;
 use koda_protocol::initialize::{ClientInfo, InitializeResponse, ServerInfo};
 use koda_protocol::rpc::{self, ErrorObject, RequestId, codes};
 use koda_protocol::session::{
-    SessionArchiveResponse, SessionArchivedNotification, SessionConfidentialSetParams,
-    SessionConfidentialSetResponse, SessionConfidentialUpdatedNotification, SessionDeleteResponse,
+    SessionArchiveResponse, SessionArchivedNotification, SessionDeleteResponse,
     SessionDeletedNotification, SessionListCwd, SessionListParams, SessionListResponse,
     SessionSearchParams, SessionSearchResponse, SessionSearchResult, SessionSortKey,
     SessionSourceKind, SessionStartParams, SessionStartResponse, SessionUnarchiveResponse,
@@ -42,7 +41,6 @@ use crate::session::{
     invalid,
 };
 
-mod confidential_brief;
 mod memories;
 mod session_archive;
 
@@ -231,8 +229,6 @@ struct Host {
     ended: mpsc::UnboundedSender<(String, Option<String>)>,
     /// `fuzzyFileSearch` requests in flight, by cancellation token.
     searches: crate::fuzzy_file_search::PendingSearches,
-    /// The drafting of confidential sessions' briefs on a local model.
-    briefs: confidential_brief::Drafts,
     /// The passes that extract memory from past sessions.
     memories: memories::Memories,
 }
@@ -247,9 +243,8 @@ impl session::TurnWatch for Watch {
         }
     }
 
-    fn turn_starting(&self, config: &KodaConfig) {
+    fn turn_starting(&self) {
         if let Some(host) = self.0.upgrade() {
-            host.briefs.make_way(&config.base_url);
             host.memory_pass_makes_way();
         }
     }
@@ -257,12 +252,6 @@ impl session::TurnWatch for Watch {
     fn turn_ended(&self) {
         if let Some(host) = self.0.upgrade() {
             host.memory_pass_after_turn();
-        }
-    }
-
-    fn went_idle(&self, config: &KodaConfig) {
-        if let Some(host) = self.0.upgrade() {
-            host.draft_for_waiting(config);
         }
     }
 }
@@ -388,8 +377,6 @@ fn ordered_session(request: &rpc::Request) -> Option<String> {
         "session/archive",
         "session/unarchive",
         "session/name/set",
-        "session/confidential/set",
-        "session/confidential/brief/set",
         "session/settings/update",
         "session/compact/start",
         "session/revert",
@@ -434,7 +421,6 @@ impl Host {
             tasks: Mutex::new(JoinSet::new()),
             ended,
             searches: crate::fuzzy_file_search::PendingSearches::default(),
-            briefs: confidential_brief::Drafts::default(),
             memories: memories::Memories::default(),
         })
     }
@@ -800,40 +786,6 @@ impl Host {
             }
             ClientRequest::SessionNameSet { params, .. } => {
                 let _ = reply.send(self.set_name(params).await.and_then(to_json));
-                return;
-            }
-            ClientRequest::SessionConfidentialSet { params, .. } => {
-                let confidential = params.confidential;
-                let set = self.set_confidential(params).await;
-                let changed = set
-                    .as_ref()
-                    .map_or_else(|_| Vec::new(), |set| set.1.clone());
-                self.answer_then_tell(reply, set, |session_id| {
-                    confidential_updated(session_id, confidential)
-                });
-                // A brief goes with the mark: a session marked gets a
-                // draft of one, and one unmarked may be drafted afresh if
-                // it is marked again.
-                if confidential {
-                    self.draft_for_marked(changed).await;
-                } else {
-                    self.briefs.forget(&changed);
-                }
-                return;
-            }
-            ClientRequest::SessionConfidentialBriefSet { params, .. } => {
-                let set = self.set_brief(params).await;
-                let (answer, told) = match set {
-                    Ok(told) => (
-                        to_json(koda_protocol::session::SessionConfidentialBriefSetResponse {}),
-                        Some(told),
-                    ),
-                    Err(e) => (Err(e), None),
-                };
-                let _ = reply.send(answer);
-                if let Some(told) = told {
-                    self.tell_brief(told);
-                }
                 return;
             }
             ClientRequest::SessionFork { params, .. } => {
@@ -1310,9 +1262,7 @@ impl Host {
     /// of" its name, then open the copy as `session/resume` opens one, as
     /// Codex's `thread/fork` does. An open source first stores what it has
     /// sent, so the copy has everything its client has been told. The copy
-    /// belongs to this host's project, where it opens. A confidential
-    /// session's copy is confidential, and opens only where the session
-    /// itself may ([`crate::settings::check_confidential`]).
+    /// belongs to this host's project, where it opens.
     async fn fork_session(
         &self,
         params: koda_protocol::session::SessionForkParams,
@@ -1432,55 +1382,6 @@ impl Host {
         Ok(koda_protocol::session::SessionNameSetResponse {})
     }
 
-    /// `session/confidential/set`: mark stored session `id` confidential,
-    /// or unmark it, with the sessions of the sub-agents it ran. Marking
-    /// reaches the sessions forked from it too, which hold copies of its
-    /// text, and the answer says how many; unmarking leaves forks as they
-    /// are. Open or not, archived or not, and whoever has it open: the
-    /// mark is one value on the session's row that nothing a session
-    /// writes for itself touches, so it takes no writer lock, and a user
-    /// can mark a session another Koda process is running. A session
-    /// already as asked is answered the same, with nothing to tell.
-    /// Returns the sessions changed, for their
-    /// `session/confidential/updated`.
-    async fn set_confidential(
-        &self,
-        params: SessionConfidentialSetParams,
-    ) -> Result<(SessionConfidentialSetResponse, Vec<String>), ErrorObject> {
-        use koda_state::session_store::SessionStore;
-        let id = params.session_id;
-        self.stored(&id).await?;
-        let failed = |e: anyhow::Error| internal(format!("couldn't mark the session: {e:#}"));
-        let db = &self.context.db;
-        if !params.confidential {
-            let changed = db.set_session_confidential(&id, false).await;
-            return Ok((
-                SessionConfidentialSetResponse::default(),
-                changed.map_err(failed)?,
-            ));
-        }
-        let marked = db.mark_confidential_with_forks(&id).await.map_err(failed)?;
-        let forks_marked = u32::try_from(marked.forks).unwrap_or(u32::MAX);
-        Ok((
-            SessionConfidentialSetResponse { forks_marked },
-            marked.sessions,
-        ))
-    }
-
-    /// Tell every client that `sessions` are confidential now, or no
-    /// longer: `session/confidential/updated`, one each.
-    fn tell_confidential(&self, sessions: Vec<String>, confidential: bool) {
-        for session_id in sessions {
-            let _ = self
-                .context
-                .events
-                .send(Outgoing::Notification(confidential_updated(
-                    session_id,
-                    confidential,
-                )));
-        }
-    }
-
     /// Close session `id` if it is open here, before it is deleted or
     /// archived, as Codex shuts a loaded thread down first: its running
     /// turn stops, which withdraws the requests still waiting in it
@@ -1527,7 +1428,7 @@ impl Host {
         }
     }
 
-    /// Stored session `id`, for the requests that change one by its id.
+    /// Stored session `id`, for `session/archive` and `session/unarchive`.
     async fn stored(
         &self,
         id: &str,
@@ -1944,7 +1845,6 @@ impl Host {
     /// Tell every session to stop, wait a while for their turns to wind
     /// down, then stop what's left.
     async fn stop_sessions(&self) {
-        self.briefs.stop();
         self.memories.stop();
         self.handles
             .lock()
@@ -1979,14 +1879,6 @@ impl Host {
             sandbox: self.context.sandbox.clone(),
         })
     }
-}
-
-/// `session/confidential/updated` for session `session_id`.
-fn confidential_updated(session_id: String, confidential: bool) -> ServerNotification {
-    ServerNotification::SessionConfidentialUpdated(SessionConfidentialUpdatedNotification {
-        session_id,
-        confidential,
-    })
 }
 
 /// A fork's name: "Fork of" what the source is called, within a name's

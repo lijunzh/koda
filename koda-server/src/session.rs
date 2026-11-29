@@ -117,15 +117,6 @@ pub(crate) enum SessionCommand {
         name: String,
         done: oneshot::Sender<Result<(), String>>,
     },
-    /// What a one-off request to the session's model goes by, if that
-    /// model is at rest: the session's config when no turn runs and the
-    /// model has answered a turn since the session opened or changed
-    /// models, so it is loaded as far as Koda can tell. `None` during a
-    /// turn and before the first. For a confidential session's brief
-    /// (the host's `confidential_brief`).
-    ModelAtRest {
-        reply: oneshot::Sender<Option<Box<KodaConfig>>>,
-    },
 }
 
 impl SessionCommand {
@@ -148,8 +139,7 @@ impl SessionCommand {
             | Self::ReloadMcp { .. }
             | Self::Shutdown { .. }
             | Self::FlushHistory { .. }
-            | Self::Named { .. }
-            | Self::ModelAtRest { .. } => {}
+            | Self::Named { .. } => {}
             #[cfg(test)]
             Self::Panic => {}
         }
@@ -163,10 +153,9 @@ pub(crate) enum GoalRequest {
     Clear,
 }
 
-/// What the host hears of every session's turns, so it can use a local
-/// model while that model is idle (to draft a confidential session's
-/// brief, or to extract memory from past sessions) and get out of the way
-/// of the next turn. No call waits.
+/// What the host hears of every session's turns, so it can extract memory
+/// from past sessions beside a turn or while the model is idle, and get
+/// out of the way of the next turn. No call waits.
 pub(crate) trait TurnWatch: Send + Sync {
     /// A user's message is starting a new turn in session `session_id`,
     /// which a person attends and Koda keeps, and whose config has
@@ -175,13 +164,10 @@ pub(crate) trait TurnWatch: Send + Sync {
     /// starts by itself, or of a `koda exec` run's, an ephemeral
     /// session's or a sub-agent's.
     fn user_turn(&self, session_id: &str, config: &KodaConfig);
-    /// A turn is starting on `config`'s provider and endpoint.
-    fn turn_starting(&self, config: &KodaConfig);
+    /// A turn is starting.
+    fn turn_starting(&self);
     /// A turn has ended, however it ended.
     fn turn_ended(&self);
-    /// A session has gone idle after a turn that ended without an error:
-    /// the model in `config` has just answered and has nothing to do.
-    fn went_idle(&self, config: &KodaConfig);
 }
 
 /// Whether a user's turn in a session opened from `origin`, stored as
@@ -220,7 +206,7 @@ pub(crate) struct SessionContext {
     /// Set once the first session has checked this run's effort and
     /// thinking budget against its model ([`crate::settings::check_run_reasoning`]).
     pub run_checked: Arc<std::sync::atomic::AtomicBool>,
-    /// Told when a session's turn starts and when a session goes idle.
+    /// Told when a session's turn starts and ends.
     pub turns: Arc<dyn TurnWatch>,
 }
 
@@ -270,8 +256,6 @@ pub(crate) async fn open(
     // The session's writer lock, held while it is open (taken below for a
     // new one).
     let mut writer = None;
-    // A confidential session's own provider and endpoint.
-    let mut confidential_on = None;
     if let Some(id) = &resume {
         // By its full id, as Codex's `thread/resume` takes one: a client
         // matches a shorter one over `session/list`.
@@ -288,9 +272,6 @@ pub(crate) async fn open(
         // Before anything is written: one process writes a session at a
         // time, as Codex's `thread/resume` takes the thread's writer lock.
         writer = Some(take_writer(&db, id).await?);
-        if stored.confidential {
-            confidential_on = Some((stored.provider.clone(), stored.base_url.clone()));
-        }
         // A provider the client doesn't name is the session's own, with its
         // endpoint, whether or not it names a model; `koda exec resume
         // --model` once fell back to the host's provider.
@@ -314,12 +295,6 @@ pub(crate) async fn open(
         choice = crate::settings::with_saved(choice, &saved);
     }
     let alias = crate::settings::apply_start(&mut config, &choice, &saved.model_providers).await?;
-    // Before the provider is asked anything, and before anything is
-    // written: a confidential session (a fork's copy of one too) opens
-    // only where its text may go.
-    if let Some((provider, base_url)) = &confidential_on {
-        crate::settings::check_confidential(&config, provider.as_deref(), base_url.as_deref())?;
-    }
     crate::settings::detect_model(&mut config).await;
     // The file's effort, window, retries and timeouts, now that the
     // provider is known, before the provider is asked for its window.
@@ -595,12 +570,7 @@ pub(crate) async fn open(
             check: None,
             checkin: crate::goal::CheckIn::default(),
             turns,
-            // A `koda exec` run is over with its turn: nothing is started
-            // behind it on its model, for the next run to wait on.
-            says_idle: origin.source.as_deref() != Some(koda_state::session_store::source::EXEC),
             starts_memory_pass: starts_memory_pass(&origin, &stored),
-            answered: false,
-            turn_ended: false,
             _writer: writer,
         },
         restored_usage,
@@ -645,18 +615,9 @@ pub(crate) struct SessionTask {
     checkin: crate::goal::CheckIn,
     /// The host, told of this session's turns.
     turns: Arc<dyn TurnWatch>,
-    /// Whether the host is told when this session goes idle after a turn:
-    /// not for one `koda exec` opened.
-    says_idle: bool,
     /// Whether a user's turn here starts a memory pass
     /// ([`starts_memory_pass`]).
     starts_memory_pass: bool,
-    /// The session's model has answered a turn since the session opened
-    /// or changed models: it is loaded, as far as Koda can tell.
-    answered: bool,
-    /// A turn has ended without an error and the host hasn't been told
-    /// the session is idle since.
-    turn_ended: bool,
     /// This process's hold on the session, released once the task has
     /// ended and its turns are stored.
     _writer: koda_state::writer_lock::WriterLockGuard,
@@ -761,11 +722,6 @@ impl SessionTask {
                         .set_session_title(&self.session.id, &name)
                         .await;
                     let _ = done.send(stored.map_err(|e| format!("{e:#}")));
-                    Next::Idle
-                }
-                SessionCommand::ModelAtRest { reply } => {
-                    let at_rest = self.answered.then(|| Box::new(self.config.clone()));
-                    let _ = reply.send(at_rest);
                     Next::Idle
                 }
                 SessionCommand::UpdateSettings { params, reply } => {
@@ -970,17 +926,7 @@ impl SessionTask {
             next = match next {
                 Next::Idle => match self.continue_goal().await {
                     Some(next) => next,
-                    None => {
-                        // Idle after a turn, with nothing from the client
-                        // waiting: the model has nothing to do.
-                        if self.waiting.is_none()
-                            && std::mem::take(&mut self.turn_ended)
-                            && self.says_idle
-                        {
-                            self.turns.went_idle(&self.config);
-                        }
-                        return true;
-                    }
+                    None => return true,
                 },
                 Next::Stop => return false,
                 Next::Compact(reply) => self.compact(reply).await,
@@ -1031,8 +977,6 @@ impl SessionTask {
                 .await
                 .map_err(|e| internal(format!("couldn't record the model: {e:#}")))?;
             self.session.update_provider(&next);
-            // Another model, which may not be loaded.
-            self.answered = false;
         }
         if let Some(asked) = params.mode {
             self.session.mode = asked;
@@ -1469,8 +1413,7 @@ impl SessionTask {
 
     /// Run a turn to its end, reading the client's commands meanwhile.
     async fn run_turn(&mut self, turn_id: String, work: Work) -> Next {
-        self.turns.turn_starting(&self.config);
-        self.turn_ended = false;
+        self.turns.turn_starting();
         // A prompt's turn marked its start before its message was stored.
         if !matches!(work, Work::Prompt(_)) {
             self.mark_turn_start(&turn_id, None).await;
@@ -1517,8 +1460,6 @@ impl SessionTask {
             held,
             check,
             checkin,
-            answered,
-            turn_ended,
             turns,
             ..
         } = self;
@@ -1696,10 +1637,6 @@ impl SessionTask {
                                                 let stored = db.set_session_title(&session_id, &name).await;
                                                 let _ = done.send(stored.map_err(|e| format!("{e:#}")));
                                             }
-                                            // The model is answering this turn.
-                                            Some(SessionCommand::ModelAtRest { reply }) => {
-                                                let _ = reply.send(None);
-                                            }
                                             // Told to stop, or the host is gone: stop the turn and
                                             // let it wind down. It bounds that itself.
                                             Some(SessionCommand::Shutdown { done }) => {
@@ -1752,11 +1689,6 @@ impl SessionTask {
         let error = result.err().inspect(|e| {
             tracing::warn!("turn {turn_id} ended with an error: {e}");
         });
-        // The model answered: it is loaded, and idle once the session is.
-        if error.is_none() {
-            *answered = true;
-            *turn_ended = true;
-        }
         sink.end_turn(error).await;
         turns.turn_ended();
         // What the turn did counts toward the session's goal.
@@ -1884,9 +1816,6 @@ pub(crate) fn describe(stored: &koda_state::session_store::SessionInfo) -> Sessi
         forked_from_id: stored.forked_from_id.clone(),
         parent_session_id: stored.parent_session_id.clone(),
         ephemeral: stored.ephemeral,
-        confidential: stored.confidential,
-        confidential_brief: stored.confidential_brief.clone(),
-        confidential_brief_draft: stored.confidential_brief_draft.clone(),
         turns: Vec::new(),
     }
 }

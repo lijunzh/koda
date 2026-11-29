@@ -286,61 +286,6 @@ impl TuiContext {
                 self.goal = None;
                 tui_output::dim_msg(&mut self.scroll_buffer, "Goal cleared.".into());
             }
-            // The session was marked confidential or unmarked by someone
-            // else: by Koda, because its model was given a confidential
-            // session's text, or from another client. This TUI's own
-            // `/confidential` has said so already.
-            ServerNotification::SessionConfidentialUpdated(told)
-                if told.session_id == self.session.id =>
-            {
-                let now = (told.session_id.clone(), told.confidential);
-                if self.confidential.as_ref() != Some(&now) {
-                    self.confidential = Some(now);
-                    if told.confidential {
-                        tui_output::warn_msg(
-                            &mut self.scroll_buffer,
-                            "This session is now confidential: it was given a confidential \
-                             session's text, or was marked from another client. Only a local \
-                             model can read it from another session. /confidential off \
-                             unmarks it."
-                                .into(),
-                        );
-                    } else {
-                        tui_output::dim_msg(
-                            &mut self.scroll_buffer,
-                            "This session is no longer confidential.".into(),
-                        );
-                    }
-                }
-            }
-            // The session's brief: a draft a local model wrote, which
-            // waits for the user, or a brief set or cleared from another
-            // client. This TUI's own `/confidential brief` has said so
-            // already.
-            ServerNotification::SessionConfidentialBriefUpdated(told)
-                if told.session_id == self.session.id =>
-            {
-                if let Some(draft) = &told.draft {
-                    tui_output::warn_msg(
-                        &mut self.scroll_buffer,
-                        super::session_cmds::draft_line(draft),
-                    );
-                } else {
-                    let now = (told.session_id.clone(), told.brief.clone());
-                    if self.brief_set.as_ref() != Some(&now) {
-                        let said = match &told.brief {
-                            Some(brief) => format!(
-                                "This session's brief was set from another client: \"{brief}\"."
-                            ),
-                            None => {
-                                "This session's brief was cleared from another client.".to_string()
-                            }
-                        };
-                        tui_output::dim_msg(&mut self.scroll_buffer, said);
-                    }
-                    self.brief_set = None;
-                }
-            }
             // Another client archived it (`koda archive`), and the host
             // has closed it. Nothing more is sent to it as an open session:
             // the next prompt opens it again first, which the host refuses

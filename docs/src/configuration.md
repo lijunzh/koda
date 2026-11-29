@@ -100,16 +100,7 @@ Every key, in Codex's names where Codex has one:
 | `[tui] notification_condition` | `unfocused` (unset): only while the terminal isn't focused; or `always` |
 | `[tui] view_mode` | The view a session starts in, as Claude Code's `viewMode`: `default` (unset), `verbose` (every step in full) or `focus` (a finished turn as its prompt, one line and its answer); `/focus` saves it (see [TUI](./tui.md#what-a-turn-shows)) |
 | `log_dir` | Also write the log to `<log_dir>/koda.log`, at `RUST_LOG`'s level, as Codex's `log_dir` does; relative to `~/.config/koda/`. Unset, the log database is the only log (see [Debugging a run](./debugging.md#the-log)) |
-| `[memories] generate_memories` | `true` has Koda summarize your earlier sessions in the background, for [memory from past sessions](./memory.md#memory-from-past-sessions). Off by default. Codex turns the same on with `[features] memories` |
-| `[memories] use_memories` | Whether memory built from past sessions is given to new sessions. Off by default; nothing reads it yet |
-| `[memories] max_sessions_per_startup` | The most sessions summarized each time (1–128; default 2), Codex's `max_rollouts_per_startup` |
-| `[memories] min_session_idle_hours` | How long a session must have been left alone before it is summarized (1–48; default 6), Codex's `min_rollout_idle_hours` |
-| `[memories] max_session_age_days` | How far back a session may have last been used (0–90; default 10), Codex's `max_rollout_age_days` |
-| `[memories] max_unused_days` | Days after which a summary nothing has used is dropped (0–365; default 30) |
-| `[memories] max_raw_memories_for_consolidation` | The most summaries a consolidation takes (1–4096; default 256); nothing consolidates yet |
-| `[memories] extract_model` | The model summaries are asked of, on the provider of the session you are in. That session's model when unset |
-| `[memories] consolidation_model` | The model consolidation will run on; nothing reads it yet |
-| `[memories] local_idle_minutes` | On a local model: minutes Koda must have run no turn before it asks for summaries (1–1440; default 15). Koda's own |
+| `[memories] generate_memories` | **Experimental.** `true` has Koda summarize your earlier sessions in the background, one model call each; nothing reads the summaries yet, and the setting may change or be removed (see [Memory from past sessions](./memory.md#memory-from-past-sessions)). Off by default |
 | `[sandbox] allow_local_binding` | `true` lets sandboxed commands on macOS use any local port (see [Sandbox](./sandbox.md#when-a-command-needs-to-leave-the-sandbox)) |
 
 **`-c key=value` overrides a key for one run,** as Codex's `-c` does, and is
@@ -181,7 +172,7 @@ Everything lives in `~/.config/koda/`:
 | `config.toml` | Your settings: the model choice, provider endpoints, MCP servers (see [The config file](#the-config-file)) |
 | `db/koda.db` | SQLite — sessions, messages, API keys |
 | `db/logs_1.db` | SQLite — the log, by session, read with `koda-logs` (see [Debugging a run](./debugging.md#the-log)) |
-| `db/memories_1.db` | SQLite — summaries of your earlier sessions; there only once `[memories] generate_memories` is on and a session was due (see [Memory from past sessions](./memory.md#memory-from-past-sessions)) |
+| `db/memories_1.db` | SQLite — summaries of your earlier sessions; there only once the experimental `[memories] generate_memories` is on and a session was due (see [Memory from past sessions](./memory.md#memory-from-past-sessions)) |
 | `history.jsonl` | What you typed in the TUI, for ↑ / ↓: the newest 500 entries, one JSON object per line, readable by you only |
 | `agents/` | Global custom agent JSON definitions |
 | `skills/` | Global custom skill markdown files |

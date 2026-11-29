@@ -209,14 +209,17 @@ async fn stored(bench: &Bench, id: &str) -> Option<koda_state::memories::Stage1O
     bench.db.memories().stage1_output(id).await.unwrap()
 }
 
-/// Mark session `id` confidential in the sessions' database alone, as if
-/// Koda had stopped before the cleanup that follows the mark.
-async fn mark_without_cleanup(bench: &Bench, id: &str) {
-    sqlx::query("UPDATE sessions SET confidential = 1 WHERE id = ?")
-        .bind(id)
-        .execute(bench.db.pool())
-        .await
-        .unwrap();
+/// Delete session `id` from the sessions' database alone, as if Koda had
+/// stopped before the cleanup that follows a deletion.
+async fn delete_without_cleanup(bench: &Bench, id: &str) {
+    for sql in [
+        "DELETE FROM messages WHERE session_id = ?",
+        "DELETE FROM turn_records WHERE session_id = ?",
+        "DELETE FROM sessions WHERE id = ?",
+    ] {
+        let delete = sqlx::query(sql).bind(id).execute(bench.db.pool());
+        delete.await.unwrap();
+    }
 }
 
 fn from(source: &str) -> SessionOrigin {
@@ -229,7 +232,7 @@ fn from(source: &str) -> SessionOrigin {
 /// With memories off, which is how Koda starts, a user's turn starts no
 /// pass and asks the model for nothing but the turn, a pass asked for on
 /// demand does nothing, and nothing new is written to disk: not by a
-/// turn, and not by deleting a session or marking one confidential.
+/// turn, and not by deleting a session.
 /// Turned on, the turn's own request is the same, byte for byte, and the
 /// one new file is the memory store's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -238,7 +241,6 @@ async fn nothing_runs_while_memories_are_off() {
     let server = model(Vec::new()).await;
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     let doomed = past(&bench, cli(), "delete me", "-7 hours").await;
-    let marked = past(&bench, cli(), "mark me", "-7 hours").await;
     let root = bench.root.clone();
     // Every file under Koda's folder but a session's writer lock, which
     // comes and goes with the session.
@@ -275,7 +277,6 @@ async fn nothing_runs_while_memories_are_off() {
     assert_eq!(chat_requests(&server).await.len(), 1);
     let delete = bench.request("session/delete", json!({"sessionId": doomed}));
     delete.await.unwrap();
-    bench.mark(&marked, true).await;
     assert_eq!(stored(&bench, &due).await, None);
     assert_eq!(job(&bench, &due).await, None);
     assert!(!store_exists(&bench));
@@ -463,9 +464,6 @@ fn only_a_session_a_person_attends_starts_a_pass() {
         parent_session_id: origin.parent_session_id.clone(),
         ephemeral: origin.ephemeral,
         archived_unix: None,
-        confidential: false,
-        confidential_brief: None,
-        confidential_brief_draft: None,
         sequence: 0,
     };
     let sub_agent = SessionOrigin {
@@ -723,15 +721,13 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
 
 /// A pass asked for on demand takes a session used a minute ago, and
 /// runs on a local model without waiting for a quiet host. It still
-/// leaves out a confidential session, a `koda exec` run, an archived
-/// session and the session named as current.
+/// leaves out a `koda exec` run, an archived session and the session
+/// named as current.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pass_on_demand_skips_the_waits_and_keeps_the_other_gates() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let fresh = past(&bench, cli(), "fresh: fix the flaky test", "-1 minutes").await;
-    let confidential = past(&bench, cli(), "confidential: the budget", "-7 hours").await;
-    bench.mark(&confidential, true).await;
     let exec = past(
         &bench,
         from(source::EXEC),
@@ -769,7 +765,6 @@ async fn a_pass_on_demand_skips_the_waits_and_keeps_the_other_gates() {
     assert_eq!(requests.len(), 1);
     assert!(rows_sent(&requests[0]).contains("fresh: fix the flaky test"));
     for (what, id) in [
-        ("confidential", &confidential),
         ("koda exec", &exec),
         ("archived", &archived),
         ("current", &current),
@@ -925,12 +920,12 @@ async fn a_bad_answer_or_a_refused_request_fails_the_job() {
     assert_eq!(extractions(&server).await.len(), 2);
 }
 
-/// A session marked confidential, or deleted, while its request is with
-/// the model keeps nothing: the answer is dropped, and no job is left.
-/// That holds when the mark's own cleanup never ran, since the session's
-/// row is read again as the answer is stored.
+/// A session deleted while its request is with the model keeps nothing:
+/// the answer is dropped, and no job is left. That holds when the
+/// deletion's own cleanup never ran, since the session's row is read
+/// again as the answer is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_for_a_session_marked_or_deleted_meanwhile_is_dropped() {
+async fn an_answer_for_a_session_deleted_meanwhile_is_dropped() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let dropped = PassStats {
@@ -938,7 +933,7 @@ async fn an_answer_for_a_session_marked_or_deleted_meanwhile_is_dropped() {
         released: 1,
         ..Default::default()
     };
-    for what in ["marked", "marked, with no cleanup", "deleted"] {
+    for what in ["deleted", "deleted, with no cleanup"] {
         // A gate of its own: one that was opened stays open.
         let gate = server.gate("hold this one").await;
         let config = config(ProviderType::OpenAI, &gate.url());
@@ -951,8 +946,7 @@ async fn an_answer_for_a_session_marked_or_deleted_meanwhile_is_dropped() {
             })
             .await;
             match what {
-                "marked" => bench.mark(&id, true).await,
-                "marked, with no cleanup" => mark_without_cleanup(&bench, &id).await,
+                "deleted, with no cleanup" => delete_without_cleanup(&bench, &id).await,
                 _ => {
                     let delete = bench.request("session/delete", json!({"sessionId": id}));
                     delete.await.unwrap();
@@ -967,42 +961,35 @@ async fn an_answer_for_a_session_marked_or_deleted_meanwhile_is_dropped() {
     }
 }
 
-/// Marking a session that was extracted takes its summary and its job,
-/// and so does deleting it; an archived one keeps its summary. Rows that
-/// a crash left behind, the session marked and its cleanup never run, go
-/// when the next pass starts.
+/// Deleting a session that was extracted takes its summary and its job;
+/// an archived one keeps its summary. Rows that a crash left behind, the
+/// session deleted and its cleanup never run, go when the next pass
+/// starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_marked_or_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
+async fn a_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let mut config = config(ProviderType::OpenAI, &server.url());
     config.memories.max_sessions_per_startup = 64;
-    let marked = past(&bench, cli(), "plan the household budget", "-7 hours").await;
     let deleted = past(&bench, cli(), "rename the crate", "-7 hours").await;
     let archived = past(&bench, cli(), "old work", "-7 hours").await;
     let crashed = past(&bench, cli(), "the tax return", "-7 hours").await;
     let kept = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     let stats = bench.host.extract_memories_now(&config, None).await;
-    assert_eq!(stats.stored, 5, "{stats:?}");
+    assert_eq!(stats.stored, 4, "{stats:?}");
 
-    bench.mark(&marked, true).await;
     let delete = bench.request("session/delete", json!({"sessionId": deleted}));
     delete.await.unwrap();
     let archive = bench.request("session/archive", json!({"sessionId": archived}));
     archive.await.unwrap();
-    for id in [&marked, &deleted] {
-        assert_eq!(stored(&bench, id).await, None);
-        assert_eq!(job(&bench, id).await, None);
-    }
+    assert_eq!(stored(&bench, &deleted).await, None);
+    assert_eq!(job(&bench, &deleted).await, None);
     assert!(stored(&bench, &archived).await.is_some());
-    // Unmarking doesn't bring a summary back; the session is due again.
-    bench.mark(&marked, false).await;
-    assert_eq!(stored(&bench, &marked).await, None);
 
-    mark_without_cleanup(&bench, &crashed).await;
+    delete_without_cleanup(&bench, &crashed).await;
     assert!(stored(&bench, &crashed).await.is_some(), "left behind");
     let stats = bench.host.extract_memories_now(&config, None).await;
-    assert_eq!(stats.stored, 1, "the unmarked one again: {stats:?}");
+    assert_eq!(stats, PassStats::default(), "nothing was due");
     assert_eq!(stored(&bench, &crashed).await, None, "swept");
     assert_eq!(job(&bench, &crashed).await, None);
     assert!(stored(&bench, &kept).await.is_some());
@@ -1609,11 +1596,11 @@ async fn a_timer_that_fires_after_a_turn_started_starts_no_pass() {
     pass_over(&bench).await;
 }
 
-/// Once the request for a claimed session is ready, the session's mark
-/// is read again: one marked confidential since it was claimed is not
-/// sent to the model at all, and nothing of it is kept.
+/// Once the request for a claimed session is ready, the session's row is
+/// read again: one deleted since it was claimed is not sent to the model
+/// at all, and nothing of it is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_marked_after_its_claim_is_not_sent() {
+async fn a_session_deleted_after_its_claim_is_not_sent() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let id = past(&bench, cli(), "plan the household budget", "-7 hours").await;
@@ -1631,8 +1618,20 @@ async fn a_session_marked_after_its_claim_is_not_sent() {
     let mut claims = store.claim_stage1_jobs(None, "test", params).await.unwrap();
     let claim = claims.pop().expect("the session is claimed");
     assert_eq!(claim.session_id, id);
-    // Marked now, with the cleanup that would remove the claim not run.
-    mark_without_cleanup(&bench, &id).await;
+    // Its row goes now, with the cleanup that would remove the claim not
+    // run. Its turns are left, on one connection that doesn't check them
+    // against their session: a deletion that lands after the pass has
+    // read the session's turns finds them in the pass's hands the same way.
+    let mut conn = bench.db.pool().acquire().await.unwrap();
+    for sql in [
+        "PRAGMA foreign_keys = OFF",
+        "DELETE FROM sessions WHERE id = ?",
+        "PRAGMA foreign_keys = ON",
+    ] {
+        let run = sqlx::query(sql).bind(&id).execute(&mut *conn);
+        run.await.unwrap();
+    }
+    drop(conn);
 
     let extraction = extraction_for(&config, config.model.clone()).await;
     let outcome = bench

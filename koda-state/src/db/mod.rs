@@ -83,10 +83,12 @@ fn folder_of(path: &Path) -> &Path {
 /// migrator keeps a ledger. Each version's changes run once, in one
 /// transaction. They only add: an older Koda that opens a newer file runs
 /// its own checks, finds what it needs, and leaves the rest alone, as
-/// Codex's migrator ignores migrations it doesn't know.
-const SCHEMA_VERSION: i64 = 5;
+/// Codex's migrator ignores migrations it doesn't know. So a column that
+/// is no longer used is emptied and left in the file, not dropped
+/// (version 6).
+const SCHEMA_VERSION: i64 = 6;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 5";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 6";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -201,6 +203,9 @@ impl Database {
         if found < 5 {
             Self::session_confidential_brief(&mut tx).await?;
         }
+        if found < 6 {
+            Self::end_session_confidential(&mut tx).await?;
+        }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
         }
@@ -208,11 +213,29 @@ impl Database {
         Ok(())
     }
 
-    /// Version 5: a confidential session's brief, the one line a model on a
-    /// remote provider is told of it (`confidential_brief`, which the user
-    /// accepted or wrote), and a draft of one waiting for the user
-    /// (`confidential_brief_draft`, which a local model wrote and no model
-    /// is shown). `NULL` for every session from before them. Koda's own.
+    /// Version 6: the end of the confidential mark of versions 4 and 5,
+    /// which Koda 0.8.3 had and no later one does. The mark, the brief and
+    /// the brief's draft are emptied for every session, so a session that
+    /// was marked is a session like any other. The three columns stay in
+    /// the file, unread: dropping them would stop an older Koda from
+    /// opening it.
+    async fn end_session_confidential(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        sqlx::query(
+            "UPDATE sessions
+                SET confidential = 0, confidential_brief = NULL, confidential_brief_draft = NULL
+              WHERE confidential != 0
+                 OR confidential_brief IS NOT NULL
+                 OR confidential_brief_draft IS NOT NULL",
+        )
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Version 5: two columns for the confidential mark's brief
+    /// (`confidential_brief`, `confidential_brief_draft`). Nothing reads
+    /// them since version 6, which emptied them; they are still added, so
+    /// every file has the same columns whichever version it started at.
     async fn session_confidential_brief(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         // Checked, like version 4's: a file whose version was lost may
         // have them already.
@@ -238,10 +261,9 @@ impl Database {
         Ok(())
     }
 
-    /// Version 4: whether the user marked a session confidential, which
-    /// keeps its text from a model on a remote provider; 0 for every session
-    /// from before it. Koda's own: Codex's nearest is a thread's memory
-    /// mode (`threads.memory_mode`).
+    /// Version 4: a column for the confidential mark Koda 0.8.3 had
+    /// (`confidential`). Nothing reads it since version 6, which set it
+    /// back to 0 for every session; it is still added, like version 5's.
     async fn session_confidential(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         // Checked, like version 3's: a file whose version was lost may
         // have it already.
@@ -654,9 +676,6 @@ pub(crate) struct SessionInfoRow {
     pub parent_session_id: Option<String>,
     pub ephemeral: bool,
     pub archived_unix: Option<i64>,
-    pub confidential: bool,
-    pub confidential_brief: Option<String>,
-    pub confidential_brief_draft: Option<String>,
     pub sequence: i64,
 }
 
@@ -681,9 +700,6 @@ impl From<SessionInfoRow> for SessionInfo {
             parent_session_id: r.parent_session_id,
             ephemeral: r.ephemeral,
             archived_unix: r.archived_unix,
-            confidential: r.confidential,
-            confidential_brief: r.confidential_brief,
-            confidential_brief_draft: r.confidential_brief_draft,
             sequence: r.sequence,
         }
     }
