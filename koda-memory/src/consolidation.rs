@@ -27,7 +27,7 @@
 //! characters of its id and its slug, under a header with its id, when it
 //! was updated and the folder it ran in. Files of sessions no longer
 //! chosen are removed. Every file is published by the notes writer's
-//! own step ([`crate::update`]): written whole to a temporary name,
+//! own step (`update.rs`): written whole to a temporary name,
 //! flushed and renamed. That writer's lock, a file beside each file it
 //! writes, isn't taken: [`WorkspaceLock`] already holds every writer of
 //! this folder out, and a lock file per summary would be content of the
