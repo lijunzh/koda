@@ -148,17 +148,6 @@ pub(crate) fn context_lines(
         }));
     }
 
-    lines.push(Line::default());
-    let mut note = String::from(
-        "  Estimated at about 3.5 characters a token; deferred tools aren't in the window.",
-    );
-    if let Some(counted) = context.last_call_input_tokens {
-        note.push_str(&format!(
-            "\n  The provider counted {} input tokens on the last model call.",
-            tokens(counted)
-        ));
-    }
-    lines.extend(note.lines().map(|l| Line::styled(l.to_string(), DIM)));
     lines
 }
 
@@ -231,7 +220,7 @@ mod tests {
 
     /// The rows Claude Code's `/context` has, with the window's share; a
     /// deferred row with a dash; the largest MCP tools, then how many more;
-    /// memory files relative to the project; the provider's count.
+    /// memory files relative to the project.
     #[test]
     fn the_breakdown_prints_a_row_per_category() {
         let mut context = ContextBreakdown {
@@ -273,7 +262,6 @@ mod tests {
             "  deferred",
             "\u{2026} 2 more (/context all)",
             "Memory files (1)\n    AGENTS.md",
-            "The provider counted 95K input tokens",
         ] {
             assert!(shown.contains(expected), "{expected:?} in\n{shown}");
         }

@@ -130,6 +130,21 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
         ..Default::default()
     };
     breakdown.settle();
+    let c = &breakdown.categories;
+    tracing::debug!(
+        estimated_used = breakdown.used,
+        window = breakdown.context_window,
+        chars_per_token = CHARS_PER_TOKEN,
+        messages = c.messages,
+        system_tools = c.system_tools,
+        mcp_tools = c.mcp_tools,
+        mcp_tools_deferred = c.mcp_tools_deferred,
+        system_prompt = c.system_prompt,
+        skills = c.skills,
+        memory_files = c.memory_files,
+        mcp_server_instructions = c.mcp_server_instructions,
+        "context measured by category (estimates)"
+    );
     breakdown
 }
 

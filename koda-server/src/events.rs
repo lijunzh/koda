@@ -273,6 +273,15 @@ impl EventProjector {
         context.last_call_input_tokens =
             (self.tokens.last.input_tokens > 0).then_some(self.tokens.last.input_tokens);
         context.settle();
+        // How far the estimate is from the provider's count, for debugging
+        // the numbers: the clients don't show it.
+        tracing::debug!(
+            session_id = %self.session_id,
+            estimated_used = context.used,
+            since_last_update = context.categories.since_last_update,
+            provider_last_call_input = ?context.last_call_input_tokens,
+            "session/context/read"
+        );
         Some(context)
     }
 

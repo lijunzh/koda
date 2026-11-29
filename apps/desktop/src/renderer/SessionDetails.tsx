@@ -186,7 +186,10 @@ function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; r
     <div className="context" data-testid="context">
       <p className="card-row between">
         <span data-testid="context-left">{percent}% used</span>
-        <span className="meta">
+        <span
+          className="meta"
+          title={`Estimated from the request${context.lastCallInputTokens != null ? `; the provider counted ${tokenCount(context.lastCallInputTokens)} on the last call` : ''}`}
+        >
           {tokenCount(context.used)} / {tokenCount(window)}
         </span>
       </p>
@@ -241,10 +244,6 @@ function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; r
       )}
       <p className="meta context-note" data-testid="context-updated">
         Last updated {updatedAgo(now - readAt)}. Refreshes after each model call.
-      </p>
-      <p className="meta context-note" title="Koda has no tokenizer; the provider counts only a request as a whole">
-        Estimated, at about 3.5 characters a token.
-        {context.lastCallInputTokens != null && ` The provider counted ${tokenCount(context.lastCallInputTokens)} input tokens on the last call.`}
       </p>
     </div>
   );
