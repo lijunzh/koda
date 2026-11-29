@@ -864,8 +864,11 @@ async fn secrets_are_redacted_on_the_way_in_and_on_the_way_out() {
     assert_eq!(stats.stored, 1, "{stats:?}");
     let requests = extractions(&server).await;
     let sent = requests[0].to_string();
-    for secret in [key, "abcdefghijklmnop1234", "correcthorsebattery"] {
-        assert!(!sent.contains(secret), "{secret} was sent");
+    for (i, secret) in [key, "abcdefghijklmnop1234", "correcthorsebattery"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(!sent.contains(secret), "fixture secret #{i} was sent");
     }
     let rows = rows_sent(&requests[0]);
     assert!(
