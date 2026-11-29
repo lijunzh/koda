@@ -100,7 +100,38 @@ describe('content search', () => {
       { text: ' later ...', hit: false },
     ]);
     expect(marked('retry', 'RETRY')).toEqual([{ text: 'retry', hit: true }]);
-    // The server joins runs of spaces, so a term may not be in its snippet as typed.
-    expect(marked('a b', 'a  b')).toEqual([{ text: 'a b', hit: false }]);
+    expect(marked('nothing of it here', 'retry')).toEqual([{ text: 'nothing of it here', hit: false }]);
+  });
+
+  it('marks what a looser search matched, when the term as typed is not in the snippet', () => {
+    const hits = (snippet: string, term: string) =>
+      marked(snippet, term)
+        .filter((part) => part.hit)
+        .map((part) => part.text);
+    const cases: Array<[string, string, string[]]> = [
+      // The server joins runs of spaces, so a term may not be in its snippet as typed.
+      ['a b', 'a  b', ['a b']],
+      // Other separators between the pieces, in the term's order: the whole of it.
+      ['the Duty code is 7, the duty-code', 'duty_code', ['Duty code', 'duty-code']],
+      ['x duty   _ code y', 'DUTY CODE', ['duty   _ code']],
+      // In order somewhere: a piece elsewhere on its own isn't marked.
+      ['the code of duty, the duty code', 'duty_code', ['duty code']],
+      // Not in order anywhere: each of its words, wherever it is.
+      ['the uploader has a retry helper; retry twice', 'retry helper uploader', ['uploader', 'retry', 'helper', 'retry']],
+      // One of its words alone, as when they are spread over a session.
+      ['... who is on duty today ...', 'duty write', ['duty']],
+      // A piece of one character is no word; a word inside another is one mark.
+      ['a plan b, a compiler', 'c compiler a', ['compiler']],
+      ['the uploaders', 'upload uploaders loaders', ['uploaders']],
+      // A term's own characters are text, not a pattern.
+      ['at 100% (done) [x]', '100%_(done)', ['100% (done)']],
+      ['at 100% (done) [x]', '[x] 100%', ['100%', '[x]']],
+    ];
+    for (const [snippet, term, expected] of cases) expect(hits(snippet, term), `${term} in ${snippet}`).toEqual(expected);
+    // The pieces are whole however they are marked.
+    expect(marked('the duty code', 'duty_code')).toEqual([
+      { text: 'the ', hit: false },
+      { text: 'duty code', hit: true },
+    ]);
   });
 });

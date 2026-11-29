@@ -24,9 +24,12 @@ open it, open it in split view, rename, fork,
 character it also looks through what was said: under the names that match,
 **In conversations** lists the sessions in which you, Koda or a tool call
 used the text, each with the words around the first place it occurs. The
-text is taken as written, letters in either case; what tools returned and
-Koda's thinking aren't searched. Click a result to open the session at
-that place. While [**Archived**](#archiving-a-session) is showing, Search
+text is looked for as written first, letters in either case; when no
+session has it, Koda looks for the same words with other spacing, `_` or
+`-` between them, then for all the words in one message, then for all of
+them anywhere in a session ([how](./sessions.md)), and marks the words it
+found. What tools returned and Koda's thinking aren't searched. Click a
+result to open the session at that place. While [**Archived**](#archiving-a-session) is showing, Search
 looks through the archived sessions instead.
 
 Renaming, forking and deleting are also in the menu beside the session's

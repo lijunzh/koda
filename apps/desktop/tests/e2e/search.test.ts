@@ -1,6 +1,7 @@
 // Search, against a real `koda serve`: besides narrowing the list by title,
 // it lists the sessions in which the text was said, each with the words
-// around it, and a click opens the session at that place.
+// around it, and a click opens the session at that place. Words no session
+// has as typed are found where a session has them all.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -97,6 +98,17 @@ describe.skipIf(!koda)('search', () => {
 
     // A word nobody said: no session by title, none by content.
     await list.getByRole('textbox', { name: 'Search sessions' }).fill('giraffe');
+    await list.getByText('No conversation mentions it.').waitFor({ timeout: 30_000 });
+    expect(await results.count()).toBe(0);
+
+    // Words nobody said in that order: the session with both in one answer
+    // is found, and each word is marked where it is.
+    await list.getByRole('textbox', { name: 'Search sessions' }).fill('place zebra');
+    await row.waitFor({ timeout: 30_000 });
+    expect(await results.getByRole('listitem').count()).toBe(1);
+    expect(await row.locator('mark').allTextContents()).toEqual(['zebra', 'place']);
+    // Words that only two sessions have between them find neither.
+    await list.getByRole('textbox', { name: 'Search sessions' }).fill('zebra cats');
     await list.getByText('No conversation mentions it.').waitFor({ timeout: 30_000 });
     expect(await results.count()).toBe(0);
   });

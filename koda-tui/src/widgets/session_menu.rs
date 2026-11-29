@@ -59,19 +59,67 @@ impl DropdownItem for SessionItem {
     }
 }
 
+/// Whether `c` only separates the pieces of a search term, as the server
+/// splits one: white space, `_` or `-`.
+fn separates(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '_' | '-')
+}
+
+/// Where in `text` a search for `term` matched, both in lower case, in
+/// characters: the place the server cut its snippet around. The server
+/// looks for the term as typed and, when no session has it, more loosely
+/// (`session/search`), so the same is looked for here in its order: the
+/// term; its pieces in order with separators between them, which also
+/// finds a term whose spaces the server ran together; and the first of its
+/// words, the pieces of two characters or more.
+fn match_start(text: &[char], term: &[char]) -> Option<usize> {
+    let find = |wanted: &[char], from: usize| {
+        let found = text.get(from..)?.windows(wanted.len().max(1));
+        Some(from + found.into_iter().position(|window| window == wanted)?)
+    };
+    let pieces: Vec<&[char]> = term
+        .split(|c| separates(*c))
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    let in_order = || {
+        let (first, rest) = pieces.split_first()?;
+        let mut from = 0;
+        while let Some(start) = find(first, from) {
+            let mut end = start + first.len();
+            let all = rest.iter().all(|piece| {
+                let run = text[end..].iter().take_while(|c| separates(**c)).count();
+                let next = run > 0 && text[end + run..].starts_with(piece);
+                if next {
+                    end += run + piece.len();
+                }
+                next
+            });
+            if all {
+                return Some(start);
+            }
+            from = start + 1;
+        }
+        None
+    };
+    let a_word = || {
+        let words = pieces.iter().filter(|piece| piece.len() > 1);
+        words.filter_map(|word| find(word, 0)).min()
+    };
+    find(term, 0).or_else(in_order).or_else(a_word)
+}
+
 /// `snippet`, as the server cut it around a match of `term`, cut again for
 /// a picker row: at most `SNIPPET_LEAD` characters before the match and
 /// `SNIPPET_SHOWN` in all, `…` at an end this cut. Letters match in either
-/// case; a term not found as typed (the server joins runs of spaces) leaves
-/// the start of the snippet.
+/// case, and the match is looked for as the server looks
+/// ([`match_start`]); a snippet in which nothing of the term is found
+/// shows from its start.
 pub fn row_snippet(snippet: &str, term: &str) -> String {
     let chars: Vec<char> = snippet.chars().collect();
     let lower = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+    let text: Vec<char> = chars.iter().map(lower).collect();
     let wanted: Vec<char> = term.chars().map(|c| lower(&c)).collect();
-    let at = chars
-        .windows(wanted.len().max(1))
-        .position(|window| window.iter().map(lower).eq(wanted.iter().copied()))
-        .unwrap_or(0);
+    let at = match_start(&text, &wanted).unwrap_or(0);
     let start = at.saturating_sub(SNIPPET_LEAD);
     let end = chars.len().min(start + SNIPPET_SHOWN);
     let mut row = String::new();
@@ -373,6 +421,53 @@ mod tests {
         ];
         for (snippet, term, row) in cases {
             assert_eq!(row_snippet(snippet, term), row, "{snippet:?}");
+        }
+    }
+
+    /// The server falls back from the term as typed to its pieces with
+    /// other separators, and to its words; a row still starts near what
+    /// matched, though the snippet doesn't hold the term as typed.
+    #[test]
+    fn a_row_snippet_is_cut_around_a_looser_match() {
+        let lead = "... a long lead of words before the place where the";
+        let tail = "and then a good deal more text after it that a row has no room for ...";
+        // Each row starts twelve characters before what matched.
+        let cases = [
+            // Other separators, and the spaces the server ran together.
+            (
+                format!("{lead} duty code is, {tail}"),
+                "duty_code",
+                "\u{2026}e where the duty code is, and",
+            ),
+            (
+                format!("{lead} duty-code is, {tail}"),
+                "DUTY   code",
+                "\u{2026}e where the duty-code is, and",
+            ),
+            // The pieces in order come before a word on its own.
+            (
+                format!("{lead} code of duty and the duty code, {tail}"),
+                "duty_code",
+                "\u{2026}uty and the duty code, and",
+            ),
+            // Its words in another order: the first of them in the text.
+            (
+                format!("{lead} uploader has a retry helper, {tail}"),
+                "retry helper uploader",
+                "\u{2026}e where the uploader has a retry helper, and",
+            ),
+            // A word alone, as for words spread over a session; a piece
+            // of one character isn't looked for.
+            (
+                format!("{lead} retry is, {tail}"),
+                "a uploader retry",
+                "\u{2026}e where the retry is, and",
+            ),
+        ];
+        for (snippet, term, start) in cases {
+            let row = row_snippet(&snippet, term);
+            assert!(row.starts_with(start), "{term:?} in {snippet:?}: {row:?}");
+            assert_eq!(row.chars().count(), SNIPPET_SHOWN + 2, "{row:?}");
         }
     }
 }
