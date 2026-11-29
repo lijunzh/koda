@@ -862,6 +862,57 @@ async fn an_interrupt_waits_for_the_user_and_a_pause_stops_the_goal() {
     wire.finish().await;
 }
 
+/// A stop that arrives just as its turn ends still hands the session back:
+/// the goal waits for the user, as when the stop arrives first. Plan mode,
+/// where a goal doesn't run, holds the session idle with the turn ended;
+/// switching to Auto would start the goal's next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_as_the_turn_ends_still_holds_the_goal() {
+    let server = model(vec![text("Looked around.")]).await;
+    let mut wire = Wire::open(config(&server)).await;
+    let session = wire.session.clone();
+    let mode = |mode: &str| json!({"sessionId": session, "mode": mode});
+    wire.call("session/settings/update", mode("plan"))
+        .await
+        .unwrap();
+    wire.set_goal(json!({"objective": "Write the files"})).await;
+    let turn = wire.turn("Look around").await;
+    wire.until_method("turn/completed").await;
+
+    let stopped = wire
+        .call(
+            "turn/interrupt",
+            json!({"sessionId": session, "turnId": turn}),
+        )
+        .await;
+    assert!(stopped.is_err(), "the turn had ended: {stopped:?}");
+
+    // Auto, where the goal could run, then a second update whose notice
+    // comes after any turn the first let start.
+    wire.call("session/settings/update", mode("auto"))
+        .await
+        .unwrap();
+    wire.call("session/settings/update", mode("auto"))
+        .await
+        .unwrap();
+    let updates = std::cell::Cell::new(0);
+    let lines = wire
+        .until(|l| {
+            let auto = l["method"] == "session/settings/updated"
+                && l["params"]["sessionSettings"]["mode"] == "auto";
+            updates.set(updates.get() + usize::from(auto));
+            updates.get() == 2
+        })
+        .await;
+    assert_eq!(
+        count(&lines, "turn/started"),
+        0,
+        "the goal went on: {lines:?}"
+    );
+    assert_eq!(chat_requests(&server).await.len(), 1);
+    wire.finish().await;
+}
+
 /// After an interrupt, `/goal resume` goes on with the goal at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resuming_after_an_interrupt_goes_on_with_the_goal() {

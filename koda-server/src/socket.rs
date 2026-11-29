@@ -313,24 +313,15 @@ async fn serve_on(
     );
     let mut idle_since: Option<std::time::Instant> = None;
     loop {
+        // In this order: a stop, then a client connecting or leaving, and
+        // the idle check last, so a client that connects as the idle limit
+        // passes is served, not shut out.
         tokio::select! {
+            biased;
             () = &mut stop => break,
             () = router.stop_requested.notified() => {
                 tracing::info!("koda serve: a client asked it to stop");
                 break;
-            }
-            _ = idle_check.tick(), if options.idle_exit.is_some() => {
-                let idle = connections.is_empty() && router.busy_reason(None).is_none();
-                match (idle, idle_since) {
-                    (false, _) => idle_since = None,
-                    (true, None) => idle_since = Some(std::time::Instant::now()),
-                    (true, Some(since)) => {
-                        if options.idle_exit.is_some_and(|limit| since.elapsed() >= limit) {
-                            tracing::info!("koda serve: idle, stopping");
-                            break;
-                        }
-                    }
-                }
             }
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
@@ -361,6 +352,19 @@ async fn serve_on(
                 }
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            _ = idle_check.tick(), if options.idle_exit.is_some() => {
+                let idle = connections.is_empty() && router.busy_reason(None).is_none();
+                match (idle, idle_since) {
+                    (false, _) => idle_since = None,
+                    (true, None) => idle_since = Some(std::time::Instant::now()),
+                    (true, Some(since)) => {
+                        if options.idle_exit.is_some_and(|limit| since.elapsed() >= limit) {
+                            tracing::info!("koda serve: idle, stopping");
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 

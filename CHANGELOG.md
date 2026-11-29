@@ -31,6 +31,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **What happens when a stop, a refusal or a cancel comes at the same moment as the thing it stops no longer depends on chance.** Where Koda waited for whichever came first, it picked at random when both were ready. Each such wait now has a rule:
+  - **A host you decline stops its command, every time.** A command that ended the moment its connection was refused (`curl …; echo done`) could be reported to the model as having succeeded. The refusal now decides the result however the command ended, as in Codex.
+  - **A stop outranks an approval that arrived with it.** An edit or a sub-agent you approved just as you stopped the turn could still run.
+  - **A stopped turn doesn't use a goal check or a structured-output retry that was already in.** A goal could be marked done, or a reply stored, after you stopped the turn.
+  - **A stop that comes as a goal's turn ends still hands the session back:** the goal waits for you instead of starting its next turn.
+  - **A command, a batch of reads or a compaction that has finished when you stop is kept and reported,** as Codex keeps a finished tool call, instead of being reported as never run. A compaction that had already saved was reported as interrupted.
+  - **"For this session" on a host is remembered** even when the command that asked ended as you answered.
+  - **`koda serve` serves a client that connects as its idle limit passes,** instead of shutting down under it.
+
 - **Notes saved at the same moment are all kept.** Two `MemoryWrite` calls in one step, or two sessions saving to the same notes file, each read the file and wrote it back, so one note replaced the other; a crash during a save could leave half a file. A save now takes a lock (an empty `MEMORY.md.lock` beside the notes) and replaces the file whole. A save that finds the lock held for five seconds fails and names the file.
 
 ### Removed

@@ -704,7 +704,15 @@ impl SessionTask {
                         }));
                     Next::Idle
                 }
-                SessionCommand::Interrupt { reply, .. } => {
+                // A stop for the turn that has just ended, which ended as
+                // the user stopped it: it still hands the session back, so
+                // a goal waits for the user, as it does when the stop is
+                // read first. Which of the two was read first is chance.
+                SessionCommand::Interrupt { params, reply } => {
+                    let latest = self.sink.live_turn().map(|live| live.turn().id);
+                    if latest.as_deref() == Some(params.turn_id.as_str()) {
+                        self.held = true;
+                    }
                     let _ = reply.send(Err(invalid("no active turn to interrupt")));
                     Next::Idle
                 }

@@ -429,17 +429,23 @@ pub(crate) async fn compact_now(
         status: CompactionStatus::Started { context_percent },
         notice: Some(Notice::Info(started)),
     });
-    let compacted = tokio::select! {
-        result = crate::compact::compact_session_with_provider(
+    // Dropping the compaction rolls back its transaction, if it got that
+    // far: the history stays as it was. One that has committed is kept and
+    // reported, cancel or not.
+    let compacted = match crate::inference_helpers::finish_unless_cancelled(
+        crate::compact::compact_session_with_provider(
             db,
             session_id,
             max_context_tokens,
             &config.model_settings,
             provider,
-        ) => result,
-        // Dropping the compaction rolls back its transaction, if it got
-        // that far: the history stays as it was.
-        _ = cancel.cancelled() => {
+        ),
+        cancel,
+    )
+    .await
+    {
+        Some(result) => result,
+        None => {
             sink.emit(EngineEvent::Warn {
                 message: "Interrupted".into(),
             });

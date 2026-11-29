@@ -864,16 +864,16 @@ impl ToolRegistry {
                 self.network.register(call_id, &command)
             });
             let result = match &running {
-                Some(running) => tokio::select! {
-                    result = tool.execute(&ctx, &args) => result,
-                    told = running.refused() => ToolResult {
+                Some(running) => running
+                    .watch(tool.execute(&ctx, &args))
+                    .await
+                    .unwrap_or_else(|told| ToolResult {
                         output: told,
                         success: false,
                         full_output: None,
                         images: Vec::new(),
                         exit_code: None,
-                    },
-                },
+                    }),
                 None => tool.execute(&ctx, &args).await,
             };
             // Post-execution registry-level recording. Lives here
