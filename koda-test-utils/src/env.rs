@@ -273,6 +273,7 @@ impl Env {
             tools: &self.tools,
             tool_defs: &tool_defs,
             deferred_tools: &[],
+            prompt_parts: None,
             pending_images: None,
             mode: self.trust,
             sink: sink.as_ref(),

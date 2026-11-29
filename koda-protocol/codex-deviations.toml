@@ -39,6 +39,7 @@
 # Koda's own features.
 "agent/list" = "Koda's sub-agent definitions (built-in, user, project)"
 "session/memory/add" = "Koda's memory notes, written by the user"
+"session/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
 "session/goal/held" = "Koda's goal: held after turns without progress"
 "session/goal/judged" = "Koda's goal: the judge's verdict on a turn"
 "session/backgroundTerminals/exited" = "Koda tells clients when a background command exits"

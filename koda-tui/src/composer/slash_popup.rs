@@ -50,6 +50,11 @@ pub const SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     // No arg hint, as for `/mcp`: with one, Enter on a bare `/copy`
     // completed it instead of copying.
     (
+        "/context",
+        "Show what fills the context window (/context all lists every MCP tool)",
+        None,
+    ),
+    (
         "/copy",
         "Copy last response to clipboard (/copy 2 for 2nd-last)",
         None,

@@ -25,6 +25,7 @@ use koda_core::engine::event::{
 use koda_core::engine::{EngineEvent, TurnEndReason};
 use koda_core::preview::DiffPreview;
 use koda_core::turn_diff::TurnDiff;
+use koda_protocol::context::ContextBreakdown;
 use koda_protocol::item::{
     CommandAction, CompactionStatus, CompactionTrigger, FileUpdateChange, Item,
     ItemCompletedNotification, ItemStartedNotification, MessagePhase, OutputStream,
@@ -220,6 +221,16 @@ pub struct EventProjector {
     agent: Option<SessionAgent>,
     /// The turn's edits so far, for `turn/diff/updated`.
     turn_diff: TurnDiff,
+    /// The session's context as last measured: by its latest model call,
+    /// or by `session/context/read` while idle, uncalibrated. Its
+    /// `since_last_update` grows by what each later call of the session's
+    /// own replied.
+    context: Option<ContextBreakdown>,
+    /// What scales the estimates to the provider's count: from the latest
+    /// call whose request was measured ([`EngineEvent::ContextCounted`]).
+    calibration: Option<f64>,
+    /// The provider's input count of that call.
+    last_counted: Option<u64>,
 }
 
 /// The session's agent, for classifying its calls. Shown by name only.
@@ -253,7 +264,39 @@ impl EventProjector {
             agent_names: HashMap::new(),
             agent: None,
             turn_diff: TurnDiff::new(),
+            context: None,
+            calibration: None,
+            last_counted: None,
         }
+    }
+
+    /// The session's context for `session/context/read`: `measured` if the
+    /// session has just measured it, else as its latest model call measured
+    /// it plus what replies have added since; its estimates scaled to the
+    /// provider's count of the latest call. `None` if neither has measured.
+    pub fn context(&mut self, measured: Option<ContextBreakdown>) -> Option<ContextBreakdown> {
+        if measured.is_some() {
+            self.context = measured;
+        }
+        let mut context = self.context.clone()?;
+        context.settle();
+        let estimated = context.used;
+        if let Some(ratio) = self.calibration {
+            koda_core::context_usage::calibrate(&mut context, ratio);
+        }
+        context.last_call_input_tokens = self.last_counted;
+        // The estimate, the factor and the provider's count, for debugging
+        // the numbers: the clients don't show them.
+        tracing::debug!(
+            session_id = %self.session_id,
+            estimated_used = estimated,
+            calibration = ?self.calibration,
+            used = context.used,
+            since_last_update = context.categories.since_last_update,
+            provider_last_call_input = ?self.last_counted,
+            "session/context/read"
+        );
+        Some(context)
     }
 
     /// A projector whose server requests take their ids from `ids`, which
@@ -916,6 +959,29 @@ impl EventProjector {
             // Koda's own count before a call isn't sent; the window is.
             EngineEvent::ContextUsage { max, .. } if parent.is_none() => {
                 self.tokens.model_context_window = Some(max as u64);
+            }
+            // Kept for `session/context/read`, not sent.
+            EngineEvent::ContextBreakdown { breakdown } if parent.is_none() => {
+                self.context = Some(breakdown);
+            }
+            // The first count after a measure is of the request measured:
+            // it calibrates the estimates. Its reply is what came since.
+            EngineEvent::ContextCounted {
+                input_tokens,
+                output_tokens,
+            } if parent.is_none() => {
+                if let Some(context) = &mut self.context {
+                    if context.categories.since_last_update == 0 {
+                        context.settle();
+                        if let Some(ratio) =
+                            koda_core::context_usage::calibration(input_tokens, context.used)
+                        {
+                            self.calibration = Some(ratio);
+                        }
+                    }
+                    context.categories.since_last_update += output_tokens;
+                }
+                self.last_counted = Some(input_tokens);
             }
             EngineEvent::Warn { message } => {
                 out.push(notification(ServerNotification::Warning(
@@ -2088,6 +2154,75 @@ mod tests {
         assert_eq!(explore.input_tokens, 70);
         assert_eq!(explore.model_calls, 1);
         assert!(!p.tokens.by_agent.contains_key("main"));
+    }
+
+    /// `session/context/read` during a turn: the breakdown of the session's
+    /// own latest request, scaled by the provider's count of it, plus the
+    /// replies of its calls since. Another model call of the session (a
+    /// goal judge's, a web tool's) and a sub-agent's request don't count; a
+    /// new measure starts the replies over and keeps the calibration.
+    #[test]
+    fn context_is_the_latest_measure_calibrated_plus_replies_since() {
+        let mut p = EventProjector::new("s1");
+        assert_eq!(p.context(None), None, "nothing measured yet");
+        let measured = |messages: u64| EngineEvent::ContextBreakdown {
+            breakdown: ContextBreakdown {
+                context_window: 1_000,
+                categories: koda_protocol::context::ContextCategories {
+                    messages,
+                    autocompact_buffer: 150,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let counted = |input_tokens: u64, output_tokens: u64| EngineEvent::ContextCounted {
+            input_tokens,
+            output_tokens,
+        };
+        let other_call = EngineEvent::ModelUsage {
+            usage: UsageTotals {
+                prompt_tokens: 5_000,
+                completion_tokens: 70,
+                api_calls: 1,
+                ..Default::default()
+            },
+        };
+
+        run(&mut p, vec![(None, measured(100))]);
+        let before = p.context(None).unwrap();
+        assert_eq!((before.used, before.last_call_input_tokens), (100, None));
+
+        run(
+            &mut p,
+            vec![
+                (Some("call-1"), measured(900)),
+                (None, counted(150, 30)),
+                (Some("call-1"), counted(50, 7)),
+                (None, other_call),
+            ],
+        );
+        let context = p.context(None).unwrap();
+        assert_eq!(
+            context.categories.messages, 150,
+            "100 estimated, 150 counted"
+        );
+        assert_eq!(context.categories.since_last_update, 30);
+        assert_eq!(context.used, 180);
+        assert_eq!(context.categories.free_space, 1_000 - 180 - 150);
+        assert_eq!(context.last_call_input_tokens, Some(150));
+
+        // A second reply before the next measure adds to what came since,
+        // and doesn't calibrate: its request isn't the one measured.
+        run(&mut p, vec![(None, counted(900, 20))]);
+        let context = p.context(None).unwrap();
+        assert_eq!(context.categories.since_last_update, 50);
+        assert_eq!(context.categories.messages, 150);
+
+        run(&mut p, vec![(None, measured(160))]);
+        let context = p.context(None).unwrap();
+        assert_eq!(context.categories.since_last_update, 0);
+        assert_eq!(context.used, 240, "160 at the same factor");
     }
 
     /// Token counts go out after each call: the session's own calls as

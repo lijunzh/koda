@@ -287,6 +287,12 @@ client_requests! {
         params: crate::memory::SessionMemoryReadParams,
         response: crate::memory::SessionMemoryReadResponse,
     },
+    /// What fills the session's context window, by category, as Claude
+    /// Code's `/context` shows it.
+    SessionContextRead => "session/context/read" {
+        params: crate::context::SessionContextReadParams,
+        response: crate::context::SessionContextReadResponse,
+    },
     /// Save to Koda's notes; the session's next turn reads them.
     SessionMemoryAdd => "session/memory/add" {
         params: crate::memory::SessionMemoryAddParams,

@@ -70,6 +70,9 @@ pub(crate) enum SessionCommand {
     },
     /// `session/compact/start`.
     Compact { reply: oneshot::Sender<Answer> },
+    /// `session/context/read`: measured now while idle; during a turn, as
+    /// its latest model call measured it.
+    ReadContext { reply: oneshot::Sender<Answer> },
     /// `session/revert`.
     Rewind {
         before_turn_id: String,
@@ -127,6 +130,7 @@ impl SessionCommand {
             | Self::Interrupt { reply, .. }
             | Self::Steer { reply, .. }
             | Self::Compact { reply }
+            | Self::ReadContext { reply }
             | Self::Rewind { reply, .. }
             | Self::Goal { reply, .. }
             | Self::UpdateSettings { reply, .. } => {
@@ -143,6 +147,16 @@ impl SessionCommand {
             #[cfg(test)]
             Self::Panic => {}
         }
+    }
+}
+
+/// The answer to `session/context/read`, from the context as measured.
+fn context_answer(context: Option<koda_protocol::context::ContextBreakdown>) -> Answer {
+    match context {
+        Some(context) => to_json(koda_protocol::context::SessionContextReadResponse { context }),
+        None => Err(invalid(
+            "the context isn't measured yet: the turn's first request is still being built",
+        )),
     }
 }
 
@@ -672,6 +686,14 @@ impl SessionTask {
             let next = match command {
                 SessionCommand::StartTurn { params, reply } => self.turn(params, reply).await,
                 SessionCommand::Compact { reply } => self.compact(reply).await,
+                SessionCommand::ReadContext { reply } => {
+                    let measured = self.session.context_breakdown(&self.config).await;
+                    let _ = reply.send(match measured {
+                        Ok(measured) => context_answer(self.sink.context(Some(measured))),
+                        Err(e) => Err(internal(format!("couldn't measure the context: {e:#}"))),
+                    });
+                    Next::Idle
+                }
                 SessionCommand::Rewind {
                     before_turn_id,
                     reply,
@@ -1572,6 +1594,10 @@ impl SessionTask {
                                                     "a turn is running; stop it before rewinding",
                                                 )));
                                             }
+                                            // The turn holds the session: as its latest call measured it.
+                                            Some(SessionCommand::ReadContext { reply }) => {
+                                                let _ = reply.send(context_answer(sink.context(None)));
+                                            }
                                             Some(SessionCommand::Respond { id, result }) => {
                                                 if let Some(command) = sink.answer(&id, result)
                                                     && engine_tx.try_send(command).is_err()
@@ -2072,6 +2098,15 @@ impl HostSink {
         if let Some(history) = &self.history {
             history.flush().await;
         }
+    }
+
+    /// The session's context for `session/context/read`
+    /// ([`crate::events::EventProjector::context`]).
+    fn context(
+        &self,
+        measured: Option<koda_protocol::context::ContextBreakdown>,
+    ) -> Option<koda_protocol::context::ContextBreakdown> {
+        self.lock().projector.context(measured)
     }
 
     /// The session's latest turn as its clients have been told of it.
