@@ -6,15 +6,28 @@
 //! its sanitizer. Best effort, by the shape of well-known secrets: it
 //! knows nothing of a secret that looks like any other word.
 //!
-//! The patterns are Codex's (`codex-rs/secrets/src/sanitizer.rs`, at
-//! 065e18b040, Apache-2.0; see NOTICE): `sk-` keys, AWS access key ids,
+//! The patterns start from Codex's (`codex-rs/secrets/src/sanitizer.rs`,
+//! at 065e18b040, Apache-2.0; see NOTICE): `sk-` keys, AWS access key ids,
 //! bearer tokens, and what is assigned to a name such as `api_key`,
-//! `token`, `secret` or `password`. Koda widens three of them, since
-//! Codex's miss the commonest shapes: its `sk-` pattern takes the dashes
-//! and underscores current keys have (`sk-ant-…`, `sk-proj-…`); keys of
-//! the other providers Koda runs on, and GitHub's tokens, are known by
-//! their prefixes; and an assigned name may be part of a longer one
-//! (`DB_PASSWORD=`, `GITHUB_TOKEN=`) or a quoted key (`"api_key": "…"`).
+//! `token`, `secret` or `password`. Koda's differ where Codex's miss the
+//! commonest shapes or take ordinary code for a secret:
+//!
+//! - **Keys:** the `sk-` pattern takes the dashes and underscores current
+//!   keys have (`sk-ant-…`, `sk-proj-…`), and the keys of the other
+//!   providers Koda runs on, and GitHub's tokens, are known by their
+//!   prefixes.
+//! - **Assignments:** the name may be longer, as long as it ends with the
+//!   word (`DB_PASSWORD=`, `client_secret:`, `access_token=`,
+//!   `AWS_SECRET_ACCESS_KEY=`), and may be a quoted key (`"api_key":
+//!   "…"`). A name that only contains the word isn't one (`max_tokens`,
+//!   `token_limit`), the value is on the same line as its sign, and a
+//!   value that reads as code is left alone (`Option<String>`,
+//!   `read_password()`): a session about code is full of those.
+//! - **Private key blocks** (`-----BEGIN … PRIVATE KEY-----`) and the
+//!   password in a URL (`scheme://user:password@host`).
+//!
+//! Not covered: a bare value with nothing to mark it (a password alone on
+//! a line, a token in a table), and encodings of a secret (base64, hex).
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -40,20 +53,45 @@ static KEYS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `api_key = …`, `token: …`, `secret="…"`, `DB_PASSWORD=…`,
-/// `"api_key": "…"`: a value of eight characters or more assigned to a
-/// name that holds one of those words. The name, the sign and the quotes
-/// stay.
+/// `"client_secret": "…"`: a value of eight characters or more assigned,
+/// on one line, to a name that ends with one of those words. The name,
+/// the sign and the quotes stay.
 static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r#"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd)[A-Za-z0-9_]*)(["']?\s*[:=]\s*)(["']?)[^\s"']{8,}"#,
+        r#"(?i)\b([A-Za-z0-9_.-]*(?:(?:api|secret|access|private|auth|signing|encryption)[_-]?key|token|secret|password|passwd|passphrase))(["']?[ \t]*[:=][ \t]*)(["']?)([^\s"']{8,})"#,
     )
 });
 
+/// A value that reads as code, not as a secret: a name followed by what
+/// opens a type's parameters, a call, a path or a block.
+static CODE_VALUE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[A-Za-z_][A-Za-z0-9_]*(?:<|\(|::|\{)"));
+
+/// A PEM private key, to its end line or, cut short, to the end of the
+/// text.
+static PRIVATE_KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)",
+    )
+});
+
+/// The password in `scheme://user:password@host`.
+static URL_PASSWORD: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"\b([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@"));
+
 /// `text` with what reads as a secret replaced by [`REDACTED`].
 pub fn redact_secrets(text: &str) -> String {
-    let text = BEARER_TOKEN.replace_all(text, format!("Bearer {REDACTED}"));
+    let text = PRIVATE_KEY_BLOCK.replace_all(text, REDACTED);
+    let text = URL_PASSWORD.replace_all(&text, format!("${{1}}{REDACTED}@"));
+    let text = BEARER_TOKEN.replace_all(&text, format!("Bearer {REDACTED}"));
     let text = KEYS.replace_all(&text, REDACTED);
-    let text = SECRET_ASSIGNMENT.replace_all(&text, format!("${{1}}${{2}}${{3}}{REDACTED}"));
+    let text = SECRET_ASSIGNMENT.replace_all(&text, |found: &regex::Captures<'_>| {
+        if CODE_VALUE.is_match(&found[4]) {
+            found[0].to_string()
+        } else {
+            format!("{}{}{}{REDACTED}", &found[1], &found[2], &found[3])
+        }
+    });
     text.into_owned()
 }
 
@@ -139,37 +177,49 @@ mod tests {
                 "https://example.com/cb?access_token=abcdefgh1234".to_string(),
                 format!("https://example.com/cb?access_token={r}"),
             ),
+            // A name that ends with the word, whatever comes before it.
+            (
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY".to_string(),
+                format!("AWS_SECRET_ACCESS_KEY={r}"),
+            ),
+            (
+                "signing-key: 0123456789abcdef".to_string(),
+                format!("signing-key: {r}"),
+            ),
+            // A private key block, whole or cut short.
+            (
+                "key:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz\nAAAA\n-----END OPENSSH PRIVATE KEY-----\ndone"
+                    .to_string(),
+                format!("key:\n{r}\ndone"),
+            ),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEow".to_string(),
+                r.to_string(),
+            ),
+            // The password in a URL.
+            (
+                "DATABASE_URL at postgres://app:s3cr3t@db.internal:5432/app".to_string(),
+                format!("DATABASE_URL at postgres://app:{r}@db.internal:5432/app"),
+            ),
             // Not secrets.
-            (
-                "Bearer of good news".to_string(),
-                "Bearer of good news".to_string(),
-            ),
-            (
-                "Bearer abcdefghijklmno".to_string(),
-                "Bearer abcdefghijklmno".to_string(),
-            ),
-            (
-                "the task-list-of-twenty-something-items".to_string(),
-                "the task-list-of-twenty-something-items".to_string(),
-            ),
+            ("Bearer of good news".to_string(), "Bearer of good news".to_string()),
+            ("Bearer abcdefghijklmno".to_string(), "Bearer abcdefghijklmno".to_string()),
+            ("the task-list-of-twenty-something-items".to_string(), "the task-list-of-twenty-something-items".to_string()),
             ("sk-short".to_string(), "sk-short".to_string()),
+            ("AKIAABCDEFGHIJKLMNOPQ".to_string(), "AKIAABCDEFGHIJKLMNOPQ".to_string()),
+            ("prompt_tokens = usage.prompt_tokens".to_string(), "prompt_tokens = usage.prompt_tokens".to_string()),
+            ("tokens: Vec<String>".to_string(), "tokens: Vec<String>".to_string()),
+            ("max_tokens = 16384000".to_string(), "max_tokens = 16384000".to_string()),
+            ("token_limit = 150_000_000".to_string(), "token_limit = 150_000_000".to_string()),
+            ("passwords: [first-entry, second-entry]".to_string(), "passwords: [first-entry, second-entry]".to_string()),
+            ("password: Option<String>".to_string(), "password: Option<String>".to_string()),
+            ("let password = read_password()?;".to_string(), "let password = read_password()?;".to_string()),
+            ("secret: SecretString::new(value)".to_string(), "secret: SecretString::new(value)".to_string()),
+            ("The secret:\n\nimplementation detail".to_string(), "The secret:\n\nimplementation detail".to_string()),
+            ("password =\n    correcthorsebattery".to_string(), "password =\n    correcthorsebattery".to_string()),
             ("password: short".to_string(), "password: short".to_string()),
-            (
-                "the token limit is 70%".to_string(),
-                "the token limit is 70%".to_string(),
-            ),
-            (
-                "max_tokens = 4096".to_string(),
-                "max_tokens = 4096".to_string(),
-            ),
-            (
-                "secret: the plan first".to_string(),
-                "secret: the plan first".to_string(),
-            ),
-            (
-                "AKIAABCDEFGHIJKLMNOPQ".to_string(),
-                "AKIAABCDEFGHIJKLMNOPQ".to_string(),
-            ),
+            ("http://localhost:8080/path@v2 and git@github.com:org/repo.git".to_string(), "http://localhost:8080/path@v2 and git@github.com:org/repo.git".to_string()),
+            ("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string(), "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string()),
         ] {
             assert_eq!(redact_secrets(&text), expected, "{text}");
         }

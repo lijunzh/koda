@@ -44,10 +44,13 @@
 //! one store never extract the same session twice; then each claimed
 //! session is rendered ([`crate::session_text`]), cut to the model's
 //! window with the user's words first, redacted, and sent with the
-//! extraction prompt as one request with no tools, at low reasoning
-//! effort, its answer held to a JSON schema. The answer is redacted again
-//! and stored; an empty one stores nothing and settles the session until
-//! it changes; a failure is retried an hour later, three times at most.
+//! extraction prompt as one request with no tools, its answer held to a
+//! JSON schema, at low reasoning effort where a turn would send an effort
+//! ([`extraction_effort`]). On a local model each session is claimed as
+//! its request is about to be made, so its lease starts with it. The
+//! answer is redacted again and stored; an empty one stores nothing and
+//! settles the session until it changes; a failure is retried an hour
+//! later, three times at most.
 //!
 //! **What is never extracted:** a confidential session, on any model. Its
 //! summary would be consolidated into what every later session is given,
@@ -102,7 +105,8 @@ const MAX_REPLY_TOKENS: u32 = 16_384;
 
 /// How long one session's request may take, well inside its lease. A
 /// server that never answers would otherwise hold the host's one pass
-/// for good.
+/// for good. At the limit the request is ended ([`ask`]), not left for
+/// the server to finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The sessions extracted from: a person's own, as Codex's interactive
@@ -160,9 +164,17 @@ struct State {
     waiting: Option<Asked>,
     /// Counts that time down since the last turn ended.
     timer: Option<tokio::task::AbortHandle>,
+    /// How many turns have started. A timer keeps the count it was armed
+    /// at, and one that fires after another turn has started does
+    /// nothing: stopping a timer's task doesn't stop one already past its
+    /// sleep, and a turn that is starting isn't yet a turn that runs.
+    turns_started: u64,
     /// In place of the config's `local_idle`, for a test.
     #[cfg(test)]
     local_idle: Option<Duration>,
+    /// In place of [`REQUEST_TIMEOUT`], for a test.
+    #[cfg(test)]
+    request_timeout: Option<Duration>,
 }
 
 /// The host's memory passes: the one that may run, and the one waiting
@@ -180,8 +192,11 @@ impl Default for Memories {
                 passes: 0,
                 waiting: None,
                 timer: None,
+                turns_started: 0,
                 #[cfg(test)]
                 local_idle: None,
+                #[cfg(test)]
+                request_timeout: None,
             }),
         }
     }
@@ -190,6 +205,15 @@ impl Default for Memories {
 impl Memories {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How long one session's request may take.
+    fn request_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.lock().request_timeout {
+            return timeout;
+        }
+        REQUEST_TIMEOUT
     }
 
     /// Stop everything, as the host stops: a job in flight is given back.
@@ -213,9 +237,19 @@ impl Memories {
         self.lock().local_idle = Some(idle);
     }
 
+    /// Give a session's request `timeout`, not thirty minutes.
+    fn set_request_timeout(&self, timeout: Duration) {
+        self.lock().request_timeout = Some(timeout);
+    }
+
     /// How many passes the host has started by itself.
     fn passes(&self) -> u64 {
         self.lock().passes
+    }
+
+    /// How many turns the host has heard start.
+    fn turns_started(&self) -> u64 {
+        self.lock().turns_started
     }
 
     fn is_running(&self) -> bool {
@@ -260,6 +294,71 @@ fn runs_locally(config: &KodaConfig) -> bool {
     config.provider_type.runs_locally(Some(&config.base_url))
 }
 
+/// A pass entered as the host's running one, to be put on its task once
+/// the state's lock is released: the task's future clears the running
+/// pass when it is dropped ([`Finished`]), which takes that lock, and a
+/// runtime that is shutting down drops a future inside `spawn`.
+struct PassStart {
+    host: Arc<Host>,
+    asked: Asked,
+    local: bool,
+    run: u64,
+    cancel: CancellationToken,
+}
+
+impl PassStart {
+    /// Run the pass on a task of its own. On a local model the task runs
+    /// pass after pass while each settles at least one session and no
+    /// turn starts.
+    fn spawn(self) {
+        let Self {
+            host,
+            asked,
+            local,
+            run,
+            cancel,
+        } = self;
+        // Made here, so it is dropped with the task even if the task is
+        // stopped before it first runs.
+        let finished = Finished {
+            host: Arc::clone(&host),
+            run,
+        };
+        tokio::spawn(async move {
+            let current = Some(asked.session_id.as_str());
+            loop {
+                let stats = host
+                    .extract_pass(&asked.config, current, false, &cancel)
+                    .await;
+                // On a remote provider, one pass a turn, as Codex's.
+                if !local {
+                    break;
+                }
+                // Stopped by a turn: what is left waits for the next
+                // quiet stretch.
+                if cancel.is_cancelled() {
+                    host.memories.lock().waiting.get_or_insert(asked);
+                    break;
+                }
+                // The host is still quiet, so the model is free: go on
+                // while passes settle sessions. One that claimed nothing
+                // has nothing left to do, and one whose sessions all
+                // failed or were given back must not be run in a loop.
+                if stats.stored + stats.empty == 0 {
+                    break;
+                }
+                host.memories.lock().passes += 1;
+            }
+            // No longer the running pass. If one waits for a local model
+            // (this one, stopped by a turn that has ended since, or one
+            // that came while this ran), nothing else may count its quiet
+            // time: do, unless a timer already does.
+            drop(finished);
+            host.arm_quiet_timer(false);
+        });
+    }
+}
+
 impl Host {
     /// A user's message started a turn in `session_id`
     /// ([`crate::session::TurnWatch::user_turn`]): start a pass beside it
@@ -273,11 +372,17 @@ impl Host {
             session_id: session_id.to_string(),
             config: config.clone(),
         };
-        let mut state = self.memories.lock();
-        if runs_locally(config) {
-            state.waiting = Some(asked);
-        } else {
-            self.start_pass(&mut state, asked, false);
+        let start = {
+            let mut state = self.memories.lock();
+            if runs_locally(config) {
+                state.waiting = Some(asked);
+                None
+            } else {
+                self.begin_pass(&mut state, asked, false)
+            }
+        };
+        if let Some(start) = start {
+            start.spawn();
         }
     }
 
@@ -285,6 +390,7 @@ impl Host {
     /// ends, and a pass on a local model stops.
     pub(super) fn memory_pass_makes_way(&self) {
         let mut state = self.memories.lock();
+        state.turns_started += 1;
         if let Some(timer) = state.timer.take() {
             timer.abort();
         }
@@ -298,10 +404,20 @@ impl Host {
     /// A turn has ended: if a pass is waiting for a local model, count
     /// the quiet time from now.
     pub(super) fn memory_pass_after_turn(&self) {
+        self.arm_quiet_timer(true);
+    }
+
+    /// Count the quiet time from now, if a pass is waiting for a local
+    /// model. `restart` starts a count that is running over again, as a
+    /// turn's end does; without it a running count is left to finish.
+    fn arm_quiet_timer(&self, restart: bool) {
         let mut state = self.memories.lock();
         let Some(asked) = &state.waiting else {
             return;
         };
+        if state.timer.is_some() && !restart {
+            return;
+        }
         let idle = asked.config.memories.local_idle;
         #[cfg(test)]
         let idle = state.local_idle.unwrap_or(idle);
@@ -311,25 +427,36 @@ impl Host {
         if let Some(timer) = state.timer.take() {
             timer.abort();
         }
+        let armed_at = state.turns_started;
         let timer = tokio::spawn(async move {
             tokio::time::sleep(idle).await;
-            host.memory_pass_when_quiet();
+            host.memory_pass_when_quiet(armed_at);
         });
         state.timer = Some(timer.abort_handle());
     }
 
-    /// The host has been without a turn's start or end for the quiet time:
-    /// start the waiting pass, unless a turn is running after all (another
-    /// session's, whose end counts the time again). Doesn't wait, so a
-    /// turn that starts meanwhile finds either the timer or the pass.
-    fn memory_pass_when_quiet(&self) {
-        let mut state = self.memories.lock();
-        state.timer = None;
-        if self.any_turn_running() {
-            return;
-        }
-        if let Some(asked) = state.waiting.take() {
-            self.start_pass(&mut state, asked, true);
+    /// The quiet time counted since `armed_at` turns had started is over:
+    /// start the waiting pass. Not if a turn has started since, even one
+    /// that isn't running yet: its start is what stops this timer, and a
+    /// timer past its sleep can't be stopped. Not if a turn is running
+    /// after all (another session's, whose end counts the time again).
+    /// Decided under one lock with [`Self::memory_pass_makes_way`], so a
+    /// turn that starts finds either this timer or the pass.
+    fn memory_pass_when_quiet(&self, armed_at: u64) {
+        let start = {
+            let mut state = self.memories.lock();
+            if state.turns_started != armed_at {
+                return;
+            }
+            state.timer = None;
+            if self.any_turn_running() {
+                return;
+            }
+            let waiting = state.waiting.take();
+            waiting.and_then(|asked| self.begin_pass(&mut state, asked, true))
+        };
+        if let Some(start) = start {
+            start.spawn();
         }
     }
 
@@ -342,60 +469,35 @@ impl Host {
             .any(|status| matches!(status, SessionStatus::Active { .. }))
     }
 
-    /// Start `asked`'s pass on a task of its own, unless one is running:
-    /// the host runs one at a time. On a local model the task runs pass
-    /// after pass while each settles at least one session and no turn
-    /// starts; a pass there that can't start, or is stopped by a turn,
-    /// goes back to waiting.
-    fn start_pass(&self, state: &mut State, asked: Asked, local: bool) {
+    /// Enter `asked`'s pass as the running one, unless one is running:
+    /// the host runs one at a time. The caller starts it
+    /// ([`PassStart::spawn`]) once it has let go of `state`. A pass on a
+    /// local model that can't start goes back to waiting; the running
+    /// pass's end counts its quiet time.
+    fn begin_pass(&self, state: &mut State, asked: Asked, local: bool) -> Option<PassStart> {
         if state.running.is_some() {
             if local {
                 state.waiting.get_or_insert(asked);
             }
-            return;
+            return None;
         }
-        let Some(host) = self.me.upgrade() else {
-            return;
-        };
+        let host = self.me.upgrade()?;
         state.runs += 1;
         state.passes += 1;
         let run = state.runs;
         let cancel = CancellationToken::new();
-        // Made here, so it is dropped with the task even if the task is
-        // stopped before it first runs.
-        let finished = Finished {
-            host: Arc::clone(&host),
+        state.running = Some(Running {
             run,
-        };
-        let stop = cancel.clone();
-        tokio::spawn(async move {
-            let _finished = finished;
-            let current = Some(asked.session_id.as_str());
-            loop {
-                let stats = host
-                    .extract_pass(&asked.config, current, false, &stop)
-                    .await;
-                // On a remote provider, one pass a turn, as Codex's.
-                if !local {
-                    break;
-                }
-                // Stopped by a turn: what is left waits for the next
-                // quiet stretch.
-                if stop.is_cancelled() {
-                    host.memories.lock().waiting.get_or_insert(asked);
-                    break;
-                }
-                // The host is still quiet, so the model is free: go on
-                // while passes settle sessions. One that claimed nothing
-                // has nothing left to do, and one whose sessions all
-                // failed or were given back must not be run in a loop.
-                if stats.stored + stats.empty == 0 {
-                    break;
-                }
-                host.memories.lock().passes += 1;
-            }
+            local,
+            cancel: cancel.clone(),
         });
-        state.running = Some(Running { run, local, cancel });
+        Some(PassStart {
+            host,
+            asked,
+            local,
+            run,
+            cancel,
+        })
     }
 
     /// Run one pass now with `config`, whatever model it names and
@@ -464,9 +566,16 @@ impl Host {
                 return stats;
             }
         };
+        let local = runs_locally(config);
+        let per_pass = memories.max_sessions_per_startup;
         let params = Stage1ClaimParams {
             scan_limit: SESSION_SCAN_LIMIT,
-            max_claimed: memories.max_sessions_per_startup,
+            // On a local model a session is claimed as its request is
+            // about to be made, so its lease starts with it: claimed
+            // together and asked one at a time, the last would be an
+            // hour into its lease before its turn came.
+            max_claimed: if local { 1 } else { per_pass },
+            max_running: per_pass,
             max_age_days: memories.max_session_age_days,
             min_idle_hours: if on_demand {
                 0
@@ -476,45 +585,57 @@ impl Host {
             allowed_sources: &INTERACTIVE_SOURCES,
             lease_seconds: JOB_LEASE_SECONDS,
         };
-        if cancel.is_cancelled() {
-            return stats;
-        }
         let worker = current.unwrap_or("on-demand");
-        let claims = match store.claim_stage1_jobs(current, worker, params).await {
-            Ok(claims) => claims,
-            Err(e) => {
-                tracing::warn!("memory: couldn't claim sessions to extract from: {e:#}");
-                return stats;
+        let mut extraction: Option<Extraction> = None;
+        // One round on a remote provider, whose sessions are asked about
+        // together, as in Codex; on a local model a round a session, up
+        // to the pass's number.
+        let rounds = if local { per_pass } else { 1 };
+        for _ in 0..rounds {
+            if cancel.is_cancelled() {
+                break;
             }
-        };
-        stats.claimed = claims.len();
-        if claims.is_empty() {
-            return stats;
-        }
-        let extraction = extraction_for(config, model).await;
-        let outcomes: Vec<JobOutcome> = futures_util::stream::iter(claims)
-            .map(|claim| self.extract_session(&extraction, claim, cancel))
-            .buffer_unordered(extraction.concurrency)
-            .collect()
-            .await;
-        for outcome in outcomes {
-            match outcome {
-                JobOutcome::Stored => stats.stored += 1,
-                JobOutcome::Empty => stats.empty += 1,
-                JobOutcome::Failed => stats.failed += 1,
-                JobOutcome::Released => stats.released += 1,
+            let claims = match store.claim_stage1_jobs(current, worker, params).await {
+                Ok(claims) => claims,
+                Err(e) => {
+                    tracing::warn!("memory: couldn't claim sessions to extract from: {e:#}");
+                    break;
+                }
+            };
+            if claims.is_empty() {
+                break;
+            }
+            stats.claimed += claims.len();
+            let extraction = match &extraction {
+                Some(extraction) => extraction,
+                None => extraction.insert(extraction_for(config, model.clone()).await),
+            };
+            let outcomes: Vec<JobOutcome> = futures_util::stream::iter(claims)
+                .map(|claim| self.extract_session(extraction, claim, cancel))
+                .buffer_unordered(extraction.concurrency)
+                .collect()
+                .await;
+            for outcome in outcomes {
+                match outcome {
+                    JobOutcome::Stored => stats.stored += 1,
+                    JobOutcome::Empty => stats.empty += 1,
+                    JobOutcome::Failed => stats.failed += 1,
+                    JobOutcome::Released => stats.released += 1,
+                }
             }
         }
-        tracing::info!(
-            model = extraction.settings.model,
-            "memory: extracted from {} session(s): {} stored, {} with nothing to keep, \
-             {} failed, {} given back",
-            stats.claimed,
-            stats.stored,
-            stats.empty,
-            stats.failed,
-            stats.released
-        );
+        if stats.claimed > 0 {
+            tracing::info!(
+                model,
+                "memory: extracted from {} session(s): {} stored, {} with nothing to keep, \
+                 {} failed, {} given back",
+                stats.claimed,
+                stats.stored,
+                stats.empty,
+                stats.failed,
+                stats.released
+            );
+        }
         stats
     }
 
@@ -547,7 +668,13 @@ impl Host {
         // meanwhile has none to send.
         let session = match db.get_session(id).await {
             Ok(Some(session)) if !session.confidential => session,
-            Ok(_) => return self.job_released(&claim).await,
+            Ok(_) => {
+                // Nothing of it is kept, a job included.
+                if let Err(e) = db.memories().forget_sessions(&[id]).await {
+                    tracing::warn!(session_id = id, "memory: couldn't drop the job: {e:#}");
+                }
+                return JobOutcome::Released;
+            }
             Err(e) => {
                 let why = format!("couldn't read the session: {e:#}");
                 return self.job_failed(&claim, &why).await;
@@ -563,14 +690,15 @@ impl Host {
         ];
         let started = std::time::Instant::now();
         let asked = ask(extraction, &messages, cancel);
-        let reply = match tokio::time::timeout(REQUEST_TIMEOUT, asked).await {
+        let timeout = self.memories.request_timeout();
+        let reply = match tokio::time::timeout(timeout, asked).await {
             Ok(Ok(Some(reply))) => reply,
             // Stopped for a turn: the session is tried again, with no try
             // used up.
             Ok(Ok(None)) => return self.job_released(&claim).await,
             Ok(Err(e)) => return self.job_failed(&claim, &format!("{e:#}")).await,
             Err(_) => {
-                let why = format!("no answer within {REQUEST_TIMEOUT:?}");
+                let why = format!("no answer within {timeout:?}");
                 return self.job_failed(&claim, &why).await;
             }
         };
@@ -680,24 +808,42 @@ async fn extraction_model(config: &KodaConfig) -> Result<String, String> {
 }
 
 /// What a pass started with `config` asks `model` with, on the session's
-/// provider and endpoint. Another model than the session's is asked for
-/// its window first.
+/// provider and endpoint. Another model than the session's has its own
+/// window: it is asked for it, and a window pinned for the session's
+/// model (`model_context_window`) isn't taken for it.
 async fn extraction_for(config: &KodaConfig, model: String) -> Extraction {
+    let effort = extraction_effort(config, &model);
     let mut config = config.clone();
     if model != config.model {
         config.model = model.clone();
         config.model_settings.model = model;
+        config.context_override = None;
         config.recalculate_model_derived();
         let probe = koda_core::providers::create_provider(&config.provider_settings());
         config.query_and_apply_capabilities(probe.as_ref()).await;
     }
     let provider = koda_core::providers::create_provider(&config.provider_settings());
-    extraction_with(&config, provider)
+    extraction_with(&config, effort, provider)
 }
 
-/// [`extraction_for`], given the provider.
+/// The reasoning effort a request to `model` carries, for a pass started
+/// from a session that runs with `session`: Codex's low, where a turn of
+/// that session would send an effort at all. On Anthropic the provider
+/// sends the level the model takes, or none. Elsewhere an effort is sent
+/// as it is set and a server may refuse the parameter, so it is sent only
+/// to the session's own model, and only when the session has one chosen.
+fn extraction_effort(session: &KodaConfig, model: &str) -> Option<String> {
+    let takes_one = match session.provider_type {
+        koda_core::config::ProviderType::Anthropic => true,
+        _ => model == session.model && session.model_settings.reasoning_effort.is_some(),
+    };
+    takes_one.then(|| REASONING_EFFORT.to_string())
+}
+
+/// [`extraction_for`], given the provider and the effort.
 fn extraction_with(
     config: &KodaConfig,
+    effort: Option<String>,
     provider: Box<dyn LlmProvider + Send + Sync>,
 ) -> Extraction {
     let mut settings = config.model_settings.clone();
@@ -706,7 +852,7 @@ fn extraction_with(
             .max_tokens
             .map_or(MAX_REPLY_TOKENS, |cap| cap.min(MAX_REPLY_TOKENS)),
     );
-    settings.reasoning_effort = Some(REASONING_EFFORT.to_string());
+    settings.reasoning_effort = effort;
     settings.thinking_budget = None;
     settings.task_budget = None;
     settings.deferred_tools = Vec::new();
@@ -726,7 +872,11 @@ fn extraction_with(
 }
 
 /// Send the request and read the whole answer, with what it used. `None`
-/// when `cancel` stopped it, which closes the connection at once.
+/// when `cancel` stopped it. However this ends, by an answer, an error,
+/// `cancel` or the caller giving up on it (a timeout drops it), the
+/// request ends with it: the task reading the reply is stopped as this
+/// returns or is dropped, which closes the connection, so a server isn't
+/// left writing an answer nobody reads.
 async fn ask(
     extraction: &Extraction,
     messages: &[ChatMessage],
@@ -738,15 +888,13 @@ async fn ask(
         collector = extraction.provider.chat_stream(messages, &[], &extraction.settings) => collector?,
     };
     let mut chunks = collector.rx;
+    let _reader = tokio_util::task::AbortOnDropHandle::new(collector.handle);
     let mut text = String::new();
     let mut usage = TokenUsage::default();
     loop {
         let chunk = tokio::select! {
             biased;
-            () = cancel.cancelled() => {
-                collector.handle.abort();
-                return Ok(None);
-            }
+            () = cancel.cancelled() => return Ok(None),
             chunk = chunks.recv() => chunk,
         };
         match chunk {

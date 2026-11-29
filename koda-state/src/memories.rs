@@ -151,9 +151,11 @@ pub enum Stage1JobClaimOutcome {
 pub struct Stage1ClaimParams<'a> {
     /// The most sessions to look at.
     pub scan_limit: usize,
-    /// The most to claim, and the most jobs that may run at once across
-    /// every Koda on this database.
+    /// The most to claim in this call.
     pub max_claimed: usize,
+    /// The most jobs that may run at once across every Koda on this
+    /// store: Codex's is the number a pass claims.
+    pub max_running: usize,
     /// How many days back a session may have last changed.
     pub max_age_days: i64,
     /// How many hours a session must have been left alone.
@@ -220,7 +222,7 @@ impl MemoryStore {
     }
 
     /// Claim the sessions a pass extracts from, the most recently updated
-    /// first, `max_claimed` at most.
+    /// first, `max_claimed` at most and none while `max_running` jobs run.
     ///
     /// As Codex does across its two files: the sessions' database gives
     /// the sessions that may be extracted from, newest first up to
@@ -245,6 +247,7 @@ impl MemoryStore {
         let Stage1ClaimParams {
             scan_limit,
             max_claimed,
+            max_running,
             max_age_days,
             min_idle_hours,
             allowed_sources,
@@ -303,7 +306,7 @@ impl MemoryStore {
                     worker,
                     updated_unix,
                     lease_seconds,
-                    max_claimed,
+                    max_running,
                 )
                 .await?;
             if let Stage1JobClaimOutcome::Claimed { ownership_token } = outcome {

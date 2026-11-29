@@ -52,6 +52,7 @@ fn defaults() -> Stage1ClaimParams<'static> {
     Stage1ClaimParams {
         scan_limit: 5_000,
         max_claimed: 2,
+        max_running: 2,
         max_age_days: 10,
         min_idle_hours: 6,
         allowed_sources: &[source::CLI, source::APP_SERVER],
@@ -177,6 +178,7 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
 
     let params = Stage1ClaimParams {
         max_claimed: 64,
+        max_running: 64,
         ..defaults()
     };
     let claimed = claimed_ids(&db, Some(&current), params).await;
@@ -825,4 +827,82 @@ async fn a_result_for_a_session_gone_or_marked_meanwhile_is_dropped() {
             assert_eq!(store.stage1_job(&id).await.unwrap(), None, "{what}");
         }
     }
+}
+
+/// Rewinding a session takes turns out of it, so it counts as changed:
+/// its updated time moves, the summary that described the removed turns
+/// goes at once, and the session is due again once it has been idle.
+#[tokio::test]
+async fn a_rewound_session_loses_its_summary_and_is_extracted_again() {
+    use crate::session_store::{REWIND_KIND, TurnRecord};
+    let (db, tmp) = setup().await;
+    let store = db.memories();
+    let id = session(&db, &tmp, &from(source::CLI), "-2 days").await;
+    // A second turn, with where the messages stood as it started.
+    let boundary = db.message_boundary(&id).await.unwrap();
+    let rewind = TurnRecord {
+        turn_id: "t2".into(),
+        kind: REWIND_KIND.into(),
+        payload: serde_json::to_string(&boundary).unwrap(),
+    };
+    db.append_turn_records(&id, &[rewind]).await.unwrap();
+    db.insert_message(
+        &id,
+        &Role::User,
+        Some("and drop the table"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    touch(&db, &id, "-1 days").await;
+    let before = updated(&db, &id).await;
+    let token = claim_token(&db, &id, before).await;
+    let stored = store.mark_stage1_job_succeeded(&id, &token, before, "dropped the table", None);
+    assert!(stored.await.unwrap());
+    assert_eq!(
+        claim(&db, &id, before).await,
+        Stage1JobClaimOutcome::SkippedUpToDate
+    );
+
+    db.rewind(&id, "t2", boundary).await.unwrap();
+    assert_eq!(
+        db.load_context(&id).await.unwrap().len(),
+        1,
+        "the turn is gone"
+    );
+    let after = updated(&db, &id).await;
+    assert!(
+        after > before,
+        "the session counts as updated: {before} {after}"
+    );
+    assert_eq!(store.stage1_output(&id).await.unwrap(), None);
+    assert_eq!(store.stage1_job(&id).await.unwrap(), None);
+    // Just written, so not idle yet; once it is, it is due.
+    assert!(claimed_ids(&db, None, defaults()).await.is_empty());
+    touch(&db, &id, "-7 hours").await;
+    assert_eq!(claimed_ids(&db, None, defaults()).await, [id.as_str()]);
+}
+
+/// A claim of one session at a time still counts against the number that
+/// may run at once.
+#[tokio::test]
+async fn a_claim_of_one_counts_against_the_running_cap() {
+    let (db, tmp) = setup().await;
+    let cli = from(source::CLI);
+    let mut ids = Vec::new();
+    for ago in ["-7 hours", "-8 hours", "-9 hours"] {
+        ids.push(session(&db, &tmp, &cli, ago).await);
+    }
+    let one = Stage1ClaimParams {
+        max_claimed: 1,
+        ..defaults()
+    };
+    assert_eq!(claimed_ids(&db, None, one).await, [ids[0].as_str()]);
+    assert_eq!(claimed_ids(&db, None, one).await, [ids[1].as_str()]);
+    assert!(
+        claimed_ids(&db, None, one).await.is_empty(),
+        "two are running"
+    );
 }

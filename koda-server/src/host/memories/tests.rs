@@ -5,6 +5,7 @@ use koda_core::config::ProviderType;
 use koda_core::memory::redact::REDACTED;
 use koda_protocol::ServerNotification;
 use koda_protocol::session::SessionStartParams;
+use koda_state::memories::Stage1ClaimParams;
 use koda_state::session_store::{Role, SessionOrigin};
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, text};
@@ -51,9 +52,40 @@ async fn extractions(server: &FakeLlmServer) -> Vec<Value> {
     requests.into_iter().filter(asks).collect()
 }
 
-/// The session's rows as an extraction `request` carried them.
+/// An extraction `request`'s user message: the session's rows, wrapped,
+/// with what is said around them.
 fn rows_sent(request: &Value) -> &str {
     request["messages"][1]["content"].as_str().unwrap()
+}
+
+/// The rows themselves, as `request` carried them: what is between the
+/// markers of the untrusted block.
+fn block(request: &Value) -> &str {
+    let (_, rows) = rows_sent(request).split_once(">>>\n").unwrap();
+    rows.split_once("\n<<<END_EXTERNAL_CONTENT").unwrap().0
+}
+
+/// The rows of `request`, read back: each a label and its text, and
+/// `("…", "")` where rows were left out.
+fn rows(request: &Value) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let mut lines = block(request).lines();
+    while let Some(line) = lines.next() {
+        if format!("{line}\n") == extraction::OMITTED {
+            rows.push(("…".to_string(), String::new()));
+            continue;
+        }
+        let text = lines.next().expect("a row's text under its label");
+        let text: String = serde_json::from_str(text)
+            .unwrap_or_else(|e| panic!("a row's text is one JSON string: {e}: {text:?}"));
+        rows.push((line.to_string(), text));
+    }
+    rows
+}
+
+/// Whether `request` carried a row of the user's saying `said`.
+fn user_said(request: &Value, said: &str) -> bool {
+    rows(request).contains(&("[human user]".to_string(), said.to_string()))
 }
 
 /// Poll until `done` says so, for 30 s at most.
@@ -339,7 +371,9 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
         assert_eq!(request["messages"][1]["role"], "user");
         assert!(request.get("tools").is_none_or(|tools| tools == &json!([])));
         assert!(request.get("tool_choice").is_none(), "{request}");
-        assert_eq!(request["reasoning_effort"], "low");
+        // No effort was chosen for the session, so none is sent: an
+        // OpenAI-compatible server may refuse the parameter.
+        assert!(request.get("reasoning_effort").is_none(), "{request}");
         assert_eq!(
             request["response_format"]["json_schema"]["schema"],
             extraction::output_schema()
@@ -363,7 +397,7 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
     );
     assert!(
         rows.contains(koda_core::untrusted::NOTE)
-            && rows.contains("source=\"session\">>>\n[human user]\nnewest: fix the flaky test\n[assistant final]\nLooking into it.\n\n<<<END_EXTERNAL_CONTENT"),
+            && rows.contains("source=\"session\">>>\n[human user]\n\"newest: fix the flaky test\"\n[assistant final]\n\"Looking into it.\"\n\n<<<END_EXTERNAL_CONTENT"),
         "{rows}"
     );
 
@@ -799,7 +833,7 @@ async fn an_empty_answer_stores_nothing_and_a_resumed_session_is_extracted_again
     assert!(second.source_updated_at > first.source_updated_at);
     let requests = extractions(&server).await;
     assert_eq!(requests.len(), 3);
-    assert!(rows_sent(&requests[2]).contains("[human user]\nnow rename the crate\n"));
+    assert!(user_said(&requests[2], "now rename the crate"));
 
     // And again, with nothing worth keeping this time.
     touch(&bench, &id, "-1 hours").await;
@@ -1096,8 +1130,10 @@ async fn rows_are_labelled_by_whose_words_they_are() {
 }
 
 /// A session larger than the model's window is cut to 70% of it, the
-/// user's words kept and tool output dropped first; and the request
-/// names `extract_model` when one is set.
+/// user's words kept and tool output dropped first. The window is the
+/// session's, pinned or not, when the session's model extracts; another
+/// model named by `extract_model` has its own, not the one pinned for
+/// the session's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_fits_the_extraction_models_window() {
     let bench = Bench::new().await;
@@ -1119,30 +1155,119 @@ async fn the_request_fits_the_extraction_models_window() {
     config.max_context_tokens = 4_000;
     config.model_settings.max_context_tokens = 4_000;
     config.context_override = Some(4_000);
-    config.memories.extract_model = Some("small-model".to_string());
     let stats = bench.host.extract_memories_now(&config, None).await;
     assert_eq!(stats.stored, 1, "{stats:?}");
     let requests = extractions(&server).await;
-    assert_eq!(requests[0]["model"], "small-model");
-    let rows = rows_sent(&requests[0]);
-    let (_, rows) = rows.split_once(">>>\n").unwrap();
-    let (rows, _) = rows.split_once("\n<<<END_EXTERNAL_CONTENT").unwrap();
+    assert_eq!(requests[0]["model"], "test-model");
+    let sent = block(&requests[0]);
     // 70% of 4,000 tokens, at four bytes a token.
-    assert!(rows.len() <= 11_200, "{} bytes", rows.len());
+    assert!(sent.len() <= 11_200, "{} bytes", sent.len());
     assert!(
-        rows.len() > 8_000,
+        sent.len() > 8_000,
         "the window is used: {} bytes",
-        rows.len()
+        sent.len()
     );
-    assert!(
-        rows.starts_with("[human user]\nfix the flaky test\n[assistant final]\nLooking into it.\n"),
-        "{}",
-        &rows[..200]
+    let first = rows(&requests[0]);
+    let text = |label: &str, text: &str| (label.to_string(), text.to_string());
+    assert_eq!(
+        first[..2],
+        [
+            text("[human user]", "fix the flaky test"),
+            text("[assistant final]", "Looking into it.")
+        ]
     );
-    assert!(rows.contains("[human user]\nthat is enough logs\n"));
-    assert!(rows.contains(extraction::OMITTED));
+    assert!(first.contains(&text("[human user]", "that is enough logs")));
+    assert!(first.contains(&text("…", "")));
     // The newest tool rows stay, the oldest go.
-    assert!(rows.contains("cat file19.log") && !rows.contains("cat file0.log"));
+    assert!(sent.contains("cat file19.log") && !sent.contains("cat file0.log"));
+
+    // Another model: its own window, which here is Koda's table's, since
+    // the server reports none. The 4,000 tokens pinned for the session's
+    // model would have cut the session; this one takes it whole.
+    let own = koda_core::model_context::context_window_for_model("small-model");
+    assert!(
+        own > 40_000,
+        "the table's window for a model it doesn't know: {own}"
+    );
+    config.memories.extract_model = Some("small-model".to_string());
+    let small = extraction_for(&config, "small-model".to_string()).await;
+    assert_eq!(small.token_limit, extraction::input_token_limit(own));
+    assert_eq!(small.settings.model, "small-model");
+    let same = extraction_for(&config, "test-model".to_string()).await;
+    assert_eq!(same.token_limit, 2_800, "the session's pinned window");
+    touch(&bench, &id, "-6 hours").await;
+    let stats = bench.host.extract_memories_now(&config, None).await;
+    assert_eq!(stats.stored, 1, "{stats:?}");
+    let requests = extractions(&server).await;
+    assert_eq!(requests[1]["model"], "small-model");
+    assert!(
+        !rows(&requests[1]).contains(&text("…", "")),
+        "nothing left out"
+    );
+}
+
+/// The effort a request carries: Codex's low where a turn would send
+/// one, and none where a server might refuse the parameter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
+    let effort = |provider, chosen: Option<&str>, model: &str| {
+        let mut session = config(provider, "http://127.0.0.1:9/v1");
+        session.model_settings.reasoning_effort = chosen.map(str::to_string);
+        extraction_effort(&session, model)
+    };
+    let low = Some("low".to_string());
+    for (provider, chosen, model, sent) in [
+        // Anthropic's provider sends the level the model takes, or none.
+        (ProviderType::Anthropic, None, "test-model", low.clone()),
+        (
+            ProviderType::Anthropic,
+            Some("high"),
+            "another",
+            low.clone(),
+        ),
+        // Elsewhere, only to the session's model, and only when the
+        // session has an effort chosen for it.
+        (ProviderType::OpenAI, None, "test-model", None),
+        (
+            ProviderType::OpenAI,
+            Some("high"),
+            "test-model",
+            low.clone(),
+        ),
+        (ProviderType::OpenAI, Some("high"), "another", None),
+        (ProviderType::LMStudio, None, "test-model", None),
+        (
+            ProviderType::LMStudio,
+            Some("medium"),
+            "test-model",
+            low.clone(),
+        ),
+    ] {
+        assert_eq!(
+            effort(provider, chosen, model),
+            sent,
+            "{provider} with {chosen:?} chosen, asking {model}"
+        );
+    }
+
+    // As sent: no parameter without a choice, low with one.
+    let bench = Bench::new().await;
+    let server = model(Vec::new()).await;
+    past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    past(&bench, cli(), "rename the crate", "-8 hours").await;
+    let mut config = config(ProviderType::OpenAI, &server.url());
+    config.memories.max_sessions_per_startup = 1;
+    bench.host.extract_memories_now(&config, None).await;
+    config.model_settings.reasoning_effort = Some("high".to_string());
+    bench.host.extract_memories_now(&config, None).await;
+    let requests = extractions(&server).await;
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0].get("reasoning_effort").is_none(),
+        "{}",
+        requests[0]
+    );
+    assert_eq!(requests[1]["reasoning_effort"], "low");
 }
 
 /// An `extract_model` the session's provider can't run stops the pass
@@ -1196,8 +1321,10 @@ async fn a_quiet_host_goes_on_pass_after_pass_until_nothing_is_due() {
     assert_eq!(requests.len(), 5, "each session once");
     // One at a time, newest first.
     for (n, request) in requests.iter().enumerate() {
-        let said = format!("[human user]\ntask-{}\n", n + 1);
-        assert!(rows_sent(request).contains(&said), "request {n}");
+        assert!(
+            user_said(request, &format!("task-{}", n + 1)),
+            "request {n}"
+        );
     }
 }
 
@@ -1245,7 +1372,9 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
         pending,
         "asked about, given back"
     );
-    assert_eq!(job(&bench, &ids[3]).await, pending, "claimed, given back");
+    // A session is claimed as its turn comes, so the pass's second had
+    // no lease running while it waited behind the first.
+    assert_eq!(job(&bench, &ids[3]).await, None, "not reached");
     assert_eq!(job(&bench, &ids[4]).await, None, "not reached");
     for id in &ids[2..] {
         assert_eq!(stored(&bench, id).await, None);
@@ -1315,4 +1444,271 @@ async fn a_pass_that_settles_nothing_is_not_followed_by_another() {
         assert_eq!((status.as_str(), tries), ("error", 2));
     }
     assert_eq!(job(&bench, &ids[2]).await, None, "left for another time");
+}
+
+/// A model server that takes a chat request, starts a streamed reply and
+/// never finishes it. Says on `closed` when the client lets the
+/// connection go.
+async fn server_that_never_finishes() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (closed, heard) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let closed = closed.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // The whole request: its head, then the body it announces.
+                loop {
+                    let Ok(read) = client.read(&mut buffer).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+                if !String::from_utf8_lossy(&request).contains("/chat/completions") {
+                    let _ = client
+                        .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let event = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n\n";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                     transfer-encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+                    event.len()
+                );
+                if client.write_all(reply.as_bytes()).await.is_err() {
+                    return;
+                }
+                // Nothing more is said. The read ends when the client
+                // closes the connection.
+                while matches!(client.read(&mut buffer).await, Ok(read) if read > 0) {}
+                let _ = closed.send(());
+            });
+        }
+    });
+    (url, heard)
+}
+
+/// A request that outlasts its time fails the job, and ends: the
+/// connection is closed, so the server isn't left writing an answer
+/// nobody reads with the next request queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_times_out_is_ended_not_left_running() {
+    let bench = Bench::new().await;
+    let (url, mut closed) = server_that_never_finishes().await;
+    let id = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    let config = config(ProviderType::OpenAI, &url);
+    bench
+        .host
+        .memories
+        .set_request_timeout(Duration::from_millis(200));
+
+    let stats = bench.host.extract_memories_now(&config, None).await;
+    assert_eq!(
+        stats,
+        PassStats {
+            claimed: 1,
+            failed: 1,
+            ..Default::default()
+        }
+    );
+    let (status, tries, why) = job(&bench, &id).await.unwrap();
+    assert_eq!((status.as_str(), tries), ("error", 2));
+    assert!(why.unwrap().starts_with("no answer within"));
+    let heard = tokio::time::timeout(WAIT, closed.recv()).await;
+    assert_eq!(
+        heard.expect("the connection is closed within 30 s"),
+        Some(())
+    );
+}
+
+/// On a local model a session is claimed as its request is about to be
+/// made: while the pass's first session is with the model, its second
+/// has no job, so no lease runs down behind another session's request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_local_model_a_session_is_claimed_as_its_request_is_made() {
+    let bench = Bench::new().await;
+    let server = model(Vec::new()).await;
+    let gate = server.gate("task-1").await;
+    let first = past(&bench, cli(), "task-1", "-7 hours").await;
+    let second = past(&bench, cli(), "task-2", "-8 hours").await;
+    let third = past(&bench, cli(), "task-3", "-9 hours").await;
+    let config = config(ProviderType::LMStudio, &gate.url());
+
+    let pass = bench.host.extract_memories_now(&config, None);
+    let look = async {
+        until("the first session's request is sent", async || {
+            extractions(&server).await.len() == 1
+        })
+        .await;
+        let running = Some(("running".to_string(), 3, None));
+        assert_eq!(job(&bench, &first).await, running);
+        assert_eq!(job(&bench, &second).await, None, "not claimed yet");
+        gate.release();
+    };
+    let (stats, ()) = tokio::join!(pass, look);
+    // The pass's number is still the most it does.
+    assert_eq!(
+        stats,
+        PassStats {
+            claimed: 2,
+            stored: 2,
+            ..Default::default()
+        }
+    );
+    assert!(stored(&bench, &second).await.is_some());
+    assert_eq!(job(&bench, &third).await, None);
+}
+
+/// A quiet-time timer that fires after a turn has started does nothing,
+/// though the turn isn't running yet and the timer could no longer be
+/// stopped: no pass starts beside the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timer_that_fires_after_a_turn_started_starts_no_pass() {
+    let bench = Bench::new().await;
+    past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    let config = config(ProviderType::LMStudio, "http://127.0.0.1:9/v1");
+    let host = &bench.host;
+
+    // A pass is waiting, and its timer was armed with no turn started.
+    host.memory_pass_asked(&bench.caller, &config);
+    let armed_at = host.memories.turns_started();
+    // A turn starts; nothing says it is running yet.
+    host.memory_pass_makes_way();
+    assert!(!host.any_turn_running());
+    // The timer, already past its sleep, fires now.
+    host.memory_pass_when_quiet(armed_at);
+    assert_eq!(host.memories.passes(), 0, "no pass beside the turn");
+    assert!(host.memories.is_waiting(), "it waits for the turn's end");
+    assert!(!store_exists(&bench));
+
+    // A timer armed after that turn, with none started since, does start it.
+    host.memory_pass_when_quiet(host.memories.turns_started());
+    assert_eq!(host.memories.passes(), 1);
+    pass_over(&bench).await;
+}
+
+/// Once the request for a claimed session is ready, the session's mark
+/// is read again: one marked confidential since it was claimed is not
+/// sent to the model at all, and nothing of it is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_marked_after_its_claim_is_not_sent() {
+    let bench = Bench::new().await;
+    let server = model(Vec::new()).await;
+    let id = past(&bench, cli(), "plan the household budget", "-7 hours").await;
+    let config = config(ProviderType::OpenAI, &server.url());
+    let params = Stage1ClaimParams {
+        scan_limit: 10,
+        max_claimed: 1,
+        max_running: 1,
+        max_age_days: 10,
+        min_idle_hours: 6,
+        allowed_sources: &INTERACTIVE_SOURCES,
+        lease_seconds: JOB_LEASE_SECONDS,
+    };
+    let store = bench.db.memories();
+    let mut claims = store.claim_stage1_jobs(None, "test", params).await.unwrap();
+    let claim = claims.pop().expect("the session is claimed");
+    assert_eq!(claim.session_id, id);
+    // Marked now, with the cleanup that would remove the claim not run.
+    mark_without_cleanup(&bench, &id).await;
+
+    let extraction = extraction_for(&config, config.model.clone()).await;
+    let outcome = bench
+        .host
+        .extract_session(&extraction, claim, &CancellationToken::new())
+        .await;
+    assert_eq!(outcome, JobOutcome::Released);
+    assert!(chat_requests(&server).await.is_empty(), "nothing was sent");
+    assert_eq!(stored(&bench, &id).await, None);
+    assert_eq!(job(&bench, &id).await, None);
+}
+
+/// A pass on a local model stopped by a turn that asked for none, and
+/// that ended before the pass had given its job back, still gets its
+/// quiet time counted: it starts again by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_pass_whose_turn_has_ended_is_started_again() {
+    let bench = Bench::new().await;
+    let server = model(vec![
+        summary("Lost with the stopped request.", "lost"),
+        summary("Fixed the flaky test.", "flaky-test"),
+    ])
+    .await;
+    let gate = server.gate(EXTRACTS).await;
+    let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    let config = config(ProviderType::LMStudio, &gate.url());
+    let host = &bench.host;
+    host.memories.set_local_idle(Duration::from_millis(50));
+
+    // A pass is asked for and, the host quiet, starts.
+    host.memory_pass_asked(&bench.caller, &config);
+    host.memory_pass_when_quiet(host.memories.turns_started());
+    until("the pass asks the model", async || {
+        extractions(&server).await.len() == 1
+    })
+    .await;
+    // A turn that asks for no pass (a goal's, say) starts and ends at
+    // once: the pass is told to stop, and has not yet stopped.
+    host.memory_pass_makes_way();
+    host.memory_pass_after_turn();
+    gate.release();
+    until("the pass runs again and stores the summary", async || {
+        stored(&bench, &due).await.is_some()
+    })
+    .await;
+    pass_over(&bench).await;
+    assert_eq!(extractions(&server).await.len(), 2);
+    assert!(!host.memories.is_waiting());
+}
+
+/// Starting a pass while the runtime is shutting down doesn't hang: the
+/// task's future is dropped inside `spawn`, and clearing the running
+/// pass as it drops takes the lock the start itself once held.
+#[test]
+fn starting_a_pass_as_the_runtime_stops_does_not_deadlock() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let bench = runtime.block_on(Bench::new());
+    let host = Arc::clone(&bench.host);
+    let session = bench.caller.clone();
+    let handle = runtime.handle().clone();
+    runtime.shutdown_background();
+
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _runtime = handle.enter();
+        let config = config(ProviderType::OpenAI, "http://127.0.0.1:9/v1");
+        host.memory_pass_asked(&session, &config);
+        let _ = done.send(host.memories.is_running());
+    });
+    let running = finished.recv_timeout(WAIT);
+    assert!(
+        !running.expect("the start returns within 30 s"),
+        "the pass that could not run is not left as the running one"
+    );
 }

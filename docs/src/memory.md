@@ -94,13 +94,20 @@ for earlier sessions to summarize, in the background:
 - **What is sent:** one request per session to the model of the session
   you are in (or `extract_model`), with no tools: the session's text, your
   own words first, then the assistant's answers, then tool calls and their
-  output, cut to fit 70% of the model's context window. Keys, tokens and
-  passwords that look like ones are replaced with `[REDACTED_SECRET]`
-  before it is sent, and again in the answer.
+  output, cut to fit 70% of the model's context window. Each piece goes
+  under a label saying whose words it is, so a web page or a file a tool
+  read can't pass for something you said. What reads as a secret is
+  replaced with `[REDACTED_SECRET]` before it is sent, and again in the
+  answer: provider keys and GitHub tokens, bearer tokens, private key
+  blocks, the password in a URL, and what is assigned to a name ending in
+  `password`, `secret`, `token` or `api_key` (`DB_PASSWORD=…`). It goes by
+  shape, so a password alone on a line, or a secret in base64, is not
+  caught.
 - **What is kept:** the model's account of the session's tasks, at most
   9,000 bytes, one per session. A session you use again is summarized
   again. Deleting a session, or marking it confidential, deletes its
-  summary; archiving keeps it.
+  summary, and so does rewinding it, since the summary described turns
+  that are gone; archiving keeps it.
 - **On a local model it waits, then uses the idle time.** A local server
   answers one request at a time, so nothing is asked beside your turn.
   Once Koda has run no turn for 15 minutes (`local_idle_minutes`), it

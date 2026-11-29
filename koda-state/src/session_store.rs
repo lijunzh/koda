@@ -790,7 +790,9 @@ pub trait SessionStore: Send + Sync {
     /// Take turn `turn_id` and everything after it out of the session: its
     /// messages after `boundary` and its turn records from the turn's first
     /// on, as Codex's `thread/revert` replaces a thread's history with the
-    /// part before one turn. Files are untouched.
+    /// part before one turn. Files are untouched. The session counts as
+    /// updated now, and what the memory pipeline extracted from it is
+    /// removed: it described the turns taken out.
     async fn rewind(
         &self,
         session_id: &str,
