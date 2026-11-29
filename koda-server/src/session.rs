@@ -420,6 +420,13 @@ pub(crate) async fn open(
                 .map(|tool| tool.name.clone())
                 .collect(),
         ),
+        git_info: koda_git::info(&session.agent.project_root)
+            .await
+            .map(|info| koda_protocol::session::GitInfo {
+                sha: info.sha,
+                branch: info.branch,
+                origin_url: info.origin_url,
+            }),
         instruction_sources: Some(
             koda_core::memory::instruction_sources(&session.agent.project_root)
                 .iter()
@@ -1842,6 +1849,7 @@ pub(crate) fn describe(stored: &koda_state::session_store::SessionInfo) -> Sessi
             .as_deref()
             .and_then(koda_core::trust::TrustMode::parse),
         tools: None,
+        git_info: None,
         instruction_sources: None,
         status: None,
         settings: None,

@@ -270,6 +270,7 @@ export function SessionView({
           <SessionDetails
             sessionId={selected.id}
             folder={folder}
+            gitInfo={session?.gitInfo ?? null}
             controls={controls}
             transcript={transcript}
             diffs={diffs}

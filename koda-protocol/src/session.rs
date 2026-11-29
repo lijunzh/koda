@@ -45,6 +45,14 @@ pub struct Session {
     /// The tools the model is offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Where its folder's repository stood when it opened: the commit, the
+    /// branch and `origin`. Codex's `Thread.gitInfo`, which Codex takes when
+    /// a thread starts and stores; Koda reads it again each time the
+    /// session opens (`session/start`, `session/resume`, `session/fork`), so
+    /// a resumed session shows the branch it is on now. Absent outside a
+    /// repository and for a session that isn't open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_info: Option<GitInfo>,
     /// The instruction files (`AGENTS.md` and the like) its prompt carries,
     /// in that order: the global one, then the project's from the git root
     /// down. Codex's `instructionSources`, as of the session's opening.
@@ -97,6 +105,22 @@ pub struct Session {
     /// compactions aren't listed, and turns have no usage or duration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<crate::turn::Turn>,
+}
+
+/// A session's repository, as Codex's `GitInfo`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitInfo {
+    /// The commit `HEAD` is at; absent before the first commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    /// The branch checked out; absent when `HEAD` is detached, as in the
+    /// worktrees Koda makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// `origin`'s URL without a user name or password; absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_url: Option<String>,
 }
 
 /// `session/start`: a new session, as Codex's `thread/start`. An earlier

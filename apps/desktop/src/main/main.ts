@@ -16,11 +16,13 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { answerRefusal } from './answers';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
+import { type FolderDeps, openTerminalIn, revealFolder } from './folders';
 import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
@@ -255,6 +257,23 @@ async function main() {
   ipcMain.handle('koda:notesVault', guarded(() => readNotesVault(vaultDeps)));
   ipcMain.handle('koda:pickNotesVault', guarded(() => pickNotesVault(vaultDeps)));
   ipcMain.handle('koda:clearNotesVault', guarded(() => clearNotesVault(vaultDeps)));
+  // The Environment card's folder menus: Show in Finder, Open in terminal.
+  const folderDeps: FolderDeps = {
+    request: (method, params) => conn.request(method, params),
+    isFolder: (folder) => stat(folder).then((found) => found.isDirectory(), () => false),
+    reveal: (folder) => void shell.openPath(folder),
+    openTerminal: (folder) =>
+      new Promise((resolve, reject) => {
+        if (process.platform !== 'darwin') {
+          reject(new Error('refused: Open in terminal is on a Mac only'));
+          return;
+        }
+        // `folderFor` checked it is absolute, so it can't read as an option.
+        execFile('open', ['-a', 'Terminal', folder], (error) => (error ? reject(error) : resolve()));
+      }),
+  };
+  ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
+  ipcMain.handle('koda:openTerminal', guarded((sent: unknown) => openTerminalIn(folderDeps, sent)));
   ipcMain.handle(
     'koda:retry',
     guarded(() => {

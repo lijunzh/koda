@@ -65,7 +65,7 @@ and it steps aside while the side panel is open unless the window is wide:
 
 | Card | What it shows |
 |---|---|
-| Environment | The folder the session works in, its provider and model |
+| Environment | Where the session works, as Claude Code's Environment card shows it: its folder, the git branch (or the commit, when `HEAD` is detached, as in a worktree Koda made) and your [notes vault](./approval.md#the-notes-vault) when one is set. Click a row for **Show in Finder**, **Copy path** (**Copy branch name** for the branch) and **Open in terminal**. The branch is the one checked out when the session opened. The model shows under the prompt box |
 | Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates scaled to the provider's count and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
 | Changes | The files the last changes touched; click one to [review it](./desktop-changes.md) |
 | Goal | What the session works toward, with an optional token budget |

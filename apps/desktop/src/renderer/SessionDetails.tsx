@@ -3,12 +3,14 @@
 // context is, what it changed, what runs in the background, its goal and its
 // MCP servers. It replaces the bar that sat above the conversation.
 import { useEffect, useMemo, useState } from 'react';
-import type { ContextBreakdown, McpServerStatus } from '../protocol/types.gen';
+import type { ContextBreakdown, GitInfo, McpServerStatus } from '../protocol/types.gen';
 import { call } from './bridge';
 import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
-import { FolderIcon } from './Icons';
+import { environmentRows, type EnvironmentRow } from './environment';
+import { BranchIcon, FolderIcon } from './Icons';
+import { MenuButton } from './Menu';
 import { Background, GoalLine } from './SessionExtras';
 import { folderName } from './sessions';
 import type { TranscriptState } from './transcript';
@@ -16,6 +18,8 @@ import type { TranscriptState } from './transcript';
 interface Props {
   sessionId: string;
   folder: string | null;
+  /** Where the folder's repository stood when the session opened. */
+  gitInfo: GitInfo | null;
   controls: ControlsState;
   transcript: TranscriptState | null;
   diffs: TurnDiffs;
@@ -25,8 +29,7 @@ interface Props {
   archived?: boolean;
 }
 
-export function SessionDetails({ sessionId, folder, controls, transcript, diffs, onChanges, archived }: Props) {
-  const settings = controls.settings;
+export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, onChanges, archived }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   useEffect(() => {
@@ -68,23 +71,7 @@ export function SessionDetails({ sessionId, folder, controls, transcript, diffs,
   const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
   return (
     <aside className="details" data-testid="details" aria-label="Activity panel">
-      <section className="card">
-        <h2>Environment</h2>
-        {folder && (
-          <p className="card-row" title={folder}>
-            <FolderIcon />
-            <span className="path">
-              {folderName(folder)}
-              <span className="meta"> · {folder.slice(0, Math.max(1, folder.lastIndexOf('/')))}</span>
-            </span>
-          </p>
-        )}
-        {settings && (
-          <p className="card-row meta">
-            {settings.modelProvider} · {settings.alias ?? settings.model}
-          </p>
-        )}
-      </section>
+      <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo} />
 
       <section className="card">
         <h2>Context</h2>
@@ -172,6 +159,70 @@ export function SessionDetails({ sessionId, folder, controls, transcript, diffs,
 }
 
 /** The Context card's body, as Claude Code's: how much is used, a bar, a row per category, then the MCP tools and memory files. */
+/**
+ * Where the session works, as Claude Code's Environment card shows it: its
+ * folder, the branch, and the notes vault when one is set. Each row opens a
+ * menu: Show in Finder, Copy path or branch name, Open in terminal. The
+ * model isn't here: it shows under the prompt box.
+ */
+function EnvironmentCard({ sessionId, folder, gitInfo }: { sessionId: string; folder: string | null; gitInfo: GitInfo | null }) {
+  const [vault, setVault] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    window.koda.notesVault().then(
+      (found) => live && setVault(found),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [sessionId]);
+  const failed = (e: Error) => setError(e.message.replace(/^.*refused: /, ''));
+  const rows = environmentRows({ folder, gitInfo, vault, mac: window.koda.platform === 'darwin' });
+  const act = (row: EnvironmentRow, action: EnvironmentRow['actions'][number]) => {
+    setError(null);
+    if (action === 'copy') {
+      void navigator.clipboard.writeText(row.copy).catch(failed);
+    } else if (row.folder) {
+      const target = { sessionId, folder: row.folder };
+      const done = action === 'reveal' ? window.koda.revealFolder(target) : window.koda.openTerminal(target);
+      void done.catch(failed);
+    }
+  };
+  return (
+    <section className="card environment" data-testid="environment">
+      <h2>Environment</h2>
+      {rows.map((row) => (
+        <MenuButton
+          key={row.key}
+          label={row.menuLabel}
+          className="env-row"
+          entries={row.actions.map((action) => ({
+            type: 'item' as const,
+            id: action,
+            label: ACTION_LABELS[action](row),
+            onPick: () => act(row, action),
+          }))}
+        >
+          {row.key === 'branch' ? <BranchIcon /> : <FolderIcon />}
+          <span className="path" title={row.title}>
+            {row.name}
+            {row.detail && <span className="meta"> · {row.detail}</span>}
+          </span>
+        </MenuButton>
+      ))}
+      {error && <p className="problem">{error}</p>}
+    </section>
+  );
+}
+
+const ACTION_LABELS: Record<EnvironmentRow['actions'][number], (row: EnvironmentRow) => string> = {
+  reveal: () => 'Show in Finder',
+  copy: (row) => (row.key === 'branch' ? 'Copy branch name' : 'Copy path'),
+  terminal: () => 'Open in terminal',
+};
+
 function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; readAt: number; folder: string | null }) {
   // "Last updated", kept current while the card shows.
   const [now, setNow] = useState(Date.now());

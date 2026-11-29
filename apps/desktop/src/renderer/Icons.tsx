@@ -74,6 +74,15 @@ export const FolderIcon = () => (
     <path d="M2 5.2c0-.9.7-1.6 1.6-1.6h2.5l1.5 1.6h4.8c.9 0 1.6.7 1.6 1.6v4.4c0 .9-.7 1.6-1.6 1.6H3.6c-.9 0-1.6-.7-1.6-1.6z" />
   </Icon>
 );
+/** A git branch: two commits on a line, one branching off. */
+export const BranchIcon = () => (
+  <Icon>
+    <circle cx="5" cy="3.6" r="1.5" />
+    <circle cx="5" cy="12.4" r="1.5" />
+    <circle cx="11" cy="5.2" r="1.5" />
+    <path d="M5 5.1v5.8M11 6.7c0 2.6-2.4 3-6 4.2" />
+  </Icon>
+);
 export const ArchiveIcon = () => (
   <Icon>
     <rect x="2" y="3" width="12" height="3" rx="1" />

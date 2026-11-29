@@ -1775,6 +1775,35 @@ kbd {
 .card-row .icon {
   color: var(--muted);
 }
+/* The Environment card: a row per folder or branch, each opening its menu. */
+.environment .menu-anchor {
+  display: flex;
+}
+.env-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 1px -6px;
+  padding: 4px 6px;
+  background: none;
+  border-radius: 6px;
+  text-align: left;
+}
+.env-row:hover,
+.env-row[aria-expanded='true'] {
+  background: var(--hover);
+}
+.env-row .icon {
+  flex: none;
+  color: var(--muted);
+}
+.env-row .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* The side panel: panes as tabs, or the list of what can be opened */
 .side-panel {

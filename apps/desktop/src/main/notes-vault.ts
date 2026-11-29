@@ -22,7 +22,7 @@ const vaultOf = (answer: unknown): string | null => {
 };
 
 /** The notes vault config.toml names, as written there, or `null`. */
-export async function readNotesVault(deps: NotesVaultDeps): Promise<string | null> {
+export async function readNotesVault(deps: Pick<NotesVaultDeps, 'request'>): Promise<string | null> {
   return vaultOf(await deps.request('config/read', {}));
 }
 
