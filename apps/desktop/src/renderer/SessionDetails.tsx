@@ -3,8 +3,9 @@
 // context is, what it changed, what runs in the background, its goal and its
 // MCP servers. It replaces the bar that sat above the conversation.
 import { useEffect, useMemo, useState } from 'react';
-import type { McpServerStatus } from '../protocol/types.gen';
+import type { ContextBreakdown, McpServerStatus } from '../protocol/types.gen';
 import { call } from './bridge';
+import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
 import { FolderIcon } from './Icons';
@@ -22,13 +23,6 @@ interface Props {
   onChanges(): void;
   /** An archived session isn't open: nothing here acts on it. */
   archived?: boolean;
-}
-
-/** 12345 as "12.3K", as Claude Code's Context card counts tokens. */
-export function tokenCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}K`;
-  return String(n);
 }
 
 export function SessionDetails({ sessionId, folder, controls, transcript, diffs, onChanges, archived }: Props) {
@@ -56,6 +50,21 @@ export function SessionDetails({ sessionId, folder, controls, transcript, diffs,
     return [];
   }, [transcript, diffs, folder]);
 
+  // What fills the window, read again after each model call (its count
+  // comes with the token usage), a change of model and a compaction.
+  const [context, setContext] = useState<{ breakdown: ContextBreakdown; at: number } | null>(null);
+  useEffect(() => {
+    if (archived) return;
+    let live = true;
+    call('session/context/read', { sessionId }).then(
+      (answer) => live && setContext({ breakdown: answer.context, at: Date.now() }),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [sessionId, archived, controls.tokens, controls.settings]);
+
   const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
   return (
     <aside className="details" data-testid="details" aria-label="Activity panel">
@@ -79,7 +88,9 @@ export function SessionDetails({ sessionId, folder, controls, transcript, diffs,
 
       <section className="card">
         <h2>Context</h2>
-        {used === null ? (
+        {context ? (
+          <ContextCard context={context.breakdown} readAt={context.at} folder={folder} />
+        ) : used === null ? (
           <p className="meta">Known after the first reply.</p>
         ) : (
           <>
@@ -157,5 +168,84 @@ export function SessionDetails({ sessionId, folder, controls, transcript, diffs,
         </section>
       )}
     </aside>
+  );
+}
+
+/** The Context card's body, as Claude Code's: how much is used, a bar, a row per category, then the MCP tools and memory files. */
+function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; readAt: number; folder: string | null }) {
+  // "Last updated", kept current while the card shows.
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
+  const rows = contextRows(context);
+  const percent = usedPercent(context);
+  const window = context.contextWindow;
+  return (
+    <div className="context" data-testid="context">
+      <p className="card-row between">
+        <span data-testid="context-left">{percent}% used</span>
+        <span className="meta">
+          {tokenCount(context.used)} / {tokenCount(window)}
+        </span>
+      </p>
+      <div className="context-bar" role="img" aria-label={`${percent}% of the context window used`}>
+        {rows
+          .filter((row) => row.inWindow && row.tokens > 0)
+          .map((row) => (
+            <span key={row.key} style={{ width: `${(row.tokens * 100) / Math.max(1, window)}%`, background: row.colour }} />
+          ))}
+      </div>
+      <ul className="context-rows">
+        {rows.map((row) => (
+          <li key={row.key} className={row.deferred ? 'deferred' : undefined}>
+            <span className="context-dot" style={{ background: row.colour }} />
+            <span className="context-label">{row.label}</span>
+            <span className="context-num">{tokenCount(row.tokens)}</span>
+            <span className="context-num">{row.share}</span>
+          </li>
+        ))}
+      </ul>
+      {context.mcpTools.length > 0 && (
+        <details className="context-items">
+          <summary>
+            <span>MCP tools</span>
+            <span className="meta">{context.mcpTools.length}</span>
+          </summary>
+          <ul>
+            {context.mcpTools.map((tool) => (
+              <li key={tool.name} className={tool.deferred ? 'deferred' : undefined} title={tool.deferred ? 'Found through tool search, loaded only when found' : undefined}>
+                <code>{tool.name}</code>
+                <span className="context-num">{tokenCount(tool.tokens)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {context.memoryFiles.length > 0 && (
+        <details className="context-items">
+          <summary>
+            <span>Memory files</span>
+            <span className="meta">{context.memoryFiles.length}</span>
+          </summary>
+          <ul>
+            {context.memoryFiles.map((file) => (
+              <li key={file.name} title={file.name}>
+                <code>{shownPath(file.name, folder)}</code>
+                <span className="context-num">{tokenCount(file.tokens)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <p className="meta context-note" data-testid="context-updated">
+        Last updated {updatedAgo(now - readAt)}. Refreshes after each model call.
+      </p>
+      <p className="meta context-note" title="Koda has no tokenizer; the provider counts only a request as a whole">
+        Estimated, at about 3.5 characters a token.
+        {context.lastCallInputTokens != null && ` The provider counted ${tokenCount(context.lastCallInputTokens)} input tokens on the last call.`}
+      </p>
+    </div>
   );
 }

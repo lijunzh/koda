@@ -28,6 +28,7 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/backgroundTerminals/clean',
   'session/backgroundTerminals/terminate',
   'session/memory/read',
+  'session/context/read',
   'turn/interrupt',
   'modelProvider/list',
   'mcpServerStatus/list',

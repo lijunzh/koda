@@ -25,6 +25,7 @@ use koda_core::engine::event::{
 use koda_core::engine::{EngineEvent, TurnEndReason};
 use koda_core::preview::DiffPreview;
 use koda_core::turn_diff::TurnDiff;
+use koda_protocol::context::ContextBreakdown;
 use koda_protocol::item::{
     CommandAction, CompactionStatus, CompactionTrigger, FileUpdateChange, Item,
     ItemCompletedNotification, ItemStartedNotification, MessagePhase, OutputStream,
@@ -220,6 +221,10 @@ pub struct EventProjector {
     agent: Option<SessionAgent>,
     /// The turn's edits so far, for `turn/diff/updated`.
     turn_diff: TurnDiff,
+    /// The session's context as last measured: by its latest model call,
+    /// or by `session/context/read` while idle. Its `since_last_update`
+    /// grows by what each later call of the session's own replied.
+    context: Option<ContextBreakdown>,
 }
 
 /// The session's agent, for classifying its calls. Shown by name only.
@@ -253,7 +258,22 @@ impl EventProjector {
             agent_names: HashMap::new(),
             agent: None,
             turn_diff: TurnDiff::new(),
+            context: None,
         }
+    }
+
+    /// The session's context for `session/context/read`: `measured` if the
+    /// session has just measured it, else as its latest model call measured
+    /// it plus what replies have added since. `None` if neither has.
+    pub fn context(&mut self, measured: Option<ContextBreakdown>) -> Option<ContextBreakdown> {
+        if measured.is_some() {
+            self.context = measured;
+        }
+        let mut context = self.context.clone()?;
+        context.last_call_input_tokens =
+            (self.tokens.last.input_tokens > 0).then_some(self.tokens.last.input_tokens);
+        context.settle();
+        Some(context)
     }
 
     /// A projector whose server requests take their ids from `ids`, which
@@ -903,6 +923,9 @@ impl EventProjector {
                     }),
                 );
                 if parent.is_none() {
+                    if let Some(context) = &mut self.context {
+                        context.categories.since_last_update += call.output_tokens;
+                    }
                     self.tokens.last = call;
                 }
                 out.push(notification(ServerNotification::SessionTokenUsageUpdated(
@@ -916,6 +939,10 @@ impl EventProjector {
             // Koda's own count before a call isn't sent; the window is.
             EngineEvent::ContextUsage { max, .. } if parent.is_none() => {
                 self.tokens.model_context_window = Some(max as u64);
+            }
+            // Kept for `session/context/read`, not sent.
+            EngineEvent::ContextBreakdown { breakdown } if parent.is_none() => {
+                self.context = Some(breakdown);
             }
             EngineEvent::Warn { message } => {
                 out.push(notification(ServerNotification::Warning(
@@ -2088,6 +2115,55 @@ mod tests {
         assert_eq!(explore.input_tokens, 70);
         assert_eq!(explore.model_calls, 1);
         assert!(!p.tokens.by_agent.contains_key("main"));
+    }
+
+    /// `session/context/read` during a turn: the breakdown of the session's
+    /// own latest request, plus the replies of its calls since, with the
+    /// provider's count of the latest. A sub-agent's request and replies
+    /// aren't in the session's window; a new measure starts the count over.
+    #[test]
+    fn context_is_the_latest_measure_plus_replies_since() {
+        let mut p = EventProjector::new("s1");
+        assert_eq!(p.context(None), None, "nothing measured yet");
+        let measured = |messages: u64| EngineEvent::ContextBreakdown {
+            breakdown: ContextBreakdown {
+                context_window: 1_000,
+                categories: koda_protocol::context::ContextCategories {
+                    messages,
+                    autocompact_buffer: 150,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let call = |prompt: i64, completion: i64| EngineEvent::ModelUsage {
+            usage: UsageTotals {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                api_calls: 1,
+                ..Default::default()
+            },
+        };
+        run(
+            &mut p,
+            vec![
+                (None, measured(100)),
+                (Some("call-1"), measured(900)),
+                (None, call(120, 30)),
+                (Some("call-1"), call(50, 7)),
+            ],
+        );
+        let context = p.context(None).unwrap();
+        assert_eq!(context.categories.messages, 100);
+        assert_eq!(context.categories.since_last_update, 30);
+        assert_eq!(context.used, 130);
+        assert_eq!(context.categories.free_space, 1_000 - 130 - 150);
+        assert_eq!(context.last_call_input_tokens, Some(120));
+
+        run(&mut p, vec![(None, measured(160))]);
+        let context = p.context(None).unwrap();
+        assert_eq!(context.categories.since_last_update, 0);
+        assert_eq!(context.used, 160);
     }
 
     /// Token counts go out after each call: the session's own calls as

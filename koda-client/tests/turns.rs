@@ -11,6 +11,7 @@ use koda_client::protocol::background::{
     BackgroundTerminalsCleanParams, BackgroundTerminalsListParams,
     BackgroundTerminalsTerminateParams,
 };
+use koda_client::protocol::context::{ContextBreakdown, SessionContextReadParams};
 use koda_client::protocol::initialize::ClientInfo;
 use koda_client::protocol::item::{CompactionStatus, CompactionTrigger, Item, TurnItem};
 use koda_client::protocol::memory::{MemoryScope, SessionMemoryAddParams, SessionMemoryReadParams};
@@ -3100,6 +3101,109 @@ async fn own_config_dir(xdg: &std::path::Path) -> tokio::sync::MutexGuard<'stati
         .await;
     koda_core::runtime_env::set("XDG_CONFIG_HOME", xdg.display().to_string());
     turn
+}
+
+// ── Context ─────────────────────────────────────────────────────────────
+
+impl Koda {
+    async fn read_context(&self) -> Result<ContextBreakdown, RequestError> {
+        self.client
+            .request::<methods::SessionContextRead>(SessionContextReadParams {
+                session_id: self.session.clone(),
+            })
+            .await
+            .map(|read| read.context)
+    }
+}
+
+/// The categories, used and free add up to the window, as Claude Code's
+/// `/context` lays it out.
+fn assert_adds_up(context: &ContextBreakdown) {
+    let c = &context.categories;
+    let loaded = c.messages
+        + c.system_tools
+        + c.mcp_tools
+        + c.system_prompt
+        + c.skills
+        + c.memory_files
+        + c.mcp_server_instructions
+        + c.since_last_update;
+    assert_eq!(context.used, loaded, "{context:#?}");
+    assert_eq!(
+        context.used + c.autocompact_buffer + c.free_space,
+        context.context_window,
+        "{context:#?}"
+    );
+}
+
+/// `session/context/read` breaks the window down by category: measured
+/// afresh while the session is idle, before its first turn too, and during
+/// a turn as its latest model call measured it. The provider's count of the
+/// latest call comes beside the estimates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_read_breaks_the_window_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    let _config_dir = own_config_dir(&xdg).await;
+    std::fs::create_dir_all(dir.path().join("project")).unwrap();
+    std::fs::write(dir.path().join("project/AGENTS.md"), "Project rule.").unwrap();
+    // The second turn's call waits until the test has read the context.
+    let (server, let_go) =
+        model_holding(vec![text_using("Hi.", 1234), text_using("Two.", 1500)], 1).await;
+    let mut koda = Koda::start_in(config(&server), dir).await;
+
+    // Before any turn: the prompt, the tools and the memory file.
+    let fresh = koda.read_context().await.unwrap();
+    assert_adds_up(&fresh);
+    let c = &fresh.categories;
+    assert_eq!(c.messages, 0, "{fresh:#?}");
+    assert!(c.system_prompt > 0 && c.system_tools > 0 && c.memory_files > 0);
+    assert!(c.skills > 0, "the prompt lists its skills: {fresh:#?}");
+    assert_eq!(fresh.last_call_input_tokens, None);
+    assert_eq!(fresh.memory_files.len(), 1, "{fresh:#?}");
+    assert!(fresh.memory_files[0].name.ends_with("project/AGENTS.md"));
+
+    koda.turn("first").await;
+    koda.until("turn/completed").await;
+    let idle = koda.read_context().await.unwrap();
+    assert_adds_up(&idle);
+    assert!(idle.categories.messages > 0, "{idle:#?}");
+    assert_eq!(idle.categories.since_last_update, 0, "measured afresh");
+    assert_eq!(idle.last_call_input_tokens, Some(1234));
+    assert_eq!(idle.categories.system_tools, c.system_tools);
+
+    // During a turn, while its call waits: as that call's request was
+    // measured, which carries the second prompt. Until the request is
+    // built, the read gives the idle measure.
+    koda.turn("second").await;
+    let deadline = Instant::now() + WAIT;
+    let running = loop {
+        let read = koda.read_context().await.unwrap();
+        if read.categories.messages > idle.categories.messages {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the second request never came: {read:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_adds_up(&running);
+    // The call hasn't returned: no reply since, and the provider's last
+    // count is the first turn's.
+    assert_eq!(running.categories.since_last_update, 0, "{running:#?}");
+    assert_eq!(running.last_call_input_tokens, Some(1234));
+    drop(let_go);
+    koda.until("turn/completed").await;
+
+    let unknown = server_error(
+        koda.client
+            .request::<methods::SessionContextRead>(SessionContextReadParams {
+                session_id: "nope".to_string(),
+            })
+            .await,
+    );
+    assert!(unknown.message.contains("nope"), "{unknown:?}");
 }
 
 // ── Memory ──────────────────────────────────────────────────────────────

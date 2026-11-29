@@ -32,6 +32,7 @@ use crate::providers::{self, ImageData, LlmProvider};
 use crate::sub_agent_cache::SubAgentCache;
 use crate::trust::TrustMode;
 use koda_state::db::Database;
+use koda_state::session_store::SessionStore as _;
 
 use anyhow::Result;
 use koda_sandbox::{BuiltInProxy, BuiltInSocks5Proxy, DEFAULT_DEV_ALLOWLIST, Filter, ProxyHandle};
@@ -39,6 +40,15 @@ use parking_lot::RwLock;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// What [`KodaSession::turn_request`] gives.
+struct TurnRequest {
+    system_prompt: String,
+    deferred_tools: Vec<String>,
+    tool_defs: Vec<crate::providers::ToolDefinition>,
+    memory_context: Option<String>,
+    prompt_parts: crate::context_usage::PromptParts,
+}
 
 /// Cloneable, session-detached handle to the session-lifetime cancel root (#1216).
 ///
@@ -540,6 +550,93 @@ impl KodaSession {
             .await
     }
 
+    /// What a turn's requests are built from, as things stand: the system
+    /// prompt with the MCP servers' sections, the tools, and the memory
+    /// block. Per turn, not cached: MCP servers connect after the agent is
+    /// built and `/mcp` can change them mid-session, and a note saved with
+    /// `/memory add` or the memory tool, or an edit to an instruction file,
+    /// reaches the next turn.
+    fn turn_request(&self, config: &KodaConfig) -> TurnRequest {
+        // A Claude model with tool search finds MCP tools on demand, as
+        // Codex's models find theirs; any other gets them all up front.
+        let searches = config.provider_type == crate::config::ProviderType::Anthropic
+            && crate::providers::model_effort::takes_tool_search(&config.model);
+        let mut parts = crate::context_usage::PromptParts::default();
+        let mut deferred_tools = Vec::new();
+        if let Some(mgr) = self.agent.tools.mcp_manager() {
+            // Bind the Arc to extend its lifetime past the read guard
+            // (try_read() returns a guard that borrows the lock).
+            // A manager momentarily locked is skipped this turn.
+            if let Ok(guard) = mgr.try_read() {
+                parts.mcp_instructions =
+                    crate::prompt::render_mcp_instructions_section(&guard.server_instructions());
+                if searches {
+                    deferred_tools = guard.deferrable_tool_names();
+                }
+                if !deferred_tools.is_empty() {
+                    parts.deferred_note =
+                        crate::prompt::render_deferred_tools_section(&guard.deferrable_servers());
+                }
+            }
+        }
+        let base_prompt = self.agent.system_prompt_for_turn(&config.model, self.mode);
+        let system_prompt = format!(
+            "{base_prompt}{}{}",
+            parts.mcp_instructions, parts.deferred_note
+        );
+        let tool_defs = self.agent.turn_tool_defs(config);
+        // `memory::load` re-reads only files whose mtime or size changed.
+        let memory = match crate::memory::load(&self.agent.project_root) {
+            Ok(memory) => memory,
+            Err(e) => {
+                tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
+                self.agent.semantic_memory.clone()
+            }
+        };
+        parts.memory_files = crate::memory::loaded_files(&self.agent.project_root)
+            .into_iter()
+            .map(|(path, chars)| (path.display().to_string(), chars))
+            .collect();
+        TurnRequest {
+            system_prompt,
+            deferred_tools,
+            tool_defs,
+            // The instructions' block and the notes' block, as the request
+            // carries them; the turn's record hashes exactly this.
+            memory_context: crate::prompt::memory_context(&memory),
+            prompt_parts: parts,
+        }
+    }
+
+    /// What fills the context window, by category: the request the next
+    /// turn would send, measured now (`session/context/read`).
+    pub async fn context_breakdown(
+        &self,
+        config: &KodaConfig,
+    ) -> Result<koda_protocol::context::ContextBreakdown> {
+        let request = self.turn_request(config);
+        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let system_prompt = format!("{}{git_line}", request.system_prompt);
+        let history = self.db.load_context(&self.id).await?;
+        let system = providers::ChatMessage::text("system", &system_prompt);
+        let mut messages =
+            crate::inference_helpers::assemble_messages(&system, &history, &config.model);
+        let memory_context = request.memory_context.as_deref();
+        crate::inference_helpers::prepend_project_memory(&mut messages, memory_context);
+        crate::inference_helpers::fit_media(&mut messages, &config.input_modalities());
+        Ok(crate::context_usage::measure(
+            &crate::context_usage::Request {
+                system_prompt: &system_prompt,
+                parts: &request.prompt_parts,
+                tool_defs: &request.tool_defs,
+                deferred_tools: &request.deferred_tools,
+                memory_context,
+                messages: messages.get(1..).unwrap_or_default(),
+                context_window: config.max_context_tokens,
+            },
+        ))
+    }
+
     /// [`Self::run_turn`] with the caller's turn id, for a host that names
     /// the turn before it starts (`turn/start` answers with it).
     #[tracing::instrument(name = "turn", skip_all, fields(session_id = %self.id, turn_id = %turn_id))]
@@ -585,41 +682,13 @@ impl KodaSession {
                 () = stop.cancelled() => {}
             }
         }
-        // A Claude model with tool search finds MCP tools on demand, as
-        // Codex's models find theirs; any other gets them all up front.
-        let searches = config.provider_type == crate::config::ProviderType::Anthropic
-            && crate::providers::model_effort::takes_tool_search(&config.model);
-        let (mcp_section, deferred_tools) = if let Some(mgr) = self.agent.tools.mcp_manager() {
-            // Bind the Arc to extend its lifetime past the read guard
-            // (try_read() returns a guard that borrows the lock).
-            match mgr.try_read() {
-                Ok(guard) => {
-                    let mut section = crate::prompt::render_mcp_instructions_section(
-                        &guard.server_instructions(),
-                    );
-                    let deferred = if searches {
-                        guard.deferrable_tool_names()
-                    } else {
-                        Vec::new()
-                    };
-                    if !deferred.is_empty() {
-                        section.push_str(&crate::prompt::render_deferred_tools_section(
-                            &guard.deferrable_servers(),
-                        ));
-                    }
-                    (section, deferred)
-                }
-                Err(_) => (String::new(), Vec::new()), // manager momentarily locked; skip this turn
-            }
-        } else {
-            (String::new(), Vec::new())
-        };
-        let base_prompt = self.agent.system_prompt_for_turn(&config.model, self.mode);
-        let system_prompt = if mcp_section.is_empty() {
-            base_prompt
-        } else {
-            format!("{base_prompt}{mcp_section}")
-        };
+        let TurnRequest {
+            system_prompt,
+            deferred_tools,
+            tool_defs,
+            memory_context,
+            prompt_parts,
+        } = self.turn_request(config);
 
         // #1216: snapshot the effective cancel token *before* handing
         // it to the inference loop. After the loop finishes we need to
@@ -632,22 +701,6 @@ impl KodaSession {
         // don't have this problem (they're not swapped) but we capture
         // uniformly for symmetry.
         let effective_cancel = turn_cancel.clone().unwrap_or_else(|| self.cancel_token());
-        // Per turn, not cached: MCP servers connect after the agent is
-        // built and `/mcp` can change them mid-session.
-        let tool_defs = self.agent.turn_tool_defs(config);
-        // Per turn too: a note saved with `/memory add` or the memory tool,
-        // or an edit to an instruction file, reaches the next turn.
-        // `memory::load` re-reads only files whose mtime or size changed.
-        let memory = match crate::memory::load(&self.agent.project_root) {
-            Ok(memory) => memory,
-            Err(e) => {
-                tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
-                self.agent.semantic_memory.clone()
-            }
-        };
-        // The instructions' block and the notes' block, as the request
-        // carries them; the turn's record hashes exactly this.
-        let memory_context = crate::prompt::memory_context(&memory);
         // What this turn runs with, stored before it starts, as Codex
         // records a `TurnContextItem` per user turn.
         crate::turn_context::context_item(
@@ -672,6 +725,7 @@ impl KodaSession {
             tools: &self.agent.tools,
             tool_defs: &tool_defs,
             deferred_tools: &deferred_tools,
+            prompt_parts: Some(&prompt_parts),
             pending_images,
             mode: self.mode,
             sink,

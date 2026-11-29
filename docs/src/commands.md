@@ -87,6 +87,25 @@ the history as it was.
 - The compressed session continues normally
 - The replaced messages stay in the database, marked as compacted
 
+## `/context [all]`
+
+Shows what fills the context window, by category, as Claude Code's
+`/context` does: messages, Koda's own tools (System tools), MCP tools,
+the system prompt, skills, memory files (your instruction files and Koda's
+notes) and MCP server instructions, then the autocompact buffer and the
+free space, each with its tokens and its share of the window.
+
+- MCP tools a Claude model finds through tool search are counted on a row
+  of their own, **MCP tools (deferred)**: they are offered but not in the
+  window until found.
+- The largest MCP tools and every memory file are listed below the rows;
+  `/context all` lists every MCP tool.
+- The numbers are Koda's estimates of the request it would send next, at
+  about 3.5 characters a token. The provider counts only a request as a
+  whole; its count of the last call is shown beside them.
+
+The desktop app's Context card shows the same numbers.
+
 ## `/diff`
 
 Shows a summary of uncommitted changes in the project root: `git diff`, and

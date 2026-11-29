@@ -98,6 +98,10 @@ struct TurnState<'a> {
     context_correction: &'a AtomicUsize,
     provider: &'a dyn LlmProvider,
     tool_defs: &'a [ToolDefinition],
+    /// The MCP tools found through tool search.
+    deferred_tools: &'a [String],
+    /// What [`InferenceContext::prompt_parts`] holds.
+    prompt_parts: Option<&'a crate::context_usage::PromptParts>,
     sink: &'a dyn EngineSink,
     cancel: &'a CancellationToken,
 }
@@ -228,6 +232,18 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
         used: context_used,
         max: turn.max_context_tokens,
     });
+    if let Some(parts) = turn.prompt_parts {
+        let breakdown = crate::context_usage::measure(&crate::context_usage::Request {
+            system_prompt: turn.system_message.content.as_deref().unwrap_or_default(),
+            parts,
+            tool_defs: turn.tool_defs,
+            deferred_tools: turn.deferred_tools,
+            memory_context: turn.memory_context,
+            messages: messages.get(1..).unwrap_or_default(),
+            context_window: turn.max_context_tokens,
+        });
+        turn.sink.emit(EngineEvent::ContextBreakdown { breakdown });
+    }
 
     // Warn users when approaching the context limit (headless mode silently
     // drops ContextUsage events, so this Warn is the only signal they get).
@@ -1038,6 +1054,10 @@ pub struct InferenceContext<'a> {
     /// The MCP tools a model with tool search may find on demand
     /// ([`crate::providers::ModelSettings::deferred_tools`]).
     pub deferred_tools: &'a [String],
+    /// The system prompt's MCP sections and the memory files, kept apart so
+    /// each model call's request can be broken down by category
+    /// ([`EngineEvent::ContextBreakdown`]). `None` sends no breakdown.
+    pub prompt_parts: Option<&'a crate::context_usage::PromptParts>,
     /// Images sent with the prompt: stored on its message as the turn
     /// starts, then sent from the history like the rest of it.
     pub pending_images: Option<Vec<ImageData>>,
@@ -1237,6 +1257,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         tools,
         tool_defs,
         deferred_tools,
+        prompt_parts,
         pending_images,
         mode,
         sink,
@@ -1574,6 +1595,8 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             context_correction: &context_correction,
             provider,
             tool_defs: active_tool_defs,
+            deferred_tools,
+            prompt_parts,
             sink,
             cancel: &cancel,
         };

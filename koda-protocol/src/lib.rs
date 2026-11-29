@@ -33,6 +33,7 @@
 pub mod agent;
 pub mod background;
 pub mod config;
+pub mod context;
 pub mod feedback;
 pub mod goal;
 pub mod initialize;

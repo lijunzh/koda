@@ -341,6 +341,14 @@ pub enum EngineEvent {
         max: usize,
     },
 
+    /// What the request about to be sent fills the window with, by
+    /// category, measured as it was assembled: `session/context/read`
+    /// answers with the latest during a turn.
+    ContextBreakdown {
+        /// The request, broken down.
+        breakdown: koda_protocol::context::ContextBreakdown,
+    },
+
     /// The server's real context window differs from the one Koda assumed,
     /// learned from its context-overflow error.
     ///

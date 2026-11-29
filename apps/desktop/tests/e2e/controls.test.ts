@@ -1,6 +1,6 @@
 // The open session's controls, driven as a user would against a real
 // `koda serve` and a scripted model: the plan panel while a turn runs (and
-// Ctrl+T), the context meter, the mode (Auto only after the system dialog),
+// Ctrl+T), the context card, the mode (Auto only after the system dialog),
 // and renaming the session.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -63,6 +63,11 @@ describe.skipIf(!koda)('session controls', () => {
     // Done: the plan goes, and the details panel says how full the context is.
     await expect.poll(() => page.getByTestId('plan').count(), { timeout: 30_000 }).toBe(0);
     await expect.poll(() => page.getByTestId('context-left').textContent()).toMatch(/\d+% used/);
+    // What fills it, by category, as Claude Code's Context card lists it.
+    const context = page.getByTestId('context');
+    await expect.poll(() => context.textContent()).toContain('System prompt');
+    await expect.poll(() => context.textContent()).toContain('Free space');
+    await expect.poll(() => page.getByTestId('context-updated').textContent()).toContain('Last updated just now');
 
     // The mode, under the prompt box: Plan at once, Auto only after the system dialog says so.
     const mode = page.getByRole('button', { name: 'Mode', exact: true });

@@ -7,6 +7,15 @@ of system prompt and tool definitions left out of both, so it reads 100%
 at the start. It moves when a call returns, since only then does the
 provider say what the call used.
 
+## What fills the window
+
+`/context` in the TUI, and the Context card in the desktop app, break the
+window down by category: messages, Koda's tools, MCP tools, the system
+prompt, skills, memory files and MCP server instructions, with the
+autocompact buffer (the 15% Koda keeps free by compacting at 85%) and the
+free space. See [`/context`](./commands.md#context-all). Clients read it
+with `session/context/read`.
+
 ## Auto-compact
 
 When usage reaches **85%**, Koda automatically compacts the session:

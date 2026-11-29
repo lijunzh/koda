@@ -820,6 +820,167 @@
       ],
       "type": "object"
     },
+    "ContextBreakdown": {
+      "description": "What fills a context window. Idle, it is the request the session's next\nturn would send; during a turn, the one its latest model call sent, plus\nwhat that call's reply added since.",
+      "properties": {
+        "categories": {
+          "$ref": "#/$defs/ContextCategories",
+          "description": "Tokens by category, estimated."
+        },
+        "contextWindow": {
+          "description": "The context window, in tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastCallInputTokens": {
+          "description": "The input tokens the provider counted on the session's latest model\ncall, if it has made one: the one exact count, to check the\nestimates against.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mcpTools": {
+          "description": "The MCP tools the request offers, loaded or deferred, largest first.",
+          "items": {
+            "$ref": "#/$defs/ContextItem"
+          },
+          "type": "array"
+        },
+        "memoryFiles": {
+          "description": "The instruction and notes files the request carries, in its order.",
+          "items": {
+            "$ref": "#/$defs/ContextItem"
+          },
+          "type": "array"
+        },
+        "used": {
+          "description": "Tokens in the window: every category but the autocompact buffer, the\nfree space and what is deferred, added up.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "contextWindow",
+        "used",
+        "categories",
+        "mcpTools",
+        "memoryFiles"
+      ],
+      "type": "object"
+    },
+    "ContextCategories": {
+      "description": "Tokens by category, in the order Claude Code lists them.",
+      "properties": {
+        "autocompactBuffer": {
+          "description": "Room kept free: Koda compacts the conversation before a request\nwould reach into it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freeSpace": {
+          "description": "The rest of the window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mcpServerInstructions": {
+          "description": "What connected MCP servers ask the model to know.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mcpTools": {
+          "description": "The definitions of MCP tools loaded up front, and the system prompt's\nnote on those found through tool search.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mcpToolsDeferred": {
+          "description": "MCP tools found through tool search: offered, but loaded only once\nfound, so not in the window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryFiles": {
+          "description": "The instruction files and Koda's notes, as the request carries them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "messages": {
+          "description": "The conversation: prompts, replies, tool calls and results, and a\ncompaction's summary.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sinceLastUpdate": {
+          "description": "What the latest model call's reply added after the rest was counted.\nZero when the session is idle, whose request is counted afresh.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skills": {
+          "description": "The system prompt's list of skills.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "systemPrompt": {
+          "description": "The system prompt, without what the other categories count.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "systemTools": {
+          "description": "Koda's own tools' definitions.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "messages",
+        "systemTools",
+        "mcpTools",
+        "systemPrompt",
+        "skills",
+        "memoryFiles",
+        "mcpServerInstructions",
+        "sinceLastUpdate",
+        "autocompactBuffer",
+        "freeSpace",
+        "mcpToolsDeferred"
+      ],
+      "type": "object"
+    },
+    "ContextItem": {
+      "description": "One MCP tool or memory file and its tokens.",
+      "properties": {
+        "deferred": {
+          "description": "An MCP tool found through tool search, not loaded up front.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "The tool's name as the model calls it, or the file's path.",
+          "type": "string"
+        },
+        "tokens": {
+          "description": "Its tokens, estimated.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "tokens"
+      ],
+      "type": "object"
+    },
     "ErrorNotification": {
       "description": "`error`.",
       "properties": {
@@ -3463,6 +3624,33 @@
     },
     "SessionCompactStartResponse": {
       "description": "The answer to `session/compact/start`.",
+      "type": "object"
+    },
+    "SessionContextReadParams": {
+      "additionalProperties": false,
+      "description": "`session/context/read`.",
+      "properties": {
+        "sessionId": {
+          "description": "An open session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionContextReadResponse": {
+      "description": "The answer to `session/context/read`.",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ContextBreakdown",
+          "description": "The session's context as it stands."
+        }
+      },
+      "required": [
+        "context"
+      ],
       "type": "object"
     },
     "SessionDeleteParams": {
@@ -6589,6 +6777,14 @@
       },
       "result": {
         "$ref": "#/$defs/SessionCompactStartResponse"
+      }
+    },
+    "session/context/read": {
+      "params": {
+        "$ref": "#/$defs/SessionContextReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionContextReadResponse"
       }
     },
     "session/delete": {
