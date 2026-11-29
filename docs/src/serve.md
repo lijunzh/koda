@@ -203,14 +203,29 @@ Codex's `thread/search` does:
 {"jsonrpc":"2.0","id":7,"result":{"data":[{"session":{"id":"<id>","name":"Fix the retries","status":{"type":"notLoaded"}},"snippet":"... so the retry budget is spent before the first ...","turnId":"<turn>","itemId":"<item>","matched":"assistant"}]}}
 ```
 
-- **`searchTerm`** is required: one piece of text, taken as written, with
-  no wildcards and no words to combine. Letters match in either case.
-  Spaces around it are dropped; an empty one, or one over 1000 characters,
-  is refused with `-32600`.
+- **`searchTerm`** is required: text, with no wildcards, looked for as
+  written first. Letters match in either case. Spaces around it are
+  dropped; an empty one, or one over 1000 characters, is refused with
+  `-32600`.
 - **What is searched:** what the user typed, what the model answered, and
   each tool call's name and arguments, so a command or a path is found.
   The term has to occur inside one of those texts. The files, images and
   skills sent with a prompt aren't searched, nor is the model's reasoning.
+- **When no session has the term as written, it is loosened,** a step at a
+  time, and the first step that finds any session gives the whole answer,
+  so one answer never mixes them:
+  1. the term's parts in order inside one text, with any run of white
+     space, `_` and `-` between each two: `duty_code` finds "duty code"
+     and "duty-code". The parts are what those separators leave of the
+     term; this step needs two.
+  2. all of its words inside one text, in any order. The words are its
+     parts of two characters or more, each once; this step and the next
+     need two.
+  3. all of its words somewhere in the session's texts.
+
+  A word matches inside a longer one, as the term does. There is no
+  stemming, no list of common words and no ranking: the order is the
+  list's. `includeToolOutput` decides what is searched at every step.
 - **`includeToolOutput`**, when `true`, also searches what tools returned
   (file contents, command output). It is off without it: a term found only
   there is seldom what the session was about.
@@ -221,6 +236,14 @@ Codex's `thread/search` does:
   match is, as `session/turns/list` names them, and `matched` which of the
   item's texts it is: `user`, `assistant`, `toolCall` or `toolOutput`.
   `session` is the session as `session/list` gives it.
+- **A looser match's place** is the first text that matches: the snippet
+  is cut around the term's parts where they are in order (step 1), and
+  around the first of its words in that text otherwise. For words spread
+  over a session (step 3) it is the first text with any of them. So a
+  snippet needn't hold the term as it was sent, and a client that marks
+  the match looks for the parts or the words when the term isn't there.
+  The answer doesn't say which step it came from; it can be told from the
+  snippet.
 - **Which sessions:** `cwd`, `sourceKinds` and `archived` filter as they do
   on `session/list`, with the same defaults: every folder, the sessions a
   person started, and not the archived ones. A session started with
@@ -228,17 +251,22 @@ Codex's `thread/search` does:
 - **Order and pages:** `sortKey`, `sortDirection` and `cursor` work as on
   `session/list`; results aren't ranked. `limit` is 25 without one, at most
   100. Pass `nextCursor` as `cursor`, with the same term, filters and
-  order, for the next page.
+  order, for the next page. The cursor carries the step the first page
+  was found by, and the pages after it go on by that step; with another
+  term it is refused.
 
 An open session is searched as far as it has got: the items that have
 completed. A session from before Koda stored turns (0.6.4 and earlier) is
 searched as `session/read` gives it, and there a user message is the text
 the model read, the files attached to it included.
 
-The request, `snippet`, the order and the paging follow Codex. Three things
+The request, `snippet`, the order and the paging follow Codex. Four things
 are Koda's own: `cwd`, which Codex's `thread/search` doesn't take;
-`includeToolOutput`; and where the match is (`turnId`, `itemId`, `matched`),
-since Codex returns the snippet alone. Codex's streamed variant
+`includeToolOutput`; where the match is (`turnId`, `itemId`, `matched`),
+since Codex returns the snippet alone; and the looser steps, since Codex
+looks for the term as written only. Koda added them after a model searched
+once for words a session had in another order, was told nothing mentions
+them, and asked the user. Codex's streamed variant
 (`thread/search/stream`) and its cancel request are left out. Nothing is
 indexed: the server looks through the stored sessions each time, as Codex
 looks through its rollout files.

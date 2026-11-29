@@ -4171,7 +4171,7 @@
     },
     "SessionSearchParams": {
       "additionalProperties": false,
-      "description": "`session/search`: the stored sessions in which something was said, one\nresult per session, in `session/list`'s order. Codex's `thread/search`.\n\nA session matches when `searchTerm` occurs, letters in either case, in\none text of its conversation: what the user typed (not the files\nattached to it), what the model answered, or a tool call's name and\narguments; and a tool's output when `includeToolOutput` asks. The\nmodel's reasoning isn't searched. A session started with `ephemeral` is\nnever found, and an archived one only with `archived`. Every provider's\nsessions are searched.\n\nA session from before Koda stored turns (0.6.4 and earlier) is searched\nas `session/read` gives it: its user messages are the text the model\nread, attached files included.",
+      "description": "`session/search`: the stored sessions in which something was said, one\nresult per session, in `session/list`'s order. Codex's `thread/search`.\n\nA session matches when `searchTerm` occurs, letters in either case, in\none text of its conversation: what the user typed (not the files\nattached to it), what the model answered, or a tool call's name and\narguments; and a tool's output when `includeToolOutput` asks. The\nmodel's reasoning isn't searched. A session started with `ephemeral` is\nnever found, and an archived one only with `archived`. Every provider's\nsessions are searched.\n\nWhen no session has the term as written, the search loosens it a step\nat a time, and the first step that finds any session gives the whole\nanswer, so one answer never mixes them: the term's parts in order in\none text, with any run of white space, `_` and `-` between them\n(`duty_code` finds \"duty code\"); then all of its words in one text, in\nany order; then all of its words somewhere in the session's texts. The\nparts are what those separators leave of the term, and the words its\nparts of two characters or more. This is Koda's own: Codex's\n`thread/search` looks for the term as written only. The answer has\nCodex's shape and doesn't say which step it came from; `snippet` is the\nsession's text at what matched.\n\nA session from before Koda stored turns (0.6.4 and earlier) is searched\nas `session/read` gives it: its user messages are the text the model\nread, attached files included.",
       "properties": {
         "archived": {
           "description": "Optional archived filter; when set to true, only archived sessions\nare returned. If false or null, only non-archived sessions are\nreturned.",
@@ -4212,7 +4212,7 @@
           ]
         },
         "searchTerm": {
-          "description": "What to look for: one piece of text, taken as written (no\nwildcards, no words to combine). Spaces around it are dropped; it\ncan't be empty, or longer than 1000 characters.",
+          "description": "What to look for: text, with no wildcards, looked for as written\nfirst and then more loosely (above). Spaces around it are dropped;\nit can't be empty, or longer than 1000 characters.",
           "type": "string"
         },
         "sortDirection": {
@@ -4277,7 +4277,7 @@
       "type": "object"
     },
     "SessionSearchResult": {
-      "description": "A session `session/search` found, with the first place in it the term\noccurs. Codex's `ThreadSearchResult`, which has the thread and the\nsnippet; where the match is (`turnId`, `itemId`, `matched`) is Koda's\nown, so a client can open the session at it.",
+      "description": "A session `session/search` found, with the first place in it the term\noccurs. Codex's `ThreadSearchResult`, which has the thread and the\nsnippet; where the match is (`turnId`, `itemId`, `matched`) is Koda's\nown, so a client can open the session at it. For a looser match the\nplace is the first text that matches; for words spread over a session,\nthe first text that has any of them.",
       "properties": {
         "itemId": {
           "description": "The item the match is in: the message, or the tool call.",
@@ -4295,7 +4295,7 @@
           "description": "The session, as `session/list` gives it."
         },
         "snippet": {
-          "description": "The text around the match, as Codex cuts it: up to 48 characters\nbefore it and 96 after, runs of spaces and line breaks as one\nspace, with `...` at an end that was cut.",
+          "description": "The text around the match, as Codex cuts it: up to 48 characters\nbefore it and 96 after, runs of spaces and line breaks as one\nspace, with `...` at an end that was cut. A looser match is cut\naround the term's parts where they are in order, and otherwise\naround the first of its words in the text, so the snippet needn't\nhold the term as it was sent.",
           "type": "string"
         },
         "turnId": {

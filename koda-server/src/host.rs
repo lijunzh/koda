@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
 use koda_core::config::KodaConfig;
+use koda_core::tools::session_archive::MatchTier;
 use koda_protocol::ClientRequest;
 use koda_protocol::ServerNotification;
 use koda_protocol::initialize::{ClientInfo, InitializeResponse, ServerInfo};
@@ -112,6 +113,30 @@ impl ListCursor {
     }
 }
 
+/// Where a page of `session/search` ended: as [`ListCursor`], with the
+/// tier the search's first page was decided in when that isn't the exact
+/// text, so the pages after it go on by the same rule.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SearchCursor {
+    #[serde(flatten)]
+    end: ListCursor,
+    /// The tier's place in [`SEARCH_TIERS`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tier: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The tiers of a search, the strictest first, as a cursor numbers them.
+const SEARCH_TIERS: [MatchTier; 4] = [
+    MatchTier::Exact,
+    MatchTier::Separators,
+    MatchTier::Words,
+    MatchTier::Scattered,
+];
+
 /// How many sessions `session/search` gives without a limit, and at most:
 /// Codex's `thread/search`'s.
 const DEFAULT_SEARCH_LIMIT: u32 = 25;
@@ -137,16 +162,36 @@ struct Listing<'a> {
     cursor: Option<&'a str>,
 }
 
-/// What a scan of the sessions for a term found ([`Host::scan_sessions`]).
+/// What a scan of the sessions for a query found by one tier's rule
+/// ([`Host::scan_sessions`]).
+#[derive(Default)]
 struct Scanned {
-    /// The sessions that say it, in the scan's order, each with its first
+    /// The sessions that match, in the scan's order, each with its first
     /// match.
     found: Vec<(
         koda_state::session_store::SessionInfo,
         crate::session_search::Found,
     )>,
-    /// Whether another session says it after these.
+    /// Whether another session matches after these.
     more: bool,
+}
+
+/// The sessions one search has read, each with the first of the search's
+/// tiers it matches by and where, or with none: a search scans the
+/// sessions more than once ([`Host::search_by_tier`]) and reads each once.
+struct Seen {
+    /// The tiers each session is matched against, the strictest first.
+    tiers: Vec<MatchTier>,
+    sessions: HashMap<String, Option<(MatchTier, crate::session_search::Found)>>,
+}
+
+impl Seen {
+    fn of(tiers: Vec<MatchTier>) -> Self {
+        Self {
+            tiers,
+            sessions: HashMap::new(),
+        }
+    }
 }
 
 /// The longest name `session/name/set` takes, in characters.
@@ -1021,7 +1066,8 @@ impl Host {
     /// `session/list`'s order, each with its first match, as Codex's
     /// `thread/search`. A scan, as Codex's is: the store gives the sessions
     /// that may hold the term, in order, and each is read until the page is
-    /// full.
+    /// full. Where no session has the term as written the search loosens
+    /// it ([`crate::session_search`]), which Codex's doesn't.
     async fn search_sessions(
         &self,
         params: SessionSearchParams,
@@ -1052,19 +1098,51 @@ impl Host {
                 cursor: params.cursor.as_deref(),
             })?
         };
+        let search = crate::session_search::Query::new(term);
+        // A page after the first goes on in the first one's tier.
+        let continued = match params.cursor.as_deref() {
+            None => None,
+            Some(cursor) => Some(
+                serde_json::from_str::<SearchCursor>(cursor)
+                    .ok()
+                    .and_then(|cursor| SEARCH_TIERS.get(cursor.tier).copied())
+                    .filter(|tier| search.has(*tier))
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "not a cursor from session/search for this searchTerm: {cursor}"
+                        ))
+                    })?,
+            ),
+        };
         // What open sessions have said so far is searched too.
         self.store_open_sessions(None).await;
 
         let by_updated = query.by_updated;
-        let scanned = self
-            .scan_sessions(query, term, params.include_tool_output, limit, None)
-            .await?;
+        let tool_output = params.include_tool_output;
+        let (tier, scanned) = match continued {
+            Some(tier) => {
+                let (tiers, mut seen) = ([tier], Seen::of(vec![tier]));
+                let scan =
+                    self.scan_sessions(query, &search, &tiers, tool_output, limit, None, &mut seen);
+                (tier, scan.await?.pop().unwrap_or_default())
+            }
+            None => {
+                self.search_by_tier(vec![query], &search, tool_output, limit, None)
+                    .await?
+            }
+        };
         // The next page goes on from this one's last session.
         let next_cursor = scanned
             .found
             .last()
             .filter(|_| scanned.more)
-            .and_then(|(last, _)| serde_json::to_string(&ListCursor::after(last, by_updated)).ok());
+            .and_then(|(last, _)| {
+                serde_json::to_string(&SearchCursor {
+                    end: ListCursor::after(last, by_updated),
+                    tier: SEARCH_TIERS.iter().position(|t| *t == tier).unwrap_or(0),
+                })
+                .ok()
+            });
         Ok(SessionSearchResponse {
             data: scanned
                 .found
@@ -1081,33 +1159,112 @@ impl Host {
         })
     }
 
-    /// The sessions among `query`'s that say `term`, in its order and
-    /// `limit` at most, each with its first match: the scan under
-    /// `session/search` and under the model's `SearchSessions`. The store
-    /// gives the sessions that may hold the term, a page at a time, and
-    /// each is read until `limit` are found.
+    /// A search's first page over the sessions of `listings`: the sessions
+    /// that have `search` as written, or, when none of any listing has,
+    /// those that match by the first of its looser tiers that any does
+    /// ([`crate::session_search`]), with that tier; `limit` at most from
+    /// each listing. With nothing found, the loosest tier tried.
+    ///
+    /// What it costs is bounded. The first scan is the one for the exact
+    /// text, as it was before there were tiers, and the others run only
+    /// when it found nothing in any listing: one for the tiers that want
+    /// the query's words in one row, over the sessions that hold them in
+    /// one item, and one for the words spread over a session, which stops
+    /// at its page. Before those, the store is asked whether any session
+    /// holds every word at all, so a search nothing can match ends there.
+    /// No session is read twice ([`Seen`]).
+    async fn search_by_tier(
+        &self,
+        listings: Vec<koda_state::session_store::SessionListQuery>,
+        search: &crate::session_search::Query,
+        tool_output: bool,
+        limit: usize,
+        viewer: Option<&session_archive::Viewer<'_>>,
+    ) -> Result<(MatchTier, Scanned), ErrorObject> {
+        use koda_state::session_store::{SessionListQuery, SessionStore};
+        let fallbacks = search.fallbacks();
+        let mut seen = Seen::of([&[MatchTier::Exact][..], fallbacks].concat());
+        let mut scans = vec![&[MatchTier::Exact][..]];
+        scans.extend(search.fallback_scans());
+        for (nth, tiers) in scans.iter().enumerate() {
+            // Before the looser tiers, when the last of them is a scan of
+            // its own: with no session that holds every word, neither it
+            // nor the scan before it can find one.
+            if nth == 1 && scans.len() > 2 {
+                let (terms, within) = search.narrowing(fallbacks);
+                let mut any = false;
+                for listing in &listings {
+                    let one = SessionListQuery {
+                        limit: 1,
+                        ..listing.clone()
+                    };
+                    let page = self.context.db.search_candidates_page(&one, &terms, within);
+                    any |= !page
+                        .await
+                        .map_err(|e| internal(format!("couldn't search sessions: {e:#}")))?
+                        .is_empty();
+                }
+                if !any {
+                    break;
+                }
+            }
+            let mut by_tier: Vec<Scanned> = tiers.iter().map(|_| Scanned::default()).collect();
+            for listing in &listings {
+                let scan = self.scan_sessions(
+                    listing.clone(),
+                    search,
+                    tiers,
+                    tool_output,
+                    limit,
+                    viewer,
+                    &mut seen,
+                );
+                for (all, one) in by_tier.iter_mut().zip(scan.await?) {
+                    all.more |= one.more;
+                    all.found.extend(one.found);
+                }
+            }
+            if let Some(decided) = by_tier.iter().position(|tier| !tier.found.is_empty()) {
+                return Ok((tiers[decided], by_tier.swap_remove(decided)));
+            }
+        }
+        let loosest = fallbacks.last().copied().unwrap_or(MatchTier::Exact);
+        Ok((loosest, Scanned::default()))
+    }
+
+    /// The sessions among `query`'s that match `search` by one of `tiers`,
+    /// in its order: one answer for each tier, with the sessions whose
+    /// first tier it is, `limit` at most, each with its first match. This
+    /// is the scan under `session/search` and under the model's
+    /// `SearchSessions`. The store gives the sessions that may match, a
+    /// page at a time, and each is read unless `seen` has it.
+    ///
+    /// Only the first tier that has any session matters to a search, so
+    /// the scan ends when the first of `tiers` has `limit` sessions and
+    /// one more; until then it goes on to the store's last candidate, to
+    /// know that the first has none.
     ///
     /// With a `viewer`, the search is a session's model's: only the
     /// sessions it may see, and a fork's first match is looked for after
     /// what it copied ([`Self::copied_rows`]).
+    #[allow(clippy::too_many_arguments)] // one scan's whole description
     async fn scan_sessions(
         &self,
         mut query: koda_state::session_store::SessionListQuery,
-        term: &str,
+        search: &crate::session_search::Query,
+        tiers: &[MatchTier],
         tool_output: bool,
         limit: usize,
         viewer: Option<&session_archive::Viewer<'_>>,
-    ) -> Result<Scanned, ErrorObject> {
+        seen: &mut Seen,
+    ) -> Result<Vec<Scanned>, ErrorObject> {
         use koda_state::session_store::SessionStore;
         let db = &self.context.db;
-        let matcher = crate::session_search::Term::new(term);
-        let mut scanned = Scanned {
-            found: Vec::with_capacity(limit),
-            more: false,
-        };
+        let (terms, within) = search.narrowing(tiers);
+        let mut scanned: Vec<Scanned> = tiers.iter().map(|_| Scanned::default()).collect();
         'scan: loop {
             let candidates = db
-                .search_candidates_page(&query, term)
+                .search_candidates_page(&query, &terms, within)
                 .await
                 .map_err(|e| internal(format!("couldn't search sessions: {e:#}")))?;
             let full = candidates.len() as i64 >= query.limit;
@@ -1120,24 +1277,42 @@ impl Host {
                 if viewer.is_some_and(|viewer| !viewer.covers(&stored)) {
                     continue;
                 }
-                let turns = crate::history::turns(db, &stored.id, false)
-                    .await
-                    .map_err(history_error)?;
-                let rows = crate::session_text::rows(&turns);
-                let copied = match viewer {
-                    Some(viewer) => self.copied_rows(viewer, &stored, &rows).await?,
-                    None => 0,
+                let matched = match seen.sessions.get(&stored.id) {
+                    Some(matched) => matched.clone(),
+                    None => {
+                        let turns = crate::history::turns(db, &stored.id, false)
+                            .await
+                            .map_err(history_error)?;
+                        let rows = crate::session_text::rows(&turns);
+                        let copied = match viewer {
+                            Some(viewer) => self.copied_rows(viewer, &stored, &rows).await?,
+                            None => 0,
+                        };
+                        let matched = crate::session_search::first_match(
+                            &rows[copied..],
+                            search,
+                            &seen.tiers,
+                            tool_output,
+                        );
+                        seen.sessions.insert(stored.id.clone(), matched.clone());
+                        matched
+                    }
                 };
-                let Some(found) =
-                    crate::session_search::first_match(&rows[copied..], &matcher, tool_output)
-                else {
+                let Some((tier, found)) = matched else {
                     continue;
                 };
-                if scanned.found.len() == limit {
-                    scanned.more = true;
+                let Some(at) = tiers.iter().position(|of| *of == tier) else {
+                    continue;
+                };
+                let matching = &mut scanned[at];
+                if matching.found.len() < limit {
+                    matching.found.push((stored, found));
+                    continue;
+                }
+                matching.more = true;
+                if at == 0 {
                     break 'scan;
                 }
-                scanned.found.push((stored, found));
             }
             match after {
                 Some(end) => query.after = Some((end.at, end.seq)),

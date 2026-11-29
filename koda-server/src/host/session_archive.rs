@@ -11,7 +11,7 @@
 use std::sync::Weak;
 
 use koda_core::tools::session_archive::{
-    ArchivedRow, ArchivedSession, ArchivedTurn, SessionArchive, SessionHit, SessionHits,
+    ArchivedRow, ArchivedSession, ArchivedTurn, MatchTier, SessionArchive, SessionHit, SessionHits,
     SessionRead, SessionReading, SessionSearch, Speaker,
 };
 use koda_protocol::session::SessionSearchMatch;
@@ -118,8 +118,10 @@ fn speaker(matched: SessionSearchMatch) -> Speaker {
 impl Host {
     /// `SearchSessions` from session `caller`: the sessions its model may
     /// see that say the query, in every folder, the most recently active
-    /// first, each with its first match. Archived sessions come with the
-    /// others when asked for, not in place of them, as Claude Code's
+    /// first, each with its first match; or, when none says it as written,
+    /// those that match it more loosely, and how
+    /// ([`crate::session_search`]). Archived sessions come with the others
+    /// when asked for, not in place of them, as Claude Code's
     /// `search_session_transcripts` takes `include_archived`.
     async fn search_for(
         &self,
@@ -140,14 +142,13 @@ impl Host {
         // Not the caller's: it isn't searched, and it is in a turn.
         self.store_open_sessions(Some(caller)).await;
 
-        let mut found = Vec::new();
-        let mut more = false;
         // The store lists archived sessions apart from the others.
+        let mut listings = Vec::new();
         for archived in [false, true] {
             if archived && !search.include_archived {
                 break;
             }
-            let query = SessionListQuery {
+            listings.push(SessionListQuery {
                 limit: SEARCH_SCAN_PAGE,
                 ..self
                     .listing_query(Listing {
@@ -160,21 +161,21 @@ impl Host {
                         cursor: None,
                     })
                     .map_err(told)?
-            };
-            let scanned = self
-                .scan_sessions(
-                    query,
-                    term,
-                    search.include_tool_output,
-                    search.limit,
-                    Some(&viewer),
-                )
-                .await
-                .map_err(told)?;
-            more |= scanned.more;
-            found.extend(scanned.found);
+            });
         }
-        let mut found = self.without_copies(found).await;
+        let query = crate::session_search::Query::new(term);
+        let (tier, scanned) = self
+            .search_by_tier(
+                listings,
+                &query,
+                search.include_tool_output,
+                search.limit,
+                Some(&viewer),
+            )
+            .await
+            .map_err(told)?;
+        let mut more = scanned.more;
+        let mut found = self.without_copies(scanned.found).await;
         found.sort_by_key(|(stored, _)| std::cmp::Reverse((stored.updated_unix, stored.sequence)));
         more |= found.len() > search.limit;
         found.truncate(search.limit);
@@ -189,6 +190,11 @@ impl Host {
                 })
                 .collect(),
             more,
+            tier,
+            words: match tier {
+                MatchTier::Exact | MatchTier::Separators => Vec::new(),
+                MatchTier::Words | MatchTier::Scattered => query.words().to_vec(),
+            },
         })
     }
 
@@ -679,6 +685,583 @@ pub(super) mod tests {
         assert!(
             output.contains("\ntool output: the okapi test failed\n"),
             "{output}"
+        );
+    }
+
+    /// The first line of a search's result: how many sessions, and how
+    /// they match.
+    fn heading(output: &str) -> &str {
+        let (_, content) = output.split_once(">>>\n").expect("external content");
+        content.lines().next().unwrap()
+    }
+
+    const READ: &str =
+        " ReadSession with a session_id and its turn_id reads the conversation there.";
+    const UNSEARCHED: &str =
+        " Not searched: archived sessions (include_archived), tool output (include_tool_output).";
+
+    /// The two searches of the 2026-11-29 eval run, against sessions worded
+    /// as those were: each found nothing as one literal text, and now finds
+    /// its session and says the match isn't the exact text.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_searches_a_model_made_find_what_was_settled() {
+        let bench = Bench::new().await;
+        let retries = bench
+            .session(
+                cli(),
+                &[(
+                    "t1",
+                    vec![
+                        user(
+                            "u1",
+                            "I talked the retry helper for the uploader through with Dana and \
+                             we settled it: three tries, doubling from 200 ms.",
+                        ),
+                        says("m1", "Noted."),
+                    ],
+                )],
+            )
+            .await;
+        let duties = bench
+            .session(
+                cli(),
+                &[(
+                    "t1",
+                    vec![
+                        user("u1", "what did we pick for returns"),
+                        says("m1", "The duty code for returns is 7, as we settled it."),
+                    ],
+                )],
+            )
+            .await;
+
+        let query = json!({"query": "retry helper uploader"});
+        assert_eq!(bench.found(query.clone()).await, [retries.as_str()]);
+        let output = bench.call("SearchSessions", query).await.output;
+        assert_eq!(
+            heading(&output),
+            format!(
+                "No other session has the exact text \"retry helper uploader\". 1 has all its \
+                 words (retry, helper, uploader) in one message, in any order, newest \
+                 first.{READ}"
+            )
+        );
+        assert!(
+            output.contains(&format!("\nsession_id: {retries}  turn_id: t1\n"))
+                && output.contains(
+                    "\nuser: I talked the retry helper for the uploader through with Dana and we \
+                 settled it: three tries, doubling from 200 ms.\n"
+                ),
+            "{output}"
+        );
+
+        let query = json!({"query": "duty_code"});
+        assert_eq!(bench.found(query.clone()).await, [duties.as_str()]);
+        let output = bench.call("SearchSessions", query).await.output;
+        assert_eq!(
+            heading(&output),
+            format!(
+                "No other session has the exact text \"duty_code\". 1 has it with other \
+                 separators between its parts (spaces, \"_\" or \"-\"), newest first.{READ}"
+            )
+        );
+        assert!(
+            output.contains("\nassistant: The duty code for returns is 7, as we settled it.\n"),
+            "{output}"
+        );
+    }
+
+    /// A search loosens its query only while nothing is found, and the
+    /// first tier that finds a session is the tier of every hit: a session
+    /// that would match by a later tier isn't added to those of an
+    /// earlier. In each tier there is one hit a session, the newest first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_loosens_only_while_nothing_is_found() {
+        let bench = Bench::new().await;
+        // Oldest first; each says the words less closely than the one
+        // before, and the first says them in two rows as well.
+        let written = bench
+            .session(
+                cli(),
+                &[
+                    ("t1", vec![user("u1", "set the duty_code field")]),
+                    (
+                        "t2",
+                        vec![says("m1", "The duty_code is set, the duty code too.")],
+                    ),
+                ],
+            )
+            .await;
+        let spaced = bench
+            .session(cli(), &[("t1", vec![says("m1", "The Duty  Code is 7.")])])
+            .await;
+        let unordered = bench
+            .session(
+                cli(),
+                &[("t1", vec![says("m1", "The code for the duty roster.")])],
+            )
+            .await;
+        let spread = bench
+            .session(
+                cli(),
+                &[
+                    ("t1", vec![user("u1", "who is on duty")]),
+                    (
+                        "t2",
+                        vec![says("m1", "I will write it down."), says("m2", "In code.")],
+                    ),
+                ],
+            )
+            .await;
+        let spread_too = bench
+            .session(
+                cli(),
+                &[
+                    (
+                        "t1",
+                        vec![says("m1", "Only the duty here."), says("m2", "On duty.")],
+                    ),
+                    ("t2", vec![user("u2", "now write the tests")]),
+                ],
+            )
+            .await;
+
+        let exact = format!("1 other session mentions \"duty_code\", newest first.{READ}");
+        let separators = format!(
+            "No other session has the exact text \"duty-code\". 2 have it with other separators \
+             between its parts (spaces, \"_\" or \"-\"), newest first.{READ}"
+        );
+        let words = format!(
+            "No other session has the exact text \"code duty\". 3 have all its words (code, \
+             duty) in one message, in any order, newest first.{READ}"
+        );
+        let scattered = format!(
+            "No other session has the exact text \"duty write\", or all its words in one \
+             message. 2 have all its words (duty, write) in different messages, newest first; \
+             each line shown is the first with one of them.{READ}"
+        );
+        for (query, sessions, expected) in [
+            ("duty_code", vec![&written], exact),
+            ("duty-code", vec![&spaced, &written], separators),
+            ("code duty", vec![&unordered, &spaced, &written], words),
+            ("duty write", vec![&spread_too, &spread], scattered),
+        ] {
+            let args = json!({"query": query});
+            let found = bench.found(args.clone()).await;
+            assert_eq!(
+                found,
+                sessions.into_iter().cloned().collect::<Vec<_>>(),
+                "{query}"
+            );
+            let output = bench.call("SearchSessions", args).await.output;
+            assert_eq!(heading(&output), expected, "{query}");
+        }
+        // Words spread over a session: the hit is its first row with one.
+        let output = bench
+            .call("SearchSessions", json!({"query": "duty write"}))
+            .await
+            .output;
+        assert!(
+            output.contains(&format!("session_id: {spread}  turn_id: t1\n"))
+                && output.contains("\nuser: who is on duty\n"),
+            "{output}"
+        );
+        // One hit for a session with a word in two rows: the first.
+        assert!(
+            output.contains(&format!("session_id: {spread_too}  turn_id: t1\n"))
+                && output.contains("\nassistant: Only the duty here.\n")
+                && output.matches("session_id: ").count() == 2,
+            "{output}"
+        );
+
+        // Words that only two sessions have between them match nothing, and
+        // the answer says what was looked for and what to try.
+        for (query, said) in [
+            (
+                "roster write",
+                "No other session has all of these words (roster, write); try one distinctive \
+                 word.",
+            ),
+            (
+                "duty x",
+                "No other session has \"duty x\", whatever separates its parts; try one \
+                 distinctive word.",
+            ),
+            ("quagga", "No other session mentions \"quagga\"."),
+        ] {
+            let nothing = bench.call("SearchSessions", json!({"query": query})).await;
+            assert!(nothing.success, "{}", nothing.output);
+            assert_eq!(nothing.output, format!("{said}{UNSEARCHED}"), "{query}");
+        }
+    }
+
+    /// Archived sessions, when asked for, decide the tier with the others:
+    /// one that has the query as written leaves out a session that only
+    /// has it loosely, which is the answer without it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archived_sessions_decide_the_tier_with_the_others() {
+        let bench = Bench::new().await;
+        let kept = bench
+            .session(cli(), &[("t1", vec![says("m1", "The duty code is 7.")])])
+            .await;
+        let put_away = bench
+            .session(cli(), &[("t1", vec![says("m1", "Set duty_code = 7.")])])
+            .await;
+        bench.db.archive_session(&put_away).await.unwrap();
+
+        let without = json!({"query": "duty_code"});
+        assert_eq!(bench.found(without.clone()).await, [kept.as_str()]);
+        let output = bench.call("SearchSessions", without).await.output;
+        assert!(
+            heading(&output)
+                .starts_with("No other session has the exact text \"duty_code\". 1 has"),
+            "{output}"
+        );
+        let with = json!({"query": "duty_code", "include_archived": true});
+        assert_eq!(bench.found(with.clone()).await, [put_away.as_str()]);
+        let output = bench.call("SearchSessions", with).await.output;
+        assert_eq!(
+            heading(&output),
+            format!("1 other session mentions \"duty_code\", newest first.{READ}")
+        );
+        // Loosely, both have it: the archived one comes with the other.
+        let loosely = json!({"query": "duty-code", "include_archived": true});
+        assert_eq!(bench.found(loosely).await, [put_away, kept]);
+    }
+
+    /// A tool's output is searched only when asked for, by every tier's
+    /// rule: words that are there alone, or of which one is there alone,
+    /// find nothing without it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_looser_search_reads_tool_output_only_when_asked() {
+        let bench = Bench::new().await;
+        let ran_it = bench
+            .session(
+                cli(),
+                &[
+                    ("t1", vec![user("u1", "run the suite")]),
+                    (
+                        "t2",
+                        vec![ran(
+                            "c1",
+                            "cargo test",
+                            "the okapi-crossing test failed: zebra",
+                        )],
+                    ),
+                ],
+            )
+            .await;
+        for (query, tier) in [
+            ("okapi_crossing", "it with other separators"),
+            ("zebra okapi", "all its words (zebra, okapi) in one message"),
+            (
+                "okapi suite",
+                "all its words (okapi, suite) in different messages",
+            ),
+        ] {
+            let nothing = bench.call("SearchSessions", json!({"query": query})).await;
+            assert!(
+                nothing.output.starts_with("No other session has ")
+                    && nothing.output.ends_with(UNSEARCHED),
+                "{query}: {}",
+                nothing.output
+            );
+            let asked = json!({"query": query, "include_tool_output": true});
+            assert_eq!(
+                bench.found(asked.clone()).await,
+                [ran_it.as_str()],
+                "{query}"
+            );
+            let output = bench.call("SearchSessions", asked).await.output;
+            assert!(heading(&output).contains(tier), "{query}: {output}");
+        }
+    }
+
+    /// A fork's copy of its source's turns is the source's text in a looser
+    /// tier too: words said before the fork give one hit, the source's,
+    /// and the fork is found by words it said itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fork_is_found_by_its_own_words_in_a_looser_tier() {
+        let bench = Bench::new().await;
+        let source = bench
+            .session(
+                cli(),
+                &[(
+                    "t1",
+                    vec![
+                        user("u1", "the retry helper for the uploader"),
+                        says("m1", "Settled: three tries."),
+                    ],
+                )],
+            )
+            .await;
+        let fork = bench
+            .db
+            .fork_session(&source, "Fork", &bench.root, &cli())
+            .await
+            .unwrap();
+        for query in ["retry uploader", "retry_helper for", "uploader settled"] {
+            assert_eq!(
+                bench.found(json!({"query": query})).await,
+                [source.as_str()],
+                "{query}"
+            );
+        }
+        bench
+            .say(
+                &fork,
+                &[("t2", vec![says("m2", "The uploader may retry twice.")])],
+            )
+            .await;
+        assert_eq!(
+            bench.found(json!({"query": "retry uploader"})).await,
+            [fork.as_str(), source.as_str()]
+        );
+        let output = bench
+            .call("SearchSessions", json!({"query": "retry uploader"}))
+            .await
+            .output;
+        assert!(
+            output.contains(&format!("session_id: {fork}  turn_id: t2\n")),
+            "the fork's match is its own turn: {output}"
+        );
+        // `twice` is the fork's alone, `settled` its source's: no session's
+        // own words have both.
+        let nothing = bench
+            .call("SearchSessions", json!({"query": "twice settled"}))
+            .await;
+        assert_eq!(
+            nothing.output,
+            format!(
+                "No other session has all of these words (twice, settled); try one distinctive \
+                 word.{UNSEARCHED}"
+            )
+        );
+    }
+
+    /// Text outside ASCII and characters the store can't narrow by are
+    /// loosened as any other: letters fold, `%` and a quote are
+    /// themselves, and a word the store leaves alone still has to be
+    /// there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_looser_search_folds_letters_and_takes_any_character() {
+        let bench = Bench::new().await;
+        let school = bench
+            .session(
+                cli(),
+                &[(
+                    "t1",
+                    vec![says(
+                        "m1",
+                        "L'ÉCOLE d'ÉTÉ est fermée à 100% \"pour travaux\".",
+                    )],
+                )],
+            )
+            .await;
+        let upload = bench
+            .session(cli(), &[("t1", vec![says("m1", "重试 之后 再 上传 文件")])])
+            .await;
+        let _other = bench
+            .session(
+                cli(),
+                &[("t1", vec![says("m1", "Une école, 100% ouverte. 上传")])],
+            )
+            .await;
+        for (query, session, tier) in [
+            ("école_d'été", &school, "with other separators"),
+            (
+                "fermée école",
+                &school,
+                "all its words (fermée, école) in one message",
+            ),
+            (
+                "100% \"pour école",
+                &school,
+                "all its words (100%, \"pour, école) in one message",
+            ),
+            ("重试-之后", &upload, "with other separators"),
+            (
+                "上传 重试",
+                &upload,
+                "all its words (上传, 重试) in one message",
+            ),
+        ] {
+            let args = json!({"query": query});
+            assert_eq!(
+                bench.found(args.clone()).await,
+                [session.as_str()],
+                "{query}"
+            );
+            let output = bench.call("SearchSessions", args).await.output;
+            assert!(heading(&output).contains(tier), "{query}: {output}");
+        }
+    }
+
+    /// `session/search` falls back as the tool does and gives each
+    /// session's place by the tier's rule: the row, its turn and item, and
+    /// the text around what matched. A page after the first goes on in the
+    /// first one's tier, which its cursor carries; a cursor is refused for
+    /// a term that has no such tier.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_protocol_search_falls_back_and_pages_within_its_tier() {
+        let bench = Bench::new().await;
+        let lead = "x".repeat(60);
+        let older = bench
+            .session(
+                cli(),
+                &[
+                    ("t1", vec![user("u1", "hello")]),
+                    (
+                        "t2",
+                        vec![
+                            user("u2", "about the helper"),
+                            says("m2", &format!("{lead} the uploader has a retry helper")),
+                        ],
+                    ),
+                ],
+            )
+            .await;
+        let newer = bench
+            .session(
+                cli(),
+                &[(
+                    "t1",
+                    vec![ran("c1", "grep retry src/uploader.rs", "fn retry()")],
+                )],
+            )
+            .await;
+        let spread = bench
+            .session(
+                cli(),
+                &[
+                    ("t1", vec![user("u1", "the giraffe")]),
+                    ("t2", vec![says("m1", "and the uploader")]),
+                ],
+            )
+            .await;
+        let search = |params: Value| async {
+            bench
+                .request("session/search", params)
+                .await
+                .expect("an answer")
+        };
+        let places = |found: &Value| -> Vec<(String, String, String, String, String)> {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+            found["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|result| {
+                    (
+                        text(&result["session"]["id"]),
+                        text(&result["turnId"]),
+                        text(&result["itemId"]),
+                        text(&result["matched"]),
+                        text(&result["snippet"]),
+                    )
+                })
+                .collect()
+        };
+        let place = |session: &str, turn: &str, item: &str, matched: &str, snippet: &str| {
+            (
+                session.to_string(),
+                turn.to_string(),
+                item.to_string(),
+                matched.to_string(),
+                snippet.to_string(),
+            )
+        };
+        let in_newer = place(
+            &newer,
+            "t1",
+            "c1",
+            "toolCall",
+            "Bash command grep retry src/uploader.rs",
+        );
+        let in_older = place(
+            &older,
+            "t2",
+            "m2",
+            "assistant",
+            &format!("... {} the uploader has a retry helper", &lead[..43]),
+        );
+
+        // All its words in one row: the newest first, each at that row,
+        // cut around the first of the words in it.
+        let all = search(json!({"searchTerm": "uploader RETRY"})).await;
+        assert_eq!(places(&all), [in_newer.clone(), in_older.clone()], "{all}");
+        assert!(all["nextCursor"].is_null(), "{all}");
+
+        // By separators: the pieces in order, in the tool call alone.
+        let ordered = search(json!({"searchTerm": "grep_retry"})).await;
+        assert_eq!(
+            places(&ordered),
+            [place(
+                &newer,
+                "t1",
+                "c1",
+                "toolCall",
+                "Bash command grep retry src/uploader.rs"
+            )],
+            "{ordered}"
+        );
+
+        // Over the session: its first row with one of the words.
+        let over = search(json!({"searchTerm": "uploader giraffe"})).await;
+        assert_eq!(
+            places(&over),
+            [place(&spread, "t1", "u1", "user", "the giraffe")],
+            "{over}"
+        );
+
+        // A page at a time, in the tier the first page was decided in.
+        let first = search(json!({"searchTerm": "uploader RETRY", "limit": 1})).await;
+        assert_eq!(places(&first), [in_newer], "{first}");
+        let cursor = first["nextCursor"].as_str().expect("a second page");
+        let second =
+            search(json!({"searchTerm": "uploader RETRY", "limit": 1, "cursor": cursor})).await;
+        assert_eq!(places(&second), [in_older], "{second}");
+        assert!(second["nextCursor"].is_null(), "{second}");
+
+        // The cursor is for that tier: a term without it is refused.
+        for term in ["retry", "a b"] {
+            let refused = bench
+                .request(
+                    "session/search",
+                    json!({"searchTerm": term, "cursor": cursor}),
+                )
+                .await
+                .expect_err("a cursor for another tier");
+            assert_eq!(
+                refused.code,
+                koda_protocol::rpc::codes::INVALID_REQUEST,
+                "{term}"
+            );
+            assert!(
+                refused
+                    .message
+                    .starts_with("not a cursor from session/search for this searchTerm"),
+                "{}",
+                refused.message
+            );
+        }
+    }
+
+    /// In a session that can search the others, a read of memory ends by
+    /// naming the tool that does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_of_memory_points_at_the_session_search() {
+        let bench = Bench::new().await;
+        // This test's process only: the tool finds Koda's folder itself.
+        koda_config::runtime_env::set("XDG_CONFIG_HOME", bench.root.to_string_lossy());
+        let read = bench.call("MemoryRead", json!({})).await;
+        assert!(read.success, "{}", read.output);
+        assert!(
+            read.output.ends_with(
+                "\n\nEarlier conversations aren't in memory: SearchSessions searches them."
+            ),
+            "{}",
+            read.output
         );
     }
 

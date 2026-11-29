@@ -2908,12 +2908,28 @@ fn said(turn: &str, text: &str) -> crate::session_store::TurnRecord {
 
 /// The ids of the search candidates for `term`, among every session.
 async fn candidates(db: &Database, term: &str) -> Vec<String> {
+    candidates_with_all(db, &[term]).await
+}
+
+/// The ids of the search candidates for all of `terms`, among every
+/// session.
+async fn candidates_with_all(db: &Database, terms: &[&str]) -> Vec<String> {
+    candidates_within(db, terms, crate::session_store::TermsWithin::Session).await
+}
+
+/// The ids of the search candidates that have all of `terms` `within`,
+/// among every session.
+async fn candidates_within(
+    db: &Database,
+    terms: &[&str],
+    within: crate::session_store::TermsWithin,
+) -> Vec<String> {
     let everything = crate::session_store::SessionListQuery {
         ascending: true,
         limit: 50,
         ..Default::default()
     };
-    db.search_candidates_page(&everything, term)
+    db.search_candidates_page(&everything, terms, within)
         .await
         .unwrap()
         .into_iter()
@@ -3006,6 +3022,96 @@ async fn search_candidates_come_from_records_or_from_messages() {
         std::slice::from_ref(recorded)
     );
     assert!(candidates(&db, "warp").await.is_empty());
+}
+
+/// With several terms, a candidate has every one of them somewhere in its
+/// stored text, in one record or in several, in records or in messages;
+/// or, when asked, all of them in one item's record, a tool call's output
+/// being in its call's. A session from before turn records has no items
+/// and is a candidate either way. A term `LIKE` can't be trusted with
+/// narrows nothing and the others still do; without any term, or with more
+/// than the store narrows by, no session that has them all is left out.
+#[tokio::test]
+async fn search_candidates_have_every_term_somewhere_or_in_one_item() {
+    use crate::session_store::{ITEM_KIND, TermsWithin, TurnRecord};
+    let (db, tmp) = setup().await;
+    let mut made = Vec::new();
+    for _ in 0..6 {
+        made.push(db.create_session("default", tmp.path()).await.unwrap());
+    }
+    let [together, apart, older, one_only, neither, called] = &made[..] else {
+        unreachable!()
+    };
+    db.append_turn_records(
+        together,
+        &[said("t1", "The RETRY helper for the uploader.")],
+    )
+    .await
+    .unwrap();
+    db.append_turn_records(
+        apart,
+        &[said("t1", "a retry helper"), said("t2", "the Uploader, é")],
+    )
+    .await
+    .unwrap();
+    for text in ["retry it", "in the uploader's helper"] {
+        db.insert_message(older, &Role::User, Some(text), None, None, None)
+            .await
+            .unwrap();
+    }
+    db.append_turn_records(one_only, &[said("t1", "retry the helper")])
+        .await
+        .unwrap();
+    db.append_turn_records(neither, &[said("t1", "hello")])
+        .await
+        .unwrap();
+    // One item: the call says two of them and its output the third.
+    let call = serde_json::json!({
+        "type": "toolCall", "id": "c1", "tool": "Bash", "status": "completed",
+        "arguments": {"command": "grep retry src/uploader.rs"}, "output": "fn helper()",
+    });
+    let record = TurnRecord {
+        turn_id: "t1".into(),
+        kind: ITEM_KIND.into(),
+        payload: call.to_string(),
+    };
+    db.append_turn_records(called, &[record]).await.unwrap();
+
+    let ids = |sessions: &[&String]| -> Vec<String> {
+        sessions.iter().map(|id| id.to_string()).collect()
+    };
+    let all = made.clone();
+    let anywhere = ids(&[together, apart, older, called]);
+    let in_one = ids(&[together, older, called]);
+    let two = ids(&[together, apart, older, one_only, called]);
+    let none: Vec<String> = Vec::new();
+    for (terms, somewhere, in_one_item) in [
+        (&["retry", "helper", "uploader"][..], &anywhere, &in_one),
+        (&["uploader", "retry"][..], &anywhere, &in_one),
+        (&["retry", "helper"][..], &two, &two),
+        // `É` has another case: it narrows nothing, `uploader` still does.
+        (&["É", "uploader"][..], &anywhere, &anywhere),
+        (&["É"][..], &all, &all),
+        (&[][..], &all, &all),
+        (&["retry", "helper", "uploader", "warp"][..], &none, &none),
+        // Ten terms, of which the eight longest narrow: `it` and `a` are
+        // not looked for, and no session with the others is left out.
+        (
+            &[
+                "it", "a", "retry", "helper", "uploader", "etr", "elp", "ploa", "load", "pload",
+            ][..],
+            &anywhere,
+            &in_one,
+        ),
+    ] {
+        for (within, expected) in [
+            (TermsWithin::Session, somewhere),
+            (TermsWithin::OneItem, in_one_item),
+        ] {
+            let found = candidates_within(&db, terms, within).await;
+            assert_eq!(&found, expected, "{terms:?} {within:?}");
+        }
+    }
 }
 
 /// A term is looked for as written: `%` and `_` are themselves, and a

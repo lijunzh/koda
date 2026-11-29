@@ -88,7 +88,51 @@ export interface Part {
   hit: boolean;
 }
 
-/** `snippet` in pieces, each place `term` occurs (letters in either case) apart from the rest. */
+/** Every place `wanted` is in `text`, as `[start, end)`. */
+function places(text: string, wanted: string): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + wanted.length)) {
+    found.push([at, at + wanted.length]);
+  }
+  return found;
+}
+
+/**
+ * Where `text` has what a search for `term` matched, both in lower case.
+ * The server looks for the term as typed and, when no session has it, more
+ * loosely (`session/search`); the same is looked for here in its order: the
+ * term; its pieces in order with other separators (white space, `_`, `-`)
+ * between them, which also finds a term whose spaces the server ran
+ * together; and each of its words, the pieces of two characters or more.
+ */
+function matches(text: string, term: string): Array<[number, number]> {
+  const exact = places(text, term);
+  if (exact.length > 0) return exact;
+  const pieces = term.split(/[\s_-]+/u).filter(Boolean);
+  if (pieces.length > 1) {
+    const literal = (piece: string) => piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const inOrder = new RegExp(pieces.map(literal).join('[\\s_-]+'), 'gu');
+    const loose = [...text.matchAll(inOrder)].map((match): [number, number] => [match.index, match.index + match[0].length]);
+    if (loose.length > 0) return loose;
+  }
+  const words = [...new Set(pieces.filter((piece) => [...piece].length > 1))];
+  const found = words.flatMap((word) => places(text, word)).sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  // One word inside another, or over its end, is one hit.
+  const joined: Array<[number, number]> = [];
+  for (const [start, end] of found) {
+    const last = joined.at(-1);
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else joined.push([start, end]);
+  }
+  return joined;
+}
+
+/**
+ * `snippet` in pieces, each place it has what the search for `term` matched
+ * (letters in either case) apart from the rest. A snippet is of the session,
+ * not always of the term as typed (`matches`), so nothing here assumes the
+ * term is in it.
+ */
 export function marked(snippet: string, term: string): Part[] {
   const text = snippet.toLowerCase();
   const wanted = term.toLowerCase();
@@ -96,10 +140,10 @@ export function marked(snippet: string, term: string): Part[] {
   if (!wanted || text.length !== snippet.length) return [{ text: snippet, hit: false }];
   const parts: Part[] = [];
   let from = 0;
-  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, from)) {
-    if (at > from) parts.push({ text: snippet.slice(from, at), hit: false });
-    from = at + wanted.length;
-    parts.push({ text: snippet.slice(at, from), hit: true });
+  for (const [start, end] of matches(text, wanted)) {
+    if (start > from) parts.push({ text: snippet.slice(from, start), hit: false });
+    parts.push({ text: snippet.slice(start, end), hit: true });
+    from = end;
   }
   if (from < snippet.length) parts.push({ text: snippet.slice(from), hit: false });
   return parts;

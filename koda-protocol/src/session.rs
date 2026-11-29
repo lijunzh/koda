@@ -439,15 +439,27 @@ pub struct SessionListResponse {
 /// never found, and an archived one only with `archived`. Every provider's
 /// sessions are searched.
 ///
+/// When no session has the term as written, the search loosens it a step
+/// at a time, and the first step that finds any session gives the whole
+/// answer, so one answer never mixes them: the term's parts in order in
+/// one text, with any run of white space, `_` and `-` between them
+/// (`duty_code` finds "duty code"); then all of its words in one text, in
+/// any order; then all of its words somewhere in the session's texts. The
+/// parts are what those separators leave of the term, and the words its
+/// parts of two characters or more. This is Koda's own: Codex's
+/// `thread/search` looks for the term as written only. The answer has
+/// Codex's shape and doesn't say which step it came from; `snippet` is the
+/// session's text at what matched.
+///
 /// A session from before Koda stored turns (0.6.4 and earlier) is searched
 /// as `session/read` gives it: its user messages are the text the model
 /// read, attached files included.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionSearchParams {
-    /// What to look for: one piece of text, taken as written (no
-    /// wildcards, no words to combine). Spaces around it are dropped; it
-    /// can't be empty, or longer than 1000 characters.
+    /// What to look for: text, with no wildcards, looked for as written
+    /// first and then more loosely (above). Spaces around it are dropped;
+    /// it can't be empty, or longer than 1000 characters.
     pub search_term: String,
     /// Where to go on from: an earlier answer's `nextCursor`, as on
     /// `session/list`; send the same term, filters and order with it.
@@ -501,7 +513,9 @@ pub struct SessionSearchResponse {
 /// A session `session/search` found, with the first place in it the term
 /// occurs. Codex's `ThreadSearchResult`, which has the thread and the
 /// snippet; where the match is (`turnId`, `itemId`, `matched`) is Koda's
-/// own, so a client can open the session at it.
+/// own, so a client can open the session at it. For a looser match the
+/// place is the first text that matches; for words spread over a session,
+/// the first text that has any of them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSearchResult {
@@ -509,7 +523,10 @@ pub struct SessionSearchResult {
     pub session: Session,
     /// The text around the match, as Codex cuts it: up to 48 characters
     /// before it and 96 after, runs of spaces and line breaks as one
-    /// space, with `...` at an end that was cut.
+    /// space, with `...` at an end that was cut. A looser match is cut
+    /// around the term's parts where they are in order, and otherwise
+    /// around the first of its words in the text, so the snippet needn't
+    /// hold the term as it was sent.
     pub snippet: String,
     /// The turn the match is in, as `session/turns/list` names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
