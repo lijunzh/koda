@@ -105,3 +105,18 @@ export const ForwardIcon = () => (
     <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
   </Icon>
 );
+/** A page with its corner folded: an attached file. */
+export const FileIcon = () => (
+  <Icon>
+    <path d="M4 2.5h5l3 3v8H4z" />
+    <path d="M9 2.5v3h3" />
+  </Icon>
+);
+/** A picture: an attached image. */
+export const ImageIcon = () => (
+  <Icon>
+    <rect x="2.5" y="3" width="11" height="10" rx="1.6" />
+    <circle cx="6" cy="6.5" r="1.1" />
+    <path d="M3 12l3.5-3.5 2.5 2.5 1.8-1.8L13 11.4" />
+  </Icon>
+);

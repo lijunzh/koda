@@ -55,15 +55,43 @@ const CHECKED: Record<string, (params: Record<string, unknown>) => string | null
  * mentioned files and skills come with checks of their own (a mentioned
  * file must be in the session's folder).
  */
-function promptRefusal(method: string, params: Record<string, unknown>, keys: readonly string[]): string | null {
+/** The paths the main process handed the page to attach (`attachments.ts`). */
+interface Attachable {
+  has(path: unknown): boolean;
+}
+
+/**
+ * Why a prompt's `input` may not go, or `null`. Text goes as typed. An
+ * attached file goes as a `localImage` (an image) or a `mention` (anything
+ * else), and only for a path the main process handed the page: the server
+ * reads it on this computer and sends it to the model, so a made-up path
+ * could send any file the user can read.
+ */
+function promptRefusal(
+  method: string,
+  params: Record<string, unknown>,
+  keys: readonly string[],
+  attachable: Attachable,
+): string | null {
   const extra = Object.keys(params).filter((key) => !keys.includes(key));
   if (extra.length) return `${method} takes ${keys.join(', ')} from the page, not ${extra.join(', ')}`;
   if (typeof params.sessionId !== 'string') return `${method} needs a sessionId`;
   const input = params.input;
   if (!Array.isArray(input) || input.length === 0) return `${method} needs input`;
   for (const part of input) {
-    const p = part as Record<string, unknown> | null;
-    if (!p || p.type !== 'text' || typeof p.text !== 'string') return `${method} takes only text from the page`;
+    const p = (part ?? {}) as Record<string, unknown>;
+    const fields = Object.keys(p).sort().join(',');
+    if (p.type === 'text') {
+      if (typeof p.text !== 'string' || fields !== 'text,type') return `${method}: a text part is its text`;
+    } else if (p.type === 'localImage' || p.type === 'mention') {
+      const want = p.type === 'mention' ? 'name,path,type' : 'path,type';
+      if (fields !== want || (p.type === 'mention' && typeof p.name !== 'string')) {
+        return `${method}: a ${p.type} part is ${want.replace(',type', '').replace(',', ' and ')}`;
+      }
+      if (!attachable.has(p.path)) return `${method} attaches only files the app picked, saw dropped or found`;
+    } else {
+      return `${method} takes text and attached files from the page`;
+    }
   }
   return null;
 }
@@ -102,22 +130,30 @@ CHECKED['session/search'] = (params) => {
   return typeof params.searchTerm === 'string' ? null : 'session/search needs a searchTerm';
 };
 
-CHECKED['turn/start'] = (params) =>
+/** The prompt checks, which need what the page may attach. */
+const PROMPTS: Record<string, (params: Record<string, unknown>, attachable: Attachable) => string | null> = {
   // No `mode`: a turn can't raise its own trust; nor an `outputSchema`.
-  promptRefusal('turn/start', params, ['sessionId', 'input', 'clientUserMessageId']);
-CHECKED['turn/steer'] = (params) =>
-  promptRefusal('turn/steer', params, ['sessionId', 'expectedTurnId', 'input', 'clientUserMessageId']);
+  'turn/start': (params, attachable) =>
+    promptRefusal('turn/start', params, ['sessionId', 'input', 'clientUserMessageId'], attachable),
+  'turn/steer': (params, attachable) =>
+    promptRefusal('turn/steer', params, ['sessionId', 'expectedTurnId', 'input', 'clientUserMessageId'], attachable),
+};
 
 /** Every method the relay knows: for the test that each still exists in the protocol. */
-export const RELAYED_METHODS: readonly string[] = [...PAGE_METHODS, ...Object.keys(CHECKED)];
+export const RELAYED_METHODS: readonly string[] = [...PAGE_METHODS, ...Object.keys(CHECKED), ...Object.keys(PROMPTS)];
+
+/** Nothing may be attached: for callers with no attachments. */
+const NOTHING: Attachable = { has: () => false };
 
 /** Why the page may not send `method` with `params`, or `null` if it may. */
-export function refusal(method: unknown, params: unknown): string | null {
+export function refusal(method: unknown, params: unknown, attachable: Attachable = NOTHING): string | null {
   if (typeof method !== 'string') return 'not a method name';
   if (params !== undefined && (typeof params !== 'object' || params === null || Array.isArray(params))) {
     return `${method}: params must be an object`;
   }
   if (PAGE_METHODS.has(method)) return null;
+  const prompt = PROMPTS[method];
+  if (prompt) return prompt((params ?? {}) as Record<string, unknown>, attachable);
   const check = CHECKED[method];
   if (check) return check((params ?? {}) as Record<string, unknown>);
   return `${method} isn't open to the page`;

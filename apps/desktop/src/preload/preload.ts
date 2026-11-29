@@ -1,7 +1,7 @@
 // The only bridge between the page and the main process. The page gets these
 // functions and no Node or Electron object (sandbox and context isolation
 // on); the main process checks every call (`src/main/relay.ts`).
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, type IpcRendererEvent, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('koda', {
   /** The system the app runs on: on a Mac the window's buttons sit in the app's own top bar. */
@@ -28,6 +28,22 @@ contextBridge.exposeInMainWorld('koda', {
   replaceServer: (turns: 'wait' | 'stop') => ipcRenderer.invoke('koda:replaceServer', turns),
   /** Ask the user for a folder in the system's dialog; resolves with it, or null if they cancelled. */
   pickFolder: () => ipcRenderer.invoke('koda:pickFolder'),
+  /** Ask the user for files to attach in the system's dialog; resolves with them, none if they cancelled. */
+  pickFiles: () => ipcRenderer.invoke('koda:pickFiles'),
+  /**
+   * Files dropped on the page, to attach. Their paths are read here, from the
+   * `File`s the system put in the drop: a `File` the page made has none.
+   */
+  droppedFiles: (files: File[]) =>
+    ipcRenderer.invoke(
+      'koda:droppedFiles',
+      Array.from(files, (file) => webUtils.getPathForFile(file)),
+    ),
+  /** An image pasted into the prompt box, saved by the main process to attach. */
+  pastedImage: (image: { type: string; bytes: Uint8Array }) => ipcRenderer.invoke('koda:pastedImage', image),
+  /** Files below a session's folder (or a new session's) that match `query`, for `@`. */
+  searchFiles: (search: { sessionId?: string; folder?: string; query: string; box?: string }) =>
+    ipcRenderer.invoke('koda:searchFiles', search),
   /** A new session in a folder the user picked or that has a session, on a provider the server lists. */
   startSession: (options: { folder: string; provider?: string; model?: string }) =>
     ipcRenderer.invoke('koda:startSession', options),

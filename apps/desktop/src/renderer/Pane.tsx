@@ -3,7 +3,7 @@
 // sessions side by side, as Claude Code's split view does; each joins its
 // session on the server when it opens and leaves it when it closes.
 import { useEffect, useRef, useState } from 'react';
-import type { Session } from '../protocol/types.gen';
+import type { Session, UserInput } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call, type RpcMessage } from './bridge';
 import { type ControlsState, controlsFor, withControls } from './controls';
@@ -20,7 +20,7 @@ interface Props {
   /** The session, when the server just made it (a fork). */
   initial?: Session;
   /** A new session's first prompt, sent once the pane follows the session. */
-  firstPrompt?: string;
+  firstPrompt?: UserInput[];
   /** An archived session: read, not opened, until it is unarchived. */
   archived?: boolean;
   /** The item a search result opened the session at. */
@@ -84,7 +84,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       early.current = [];
       // Only now, so the pane sees the turn from its start.
       if (firstPrompt) {
-        call('turn/start', { sessionId: id, input: [{ type: 'text', text: firstPrompt }] }).catch(
+        call('turn/start', { sessionId: id, input: firstPrompt }).catch(
           (error: Error) => open && setSelected({ id, session, error: error.message }),
         );
       }

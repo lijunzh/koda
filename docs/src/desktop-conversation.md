@@ -28,6 +28,33 @@ still opening, the line above the box says so, and the message is sent once
 the session is open. Esc, or changing the text, takes it back. If the session
 can't be opened, the text stays in the box and the reason shows.
 
+### Attaching files and images
+
+As in Claude Code's desktop app, a file can go with a prompt four ways:
+
+- **The + button** under the box: **Add files or photos** opens the system's
+  file dialog, for one file or several.
+- **Drop files** (or a folder) from Finder onto the box.
+- **Paste** an image, a screenshot say, with Cmd+V; a file copied in Finder
+  pastes as that file.
+- **Type `@`** and a few letters of a file's name: a list of the session's
+  files shows above the box, best match first. Arrow keys move, Enter or Tab
+  picks, Esc closes it. The path goes into your text as `@src/main.rs` (in
+  quotes when it has a space), as in the TUI.
+
+What is attached shows as chips above the text; the ✕ on a chip takes it off.
+A message can be attachments alone. Once sent, its chips show with it in the
+conversation. Koda reads each file on this computer and sends it after your
+text: an image or a PDF as one, for models that take them; a text file as the
+`Read` tool returns it; a folder as its listing (see
+[File & image attachments](attachments.md)). A pasted image is saved first,
+in a folder of Koda's in the system's temporary folder, and read from there.
+
+Only files you gave the app can be attached: ones you picked, dropped,
+pasted, or picked from the `@` list, which searches the session's folder. The
+app refuses any other path a page could name, since Koda sends what it reads
+to the model.
+
 Under the box are the session's model and mode:
 
 - **The model**, with its effort beside it, opens a menu: the provider's

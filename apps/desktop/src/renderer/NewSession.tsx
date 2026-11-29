@@ -5,7 +5,9 @@
 // the main process checks that, so the page never sends a path of its own.
 import { Logo } from './Logo';
 import { useEffect, useRef, useState } from 'react';
-import type { Session } from '../protocol/types.gen';
+import type { Session, UserInput } from '../protocol/types.gen';
+import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
+import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
@@ -14,8 +16,8 @@ import { byFolder, folderName, type SessionsState } from './sessions';
 
 interface Props {
   sessions: SessionsState;
-  /** The session is started: open it, and send `prompt` as its first turn. */
-  onStarted(session: Session, prompt: string): void;
+  /** The session is started: open it, and send `input` as its first turn. */
+  onStarted(session: Session, input: UserInput[]): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
 }
@@ -41,6 +43,14 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  // `@` looks in the folder the session will start in.
+  const attach = useAttachments({ folder }, box);
+  const [cursorAt, setCursorAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (cursorAt === null) return;
+    box.current?.setSelectionRange(cursorAt, cursorAt);
+    setCursorAt(null);
+  }, [cursorAt]);
 
   useEffect(() => box.current?.focus(), []);
   useEffect(() => {
@@ -77,9 +87,16 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
     },
   ];
 
+  const pickMention = (file: FoundFile) => {
+    const next = attach.choose(text, file);
+    if (!next) return;
+    setText(next.text);
+    setCursorAt(next.cursor);
+  };
+
   const send = async () => {
     const prompt = text.trim();
-    if (!prompt || starting) return;
+    if ((!prompt && !attach.any) || starting) return;
     setStarting(true);
     setError(null);
     try {
@@ -96,7 +113,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       if (choice?.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
       const mode = session.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (choice && choice.mode !== mode) await window.koda.setMode(session.id, choice.mode);
-      onStarted(session, prompt);
+      onStarted(session, attach.input(prompt));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -122,7 +139,9 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       </div>
       <div className="bottom">
         {error && <p className="problem">{error}</p>}
-        <div className="composer">
+        <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
+          <MentionList attach={attach} onPick={pickMention} />
+          <AttachmentChips attach={attach} />
           <div className="composer-row">
             <textarea
               ref={box}
@@ -130,8 +149,23 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
               rows={3}
               placeholder="Describe a task or ask a question"
               aria-label="Prompt"
-              onChange={(e) => setText(e.target.value)}
+              onPaste={attach.onPaste}
+              onChange={(e) => {
+                setText(e.target.value);
+                attach.typed(e.target.value, e.target.selectionStart);
+              }}
+              onClick={(e) => attach.typed(text, e.currentTarget.selectionStart)}
+              onBlur={attach.closeSearch}
               onKeyDown={(e) => {
+                const listed = attach.listKey(e, text);
+                if (listed !== false) {
+                  e.preventDefault();
+                  if (listed !== true) {
+                    setText(listed.text);
+                    setCursorAt(listed.cursor);
+                  }
+                  return;
+                }
                 // Enter that confirms an input method's candidate doesn't send.
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();
@@ -139,12 +173,18 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                 }
               }}
             />
-            <button className="send" aria-label="Send" onClick={() => void send()} disabled={!text.trim() || starting}>
+            <button
+              className="send"
+              aria-label="Send"
+              onClick={() => void send()}
+              disabled={(!text.trim() && !attach.any) || starting}
+            >
               ↑
             </button>
           </div>
           <div className="composer-foot">
             <div className="foot-left">
+              <AttachButton attach={attach} />
               <MenuButton label="Folder" entries={folderEntries} up>
                 <FolderIcon />
                 <span data-testid="new-session-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>

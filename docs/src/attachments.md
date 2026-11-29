@@ -1,5 +1,9 @@
 # File & image attachments
 
+This page is about the TUI and the command line. The desktop app attaches
+with its + button, a drop, a paste and `@`; see
+[Attaching files and images](desktop-conversation.md#attaching-files-and-images).
+
 ## Mentioning files
 
 Type `@` anywhere in your message to mention a file or directory:

@@ -231,7 +231,7 @@ export function workedFor(ms: number): string {
 }
 
 export type Row =
-  | { kind: 'user'; key: string; text: string }
+  | { kind: 'user'; key: string; text: string; attached: SentAttachment[] }
   | { kind: 'thought'; key: string; ms: number | null; text: string; running: boolean }
   | { kind: 'lookups'; key: string; label: string; failed: number; calls: ToolCall[]; children: Record<string, ToolCall[]> }
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
@@ -244,21 +244,38 @@ export type View = 'normal' | 'thinking' | 'verbose';
 
 export const VIEWS: readonly View[] = ['normal', 'thinking', 'verbose'];
 
-function userText(item: Extract<ItemView, { type: 'userMessage' }>): string {
-  return item.content
-    .map((part) => {
-      switch (part.type) {
-        case 'text':
-          return part.text;
-        case 'mention':
-          return `@${part.path}`;
-        case 'skill':
-          return `$${part.name}`;
-        default:
-          return '[image]';
-      }
-    })
+/** A file that went with a prompt, as the message shows it. */
+export interface SentAttachment {
+  name: string;
+  kind: 'image' | 'file';
+}
+
+/** Where the app saves a pasted image (`main/attachments.ts`). */
+const PASTED = /(^|\/)koda-app-pasted\/pasted-[^/]+$/;
+
+const baseName = (p: string) => p.split('/').pop() || p;
+
+/**
+ * A prompt as it was sent: its text (a skill as `$name`), and the files that
+ * went with it. A file `@` mentioned is already in the text as `@path`, so
+ * only the others are listed.
+ */
+function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'user' }> {
+  const text = item.content
+    .flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'skill' ? [`$${part.name}`] : []))
     .join(' ');
+  const attached: SentAttachment[] = [];
+  for (const part of item.content) {
+    if (part.type === 'mention') {
+      const inText = [`@${part.name}`, `@"${part.name}"`, `@${part.path}`].some((token) => text.includes(token));
+      if (!inText) attached.push({ name: part.name || baseName(part.path), kind: 'file' });
+    } else if (part.type === 'localImage') {
+      attached.push({ name: PASTED.test(part.path) ? 'Pasted image' : baseName(part.path), kind: 'image' });
+    } else if (part.type === 'image') {
+      attached.push({ name: 'Image', kind: 'image' });
+    }
+  }
+  return { kind: 'user', key: item.id, text, attached };
 }
 
 function itemMs(item: ItemView): number | null {
@@ -318,7 +335,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         continue;
       }
       closeGroup();
-      if (item.type === 'userMessage') rows.push({ kind: 'user', key: item.id, text: userText(item) });
+      if (item.type === 'userMessage') rows.push(userRow(item));
       else if (item.type === 'agentMessage') {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
@@ -338,7 +355,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
 function verboseRows(item: ItemView, children: (id: string) => ToolCall[]): Row[] {
   switch (item.type) {
     case 'userMessage':
-      return [{ kind: 'user', key: item.id, text: userText(item) }];
+      return [userRow(item)];
     case 'reasoning':
       return [{ kind: 'thought', key: item.id, ms: itemMs(item), text: item.text, running: !item.completedAtMs }];
     case 'agentMessage':

@@ -4,6 +4,7 @@
 // result shows the item that matched.
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
+import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import { callTitle, type Row, shownOutput, type TranscriptState, turnRows, type View, workedFor } from './transcript';
 
@@ -87,7 +88,17 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
     case 'user':
       return (
         <div className="row user" data-testid="user-message" data-item={row.key}>
-          <div className="user-text">{row.text}</div>
+          {row.attached.length > 0 && (
+            <ul className="chips sent" aria-label="Attached">
+              {row.attached.map((a, i) => (
+                <li key={`${i}-${a.name}`} className="chip">
+                  {a.kind === 'image' ? <ImageIcon /> : <FileIcon />}
+                  <span className="chip-name">{a.name}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {row.text && <div className="user-text">{row.text}</div>}
         </div>
       );
     case 'message':

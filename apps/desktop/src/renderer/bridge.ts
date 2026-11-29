@@ -1,9 +1,10 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
 import type { Methods, ServerRequests, Session } from '../protocol/types.gen';
+import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
 
-export type { ServerStatus };
+export type { Attachment, FoundFile, ServerStatus };
 
 export interface RpcMessage {
   jsonrpc: '2.0';
@@ -21,6 +22,10 @@ interface KodaBridge {
   respond(id: number | string, result: unknown): Promise<void>;
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
+  pickFiles(): Promise<Attachment[]>;
+  droppedFiles(files: File[]): Promise<Attachment[]>;
+  pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;
+  searchFiles(search: { sessionId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
   startSession(options: { folder: string; provider?: string; model?: string }): Promise<Session>;
   deleteSession(id: string): Promise<boolean>;
   setMode(id: string, mode: 'auto' | 'plan'): Promise<boolean>;
