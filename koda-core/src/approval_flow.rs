@@ -616,6 +616,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await;
             assert_eq!(decision, None, "run {run}: the approval won over the stop");
