@@ -28,7 +28,7 @@ is in `config.toml`. See [Searching through the shell](#searching-through-the-sh
 | `Glob` | Read-only | *With `shell_search = false`.* List files matching a glob pattern |
 | `WebFetch` | Asks, except documentation sites | Fetch a page and answer a question about it, as Claude Code's ([Fetching pages](#fetching-pages)) |
 | `WebSearch` | Read-only | Search the web and return the top five results (title, URL, snippet, date when known), marked as external content. Claude Code's shape: a `query`, plus `allowed_domains` or `blocked_domains` (not both). On a Claude model it searches as Claude Code's `WebSearch` does: a separate request to the same model with Anthropic's web search tool, which returns the model's summary and the links (billed to your Anthropic account: Anthropic's per-search price plus the tokens). On other models, with `BRAVE_API_KEY` set (or a key saved with `/key`), results come from the [Brave Search API](https://brave.com/search/api/); without it, from DuckDuckGo, which often answers with a bot check: the search then fails with that reason and suggests a Brave key. A session may make 200 calls, as in Claude Code (see [Web search budget](#web-search-budget)) |
-| `MemoryRead` | Read-only | Read the instruction files and Koda's notes, whole, each labelled |
+| `MemoryRead` | Read-only | Read the instruction files and Koda's notes, whole, each labelled. In a session that can search your other sessions, the result ends by saying that earlier conversations are searched with `SearchSessions` |
 | `MemoryWrite` | Mutating | Save a fact to Koda's notes, outside the project |
 | `TodoWrite` | Read-only | Update the session task list (Koda-owned state, no FS impact) |
 | `GetGoal` | Read-only | Read the session's goal: its objective, status, budget and use ([`/goal`](./commands.md#goal)) |
@@ -225,15 +225,31 @@ made before or an error seen before. The sandbox keeps commands out of
 Koda's database, so these go through the server, which decides what a
 session's model may see.
 
-- **`SearchSessions`** takes a `query`, one piece of text matched in either
-  case, as [`session/search`](./serve.md) matches it. It covers the
-  sessions you started in the terminal or an app, in every folder and on
-  every provider, and gives one match per session, the most recently active
-  first: the session's id, title and folder, the day it was last active, who
-  said the text (`user`, `assistant`, `tool call`, `tool output`), the text
-  around it and the id of the turn. `limit` is 20 by default and 50 at most.
-  Archived sessions are searched too with `include_archived`, and what
-  tools printed with `include_tool_output`.
+- **`SearchSessions`** takes a `query`, text matched in either case, as
+  [`session/search`](./serve.md#searching-sessions) matches it. It covers
+  the sessions you started in the terminal or an app, in every folder and
+  on every provider, and gives one match per session, the most recently
+  active first: the session's id, title and folder, the day it was last
+  active, who said the text (`user`, `assistant`, `tool call`,
+  `tool output`), the text around it and the id of the turn. `limit` is 20
+  by default and 50 at most. Archived sessions are searched too with
+  `include_archived`, and what tools printed with `include_tool_output`.
+- **A query no session has as written is loosened,** a step at a time, and
+  the first step that finds a session gives every result: the query with
+  other separators between its parts (any run of spaces, `_` and `-`, so
+  `duty_code` finds "duty code"); then all its words in one message or
+  tool call, in any order; then all its words somewhere in one session,
+  shown at the first place one of them is. Words are what those separators
+  leave of the query, a single character not counted; a word matches
+  inside a longer one, and nothing is stemmed or ranked. The result's
+  first line says which step it came from ("No other session has the
+  exact text …. 2 have all its words (…) in one message"), so the model
+  doesn't take a loose match for a quote. When nothing has all the words,
+  the result says so and suggests one distinctive word. Codex's and Claude
+  Code's searches look for the text as written only; Koda went further
+  after a model searched once for `retry helper uploader`, was told
+  nothing mentions it, and asked the user instead
+  ([Sessions](./sessions.md)).
 - **`ReadSession`** takes a `session_id` (or the start of one) and returns
   the turn `turn_id` and the turns after it, or without one the latest
   turns: `turn_limit` turns, 1 by default and 10 at most. Each text is

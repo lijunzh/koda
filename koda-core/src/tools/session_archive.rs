@@ -119,6 +119,23 @@ pub struct SessionHit {
     pub turn_id: String,
 }
 
+/// How a search's sessions match its query. A search looks for the query
+/// as written first and loosens only when no session has it; the first
+/// tier that finds any session is the tier of all its hits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MatchTier {
+    /// The query as written, in one text.
+    #[default]
+    Exact,
+    /// The query's pieces in order in one text, with any run of white
+    /// space, `_` and `-` between them.
+    Separators,
+    /// All of the query's words in one text, in any order.
+    Words,
+    /// All of the query's words somewhere in the session.
+    Scattered,
+}
+
 /// A search's answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionHits {
@@ -126,6 +143,12 @@ pub struct SessionHits {
     pub hits: Vec<SessionHit>,
     /// Whether more sessions match than `limit` let through.
     pub more: bool,
+    /// How `hits` match the query; with none, the loosest way the search
+    /// tried.
+    pub tier: MatchTier,
+    /// The words [`MatchTier::Words`] and [`MatchTier::Scattered`] looked
+    /// for; empty for a search that didn't get to them.
+    pub words: Vec<String>,
 }
 
 /// What `ReadSession` asks for.
@@ -198,7 +221,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Text to find, in either case"
+                        "description": "A distinctive word or two, in either case"
                     },
                     "limit": {
                         "type": "integer",
@@ -328,7 +351,7 @@ async fn search_sessions(archive: Option<&dyn SessionArchive>, args: &Value) -> 
     };
     let found = archive.search(&search).await?;
     if found.hits.is_empty() {
-        return Ok(nothing_found(&search));
+        return Ok(nothing_found(&search, &found));
     }
     Ok(crate::untrusted::wrap(
         "SearchSessions",
@@ -364,9 +387,21 @@ async fn read_session(archive: Option<&dyn SessionArchive>, args: &Value) -> Res
 
 // ── As text ─────────────────────────────────────────────────────────────
 
-/// What a search that found nothing says: also what it left unsearched.
-fn nothing_found(search: &SessionSearch) -> String {
-    let mut text = format!("No other session mentions {:?}.", search.query);
+/// What a search that found nothing says: how far it loosened the query,
+/// what to try next, and what it left unsearched.
+fn nothing_found(search: &SessionSearch, found: &SessionHits) -> String {
+    let query = &search.query;
+    let mut text = match found.tier {
+        MatchTier::Exact => format!("No other session mentions {query:?}."),
+        MatchTier::Separators => format!(
+            "No other session has {query:?}, whatever separates its parts; try one distinctive \
+             word."
+        ),
+        MatchTier::Words | MatchTier::Scattered => format!(
+            "No other session has all of these words ({}); try one distinctive word.",
+            found.words.join(", ")
+        ),
+    };
     let unsearched: Vec<&str> = [
         (!search.include_archived).then_some("archived sessions (include_archived)"),
         (!search.include_tool_output).then_some("tool output (include_tool_output)"),
@@ -396,16 +431,37 @@ fn session_line(session: &ArchivedSession) -> String {
     format!("\"{title}\" in {folder}, last active {day}{archived}")
 }
 
-/// A search's hits: three lines each, a blank line between them.
+/// A search's hits: three lines each, a blank line between them. A match
+/// looser than the query as written says so first, so the model doesn't
+/// take the line under it for a quote of what it asked for.
 fn hits_text(search: &SessionSearch, found: &SessionHits) -> String {
     let count = found.hits.len();
-    let mut text = format!(
-        "{count} other session{} mention{} {:?}, newest first. \
-         ReadSession with a session_id and its turn_id reads the conversation there.\n",
-        if count == 1 { "" } else { "s" },
-        if count == 1 { "s" } else { "" },
-        search.query,
-    );
+    let query = &search.query;
+    let (sessions, mention, have) = if count == 1 {
+        ("session", "mentions", "has")
+    } else {
+        ("sessions", "mention", "have")
+    };
+    let words = found.words.join(", ");
+    let mut text = match found.tier {
+        MatchTier::Exact => {
+            format!("{count} other {sessions} {mention} {query:?}, newest first.")
+        }
+        MatchTier::Separators => format!(
+            "No other session has the exact text {query:?}. {count} {have} it with other \
+             separators between its parts (spaces, \"_\" or \"-\"), newest first."
+        ),
+        MatchTier::Words => format!(
+            "No other session has the exact text {query:?}. {count} {have} all its words \
+             ({words}) in one message, in any order, newest first."
+        ),
+        MatchTier::Scattered => format!(
+            "No other session has the exact text {query:?}, or all its words in one message. \
+             {count} {have} all its words ({words}) in different messages, newest first; each \
+             line shown is the first with one of them."
+        ),
+    };
+    text.push_str(" ReadSession with a session_id and its turn_id reads the conversation there.\n");
     for hit in &found.hits {
         text.push_str(&format!(
             "\nsession_id: {}  turn_id: {}\n{}\n{}: {}\n",
@@ -677,6 +733,7 @@ mod tests {
                     },
                 ],
                 more: true,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -720,9 +777,100 @@ mod tests {
         }
     }
 
-    /// A search that finds nothing says so plainly, with what it left
-    /// unsearched; one without a query, or without an archive, is refused
-    /// in words that say what to do.
+    /// Hits that match more loosely than the query as written say so
+    /// before the first of them, each tier in its own words, with the
+    /// words that were looked for; the exact text's heading is unchanged.
+    #[tokio::test]
+    async fn a_looser_match_says_how_it_matched() {
+        let hit = |id: &str| SessionHit {
+            session: session(id),
+            speaker: Speaker::User,
+            snippet: "the retry helper for the uploader".to_string(),
+            turn_id: "t1".to_string(),
+        };
+        let words = || vec!["retry".to_string(), "uploader".to_string()];
+        let read = " ReadSession with a session_id and its turn_id reads the conversation there.";
+        for (tier, words, hits, heading) in [
+            (
+                MatchTier::Exact,
+                Vec::new(),
+                1,
+                "1 other session mentions \"retry_uploader\", newest first.",
+            ),
+            (
+                MatchTier::Separators,
+                Vec::new(),
+                1,
+                "No other session has the exact text \"retry_uploader\". 1 has it with other \
+                 separators between its parts (spaces, \"_\" or \"-\"), newest first.",
+            ),
+            (
+                MatchTier::Separators,
+                Vec::new(),
+                2,
+                "No other session has the exact text \"retry_uploader\". 2 have it with other \
+                 separators between its parts (spaces, \"_\" or \"-\"), newest first.",
+            ),
+            (
+                MatchTier::Words,
+                words(),
+                1,
+                "No other session has the exact text \"retry_uploader\". 1 has all its words \
+                 (retry, uploader) in one message, in any order, newest first.",
+            ),
+            (
+                MatchTier::Words,
+                words(),
+                2,
+                "No other session has the exact text \"retry_uploader\". 2 have all its words \
+                 (retry, uploader) in one message, in any order, newest first.",
+            ),
+            (
+                MatchTier::Scattered,
+                words(),
+                1,
+                "No other session has the exact text \"retry_uploader\", or all its words in \
+                 one message. 1 has all its words (retry, uploader) in different messages, \
+                 newest first; each line shown is the first with one of them.",
+            ),
+            (
+                MatchTier::Scattered,
+                words(),
+                2,
+                "No other session has the exact text \"retry_uploader\", or all its words in \
+                 one message. 2 have all its words (retry, uploader) in different messages, \
+                 newest first; each line shown is the first with one of them.",
+            ),
+        ] {
+            let archive = Canned {
+                hits: SessionHits {
+                    hits: ["s1", "s2"][..hits].iter().map(|id| hit(id)).collect(),
+                    more: false,
+                    tier,
+                    words,
+                },
+                ..Default::default()
+            };
+            let output = search_sessions(Some(&archive), &json!({"query": "retry_uploader"}))
+                .await
+                .unwrap();
+            let content = unwrapped(&output);
+            let (first, rest) = content.split_once('\n').unwrap();
+            assert_eq!(first, format!("{heading}{read}"), "{tier:?}");
+            assert!(
+                rest.starts_with(
+                    "\nsession_id: s1  turn_id: t1\n\"Fix the parser\" in /work/app, last \
+                     active 2026-11-20\nuser: the retry helper for the uploader\n"
+                ),
+                "{tier:?}: {rest}"
+            );
+        }
+    }
+
+    /// A search that finds nothing says so plainly, with how far it
+    /// loosened the query, what to try next and what it left unsearched;
+    /// one without a query, or without an archive, is refused in words
+    /// that say what to do.
     #[tokio::test]
     async fn a_search_with_nothing_to_show_says_why() {
         let archive = Canned::default();
@@ -744,6 +892,48 @@ mod tests {
         ] {
             let output = search_sessions(Some(&archive), &args).await.unwrap();
             assert_eq!(output, expected, "{args}");
+        }
+        // A query the search loosened says what it came to, in one
+        // sentence, before the same note.
+        let words = vec!["retry".to_string(), "helper".to_string()];
+        for (query, tier, words, expected) in [
+            (
+                "plan B",
+                MatchTier::Separators,
+                Vec::new(),
+                "No other session has \"plan B\", whatever separates its parts; try one \
+                 distinctive word. Not searched: archived sessions (include_archived), tool \
+                 output (include_tool_output).",
+            ),
+            (
+                "retry_helper",
+                MatchTier::Scattered,
+                words.clone(),
+                "No other session has all of these words (retry, helper); try one distinctive \
+                 word. Not searched: archived sessions (include_archived), tool output \
+                 (include_tool_output).",
+            ),
+            (
+                "retry_helper",
+                MatchTier::Words,
+                words,
+                "No other session has all of these words (retry, helper); try one distinctive \
+                 word. Not searched: archived sessions (include_archived), tool output \
+                 (include_tool_output).",
+            ),
+        ] {
+            let loosened = Canned {
+                hits: SessionHits {
+                    tier,
+                    words,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let output = search_sessions(Some(&loosened), &json!({"query": query}))
+                .await
+                .unwrap();
+            assert_eq!(output, expected, "{query}");
         }
         for args in [json!({}), json!({"query": "  "}), json!({"query": 7})] {
             let refused = search_sessions(Some(&archive), &args).await.unwrap_err();

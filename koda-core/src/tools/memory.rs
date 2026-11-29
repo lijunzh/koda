@@ -62,9 +62,22 @@ pub fn definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-/// Read all loaded memory.
-pub async fn memory_read(project_root: &Path) -> Result<String> {
-    memory_read_in(koda_config::config_dir().ok().as_deref(), project_root)
+/// What ends `MemoryRead`'s result in a session that can search the
+/// user's other sessions: a model that looks in memory for a past decision
+/// is told where conversations are. It is in the result alone, so a
+/// request pays for it only after a `MemoryRead`.
+pub(crate) const SESSIONS_POINTER: &str =
+    "Earlier conversations aren't in memory: SearchSessions searches them.";
+
+/// Read all loaded memory. `sessions` says the caller can search the
+/// user's other sessions, and the result ends by saying so.
+pub async fn memory_read(project_root: &Path, sessions: bool) -> Result<String> {
+    let read = memory_read_in(koda_config::config_dir().ok().as_deref(), project_root)?;
+    Ok(if sessions {
+        format!("{read}\n\n{SESSIONS_POINTER}")
+    } else {
+        read
+    })
 }
 
 fn memory_read_in(config: Option<&Path>, project_root: &Path) -> Result<String> {
@@ -161,7 +174,9 @@ impl Tool for MemoryReadTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, _args: &serde_json::Value) -> ToolResult {
-        let r = memory_read(ctx.project_root).await;
+        // A sub-agent's registry has no archive, and isn't offered the
+        // tool the line names.
+        let r = memory_read(ctx.project_root, ctx.session_archive.is_some()).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -242,6 +257,65 @@ mod tests {
         let (tmp, config) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let result = memory_read_in(Some(config.path()), tmp.path()).unwrap();
         assert!(result.contains("No memory stored"));
+    }
+
+    /// In a session that can search the user's other sessions, a read ends
+    /// by naming the tool that does, whether or not anything is stored; in
+    /// one that can't (a sub-agent's, whose registry has no archive) the
+    /// result is as it was.
+    #[tokio::test]
+    async fn a_read_points_at_the_session_search_where_there_is_one() {
+        use crate::tools::session_archive::{
+            SessionArchive, SessionHits, SessionRead, SessionReading, SessionSearch,
+        };
+        struct Unasked;
+        #[async_trait]
+        impl SessionArchive for Unasked {
+            async fn search(&self, _: &SessionSearch) -> Result<SessionHits> {
+                unreachable!("a read of memory searches nothing")
+            }
+            async fn read(&self, _: &SessionRead) -> Result<SessionReading> {
+                unreachable!("a read of memory reads no session")
+            }
+        }
+        let (tmp, config) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        // This test's process only: the tool finds Koda's folder itself.
+        koda_config::runtime_env::set("XDG_CONFIG_HOME", config.path().to_string_lossy());
+        let cache = crate::tools::FileReadCache::default();
+        let fs = koda_sandbox::fs::LocalFileSystem;
+        let caps = crate::output_caps::OutputCaps::for_context(100_000);
+        let bg = crate::tools::bg_process::BgRegistry::new();
+        let trust = crate::trust::TrustMode::Auto;
+        let policy = koda_sandbox::SandboxPolicy::default();
+        let skills = crate::skills::SkillRegistry::default();
+        let mut ctx = crate::tools::ToolExecCtx::for_test(
+            tmp.path(),
+            &cache,
+            &fs,
+            &caps,
+            &bg,
+            &trust,
+            &policy,
+            &skills,
+        );
+        let pointer = "\n\nEarlier conversations aren't in memory: SearchSessions searches them.";
+        for stored in [false, true] {
+            if stored {
+                std::fs::write(tmp.path().join("AGENTS.md"), "Use Rust.").unwrap();
+            }
+            let expected = memory_read_in(Some(&config.path().join("koda")), tmp.path()).unwrap();
+            assert_eq!(expected.contains("Use Rust."), stored, "{expected}");
+
+            ctx.session_archive = None;
+            let alone = MemoryReadTool.execute(&ctx, &json!({})).await;
+            assert!(alone.success, "{}", alone.output);
+            assert_eq!(alone.output, expected);
+
+            ctx.session_archive = Some(std::sync::Arc::new(Unasked));
+            let with_sessions = MemoryReadTool.execute(&ctx, &json!({})).await;
+            assert!(with_sessions.success, "{}", with_sessions.output);
+            assert_eq!(with_sessions.output, format!("{expected}{pointer}"));
+        }
     }
 
     #[test]

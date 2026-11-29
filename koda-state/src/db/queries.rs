@@ -504,12 +504,15 @@ macro_rules! session_info_select {
 
 impl Database {
     /// One page of sessions for `query`, in its order, narrowed to those
-    /// whose stored text matches `text` when there is one.
+    /// whose stored text matches every one of `texts`, `within` one item
+    /// or anywhere in the session.
     async fn sessions_page(
         &self,
         query: &crate::session_store::SessionListQuery,
-        text: Option<&StoredTextPatterns>,
+        texts: &[StoredTextPatterns],
+        within: crate::session_store::TermsWithin,
     ) -> Result<Vec<SessionInfo>> {
+        use crate::session_store::TermsWithin;
         // The sort time as whole seconds, with the order sessions were made
         // in for those of one second: what a cursor names.
         let at = if query.by_updated {
@@ -560,20 +563,24 @@ impl Database {
             sql.push_bind(pattern);
             sql.push(" ESCAPE '\\')");
         }
-        if let Some(text) = text {
-            // A session with turn records is read from them; one without,
-            // from its messages, where the system prompt is no part of the
-            // conversation.
-            sql.push(
-                " AND (EXISTS (SELECT 1 FROM turn_records t \
-                     WHERE t.session_id = s.id AND t.kind = 'item' AND t.payload LIKE ",
-            );
+        // A session with turn records is read from them; one without,
+        // from its messages, where the system prompt is no part of the
+        // conversation.
+        const NO_RECORDS: &str = "NOT EXISTS (SELECT 1 FROM turn_records t \
+             WHERE t.session_id = s.id AND t.kind IN ('turn', 'item'))";
+        const AN_ITEM: &str = "EXISTS (SELECT 1 FROM turn_records t \
+             WHERE t.session_id = s.id AND t.kind = 'item'";
+        let in_the_item = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
+                           text: &StoredTextPatterns| {
+            sql.push(" AND t.payload LIKE ");
             sql.push_bind(text.records.clone());
+            sql.push(" ESCAPE '\\'");
+        };
+        let in_a_message = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
+                            text: &StoredTextPatterns| {
             sql.push(
-                " ESCAPE '\\') OR (NOT EXISTS (SELECT 1 FROM turn_records t \
-                     WHERE t.session_id = s.id AND t.kind IN ('turn', 'item')) \
-                   AND EXISTS (SELECT 1 FROM messages m \
-                     WHERE m.session_id = s.id AND m.role != 'system' AND (m.content LIKE ",
+                "EXISTS (SELECT 1 FROM messages m \
+                   WHERE m.session_id = s.id AND m.role != 'system' AND (m.content LIKE ",
             );
             sql.push_bind(text.messages.clone());
             sql.push(" ESCAPE '\\' OR ");
@@ -588,7 +595,31 @@ impl Database {
                     sql.push("m.tool_calls IS NOT NULL");
                 }
             }
-            sql.push("))))");
+            sql.push("))");
+        };
+        match within {
+            TermsWithin::Session => {
+                for text in texts {
+                    sql.push(format!(" AND ({AN_ITEM}"));
+                    in_the_item(&mut sql, text);
+                    sql.push(format!(") OR ({NO_RECORDS} AND "));
+                    in_a_message(&mut sql, text);
+                    sql.push("))");
+                }
+            }
+            TermsWithin::OneItem if !texts.is_empty() => {
+                sql.push(format!(" AND ({AN_ITEM}"));
+                for text in texts {
+                    in_the_item(&mut sql, text);
+                }
+                sql.push(format!(") OR ({NO_RECORDS}"));
+                for text in texts {
+                    sql.push(" AND ");
+                    in_a_message(&mut sql, text);
+                }
+                sql.push("))");
+            }
+            TermsWithin::OneItem => {}
         }
         let (before, order) = if query.ascending {
             (">", "ASC")
@@ -1278,16 +1309,26 @@ impl SessionStore for Database {
         &self,
         query: &crate::session_store::SessionListQuery,
     ) -> Result<Vec<SessionInfo>> {
-        self.sessions_page(query, None).await
+        self.sessions_page(query, &[], crate::session_store::TermsWithin::Session)
+            .await
     }
 
     async fn search_candidates_page(
         &self,
         query: &crate::session_store::SessionListQuery,
-        term: &str,
+        terms: &[&str],
+        within: crate::session_store::TermsWithin,
     ) -> Result<Vec<SessionInfo>> {
-        self.sessions_page(query, stored_text_patterns(term).as_ref())
-            .await
+        // The longest first: the term fewest sessions hold is the one that
+        // spares the others' passes.
+        let mut texts: Vec<(usize, StoredTextPatterns)> = terms
+            .iter()
+            .filter_map(|term| Some((term.chars().count(), stored_text_patterns(term)?)))
+            .collect();
+        texts.sort_by_key(|(chars, _)| std::cmp::Reverse(*chars));
+        texts.truncate(crate::session_store::MAX_NARROWING_TERMS);
+        let texts: Vec<StoredTextPatterns> = texts.into_iter().map(|(_, text)| text).collect();
+        self.sessions_page(query, &texts, within).await
     }
 
     async fn get_session(&self, session_id: &str) -> Result<Option<SessionInfo>> {

@@ -91,6 +91,14 @@
 "SessionSettings.contextWindow" = "The window the session runs with"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
+#
+# One difference isn't a field, so this file can't hold it and the parity
+# check can't see it: where no session has searchTerm as written, Koda
+# looks for it more loosely (other separators, then its words in one text,
+# then its words anywhere in the session), which Codex's literal scan
+# doesn't. An eval on 2026-11-29 showed a model giving up after one literal
+# search that a looser one answers (DESIGN.md, "Session Search Falls
+# Back"). The answer keeps Codex's shape: no field says how it matched.
 "SessionSearchParams.cwd" = "Search one folder's sessions, as session/list's cwd; Codex's thread/search has no folder filter"
 "SessionSearchParams.includeToolOutput" = "Whether what tools returned is searched too; Codex's searches messages only"
 "SessionSearchResult.turnId" = "Where the match is, so a client can open the session at it; Codex's result has the snippet alone"

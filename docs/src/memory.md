@@ -58,7 +58,10 @@ instruction files don't cut the notes off, and notes can't crowd out
 instructions. Past its limit a block is cut with a note telling the model to
 use `MemoryRead` for the rest and to ask you to trim the file. `MemoryRead`
 returns everything, with the instructions and the notes labelled. Keep rarely
-needed detail in other files.
+needed detail in other files. Memory doesn't hold your conversations: what
+`MemoryRead` returns ends with a line that says so and names
+[`SearchSessions`](./tools.md#other-sessions), except to a sub-agent, which
+can't search them.
 
 The notes rank lower because nobody reviews them: a note is what a model
 understood at one moment, and the project moves on. Codex frames the memory

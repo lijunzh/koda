@@ -51,6 +51,23 @@ each with the words around the first match where the date would be.
 Backspace takes a character back; Enter opens the selected session. The
 picker searches this project only.
 
+**When no session has the text as you typed it, the search loosens it,**
+one step at a time, and stops at the first step that finds a session, so a
+list is never a mix of close and loose matches:
+
+1. the same words with other separators: any run of spaces, `_` and `-`
+   stands for any other, so `duty_code` finds "duty code" and "duty-code";
+2. all of the words in one message or tool call, in any order;
+3. all of the words somewhere in one session. The row shows the first
+   place one of them is.
+
+Words are what spaces, `_` and `-` leave of the text; a single character
+isn't counted as a word in steps 2 and 3. A word matches inside a longer
+one ("retry" finds "retrying"), as the whole text does; nothing is stemmed
+or ranked, and the order stays newest first. The desktop app's Search and
+the model's [`SearchSessions`](./tools.md#other-sessions) search the same
+way.
+
 ## What a resumed session shows
 
 Its earlier turns, drawn as they were live, as Codex's TUI replays a

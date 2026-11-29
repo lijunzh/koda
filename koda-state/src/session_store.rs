@@ -210,6 +210,23 @@ pub struct SessionListQuery {
     pub limit: i64,
 }
 
+/// How many terms at most narrow a search's candidates
+/// ([`SessionStore::search_candidates_page`]): each is a pass over a
+/// session's stored text, and the longest say the most.
+pub const MAX_NARROWING_TERMS: usize = 8;
+
+/// Where a search's terms have to be for a session to be a candidate
+/// ([`SessionStore::search_candidates_page`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermsWithin {
+    /// Each somewhere in the session, in the same text or in others.
+    Session,
+    /// All in the texts of one item: one message, or one tool call with
+    /// its arguments and output. A session from before turn records keeps
+    /// no items, and is a candidate as for [`Self::Session`].
+    OneItem,
+}
+
 /// How many characters of its first prompt a session keeps as its preview.
 pub const PREVIEW_CHARS: usize = 1000;
 
@@ -482,21 +499,26 @@ pub trait SessionStore: Send + Sync {
     /// at a session, not a count, so sessions made meanwhile don't shift it.
     async fn list_sessions_page(&self, query: &SessionListQuery) -> Result<Vec<SessionInfo>>;
     /// [`Self::list_sessions_page`], narrowed to the sessions whose
-    /// conversation may contain `term`: the candidates of a search, as
-    /// Codex's finds the rollout files that mention a term before it reads
-    /// any. The caller reads each one and decides.
+    /// conversation may contain every one of `terms`, `within` one item
+    /// or the whole session: the candidates of a search, as Codex's finds
+    /// the rollout files that mention a term before it reads any. The
+    /// caller reads each one and decides.
     ///
-    /// A page never leaves out a session in which `term` occurs, compared
-    /// with [`search_fold`], inside one piece of text a turn keeps: a
-    /// message, a tool's name, an argument's name or value, or a tool's
-    /// output. It may hold sessions without it. Where the store can't tell
-    /// cheaply and for certain (a letter outside ASCII that has another
-    /// case, a line break or another control character), it narrows
-    /// nothing, and the page is `query`'s own.
+    /// A page never leaves out a session in which each of `terms` occurs,
+    /// compared with [`search_fold`], inside one piece of text a turn
+    /// keeps: a message, a tool's name, an argument's name or value, or a
+    /// tool's output; for [`TermsWithin::OneItem`], all of them in the
+    /// texts of one item. It may hold sessions without them. Where the
+    /// store can't tell cheaply and for certain about a term (a letter
+    /// outside ASCII that has another case, a line break or another
+    /// control character), that term narrows nothing; with no term it can
+    /// tell about, the page is `query`'s own. Of many terms only the
+    /// [`MAX_NARROWING_TERMS`] longest narrow.
     async fn search_candidates_page(
         &self,
         query: &SessionListQuery,
-        term: &str,
+        terms: &[&str],
+        within: TermsWithin,
     ) -> Result<Vec<SessionInfo>>;
     /// One session by its full id, or `None` if there is none.
     async fn get_session(&self, session_id: &str) -> Result<Option<SessionInfo>>;
