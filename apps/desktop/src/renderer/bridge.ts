@@ -28,6 +28,8 @@ interface KodaBridge {
   notesVault(): Promise<string | null>;
   pickNotesVault(): Promise<string | null>;
   clearNotesVault(): Promise<string | null>;
+  revealFolder(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
+  openTerminal(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;
   retry(): Promise<void>;
   relaunch(): Promise<void>;

@@ -1201,6 +1201,62 @@ fn read_file(id: &str, path: &str) -> ResponseTemplate {
         .set_body_string(body)
 }
 
+/// An open session says where its folder's repository stands, as Codex's
+/// `Thread.gitInfo`: to the client that opened it and to one that attaches
+/// to it later. A folder outside a repository has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_session_says_which_branch_it_is_on() {
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folders = tempfile::tempdir().unwrap();
+    let (repo, plain) = (folders.path().join("repo"), folders.path().join("plain"));
+    for folder in [&repo, &plain] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+    };
+    git(&["init", "-q", "-b", "feature"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let (repo, plain) = (repo.canonicalize().unwrap(), plain.canonicalize().unwrap());
+
+    let mut client = Client::ready(&koda).await;
+    let started = client
+        .request("session/start", json!({"cwd": repo.display().to_string()}))
+        .await
+        .unwrap();
+    let git_info = &started["session"]["gitInfo"];
+    assert_eq!(git_info["branch"], "feature", "{started}");
+    assert_eq!(
+        git_info["sha"].as_str().map(str::len),
+        Some(40),
+        "{started}"
+    );
+    assert!(git_info.get("originUrl").is_none(), "no origin: {started}");
+    let session = started["session"]["id"].as_str().unwrap().to_string();
+    client.until_method("session/started").await;
+
+    // A second client attaching to it, as the app does to a TUI's session.
+    let mut second = Client::ready(&koda).await;
+    let attached = second
+        .request("session/resume", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    assert_eq!(attached["session"]["gitInfo"], *git_info, "{attached}");
+
+    let outside = client
+        .request("session/start", json!({"cwd": plain.display().to_string()}))
+        .await
+        .unwrap();
+    assert!(outside["session"].get("gitInfo").is_none(), "{outside}");
+}
+
 /// One server for every project: `session/start` takes the session's
 /// folder (`cwd`) and its own config values (`config`), as Codex's
 /// `thread/start` does, and `session/fork` takes them for the copy.

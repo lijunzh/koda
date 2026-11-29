@@ -459,7 +459,11 @@ npm start                 # build into out/ and open the app
   provider's model there starts a new session on it.
 - **Session details** (`src/renderer/controls.ts`, `SessionDetails.tsx`):
   the panel at the right of the conversation, as Claude Code's desktop app
-  has one. Its cards: Environment (folder, provider, model); Context (the
+  has one. Its cards: Environment (the folder, the branch from the
+  session's `gitInfo` and the notes vault, rows in `environment.ts`; Show
+  in Finder and Open in terminal go through the main process
+  (`src/main/folders.ts`), which takes a session id and `project` or
+  `vault`, never a path, and looks the folder up itself); Context (the
   TUI's reading: the last call's tokens against the window, the
   12,000-token baseline left out of the percentage) with Compact session;
   Changes (the files of the latest turn that changed something, opening

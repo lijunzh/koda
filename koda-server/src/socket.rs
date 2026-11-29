@@ -469,7 +469,7 @@ struct Joining {
 }
 
 /// The stored session `stored` (with its turns) as it runs now: what
-/// `live` says of its model, provider, window, mode and tools.
+/// `live` says of its model, provider, window, mode, tools and repository.
 fn with_live(mut stored: Value, live: Option<&Value>) -> Value {
     if let Some(live) = live {
         for key in [
@@ -478,6 +478,7 @@ fn with_live(mut stored: Value, live: Option<&Value>) -> Value {
             "contextWindow",
             "mode",
             "tools",
+            "gitInfo",
             "instructionSources",
         ] {
             if !live[key].is_null() {

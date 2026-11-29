@@ -2,6 +2,7 @@
 //!
 //! One way to run `git` for everything Koda runs itself, as Codex's
 //! `codex-git-utils` gives its crates one: the git context at session start,
+//! a session's `gitInfo` ([`info`]),
 //! sub-agent worktrees and `/diff`. The model's own `git` commands go through
 //! the Bash tool and the sandbox, not here.
 //!
@@ -147,6 +148,73 @@ pub fn default_branch(dir: &Path) -> Option<String> {
             .is_some()
         })
         .map(str::to_string)
+}
+
+/// Where a folder's repository stands, as Codex's `collect_git_info` reads
+/// it for a thread's `gitInfo`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitInfo {
+    /// The commit `HEAD` is at; `None` before the first commit.
+    pub sha: Option<String>,
+    /// The branch checked out; `None` when `HEAD` is detached, as it is in
+    /// the worktrees Koda makes.
+    pub branch: Option<String>,
+    /// `origin`'s URL, with any user name and password taken out
+    /// ([`sanitized_remote_url`]); `None` without one.
+    pub origin_url: Option<String>,
+}
+
+/// Where `dir`'s repository stands; `None` outside a repository. Reads
+/// refs and config only, so it runs no filter.
+pub async fn info(dir: &Path) -> Option<GitInfo> {
+    let run = |args: &'static [&'static str]| async move {
+        let output = tokio_command(dir, Operation::Metadata)
+            .await
+            .ok()?
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .ok()
+            .filter(|out| out.status.success())?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        Some(text.trim().to_string()).filter(|text| !text.is_empty())
+    };
+    run(&["rev-parse", "--git-dir"]).await?;
+    let (sha, branch, origin_url) = tokio::join!(
+        run(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+        // Fails when `HEAD` is detached; names the branch before its first
+        // commit, where `rev-parse --abbrev-ref` fails.
+        run(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+        run(&["remote", "get-url", "origin"]),
+    );
+    Some(GitInfo {
+        sha,
+        branch,
+        origin_url: origin_url.as_deref().and_then(sanitized_remote_url),
+    })
+}
+
+/// A remote's URL without what could be a secret: a URL's user name and
+/// password are taken out (`https://token@host/repo` reads
+/// `https://host/repo`); an scp-like address (`git@host:repo`) has only a
+/// user name and is kept. A remote helper's address (`helper::…`), which
+/// can carry a command line, and anything with whitespace are dropped, as
+/// Codex's `SanitizedGitUrl` refuses them.
+pub fn sanitized_remote_url(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() || url.contains("::") || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some(url.to_string());
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    (!host.is_empty()).then(|| format!("{scheme}://{host}{path}"))
 }
 
 /// Files in `dir`'s working tree that git doesn't track and doesn't ignore,
@@ -426,6 +494,77 @@ mod tests {
         assert_eq!(default_branch(&origin).as_deref(), Some("main"));
         // Outside a repository.
         assert_eq!(default_branch(tmp.path()), None);
+    }
+
+    #[tokio::test]
+    async fn info_reads_the_branch_the_commit_and_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        // Before the first commit: a branch, no commit.
+        let fresh = info(&repo).await.unwrap();
+        assert_eq!(fresh.branch.as_deref(), Some("main"));
+        assert_eq!(fresh.sha, None);
+        assert_eq!(fresh.origin_url, None);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://user:secret@example.com/o/r.git",
+            ],
+        );
+        let read = info(&repo).await.unwrap();
+        assert_eq!(read.branch.as_deref(), Some("main"));
+        assert_eq!(read.sha.as_deref().map(str::len), Some(40), "{read:?}");
+        assert_eq!(
+            read.origin_url.as_deref(),
+            Some("https://example.com/o/r.git")
+        );
+        // Detached, as Koda's worktrees are: no branch.
+        git(&repo, &["checkout", "-q", "--detach"]);
+        let detached = info(&repo).await.unwrap();
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.sha, read.sha);
+        // Outside a repository.
+        assert_eq!(info(tmp.path()).await, None);
+    }
+
+    #[tokio::test]
+    async fn info_runs_none_of_the_repositorys_programs() {
+        let (_tmp, repo) = hostile_repo();
+        assert_eq!(info(&repo).await.unwrap().branch.as_deref(), Some("main"));
+        assert_eq!(ran(&repo), "", "a repository program ran");
+    }
+
+    #[test]
+    fn sanitized_remote_url_drops_what_could_be_a_secret() {
+        for (url, expected) in [
+            (
+                "https://github.com/o/r.git",
+                Some("https://github.com/o/r.git"),
+            ),
+            (
+                "https://x-access-token:ghp_abc@github.com/o/r",
+                Some("https://github.com/o/r"),
+            ),
+            (
+                "https://token@github.com/o/r",
+                Some("https://github.com/o/r"),
+            ),
+            ("ssh://git@host:2222/o/r", Some("ssh://host:2222/o/r")),
+            ("git@github.com:o/r.git", Some("git@github.com:o/r.git")),
+            ("/srv/git/r.git", Some("/srv/git/r.git")),
+            ("ext::ssh -i key host %S", None),
+            ("fake::https://secret@host/r", None),
+            ("https://user@/r", None),
+            ("", None),
+        ] {
+            assert_eq!(sanitized_remote_url(url).as_deref(), expected, "{url}");
+        }
     }
 
     #[test]

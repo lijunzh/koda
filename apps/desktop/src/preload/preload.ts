@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld('koda', {
   pickNotesVault: () => ipcRenderer.invoke('koda:pickNotesVault'),
   /** Forget the notes vault; resolves with null. */
   clearNotesVault: () => ipcRenderer.invoke('koda:clearNotesVault'),
+  /** Show a session's folder in Finder: where it works, or the notes vault. */
+  revealFolder: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
+    ipcRenderer.invoke('koda:revealFolder', target),
+  /** Open a terminal in a session's folder: where it works, or the notes vault. */
+  openTerminal: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
+    ipcRenderer.invoke('koda:openTerminal', target),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
   /** Try starting or joining the server again. */

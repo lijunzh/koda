@@ -2348,6 +2348,7 @@ dependencies = [
  "koda-command",
  "koda-config",
  "koda-core",
+ "koda-git",
  "koda-protocol",
  "koda-sandbox",
  "koda-state",

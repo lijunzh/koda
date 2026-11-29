@@ -1351,6 +1351,33 @@
       ],
       "type": "object"
     },
+    "GitInfo": {
+      "description": "A session's repository, as Codex's `GitInfo`.",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out; absent when `HEAD` is detached, as in the\nworktrees Koda makes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "originUrl": {
+          "description": "`origin`'s URL without a user name or password; absent without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha": {
+          "description": "The commit `HEAD` is at; absent before the first commit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Goal": {
       "description": "A session's goal.",
       "properties": {
@@ -3440,6 +3467,17 @@
             "string",
             "null"
           ]
+        },
+        "gitInfo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where its folder's repository stood when it opened: the commit, the\nbranch and `origin`. Codex's `Thread.gitInfo`, which Codex takes when\na thread starts and stores; Koda reads it again each time the\nsession opens (`session/start`, `session/resume`, `session/fork`), so\na resumed session shows the branch it is on now. Absent outside a\nrepository and for a session that isn't open."
         },
         "id": {
           "description": "The session's id, for resuming it.",

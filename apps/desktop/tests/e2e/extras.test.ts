@@ -1,5 +1,6 @@
 // A session's goal, its background commands and forking it, driven as a
 // user would against a real `koda serve` and a scripted model.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,13 +19,14 @@ afterEach(async () => {
   model = undefined;
 });
 
-async function session(replies: Reply[]) {
+async function session(replies: Reply[], setUp?: (project: string) => void) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
   useModel(home, model);
   const project = path.join(home, 'project');
   mkdirSync(project);
+  setUp?.(project);
   open = await openApp(home);
   const { app, page } = open;
   await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
@@ -133,5 +135,61 @@ describe.skipIf(!koda)('session extras', () => {
     await expect.poll(() => page.getByRole('heading', { level: 1 }).textContent(), { timeout: 30_000 }).toMatch(/Fork of/);
     await page.getByTestId('agent-message').filter({ hasText: 'First answer.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('agent-message').filter({ hasText: 'First answer.' }).count()).toBe(1);
+  });
+  it('shows the folder, the branch and the notes vault, each with its menu', async () => {
+    let vault = '';
+    const page = await session([{ text: 'Hi.' }], (project) => {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: project });
+      git('init', '-q', '-b', 'feature');
+      git('commit', '-q', '--allow-empty', '-m', 'first');
+      vault = path.join(path.dirname(project), 'vault');
+      mkdirSync(vault);
+    });
+    await open!.app.evaluate(
+      async ({ shell }, vault) => {
+        const g = globalThis as unknown as {
+          opened: string[];
+          kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> };
+        };
+        g.opened = [];
+        shell.openPath = async (folder: string) => {
+          g.opened.push(folder);
+          return '';
+        };
+        await g.kodaTestConnection.request('config/batchWrite', {
+          edits: [{ keyPath: 'notes_vault', value: vault, mergeStrategy: 'replace' }],
+        });
+      },
+      realpathSync(vault),
+    );
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('Hello');
+    await box.press('Enter');
+    const card = page.getByTestId('environment');
+    await card.getByRole('button', { name: 'Branch feature' }).waitFor({ timeout: 30_000 });
+    // The model shows under the prompt box, not here.
+    expect(await card.textContent()).not.toContain('stub');
+
+    // What Copy writes, kept in the page: the test window has no focus to
+    // write the system clipboard with, and mustn't change the user's.
+    await page.evaluate(() => {
+      const w = window as unknown as { copied: string[] };
+      w.copied = [];
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        value: async (text: string) => void w.copied.push(text),
+      });
+    });
+    await card.getByRole('button', { name: 'Branch feature' }).click();
+    await card.getByRole('menuitem', { name: 'Copy branch name' }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual(['feature']);
+
+    await card.getByRole('button', { name: 'Notes vault vault' }).click();
+    await card.getByRole('menuitem', { name: 'Show in Finder' }).click();
+    await card.getByRole('button', { name: 'Folder project' }).click();
+    await card.getByRole('menuitem', { name: 'Show in Finder' }).click();
+    await expect
+      .poll(() => open!.app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened))
+      .toEqual([realpathSync(vault), realpathSync(path.join(path.dirname(vault), 'project'))]);
   });
 });
