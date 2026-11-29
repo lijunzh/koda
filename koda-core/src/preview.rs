@@ -8,7 +8,7 @@
 //! with context lines and hunk headers — the same information you'd see
 //! in `git diff` output.
 
-use crate::tools::safe_resolve_path;
+use crate::tools::{WriteScope, resolve_write_path};
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
 
@@ -141,9 +141,25 @@ pub async fn compute(
     args: &serde_json::Value,
     project_root: &Path,
 ) -> Option<DiffPreview> {
+    compute_in(tool_name, args, project_root, None).await
+}
+
+/// [`compute`] for a session with a notes vault: an edit there is shown
+/// as it will be once approved.
+pub async fn compute_in(
+    tool_name: &str,
+    args: &serde_json::Value,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> Option<DiffPreview> {
+    let scope = WriteScope {
+        project_root,
+        notes_vault,
+        vault_approved: true,
+    };
     match tool_name {
-        "Edit" => preview_edit(args, project_root).await,
-        "Write" => preview_write(args, project_root).await,
+        "Edit" => preview_edit(args, &scope).await,
+        "Write" => preview_write(args, &scope).await,
         _ => None,
     }
 }
@@ -229,7 +245,7 @@ fn build_unified_diff(path: &str, old_content: &str, new_content: &str) -> Unifi
     }
 }
 
-async fn preview_edit(args: &serde_json::Value, project_root: &Path) -> Option<DiffPreview> {
+async fn preview_edit(args: &serde_json::Value, scope: &WriteScope<'_>) -> Option<DiffPreview> {
     let inner = args.get("payload").unwrap_or(args);
     let path_str = inner
         .get("path")
@@ -238,7 +254,7 @@ async fn preview_edit(args: &serde_json::Value, project_root: &Path) -> Option<D
     let old_str = inner.get("old_str")?.as_str()?;
     let new_str = inner.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
 
-    let resolved = safe_resolve_path(project_root, path_str).ok()?;
+    let resolved = resolve_write_path(scope, path_str).ok()?;
     if !resolved.exists() {
         return Some(DiffPreview::FileNotYetExists);
     }
@@ -258,14 +274,14 @@ async fn preview_edit(args: &serde_json::Value, project_root: &Path) -> Option<D
     Some(DiffPreview::UnifiedDiff(preview))
 }
 
-async fn preview_write(args: &serde_json::Value, project_root: &Path) -> Option<DiffPreview> {
+async fn preview_write(args: &serde_json::Value, scope: &WriteScope<'_>) -> Option<DiffPreview> {
     let inner = args.get("payload").unwrap_or(args);
     let path_str = inner
         .get("path")
         .or(inner.get("file_path"))
         .and_then(|v| v.as_str())?;
     let content = inner.get("content").and_then(|v| v.as_str())?;
-    let resolved = safe_resolve_path(project_root, path_str).ok()?;
+    let resolved = resolve_write_path(scope, path_str).ok()?;
 
     if resolved.exists() {
         // Overwrite → produce a real unified diff

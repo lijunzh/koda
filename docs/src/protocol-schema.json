@@ -1811,6 +1811,13 @@
             "null"
           ]
         },
+        "notes_vault": {
+          "description": "The user's notes vault, as the file has it (`~/notes` or an\nabsolute path): sessions are told to search it, and writing there\nasks first, with \"this session\" covering the whole vault.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "review_model": {
           "description": "The model `/review` runs on, as Codex's `review_model`; the\nsession's own when unset.",
           "type": [
@@ -5186,6 +5193,13 @@
         "effect": {
           "$ref": "#/$defs/ToolEffect",
           "description": "Why it needs a yes."
+        },
+        "grantRoot": {
+          "description": "What `acceptForSession` covers for an edit in the user's notes vault:\nthe vault's folder, every later Write and Edit under which (outside\nits `.git`) runs without asking for the rest of the session. Codex's\n`grantRoot` on a file change's approval.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "itemId": {
           "description": "The tool call.",

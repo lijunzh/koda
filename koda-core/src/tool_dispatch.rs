@@ -147,11 +147,18 @@ pub(crate) fn can_parallelize(
     tool_calls: &[ToolCall],
     mode: TrustMode,
     project_root: &Path,
+    notes_vault: Option<&Path>,
 ) -> bool {
     let all_approved = !tool_calls.iter().any(|tc| {
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
         matches!(
-            trust::check_tool(&tc.function_name, &args, mode, Some(project_root)),
+            trust::check_tool_with_vault(
+                &tc.function_name,
+                &args,
+                mode,
+                Some(project_root),
+                notes_vault,
+            ),
             ToolApproval::NeedsConfirmation | ToolApproval::Blocked
         )
     });
@@ -428,6 +435,16 @@ pub(crate) async fn execute_one_tool(
         };
         // In the turn's mode: a session a person answers may be in Plan
         // now though its tools were built for another.
+        // What the person allowed beyond the mode: this call, if it asked,
+        // and the notes vault, if they allowed it for the session.
+        let approval = crate::tools::CallApproval {
+            confirmed: tx.confirmed,
+            vault_granted: tools.notes_vault().is_some_and(|vault| {
+                tx.turn
+                    .session_allows
+                    .contains(&trust::notes_vault_key(&vault))
+            }),
+        };
         let r = tools
             .execute_in(
                 &tc.function_name,
@@ -436,6 +453,7 @@ pub(crate) async fn execute_one_tool(
                 caller_spawner,
                 sink.can_ask(),
                 mode,
+                approval,
             )
             .await;
         exit_code = r.exit_code;
@@ -506,11 +524,13 @@ async fn validate_then_execute_one_tool(
 async fn previews_of<'a>(
     tool_calls: impl Iterator<Item = &'a ToolCall>,
     project_root: &Path,
+    notes_vault: Option<&Path>,
 ) -> Vec<Option<preview::DiffPreview>> {
     let mut previews = Vec::new();
     for tc in tool_calls {
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        previews.push(preview::compute(&tc.function_name, &args, project_root).await);
+        previews
+            .push(preview::compute_in(&tc.function_name, &args, project_root, notes_vault).await);
     }
     previews
 }
@@ -546,7 +566,12 @@ pub(crate) async fn execute_tools_parallel(
         message: format!("Running {count} tools in parallel..."),
     });
 
-    let previews = previews_of(tool_calls.iter(), ctx.project_root).await;
+    let previews = previews_of(
+        tool_calls.iter(),
+        ctx.project_root,
+        ctx.tools.notes_vault().as_deref(),
+    )
+    .await;
     announce(tool_calls.iter(), previews, ctx);
 
     // Launch all tool calls concurrently
@@ -594,10 +619,17 @@ pub(crate) async fn execute_tools_split_batch(
 ) -> Result<()> {
     let ctx = tx.turn;
     // Partition into parallelizable vs sequential
+    let vault = ctx.tools.notes_vault();
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls.iter().partition(|tc| {
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
         matches!(
-            trust::check_tool(&tc.function_name, &args, ctx.mode, Some(ctx.project_root),),
+            trust::check_tool_with_vault(
+                &tc.function_name,
+                &args,
+                ctx.mode,
+                Some(ctx.project_root),
+                vault.as_deref(),
+            ),
             ToolApproval::AutoApprove
         )
     });
@@ -608,7 +640,8 @@ pub(crate) async fn execute_tools_split_batch(
             message: format!("Running {} tools in parallel...", parallel.len()),
         });
 
-        let previews = previews_of(parallel.iter().copied(), ctx.project_root).await;
+        let previews =
+            previews_of(parallel.iter().copied(), ctx.project_root, vault.as_deref()).await;
         announce(parallel.iter().copied(), previews, ctx);
         let futures: Vec<_> = parallel
             .iter()
@@ -745,7 +778,14 @@ pub(crate) async fn execute_tools_sequential(
         // What an edit will change, worked out once before it runs: the
         // client is told from the start, as Codex's `fileChange` item is,
         // and an approval or a block shows the same.
-        let diff_preview = preview::compute(&tc.function_name, &parsed_args, project_root).await;
+        let vault = tools.notes_vault();
+        let diff_preview = preview::compute_in(
+            &tc.function_name,
+            &parsed_args,
+            project_root,
+            vault.as_deref(),
+        )
+        .await;
 
         sink.emit(EngineEvent::ToolCallStart {
             id: tc.id.clone(),
@@ -830,10 +870,25 @@ pub(crate) async fn execute_tools_sequential(
             crate::trust::resolve_tool_effect_with_registry(&tc.function_name, &parsed_args, tools)
         });
         let session_key = effect.and_then(|effect| {
-            trust::session_allow_key(&tc.function_name, &parsed_args, effect, project_root)
+            trust::session_allow_key(
+                &tc.function_name,
+                &parsed_args,
+                effect,
+                project_root,
+                vault.as_deref(),
+            )
         });
+        // A call that asked runs as approved once a yes covers it, which is
+        // what lets an edit land in the notes vault.
+        let asked = approval == ToolApproval::NeedsConfirmation;
         if effect.is_some_and(|effect| {
-            session_allows.covers(&tc.function_name, &parsed_args, effect, project_root)
+            session_allows.covers(
+                &tc.function_name,
+                &parsed_args,
+                effect,
+                project_root,
+                vault.as_deref(),
+            )
         }) {
             approval = ToolApproval::AutoApprove;
         }
@@ -875,6 +930,12 @@ pub(crate) async fn execute_tools_sequential(
                     diff_preview,
                     effect,
                     session_key.is_some(),
+                    trust::grant_root(
+                        &tc.function_name,
+                        &parsed_args,
+                        project_root,
+                        vault.as_deref(),
+                    ),
                 )
                 .await
                 {
@@ -916,6 +977,7 @@ pub(crate) async fn execute_tools_sequential(
             }
         }
 
+        let tx = if asked { tx.confirmed() } else { tx };
         let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
             tokio::select! {
                 biased;
@@ -1003,6 +1065,7 @@ mod tests {
             &calls,
             TrustMode::Auto,
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1012,8 +1075,8 @@ mod tests {
     fn a_write_parallelizes_in_auto_but_not_in_plan() {
         let calls = vec![make_tool_call("Read"), make_tool_call("Write")];
         let root = Path::new("/test/project");
-        assert!(can_parallelize(&calls, TrustMode::Auto, root));
-        assert!(!can_parallelize(&calls, TrustMode::Plan, root));
+        assert!(can_parallelize(&calls, TrustMode::Auto, root, None));
+        assert!(!can_parallelize(&calls, TrustMode::Plan, root, None));
     }
 
     #[test]
@@ -1032,6 +1095,7 @@ mod tests {
             &calls,
             TrustMode::Auto,
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1056,7 +1120,8 @@ mod tests {
         assert!(can_parallelize(
             &calls,
             TrustMode::Auto,
-            Path::new("/test/project")
+            Path::new("/test/project"),
+            None
         ));
     }
 
@@ -1067,7 +1132,7 @@ mod tests {
     fn a_command_leaving_the_sandbox_keeps_the_batch_in_order() {
         let root = Path::new("/test/project");
         let calls = vec![bash("git status"), bash("touch new.txt")];
-        assert!(can_parallelize(&calls, TrustMode::Auto, root));
+        assert!(can_parallelize(&calls, TrustMode::Auto, root, None));
         let leaving = ToolCall {
             id: "t3".to_string(),
             function_name: "Bash".to_string(),
@@ -1080,7 +1145,7 @@ mod tests {
             thought_signature: None,
         };
         let calls = vec![bash("git status"), leaving];
-        assert!(!can_parallelize(&calls, TrustMode::Auto, root));
+        assert!(!can_parallelize(&calls, TrustMode::Auto, root, None));
     }
 
     #[test]
@@ -1090,6 +1155,7 @@ mod tests {
             &calls,
             TrustMode::Auto,
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1113,6 +1179,7 @@ mod tests {
             &calls,
             TrustMode::Auto, // Auto mode would normally allow parallelization
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1136,6 +1203,7 @@ mod tests {
             &calls,
             TrustMode::Auto,
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1172,6 +1240,7 @@ mod tests {
             &calls,
             TrustMode::Plan,
             Path::new("/test/project"),
+            None,
         ));
     }
 
@@ -1182,6 +1251,7 @@ mod tests {
             &calls,
             TrustMode::Auto,
             Path::new("/test/project"),
+            None,
         ));
     }
 }

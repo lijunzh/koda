@@ -451,6 +451,12 @@ pub struct ToolCallApprovalParams {
     /// file, while Koda's yes lasts the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_prefix: Option<Vec<String>>,
+    /// What `acceptForSession` covers for an edit in the user's notes vault:
+    /// the vault's folder, every later Write and Edit under which (outside
+    /// its `.git`) runs without asking for the rest of the session. Codex's
+    /// `grantRoot` on a file change's approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_root: Option<String>,
     /// Set when the command asks to reach a host that isn't on the egress
     /// proxy's allow-list, as Codex's `networkApprovalContext`: the
     /// request is about the host, not the command. `acceptForSession` then

@@ -298,6 +298,10 @@ pub enum EngineEvent {
         /// [`ApprovalDecision::ApproveForSession`]: only for local changes
         /// inside the project (see [`crate::trust::session_allow_key`]).
         allow_for_session: bool,
+        /// The folder a "for the session" answer covers: the notes vault,
+        /// for an edit there, as Codex's `grant_root`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant_root: Option<std::path::PathBuf>,
     },
 
     /// The model needs a clarifying answer from the user before proceeding.
@@ -1040,6 +1044,7 @@ mod tests {
             preview: None,
             effect: crate::tools::ToolEffect::Destructive,
             allow_for_session: false,
+            grant_root: None,
         };
         let json = serde_json::to_string(&event).unwrap();
         let deserialized: EngineEvent = serde_json::from_str(&json).unwrap();

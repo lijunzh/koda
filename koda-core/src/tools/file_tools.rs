@@ -23,7 +23,7 @@
 use sha2::{Digest, Sha256};
 
 use super::resolve_read_path;
-use super::{allowed_mutation_roots, safe_resolve_path};
+use super::{WriteScope, resolve_write_path, write_roots};
 use crate::providers::ToolDefinition;
 use anyhow::Result;
 use koda_sandbox::fs::FileSystem;
@@ -447,7 +447,7 @@ fn own_write_key(resolved: &Path) -> String {
 /// reason. Best-effort: if the file can't be read back the entry is left alone
 /// and the staleness check falls back to the last full read.
 pub(crate) async fn record_own_write(
-    project_root: &Path,
+    scope: &WriteScope<'_>,
     args: &Value,
     cache: &super::FileReadCache,
     fs: &dyn FileSystem,
@@ -456,7 +456,7 @@ pub(crate) async fn record_own_write(
         return;
     };
     // Same resolution as `edit_file` and `validate_edit`, so the key matches.
-    let Ok(resolved) = safe_resolve_path(project_root, path_str) else {
+    let Ok(resolved) = resolve_write_path(scope, path_str) else {
         return;
     };
     let Ok(meta) = tokio::fs::metadata(&resolved).await else {
@@ -535,6 +535,15 @@ pub(crate) fn not_read_message(path: &str) -> String {
 /// Write content to a file, creating parent directories as needed.
 /// Refuses to overwrite existing files unless `overwrite=true`.
 pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) -> Result<String> {
+    write_file_in(&WriteScope::project(project_root), args, fs).await
+}
+
+/// [`write_file`] in `scope`, which may take in the notes vault.
+pub async fn write_file_in(
+    scope: &WriteScope<'_>,
+    args: &Value,
+    fs: &dyn FileSystem,
+) -> Result<String> {
     let path_str = args["file_path"]
         .as_str()
         .or_else(|| args["path"].as_str())
@@ -544,7 +553,7 @@ pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) 
         .ok_or_else(|| anyhow::anyhow!("Missing 'content' argument"))?;
     let overwrite = args["overwrite"].as_bool().unwrap_or(false);
 
-    let resolved = safe_resolve_path(project_root, path_str)?;
+    let resolved = resolve_write_path(scope, path_str)?;
 
     // #1281: re-verify the resolved path against canonicalized allowed
     // roots so a symlink at the final component or any parent dir
@@ -553,7 +562,7 @@ pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) 
     // safe_resolve_path catches literal `../etc/passwd` style escapes
     // (works for non-existing files), verify_mutation_safe catches
     // symlink escapes (requires walking the existing FS).
-    koda_sandbox::fs::verify_mutation_safe(&resolved, &allowed_mutation_roots(project_root))
+    koda_sandbox::fs::verify_mutation_safe(&resolved, &write_roots(scope))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Overwrite protection: refuse to clobber existing files without explicit opt-in.
@@ -726,6 +735,16 @@ pub async fn edit_file(
     cache: &super::FileReadCache,
     fs: &dyn FileSystem,
 ) -> Result<String> {
+    edit_file_in(&WriteScope::project(project_root), args, cache, fs).await
+}
+
+/// [`edit_file`] in `scope`, which may take in the notes vault.
+pub async fn edit_file_in(
+    scope: &WriteScope<'_>,
+    args: &Value,
+    cache: &super::FileReadCache,
+    fs: &dyn FileSystem,
+) -> Result<String> {
     let path_str = args["file_path"]
         .as_str()
         .or_else(|| args["path"].as_str())
@@ -741,10 +760,10 @@ pub async fn edit_file(
     }
     let replace_all = args["replace_all"].as_bool().unwrap_or(false);
 
-    let resolved = safe_resolve_path(project_root, path_str)?;
+    let resolved = resolve_write_path(scope, path_str)?;
 
     // #1281: symlink-aware re-check (see write_file for why).
-    koda_sandbox::fs::verify_mutation_safe(&resolved, &allowed_mutation_roots(project_root))
+    koda_sandbox::fs::verify_mutation_safe(&resolved, &write_roots(scope))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Read through the FileSystem abstraction so the sandbox can gate it.
@@ -1101,7 +1120,7 @@ impl Tool for WriteTool {
         extract_file_path_arg(args)
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let r = write_file(ctx.project_root, args, ctx.fs).await;
+        let r = write_file_in(&ctx.write_scope(), args, ctx.fs).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -1124,7 +1143,7 @@ impl Tool for EditTool {
         extract_file_path_arg(args)
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let r = edit_file(ctx.project_root, args, ctx.read_cache, ctx.fs).await;
+        let r = edit_file_in(&ctx.write_scope(), args, ctx.read_cache, ctx.fs).await;
         crate::tools::wrap_result(r)
     }
 }

@@ -267,8 +267,19 @@ pub fn build_system_prompt(
 /// With no notes this is the instructions' block alone, byte for byte what
 /// it was before the split: eval baselines compare requests across versions.
 pub fn memory_context(memory: &crate::memory::Memory) -> Option<String> {
+    memory_context_with_vault(memory, None)
+}
+
+/// [`memory_context`] with the user's notes vault (`notes_vault`): its
+/// block follows the instructions', so the model knows where the user
+/// keeps their notes. With no vault, [`memory_context`] byte for byte.
+pub fn memory_context_with_vault(
+    memory: &crate::memory::Memory,
+    notes_vault: Option<&std::path::Path>,
+) -> Option<String> {
     let blocks: Vec<String> = [
         instructions_context(&memory.instructions),
+        notes_vault.map(notes_vault_context),
         notes_context(&memory.notes),
     ]
     .into_iter()
@@ -303,6 +314,31 @@ fn instructions_context(instructions: &str) -> Option<String> {
          </system-reminder>",
         cap_memory(instructions).trim_end()
     ))
+}
+
+/// Where the user's notes vault is, as a block: a pointer, not its
+/// contents, kept to a few lines since every request carries it. It names
+/// the vault's `AGENTS.md` only when there is one, which says how notes
+/// there are written.
+fn notes_vault_context(vault: &std::path::Path) -> String {
+    let rules = vault.join("AGENTS.md");
+    let before_writing = if rules.is_file() {
+        format!(
+            " Before writing there, read {} and follow it.",
+            rules.display()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<system-reminder>\n\
+         ## Notes Vault\n\
+         The user keeps their notes in {}. Search it before asking the user about \
+         something they may have written down.{before_writing} Writing there asks the \
+         user first.\n\
+         </system-reminder>",
+        vault.display()
+    )
 }
 
 /// Koda's notes as a block, framed below the instructions.
@@ -527,6 +563,35 @@ mod tests {
         and tips from the project's memory files and the user's global memory. They take \
         precedence over the general guidance in the system prompt; the user's direct \
         instructions take precedence over them.\nUse tabs.\n</system-reminder>";
+
+    /// The vault's block sits between the instructions and the notes, and
+    /// names its `AGENTS.md` only when the vault has one; with no vault
+    /// nothing changes.
+    #[test]
+    fn the_notes_vault_is_pointed_at_when_set() {
+        let vault = tempfile::tempdir().unwrap();
+        let both = memory("Use tabs.", "- a note");
+        assert_eq!(
+            memory_context_with_vault(&both, None),
+            memory_context(&both),
+            "no vault, no block"
+        );
+        let context = memory_context_with_vault(&both, Some(vault.path())).unwrap();
+        let at = |needle: &str| context.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        assert!(at("## Project Memory") < at("## Notes Vault"));
+        assert!(at("## Notes Vault") < at("## Koda's Notes"));
+        assert!(context.contains(&format!("notes in {}.", vault.path().display())));
+        assert!(!context.contains("AGENTS.md"), "{context}");
+
+        std::fs::write(vault.path().join("AGENTS.md"), "rules").unwrap();
+        let alone = memory_context_with_vault(&Memory::default(), Some(vault.path())).unwrap();
+        let rules = vault.path().join("AGENTS.md");
+        assert!(
+            alone.contains(&format!("read {} and follow it", rules.display())),
+            "{alone}"
+        );
+        assert!(alone.starts_with("<system-reminder>\n## Notes Vault"));
+    }
 
     #[test]
     fn test_no_memory_means_no_context() {

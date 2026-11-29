@@ -2276,7 +2276,14 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         };
 
         // Execute remaining tool calls — parallelize when possible.
-        if remaining_tools.len() > 1 && can_parallelize(&remaining_tools, mode, project_root) {
+        if remaining_tools.len() > 1
+            && can_parallelize(
+                &remaining_tools,
+                mode,
+                project_root,
+                tools.notes_vault().as_deref(),
+            )
+        {
             execute_tools_parallel(&remaining_tools, tool_ctx).await?;
         } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
             execute_tools_split_batch(&remaining_tools, tool_ctx, &mut cmd_rx).await?;

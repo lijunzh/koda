@@ -564,6 +564,7 @@ impl KodaSession {
             .tools
             .set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
         self.agent.tools.set_shell_search(config.shell_search);
+        self.agent.tools.set_notes_vault(config.notes_vault.clone());
         let started = std::time::Instant::now();
         let meter = crate::engine::sink::TurnMeter::with_budget(sink, config.turn_token_budget);
         let sink: &dyn EngineSink = &meter;
@@ -647,7 +648,8 @@ impl KodaSession {
         };
         // The instructions' block and the notes' block, as the request
         // carries them; the turn's record hashes exactly this.
-        let memory_context = crate::prompt::memory_context(&memory);
+        let memory_context =
+            crate::prompt::memory_context_with_vault(&memory, config.notes_vault.as_deref());
         // What this turn runs with, stored before it starts, as Codex
         // records a `TurnContextItem` per user turn.
         crate::turn_context::context_item(

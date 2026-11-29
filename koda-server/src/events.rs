@@ -686,6 +686,7 @@ impl EventProjector {
                 preview,
                 effect,
                 allow_for_session,
+                grant_root,
             } => {
                 let changes = changes_of(preview.as_ref());
                 if let Some(call) = self.calls.get_mut(&tool_call_id) {
@@ -712,6 +713,7 @@ impl EventProjector {
                             outside_sandbox: false,
                             background: false,
                             session_prefix: None,
+                            grant_root: grant_root_of(allow_for_session, grant_root),
                             network_approval_context: None,
                         },
                         command,
@@ -1060,6 +1062,7 @@ impl EventProjector {
                 id: request.agent_id,
             }),
             session_prefix: None,
+            grant_root: grant_root_of(request.allow_for_session, request.grant_root),
             network_approval_context: None,
         };
         (id, with_command(params, request.command))
@@ -1100,6 +1103,7 @@ impl EventProjector {
                 effect: effect_of(koda_core::tools::ToolEffect::RemoteAction),
                 allow_for_session: true,
                 session_prefix: None,
+                grant_root: None,
                 network_approval_context: Some(NetworkApprovalContext {
                     host: request.host,
                     protocol,
@@ -1431,6 +1435,13 @@ fn changes_of(preview: Option<&DiffPreview>) -> Vec<FileUpdateChange> {
 }
 
 /// One model call's tokens, in Codex's breakdown.
+/// The folder `acceptForSession` covers, as the protocol sends it: only
+/// when the request offers that answer.
+fn grant_root_of(allow_for_session: bool, root: Option<std::path::PathBuf>) -> Option<String> {
+    root.filter(|_| allow_for_session)
+        .map(|root| root.to_string_lossy().into_owned())
+}
+
 /// `params` with the command it is about, when it is about one.
 fn with_command(
     mut params: ToolCallApprovalParams,
@@ -1787,6 +1798,7 @@ mod tests {
                         preview: Some(preview),
                         effect: koda_core::tools::ToolEffect::LocalMutation,
                         allow_for_session: true,
+                        grant_root: None,
                     },
                 ),
             ],
@@ -1801,6 +1813,42 @@ mod tests {
             diff.contains("-model = \"a\"") && diff.contains("+model = \"b\""),
             "{diff}"
         );
+    }
+
+    /// An edit in the notes vault says which folder "for the session"
+    /// covers, as Codex's `grantRoot`; with no such answer offered, none.
+    #[test]
+    fn a_vault_edits_approval_names_the_folder_the_session_answer_covers() {
+        for (offered, want) in [(true, json!("/home/me/notes")), (false, Value::Null)] {
+            let mut p = EventProjector::new("s1");
+            let lines = run(
+                &mut p,
+                vec![
+                    (
+                        None,
+                        EngineEvent::TurnStart {
+                            turn_id: "t1".into(),
+                        },
+                    ),
+                    (None, start("e1", "Write")),
+                    (
+                        None,
+                        EngineEvent::ApprovalRequest {
+                            id: "engine-a".into(),
+                            tool_call_id: "e1".into(),
+                            tool_name: "Write".into(),
+                            detail: "/home/me/notes/a.md".into(),
+                            command: None,
+                            preview: None,
+                            effect: koda_core::tools::ToolEffect::LocalMutation,
+                            allow_for_session: offered,
+                            grant_root: Some("/home/me/notes".into()),
+                        },
+                    ),
+                ],
+            );
+            assert_eq!(lines[2]["params"]["grantRoot"], want, "offered: {offered}");
+        }
     }
 
     #[test]
@@ -1831,6 +1879,7 @@ mod tests {
                         preview: None,
                         effect: koda_core::tools::ToolEffect::Destructive,
                         allow_for_session: false,
+                        grant_root: None,
                     },
                 ),
             ],

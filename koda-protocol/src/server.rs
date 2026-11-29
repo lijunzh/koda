@@ -62,6 +62,10 @@ macro_rules! server_requests {
         }
     ),* $(,)?) => {
         /// A request from Koda, decoded by method.
+        // An approval's parameters are the largest by far; a request is
+        // sent a few times a turn, so its size doesn't matter, and boxing
+        // it would change every match on it.
+        #[allow(clippy::large_enum_variant)]
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(tag = "method")]
         pub enum ServerRequest {
