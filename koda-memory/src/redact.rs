@@ -126,8 +126,9 @@ mod tests {
                 "xai-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
                 r.to_string(),
             ),
+            // Split so secret scanners don't take the fixture for a real key.
             (
-                "AIzaSyA-abcdefghijklmnopqrstuvwxyz01234 used".to_string(),
+                format!("{}SyA-abcdefghijklmnopqrstuvwxyz01234 used", "AIza"),
                 format!("{r} used"),
             ),
             (
