@@ -1699,7 +1699,11 @@ fn starting_a_pass_as_the_runtime_stops_does_not_deadlock() {
     let host = Arc::clone(&bench.host);
     let session = bench.caller.clone();
     let handle = runtime.handle().clone();
-    runtime.shutdown_background();
+    // Wait for the workers to stop. `shutdown_background` returns before
+    // they close the runtime's task list, and a spawn in that gap is still
+    // taken: its future is dropped later, on a worker, and the check
+    // below can see the pass as running before it is.
+    runtime.shutdown_timeout(WAIT);
 
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
