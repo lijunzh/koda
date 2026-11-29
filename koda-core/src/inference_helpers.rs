@@ -672,9 +672,143 @@ pub(crate) fn stored_usage(
     }
 }
 
+/// `work`'s output, or `None` if `cancel` fires first. Work that has
+/// finished when the cancel comes is kept (`biased`, work first): its
+/// effects have happened, so its result is what the model and the user are
+/// told, as Codex keeps a tool call that finished as the turn was cancelled
+/// (`tools/parallel.rs`). Unbiased, the two were a coin toss when both were
+/// ready; cancel-first reported finished work as never run.
+pub(crate) async fn finish_unless_cancelled<F: std::future::Future>(
+    work: F,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Option<F::Output> {
+    tokio::select! {
+        biased;
+        output = work => Some(output),
+        () = cancel.cancelled() => None,
+    }
+}
+
+/// A whole reply to a call made without tools: its text, the usage its
+/// last chunk reported and when its first chunk came.
+#[derive(Debug, Default)]
+pub(crate) struct WholeReply {
+    pub text: String,
+    pub usage: crate::providers::TokenUsage,
+    pub first_chunk: Option<std::time::Duration>,
+}
+
+/// Start a streamed call with `start` and read its reply to the end, for a
+/// call whose reply is read only once whole (the goal check, the output
+/// schema's retry). `None` when `cancel` fires first, even with chunks
+/// still waiting: a cancelled call's reply must not be used.
+///
+/// The cancel is checked first at every step (`biased`). Unbiased, a
+/// stream that had arrived whole was read to its end about half the time
+/// after a cancel, and its reply used: a goal marked done, or a reply
+/// stored, after the user stopped the turn.
+pub(crate) async fn read_whole_reply(
+    start: impl std::future::Future<
+        Output = anyhow::Result<crate::providers::stream_collector::SseCollector>,
+    >,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<Option<WholeReply>> {
+    use crate::providers::StreamChunk;
+    let started = std::time::Instant::now();
+    let mut collector = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Ok(None),
+        collector = start => collector?,
+    };
+    let mut reply = WholeReply::default();
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                collector.handle.abort();
+                return Ok(None);
+            }
+            chunk = collector.rx.recv() => chunk,
+        };
+        reply.first_chunk.get_or_insert_with(|| started.elapsed());
+        match chunk {
+            Some(StreamChunk::TextDelta(delta)) => reply.text.push_str(&delta),
+            Some(StreamChunk::Done(usage)) => reply.usage = usage,
+            Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
+            Some(_) => {}
+            None => return Ok(Some(reply)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finished work beats a cancel that has fired with it; work still
+    /// running loses to the cancel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_work_beats_a_cancel_and_running_work_loses() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        for run in 0..200 {
+            let kept = finish_unless_cancelled(std::future::ready(run), &cancel).await;
+            assert_eq!(kept, Some(run), "run {run}: finished work was dropped");
+        }
+        let running = finish_unless_cancelled(std::future::pending::<()>(), &cancel).await;
+        assert_eq!(running, None);
+    }
+
+    /// A call cancelled once its reply has arrived whole, still unread, is
+    /// read as cancelled every time: the reply isn't used.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancel_wins_over_a_reply_waiting_to_be_read() {
+        use crate::providers::StreamChunk;
+        use crate::providers::stream_collector::SseCollector;
+        for run in 0..200 {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let start = async {
+                let (tx, rx) = tokio::sync::mpsc::channel(8);
+                for chunk in ["The goal ", "is ", "done."] {
+                    tx.send(StreamChunk::TextDelta(chunk.into())).await.unwrap();
+                }
+                tx.send(StreamChunk::Done(Default::default()))
+                    .await
+                    .unwrap();
+                drop(tx);
+                // The user stops the turn as the reply comes in.
+                cancel.cancel();
+                Ok(SseCollector {
+                    rx,
+                    handle: tokio::spawn(async {}),
+                })
+            };
+            let read = read_whole_reply(start, &cancel).await.unwrap();
+            assert!(read.is_none(), "run {run}: the reply was used: {read:?}");
+        }
+    }
+
+    /// Not cancelled, the reply is read whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reply_is_read_to_its_end() {
+        use crate::providers::StreamChunk;
+        use crate::providers::stream_collector::SseCollector;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for chunk in ["The goal ", "is ", "done."] {
+            tx.send(StreamChunk::TextDelta(chunk.into())).await.unwrap();
+        }
+        drop(tx);
+        let start = async {
+            Ok(SseCollector {
+                rx,
+                handle: tokio::spawn(async {}),
+            })
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let reply = read_whole_reply(start, &cancel).await.unwrap().unwrap();
+        assert_eq!(reply.text, "The goal is done.");
+        assert!(reply.first_chunk.is_some());
+    }
 
     fn image() -> ImageDataT {
         ImageDataT {

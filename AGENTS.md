@@ -59,6 +59,12 @@ changes keep the conventions in `docs/src/development.md` ("Runner hygiene").
   the sandbox) goes through `koda_git::command` or `tokio_command`, never
   `Command::new("git")`: a repository's config can name programs git runs.
   Diffs add `koda_git::DIFF_ARGS`. Tests may set up repos with plain `git`.
+- **A `select!` that races work against a cancel, a stop or a refusal says
+  which wins:** `biased;` with the winner first, or a check of the state
+  after it. Unbiased, tokio picks at random when both are ready. Work that
+  has finished is kept (`inference_helpers::finish_unless_cancelled`), as
+  Codex keeps a tool call that finished as the turn was cancelled; a stop
+  outranks an answer still waiting to be read.
 - **Cohesion over line count:** don't split a file just because it's long.
   If you must read file B every time you read file A, they should be one file.
 

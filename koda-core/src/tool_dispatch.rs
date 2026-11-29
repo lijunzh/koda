@@ -979,12 +979,14 @@ pub(crate) async fn execute_tools_sequential(
 
         let tx = if asked { tx.confirmed() } else { tx };
         let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    return record_stopped_after_start(&tool_calls[i..], ctx).await;
-                }
-                outcome = execute_one_tool(tc, tx) => outcome,
+            match crate::inference_helpers::finish_unless_cancelled(
+                execute_one_tool(tc, tx),
+                cancel,
+            )
+            .await
+            {
+                Some(outcome) => outcome,
+                None => return record_stopped_after_start(&tool_calls[i..], ctx).await,
             }
         } else {
             execute_one_tool(tc, tx).await
@@ -1004,8 +1006,9 @@ pub(crate) async fn execute_tools_sequential(
 }
 
 /// Wait for a parallel batch. When every call in it is one a cancel may
-/// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`;
-/// a batch with an edit or a sub-agent in it runs to the end.
+/// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`,
+/// unless the batch has finished; a batch with an edit or a sub-agent in it
+/// runs to the end.
 async fn join_unless_cancelled<'n, F: std::future::Future>(
     mut names: impl Iterator<Item = &'n str>,
     futures: Vec<F>,
@@ -1015,11 +1018,7 @@ async fn join_unless_cancelled<'n, F: std::future::Future>(
     if !names.all(stops_on_cancel) {
         return Some(all.await);
     }
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => None,
-        results = all => Some(results),
-    }
+    crate::inference_helpers::finish_unless_cancelled(all, cancel).await
 }
 
 /// Tools a cancel may drop mid-call: they only read, or run a command whose

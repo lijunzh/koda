@@ -20,7 +20,7 @@ use koda_state::db::Database;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{EngineEvent, EngineSink};
-use crate::providers::{ChatMessage, LlmProvider, StreamChunk, ToolDefinition};
+use crate::providers::{ChatMessage, LlmProvider, ToolDefinition};
 use koda_state::db::Role;
 use koda_state::session_store::SessionStore;
 
@@ -161,30 +161,15 @@ async fn ask(
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Option<(String, crate::providers::TokenUsage)>> {
-    let collector = tokio::select! {
-        result = provider.chat_stream(messages, tool_defs, settings) => result?,
-        _ = cancel.cancelled() => return Ok(None),
+    let Some(crate::inference_helpers::WholeReply { text, usage, .. }) =
+        crate::inference_helpers::read_whole_reply(
+            provider.chat_stream(messages, tool_defs, settings),
+            cancel,
+        )
+        .await?
+    else {
+        return Ok(None);
     };
-    let mut rx = collector.rx;
-    let mut text = String::new();
-    let mut usage = None;
-    loop {
-        let chunk = tokio::select! {
-            chunk = rx.recv() => chunk,
-            _ = cancel.cancelled() => {
-                collector.handle.abort();
-                return Ok(None);
-            }
-        };
-        match chunk {
-            Some(StreamChunk::TextDelta(delta)) => text.push_str(&delta),
-            Some(StreamChunk::Done(done)) => usage = Some(done),
-            Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
-            Some(_) => {}
-            None => break,
-        }
-    }
-    let usage = usage.unwrap_or_default();
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),
     });

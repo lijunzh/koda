@@ -219,8 +219,13 @@ pub(crate) async fn request_approval(
         grant_root,
     });
 
+    // The cancel goes first: a stop the user pressed outranks an answer
+    // still queued, which would otherwise run the tool (an edit, a
+    // sub-agent) after the turn was stopped about half the time.
     loop {
         tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return None,
             cmd = cmd_rx.recv() => match cmd {
                 // A no that stops the turn, as an interrupt does.
                 Some(EngineCommand::ApprovalResponse {
@@ -240,7 +245,6 @@ pub(crate) async fn request_approval(
                 None => return None,  // channel closed
                 _ => continue,        // ignore stale responses
             },
-            _ = cancel.cancelled() => return None,
         }
     }
 }
@@ -565,6 +569,58 @@ mod tests {
             .unwrap();
 
         assert_eq!(task.await.unwrap(), Some(ApprovalDecision::Approve));
+    }
+
+    /// Approves and stops the turn the moment it is asked, so the answer
+    /// and the cancel are both there when the wait first looks.
+    struct ApproveAndStop {
+        cmd_tx: mpsc::Sender<EngineCommand>,
+        cancel: CancellationToken,
+    }
+
+    impl crate::engine::EngineSink for ApproveAndStop {
+        fn emit(&self, event: EngineEvent) {
+            if let EngineEvent::ApprovalRequest { id, .. } = event {
+                self.cmd_tx
+                    .try_send(EngineCommand::ApprovalResponse {
+                        id,
+                        decision: ApprovalDecision::Approve,
+                    })
+                    .unwrap();
+                self.cancel.cancel();
+            }
+        }
+    }
+
+    /// A stop outranks an approval that arrived with it: the tool doesn't
+    /// run after the user stopped the turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_outranks_an_approval_that_came_with_it() {
+        for run in 0..200 {
+            let (cmd_tx, mut cmd_rx) = mpsc::channel::<EngineCommand>(8);
+            let cancel = CancellationToken::new();
+            let sink = ApproveAndStop {
+                cmd_tx,
+                cancel: cancel.clone(),
+            };
+            let mut steers = Vec::new();
+            let mut rx = CommandInbox::new(&mut cmd_rx, &mut steers);
+            let decision = request_approval(
+                &sink,
+                &mut rx,
+                &cancel,
+                "call-1",
+                "Write",
+                "overwrite main.rs",
+                None,
+                None,
+                ToolEffect::LocalMutation,
+                false,
+                None,
+            )
+            .await;
+            assert_eq!(decision, None, "run {run}: the approval won over the stop");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

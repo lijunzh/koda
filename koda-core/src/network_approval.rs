@@ -100,10 +100,32 @@ pub struct CallRegistration {
 }
 
 impl CallRegistration {
-    /// Resolves when the user refuses a host this command reached for,
-    /// with what to tell the model: the command is to stop.
-    pub async fn refused(&self) -> String {
-        self.call.stop.cancelled().await;
+    /// Run the command's `work` until it ends or the user refuses a host it
+    /// reached for, which stops it. A refusal decides the result however
+    /// the command ended: `Err` with what to tell the model.
+    ///
+    /// As Codex records a denial as the call's outcome and applies it once
+    /// the process has ended (`finish_deferred_network_approval`). Racing
+    /// the two let the command's own exit win: refused, `curl …; echo done`
+    /// fails at once and finishes, and when both were ready the model was
+    /// told the command succeeded.
+    pub async fn watch<T>(&self, work: impl std::future::Future<Output = T>) -> Result<T, String> {
+        let ran = tokio::select! {
+            ran = work => Some(ran),
+            () = self.call.stop.cancelled() => None,
+        };
+        match (self.refusal(), ran) {
+            (None, Some(ran)) => Ok(ran),
+            (refusal, _) => Err(refusal.unwrap_or_else(|| refusal_message(""))),
+        }
+    }
+
+    /// What to tell the model if the user has refused a host this command
+    /// reached for.
+    fn refusal(&self) -> Option<String> {
+        if !self.call.stop.is_cancelled() {
+            return None;
+        }
         let target = self
             .call
             .refused
@@ -111,11 +133,16 @@ impl CallRegistration {
             .ok()
             .and_then(|refused| refused.clone())
             .unwrap_or_default();
-        format!(
-            "The user denied network access to {target}, so the command was stopped. \
-             Don't retry it; do without that host, or ask the user."
-        )
+        Some(refusal_message(&target))
     }
+}
+
+/// What the model is told of a command stopped by a refused host.
+fn refusal_message(target: &str) -> String {
+    format!(
+        "The user denied network access to {target}, so the command was stopped. \
+         Don't retry it; do without that host, or ask the user."
+    )
 }
 
 impl Drop for CallRegistration {
@@ -195,12 +222,12 @@ impl NetworkApprovals {
         };
         let question = approver.approve_network(request);
         // A command that ends (finished, or its turn stopped) takes its
-        // question with it.
+        // question with it; an answer already given is kept, so "for the
+        // session" is remembered even if the command ended with it.
         let decision = match owner {
-            Some(call) => tokio::select! {
-                decision = question => decision,
-                () = call.ended.cancelled() => None,
-            },
+            Some(call) => crate::inference_helpers::finish_unless_cancelled(question, &call.ended)
+                .await
+                .flatten(),
             None => question.await,
         };
         match decision {
@@ -373,14 +400,51 @@ mod tests {
     async fn a_no_refuses_and_stops_the_command() {
         let (approvals, _) = approvals(ApprovalDecision::Reject);
         let call = approvals.register("call_1", "curl https://example.com");
-        assert!(!approvals.allow("example.com", 443, HTTPS).await);
-        let told = tokio::time::timeout(std::time::Duration::from_secs(1), call.refused())
+        let stopped = call.watch(async {
+            assert!(!approvals.allow("example.com", 443, HTTPS).await);
+            // The command goes on after the refusal; it is stopped.
+            std::future::pending::<()>().await;
+        });
+        let told = tokio::time::timeout(std::time::Duration::from_secs(30), stopped)
             .await
-            .expect("the command is stopped");
+            .expect("the command is stopped")
+            .unwrap_err();
         assert!(
             told.contains("denied network access to example.com:443"),
             "{told}"
         );
+    }
+
+    /// A command that ends as soon as its connection is refused, as
+    /// `curl …; echo done` does, still reports the refusal: the refusal
+    /// and the command's end are both there when the result is decided,
+    /// and the refusal decides it. Racing them, the command's own result
+    /// won about half the time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_wins_over_a_command_that_ends_with_it() {
+        let (approvals, _) = approvals(ApprovalDecision::Reject);
+        for run in 0..200 {
+            let call = approvals.register("call_1", "curl https://example.com; echo done");
+            let result = call
+                .watch(async {
+                    approvals.allow("example.com", 443, HTTPS).await;
+                    "done"
+                })
+                .await;
+            let told = result.unwrap_err();
+            assert!(told.contains("example.com:443"), "run {run}: {told}");
+        }
+    }
+
+    /// Without a refusal the command's own result stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_a_refusal_the_result_stands() {
+        let (approvals, _) = approvals(ApprovalDecision::Approve);
+        let call = approvals.register("call_1", "curl https://example.com");
+        let result = call
+            .watch(async { approvals.allow("example.com", 443, HTTPS).await })
+            .await;
+        assert_eq!(result, Ok(true));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

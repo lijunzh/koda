@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::{EngineEvent, EngineSink};
 use crate::goal::{Goal, GoalVerdict};
-use crate::providers::{ChatMessage, LlmProvider, StreamChunk, ToolDefinition};
+use crate::providers::{ChatMessage, LlmProvider, ToolDefinition};
 
 /// The most the evaluator may write, thinking included: room for a model
 /// that thinks before it answers, and a bound on one that doesn't stop.
@@ -132,32 +132,19 @@ async fn ask(
         ..settings.clone()
     };
     let started = Instant::now();
-    let collector = tokio::select! {
-        result = provider.chat_stream(&messages, tool_defs, &settings) => result?,
-        _ = cancel.cancelled() => return Ok(None),
+    let Some(reply) = crate::inference_helpers::read_whole_reply(
+        provider.chat_stream(&messages, tool_defs, &settings),
+        cancel,
+    )
+    .await?
+    else {
+        return Ok(None);
     };
-    let mut rx = collector.rx;
-    let mut text = String::new();
-    let mut first_chunk = None;
-    let mut usage = None;
-    loop {
-        let chunk = tokio::select! {
-            chunk = rx.recv() => chunk,
-            _ = cancel.cancelled() => {
-                collector.handle.abort();
-                return Ok(None);
-            }
-        };
-        first_chunk.get_or_insert_with(|| started.elapsed());
-        match chunk {
-            Some(StreamChunk::TextDelta(delta)) => text.push_str(&delta),
-            Some(StreamChunk::Done(done)) => usage = Some(done),
-            Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
-            Some(_) => {}
-            None => break,
-        }
-    }
-    let usage = usage.unwrap_or_default();
+    let crate::inference_helpers::WholeReply {
+        text,
+        usage,
+        first_chunk,
+    } = reply;
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),
     });
