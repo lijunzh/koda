@@ -28,23 +28,20 @@
 //! to read from it or to clean it.
 //!
 //! **Two files, so no transaction spans a session and its memory.** What
-//! keeps a deleted or confidential session's text out of memory instead:
+//! keeps a deleted session's text out of memory instead:
 //!
-//! - Deleting a session, or marking it confidential, removes its rows
-//!   here right after the sessions' write ([`MemoryStore::forget_sessions`]).
+//! - Deleting a session removes its rows here right after the sessions'
+//!   write ([`MemoryStore::forget_sessions`]).
 //! - A claim reads the session's row after it has written the job, inside
-//!   the job's transaction, and gives up when the session is gone, archived
-//!   or confidential. A result is stored the same way: the session's row is
-//!   read inside the transaction that stores it, and a result for a
-//!   session that is gone or confidential is dropped with its job. Either
-//!   the mark was written before that read, and is seen; or its cleanup
-//!   comes after the transaction, and removes what it wrote.
+//!   the job's transaction, and gives up when the session is gone or
+//!   archived. A result is stored the same way: the session's row is read
+//!   inside the transaction that stores it, and a result for a session
+//!   that is gone is dropped with its job. Either the deletion was written
+//!   before that read, and is seen; or its cleanup comes after the
+//!   transaction, and removes what it wrote.
 //! - A crash between the sessions' write and the cleanup leaves rows
-//!   behind; every pass starts by removing rows whose session is gone or
-//!   confidential ([`MemoryStore::forget_stale_sessions`]).
-//! - Whatever reads summaries later (consolidation, the read path) must
-//!   check the session's mark again when it selects them, as Codex's
-//!   selection checks a thread's memory mode: this file alone can't say.
+//!   behind; every pass starts by removing rows whose session is gone
+//!   ([`MemoryStore::forget_stale_sessions`]).
 //!
 //! Times are Unix seconds.
 //!
@@ -141,8 +138,7 @@ pub enum Stage1JobClaimOutcome {
     SkippedRetryBackoff,
     /// It failed as often as it may; it waits for the session to change.
     SkippedRetryExhausted,
-    /// The session may not be extracted from: it is gone, archived or
-    /// confidential.
+    /// The session may not be extracted from: it is gone or archived.
     SkippedIneligible,
 }
 
@@ -230,8 +226,8 @@ impl MemoryStore {
     /// claimed ([`Self::try_claim_stage1_job`]), which another Koda may
     /// win. A session may be extracted from when it is a person's own and
     /// kept: its source is one of `allowed_sources`, and it is not
-    /// ephemeral, not a sub-agent's, not archived and not confidential; it
-    /// has a preview (someone said something in it); it isn't `current`,
+    /// ephemeral, not a sub-agent's and not archived; it has a preview
+    /// (someone said something in it); it isn't `current`,
     /// the session whose turn started the pass; and it was last updated
     /// within `max_age_days` and at least `min_idle_hours` ago. `worker`
     /// names the claimant in the job's row.
@@ -266,7 +262,6 @@ impl MemoryStore {
               WHERE s.archived_at IS NULL
                 AND s.ephemeral = 0
                 AND s.parent_session_id IS NULL
-                AND s.confidential = 0
                 AND s.preview <> ''
                 AND s.source IN ("
         ));
@@ -335,8 +330,8 @@ impl MemoryStore {
     ///   job's last input, and the tries start again at three.
     ///
     /// Before the claim is committed the session's own row is read, and
-    /// the claim is given up for a session that is gone, archived or
-    /// confidential (Koda's check; see the module's notes on two files).
+    /// the claim is given up for a session that is gone or archived
+    /// (Koda's check; see the module's notes on two files).
     pub async fn try_claim_stage1_job(
         &self,
         session_id: &str,
@@ -437,9 +432,10 @@ impl MemoryStore {
         .await?
         .rows_affected();
         if claimed > 0 {
-            // After the job is written and before it is committed: a mark
-            // set before this read is seen here, and the cleanup of one
-            // set after it waits for this transaction and removes the job.
+            // After the job is written and before it is committed: a
+            // deletion written before this read is seen here, and the
+            // cleanup of one written after it waits for this transaction
+            // and removes the job.
             if self.session_state(session_id).await? != SessionState::Extractable {
                 tx.rollback().await?;
                 return Ok(Stage1JobClaimOutcome::SkippedIneligible);
@@ -475,9 +471,9 @@ impl MemoryStore {
     /// stored, replacing an older one. `false`, with nothing stored, when
     /// `ownership_token` no longer holds the job (another claim took it
     /// over after its lease ran out, or the session's cleanup removed
-    /// it), or when the session is gone or confidential by now: its row is
-    /// read before the result is committed, and then its job goes too.
-    /// A session archived meanwhile keeps its result.
+    /// it), or when the session is gone by now: its row is read before the
+    /// result is committed, and then its job goes too. A session archived
+    /// meanwhile keeps its result.
     pub async fn mark_stage1_job_succeeded(
         &self,
         session_id: &str,
@@ -493,10 +489,7 @@ impl MemoryStore {
             tx.commit().await?;
             return Ok(false);
         }
-        if matches!(
-            self.session_state(session_id).await?,
-            SessionState::Gone | SessionState::Confidential
-        ) {
+        if self.session_state(session_id).await? == SessionState::Gone {
             forget(&mut tx, session_id).await?;
             tx.commit().await?;
             return Ok(false);
@@ -696,8 +689,8 @@ impl MemoryStore {
 
     /// Remove what was extracted from `sessions`, and their jobs, so a
     /// claim still running on one stores nothing: for sessions just
-    /// deleted or marked confidential. With no file there is nothing to
-    /// remove, and none is made.
+    /// deleted or rewound. With no file there is nothing to remove, and
+    /// none is made.
     pub async fn forget_sessions(&self, sessions: &[&str]) -> Result<()> {
         if sessions.is_empty() {
             return Ok(());
@@ -726,10 +719,10 @@ impl MemoryStore {
         }
     }
 
-    /// Remove the rows of every session that is gone or confidential by
-    /// now: what a crash between a session's deletion or mark and its
-    /// cleanup left behind. Every pass starts with it. Returns how many
-    /// sessions' rows went; none, with no file made, when there is no file.
+    /// Remove the rows of every session that is gone by now: what a crash
+    /// between a session's deletion and its cleanup left behind. Every
+    /// pass starts with it. Returns how many sessions' rows went; none,
+    /// with no file made, when there is no file.
     pub async fn forget_stale_sessions(&self) -> Result<usize> {
         let Some(pool) = self.existing().await? else {
             return Ok(0);
@@ -744,9 +737,8 @@ impl MemoryStore {
         .await?;
         let mut stale: Vec<&str> = Vec::new();
         for ids in known.chunks(SESSIONS_PER_QUERY) {
-            let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "SELECT id FROM sessions WHERE confidential = 0 AND id IN (",
-            );
+            let mut sql =
+                sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM sessions WHERE id IN (");
             let mut list = sql.separated(", ");
             for (id,) in ids {
                 list.push_bind(id.as_str());
@@ -761,15 +753,11 @@ impl MemoryStore {
                     .filter(|id| !kept.contains(id)),
             );
         }
-        // Each read again as its rows go: a session may have been
-        // unmarked since the list was made.
+        // Each read again as its rows go.
         let mut forgotten = 0;
         for session_id in stale {
             let mut tx = pool.begin_immediate().await?;
-            if matches!(
-                self.session_state(session_id).await?,
-                SessionState::Gone | SessionState::Confidential
-            ) {
+            if self.session_state(session_id).await? == SessionState::Gone {
                 forget(&mut tx, session_id).await?;
                 forgotten += 1;
             }
@@ -780,17 +768,15 @@ impl MemoryStore {
 
     /// What has become of session `session_id`, by its own row.
     async fn session_state(&self, session_id: &str) -> Result<SessionState> {
-        let row: Option<(bool, bool)> = sqlx::query_as(
-            "SELECT confidential, archived_at IS NOT NULL FROM sessions WHERE id = ?",
-        )
-        .bind(session_id)
-        .fetch_optional(&self.sessions)
-        .await?;
+        let row: Option<(bool,)> =
+            sqlx::query_as("SELECT archived_at IS NOT NULL FROM sessions WHERE id = ?")
+                .bind(session_id)
+                .fetch_optional(&self.sessions)
+                .await?;
         Ok(match row {
             None => SessionState::Gone,
-            Some((true, _)) => SessionState::Confidential,
-            Some((false, true)) => SessionState::Archived,
-            Some((false, false)) => SessionState::Extractable,
+            Some((true,)) => SessionState::Archived,
+            Some((false,)) => SessionState::Extractable,
         })
     }
 }
@@ -800,8 +786,6 @@ impl MemoryStore {
 enum SessionState {
     /// Deleted: nothing of it is kept.
     Gone,
-    /// Confidential: nothing of it is kept, and it isn't claimed.
-    Confidential,
     /// Archived: it isn't claimed, and what was extracted stays.
     Archived,
     /// None of those.

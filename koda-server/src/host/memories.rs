@@ -33,12 +33,11 @@
 //! back), so a server that is down isn't asked in a loop. A turn that
 //! starts stops the pass at once: the sessions it had claimed are given
 //! back unfinished, with their tries, and the rest waits for the next
-//! quiet stretch. It is the brief draft's rule
-//! ([`super::confidential_brief`]) with a longer wait, told of turns the
-//! same way ([`crate::session::TurnWatch`]).
+//! quiet stretch. The host is told of turns by its sessions' tasks
+//! ([`crate::session::TurnWatch`]).
 //!
 //! **A pass**, in Codex's order with one step added: the rows of
-//! sessions deleted or marked confidential since are swept (Koda's step,
+//! sessions deleted since are swept (Koda's step,
 //! for a cleanup a crash cut short), and rows unused for too long are
 //! pruned; the sessions due are claimed in the store, so several Kodas on
 //! one store never extract the same session twice; then each claimed
@@ -52,12 +51,11 @@
 //! settles the session until it changes; a failure is retried an hour
 //! later, three times at most.
 //!
-//! **What is never extracted:** a confidential session, on any model. Its
-//! summary would be consolidated into what every later session is given,
-//! remote ones among them. The claim reads the mark before it commits, the
-//! mark is read again before the request is built and again as the answer
-//! is stored, and marking a session deletes its summary and its job
-//! (`koda_state::memories` says how that holds across two files).
+//! **A session deleted meanwhile** is dropped: the claim reads the
+//! session's row before it commits, it is read again before the request
+//! is built and again as the answer is stored, and deleting a session
+//! deletes its summary and its job (`koda_state::memories` says how that
+//! holds across two files).
 //!
 //! [`Host::extract_memories_now`] runs one pass on demand, without the
 //! waits.
@@ -125,7 +123,7 @@ pub(crate) struct PassStats {
     /// The ones that failed, to be tried again later.
     pub failed: usize,
     /// The ones given back because the pass was stopped, or dropped
-    /// because the session was deleted or marked confidential meanwhile.
+    /// because the session was deleted meanwhile.
     pub released: usize,
 }
 
@@ -540,13 +538,13 @@ impl Host {
         }
         let store = self.context.db.memories();
         // Free, so both come first, as Codex prunes first. Rows of a
-        // session deleted or marked confidential whose cleanup never ran:
-        // the store is a file of its own, so no transaction ties the two.
+        // session deleted whose cleanup never ran: the store is a file of
+        // its own, so no transaction ties the two.
         match store.forget_stale_sessions().await {
             Ok(0) => {}
-            Ok(swept) => tracing::info!(
-                "memory: removed the rows of {swept} deleted or confidential session(s)"
-            ),
+            Ok(swept) => {
+                tracing::info!("memory: removed the rows of {swept} deleted session(s)")
+            }
             Err(e) => tracing::warn!("memory: couldn't sweep stale sessions' rows: {e:#}"),
         }
         match store
@@ -663,12 +661,11 @@ impl Host {
         if contents.is_empty() {
             return self.job_empty(&claim).await;
         }
-        // Read now that the request is ready: the session's text goes to
-        // no model once it is marked confidential, and a session deleted
-        // meanwhile has none to send.
+        // Read now that the request is ready: a session deleted meanwhile
+        // has no text to send.
         let session = match db.get_session(id).await {
-            Ok(Some(session)) if !session.confidential => session,
-            Ok(_) => {
+            Ok(Some(session)) => session,
+            Ok(None) => {
                 // Nothing of it is kept, a job included.
                 if let Err(e) = db.memories().forget_sessions(&[id]).await {
                     tracing::warn!(session_id = id, "memory: couldn't drop the job: {e:#}");
@@ -735,8 +732,8 @@ impl Host {
             .await;
         match stored {
             Ok(true) => JobOutcome::Stored,
-            // The claim was lost: the session was deleted or marked
-            // confidential, or another Koda took the job over.
+            // The claim was lost: the session was deleted, or another
+            // Koda took the job over.
             Ok(false) => JobOutcome::Released,
             Err(e) => {
                 tracing::warn!(session_id = id, "memory: couldn't store a summary: {e:#}");

@@ -163,11 +163,6 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
     let archived = session(&db, &tmp, &cli, "-7 hours").await;
     db.archive_session(&archived).await.unwrap();
     left.push(("archived", archived));
-    let confidential = session(&db, &tmp, &cli, "-7 hours").await;
-    db.set_session_confidential(&confidential, true)
-        .await
-        .unwrap();
-    left.push(("confidential", confidential));
     // Nobody spoke in it: no preview.
     let silent = db
         .create_session_from("default", tmp.path(), &cli)
@@ -500,12 +495,11 @@ async fn a_released_job_is_claimed_again_at_once() {
     assert_eq!(job::<i64>(&db, &id, "retry_remaining").await, Some(2));
 }
 
-/// Deleting a session takes what was extracted from it and its job.
-/// Marking it confidential does too, so a claim still running on it
-/// stores nothing, and it is never claimed while marked. Archiving keeps
-/// what was extracted, and the session is not extracted from again.
+/// Deleting a session takes what was extracted from it and its job, so a
+/// claim still running on it stores nothing. Archiving keeps what was
+/// extracted, and the session is not extracted from again.
 #[tokio::test]
-async fn deleting_or_marking_a_session_takes_its_memory_and_archiving_keeps_it() {
+async fn deleting_a_session_takes_its_memory_and_archiving_keeps_it() {
     let (db, tmp) = setup().await;
     let cli = from(source::CLI);
     let extracted = async |ago: &str| {
@@ -529,44 +523,18 @@ async fn deleting_or_marking_a_session_takes_its_memory_and_archiving_keeps_it()
     assert_eq!(rows(&deleted).await, (false, false));
     assert_eq!(rows(&kept).await, (true, true), "another session's stay");
 
-    // Marked while a pass has it claimed again after a resume.
-    let marked = extracted("-2 days").await;
-    touch(&db, &marked, "-7 hours").await;
-    let at = updated(&db, &marked).await;
-    let running = claim_token(&db, &marked, at).await;
-    db.set_session_confidential(&marked, true).await.unwrap();
-    assert_eq!(rows(&marked).await, (false, false));
+    // Deleted while a pass has it claimed again after a resume.
+    let doomed = extracted("-2 days").await;
+    touch(&db, &doomed, "-7 hours").await;
+    let at = updated(&db, &doomed).await;
+    let running = claim_token(&db, &doomed, at).await;
+    assert!(db.delete_session(&doomed).await.unwrap());
+    assert_eq!(rows(&doomed).await, (false, false));
     let stored = db
         .memories()
-        .mark_stage1_job_succeeded(&marked, &running, at, "leak", None);
-    assert!(!stored.await.unwrap(), "the claim went with the mark");
-    assert_eq!(rows(&marked).await, (false, false));
-    assert_eq!(
-        claim(&db, &marked, at).await,
-        Stage1JobClaimOutcome::SkippedIneligible
-    );
-    // Unmarked, it is due again from the start.
-    db.set_session_confidential(&marked, false).await.unwrap();
-    assert_eq!(claimed_ids(&db, None, defaults()).await, [marked.as_str()]);
-
-    // Marked as the user marks it, forks included.
-    let source_session = extracted("-7 hours").await;
-    let fork = db
-        .fork_session(&source_session, "fork", tmp.path(), &cli)
-        .await
-        .unwrap();
-    touch(&db, &fork, "-7 hours").await;
-    let at = updated(&db, &fork).await;
-    let token = claim_token(&db, &fork, at).await;
-    let stored = db
-        .memories()
-        .mark_stage1_job_succeeded(&fork, &token, at, "summary", None);
-    assert!(stored.await.unwrap());
-    db.mark_confidential_with_forks(&source_session)
-        .await
-        .unwrap();
-    assert_eq!(rows(&source_session).await, (false, false));
-    assert_eq!(rows(&fork).await, (false, false));
+        .mark_stage1_job_succeeded(&doomed, &running, at, "leak", None);
+    assert!(!stored.await.unwrap(), "the claim went with the session");
+    assert_eq!(rows(&doomed).await, (false, false));
 
     let archived = extracted("-2 days").await;
     db.archive_session(&archived).await.unwrap();
@@ -647,17 +615,8 @@ async fn unused_rows_are_pruned_and_not_extracted_again() {
     assert!(claimed_ids(&db, None, params).await.is_empty());
 }
 
-/// Session `id` marked confidential in the sessions' database alone, as
-/// if Koda had stopped before the cleanup that follows the mark.
-async fn mark_without_cleanup(db: &Database, id: &str) {
-    sqlx::query("UPDATE sessions SET confidential = 1 WHERE id = ?")
-        .bind(id)
-        .execute(db.pool())
-        .await
-        .unwrap();
-}
-
-/// Session `id` deleted from the sessions' database alone, the same way.
+/// Session `id` deleted from the sessions' database alone, as if Koda had
+/// stopped before the cleanup that follows the deletion.
 async fn delete_without_cleanup(db: &Database, id: &str) {
     for sql in [
         "DELETE FROM messages WHERE session_id = ?",
@@ -669,7 +628,7 @@ async fn delete_without_cleanup(db: &Database, id: &str) {
 
 /// The store's file is made when a pass first has a session to claim,
 /// and not before: not by a pass with nothing to claim, by a read, by a
-/// cleanup, or by deleting or marking a session. Once made it is the
+/// cleanup, or by deleting a session. Once made it is the
 /// owner's only, at its own schema version, and the sessions' database
 /// has neither its tables nor a new version.
 #[tokio::test]
@@ -696,8 +655,7 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
     );
     assert_eq!(store.forget_stale_sessions().await.unwrap(), 0);
     store.forget_sessions(&[fresh.as_str()]).await.unwrap();
-    db.set_session_confidential(&exec, true).await.unwrap();
-    db.mark_confidential_with_forks(&fresh).await.unwrap();
+    assert!(db.delete_session(&exec).await.unwrap());
     assert!(db.delete_session(&doomed).await.unwrap());
     assert!(!path.exists(), "nothing needed the file");
 
@@ -732,7 +690,7 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(sessions_version, 5, "the sessions' schema is as it was");
+    assert_eq!(sessions_version, 6, "the sessions' schema is as it was");
 
     // Another Koda opening the same folder finds the file and its rows.
     let other = Database::open(&tmp.path().join("test.db")).await.unwrap();
@@ -740,10 +698,10 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
     assert_eq!((job.status.as_str(), job.retry_remaining), ("running", 3));
 }
 
-/// What a crash between a session's deletion or mark and its cleanup
-/// leaves behind goes with the next sweep: the rows of a session that is
-/// gone, and of one that is confidential, a job still running among them.
-/// A kept session's rows stay, and so do an archived one's.
+/// What a crash between a session's deletion and its cleanup leaves
+/// behind goes with the next sweep: the rows of a session that is gone, a
+/// job still running among them. A kept session's rows stay, and so do an
+/// archived one's.
 #[tokio::test]
 async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     let (db, tmp) = setup().await;
@@ -762,7 +720,6 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
         (output, store.stage1_job(id).await.unwrap().is_some())
     };
     let deleted = extracted().await;
-    let marked = extracted().await;
     let kept = extracted().await;
     let archived = extracted().await;
     db.archive_session(&archived).await.unwrap();
@@ -770,14 +727,12 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     claim_token(&db, &running, updated(&db, &running).await).await;
 
     delete_without_cleanup(&db, &deleted).await;
-    mark_without_cleanup(&db, &marked).await;
-    mark_without_cleanup(&db, &running).await;
+    delete_without_cleanup(&db, &running).await;
     assert_eq!(rows(&deleted).await, (true, true), "left behind");
-    assert_eq!(rows(&marked).await, (true, true), "left behind");
     assert_eq!(rows(&running).await, (false, true), "left behind");
 
-    assert_eq!(store.forget_stale_sessions().await.unwrap(), 3);
-    for id in [&deleted, &marked, &running] {
+    assert_eq!(store.forget_stale_sessions().await.unwrap(), 2);
+    for id in [&deleted, &running] {
         assert_eq!(rows(id).await, (false, false));
     }
     assert_eq!(rows(&kept).await, (true, true));
@@ -785,22 +740,21 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     assert_eq!(store.forget_stale_sessions().await.unwrap(), 0);
 }
 
-/// A result is stored only for a session that is still there and not
-/// confidential, whatever became of its cleanup: the session's own row is
-/// read as the result is stored, and the job goes with a dropped result.
-/// A session marked or deleted is not claimed either, and a claim on one
-/// leaves no job. Archiving meanwhile keeps the result.
+/// A result is stored only for a session that is still there, whatever
+/// became of its cleanup: the session's own row is read as the result is
+/// stored, and the job goes with a dropped result. A deleted session is
+/// not claimed either, and a claim on one leaves no job. Archiving
+/// meanwhile keeps the result.
 #[tokio::test]
-async fn a_result_for_a_session_gone_or_marked_meanwhile_is_dropped() {
+async fn a_result_for_a_session_gone_meanwhile_is_dropped() {
     let (db, tmp) = setup().await;
     let store = db.memories();
     let cli = from(source::CLI);
-    for (what, kept) in [("marked", false), ("deleted", false), ("archived", true)] {
+    for (what, kept) in [("deleted", false), ("archived", true)] {
         let id = session(&db, &tmp, &cli, "-7 hours").await;
         let at = updated(&db, &id).await;
         let token = claim_token(&db, &id, at).await;
         match what {
-            "marked" => mark_without_cleanup(&db, &id).await,
             "deleted" => delete_without_cleanup(&db, &id).await,
             _ => {
                 db.archive_session(&id).await.unwrap();

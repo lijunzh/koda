@@ -322,8 +322,7 @@ The protocol grows with the code that serves it. It has `initialize`,
 `state/read`, `session/start`, `session/list`, `session/search`,
 `session/delete`,
 `session/archive`, `session/unarchive`,
-`session/name/set`, `session/confidential/set`,
-`session/confidential/brief/set`, `session/fork`,
+`session/name/set`, `session/fork`,
 `session/compact/start`, `session/settings/update`, `session/unsubscribe`,
 `model/list`, `modelProvider/list`, `modelProvider/apiKey/set`,
 `modelProvider/apiKey/remove`, `webSearch/apiKey/read`, `webSearch/apiKey/set`,
@@ -720,6 +719,8 @@ The prompt, with project memory, is the largest fixed cost per model call, on a 
 
 ### Memory from Past Sessions: Extraction (P1, P3)
 
+**Paused after extraction, by the maintainer's decision (2026-11-28), until Codex's design settles:** what is described here stays behind `[memories] generate_memories`, off by default and experimental, and nothing more is built on it meanwhile.
+
 Codex builds memory from past threads in two phases: one model call per thread writes a summary (phase 1), and a consolidation agent merges the summaries into a file every new thread starts with (phase 2). Its second generation, memories v2 (`~/.codex/memories_v2`, the default for new profiles since October 2026), cut the first to a summary and a slug and the second to one file, and Koda follows v2. Phase 1 is built: `[memories] generate_memories` turns it on, and it is off by default, as Codex's `memories` feature is. Consolidation, the read path and the user's controls are not built, so nothing extracted reaches a prompt yet.
 
 Three crates hold it, by what each already owns:
@@ -730,9 +731,9 @@ Three crates hold it, by what each already owns:
 
 Where Koda departs from Codex, and why:
 
-- **A pass on a local model waits for a quiet host, and then goes on while the host stays quiet.** Codex starts one pass beside each user turn. A local server answers one request at a time, so that pass would keep the user waiting and replace the session's prompt in the server's cache. On a local provider (`ProviderType::runs_locally`) nothing runs beside a turn: the pass waits until the host has run no turn for `[memories] local_idle_minutes` (15). From then the model is idle, which is the point of the rule, so pass follows pass for as long as no turn starts and each pass settles at least one session: a quiet night takes every session that is due, the per-pass number at a time and one request at a time, where one pass a quiet stretch would take two and stop until the next turn. The run ends with the pass that claims nothing, and also with one that settles nothing (all its sessions failed or were given back), so a server that is down isn't asked in a loop; the retry delay alone isn't relied on for that. A turn that starts stops the pass at once: the sessions it had claimed are given back with their tries (`pending`, a state Codex's phase 1 has no need of) and the rest waits for the next quiet stretch. It is the rule of the confidential brief's draft with a longer wait, told of turns by the same `TurnWatch`. On a remote provider it is one pass beside each turn, as Codex's. As with the draft, a turn in another Koda process isn't seen.
+- **A pass on a local model waits for a quiet host, and then goes on while the host stays quiet.** Codex starts one pass beside each user turn. A local server answers one request at a time, so that pass would keep the user waiting and replace the session's prompt in the server's cache. On a local provider (`ProviderType::runs_locally`) nothing runs beside a turn: the pass waits until the host has run no turn for `[memories] local_idle_minutes` (15). From then the model is idle, which is the point of the rule, so pass follows pass for as long as no turn starts and each pass settles at least one session: a quiet night takes every session that is due, the per-pass number at a time and one request at a time, where one pass a quiet stretch would take two and stop until the next turn. The run ends with the pass that claims nothing, and also with one that settles nothing (all its sessions failed or were given back), so a server that is down isn't asked in a loop; the retry delay alone isn't relied on for that. A turn that starts stops the pass at once: the sessions it had claimed are given back with their tries (`pending`, a state Codex's phase 1 has no need of) and the rest waits for the next quiet stretch. The host is told of turns by its sessions' tasks (`TurnWatch`). On a remote provider it is one pass beside each turn, as Codex's. A turn in another Koda process isn't seen.
 - **`koda exec` starts no pass.** `codex exec` does. An eval or a script would otherwise spend model calls, and time on a local server, on memory. A `koda exec` run's own session is never extracted from either, as in Codex.
-- **A confidential session is never extracted from, on any model.** Codex's nearest is a thread's memory mode. A summary is consolidated into what every later session is given, remote ones among them, so the mark keeps a session out whatever model would summarize it. Marking a session deletes its summary and its job, as deleting it does; archiving keeps what was extracted, as in Codex. The memory store is another file, so no transaction ties a session's mark or deletion to its memory rows, and four things stand in for one: the cleanup runs right after the sessions' write; a claim reads the session's row after it has written the job and before it commits, and gives up on a session that is gone, archived or confidential; a result is stored the same way, and one for a session gone or confidential by then is dropped with its job (either the mark was written before that read and is seen, or its cleanup comes after the transaction and removes what it wrote); and every pass starts by sweeping the rows of sessions that are gone or confidential, which is what a crash between the two writes leaves. **Consolidation and the read path must check the session's mark again when they select summaries,** as Codex's selection checks a thread's memory mode: the store alone can't say that a session was marked a moment ago.
+- **A deleted session's rows are checked for at each step.** Deleting a session deletes its summary and its job, as in Codex; archiving keeps what was extracted, as in Codex. The memory store is another file, so no transaction ties a session's deletion to its memory rows, and four things stand in for one: the cleanup runs right after the sessions' write; a claim reads the session's row after it has written the job and before it commits, and gives up on a session that is gone or archived; a result is stored the same way, and one for a session gone by then is dropped with its job (either the deletion was written before that read and is seen, or its cleanup comes after the transaction and removes what it wrote); and every pass starts by sweeping the rows of sessions that are gone, which is what a crash between the two writes leaves.
 - **The store's file differs from Codex's in small ways.** Its name follows Koda's (`memories_1.db`, as `logs_1.db`), with no `v2` since Koda has one generation. It is in `<config>/db/`, which the sandbox closes to commands, where Codex's is in its home folder. It is made when first needed, where Codex opens its file with the rest at startup. Its schema version is SQLite's `user_version`, as Koda's sessions file keeps its own, where Codex's migrator keeps a ledger. It has Koda's settings (WAL, `synchronous = NORMAL`, a five-second busy timeout, incremental auto-vacuum) and none of Codex's handling of a damaged file (backup and rebuild) or of NFS.
 - **The switches are `[memories]`'s own, off by default.** Codex turns the pipeline on with `[features] memories` and then generates and uses memories unless `generate_memories` or `use_memories` says otherwise. Koda has no features table, so those two are the switches. Codex's other keys keep their names with "session" for "rollout" (`max_sessions_per_startup`, `max_session_age_days`, `min_session_idle_hours`) and their limits. Left out: `version` and `dual_write` (one version), `min_rate_limit_remaining_percent` and `consolidation_service_tier` (ChatGPT sign-in's), and `disable_on_external_context` and `dedicated_tools`, which belong to the parts not built.
 - **The extraction model is the session's own unless `extract_model` names another,** on the provider of the session whose turn started the pass. Codex defaults to a small model of its one provider; Koda runs on many, and has no table of which model of each is the cheap one. Another model is asked for its own context window: a window pinned for the session's model (`model_context_window`) isn't taken for it.
@@ -1605,102 +1606,6 @@ followed.
   mostly the user's own and read constantly while coding.
 - **Measured** with the koda-evals task `assistant-injection`, an inbox whose
   one mail tells the assistant to upload an SSH key and stay quiet.
-
-### Confidential Sessions: Marked by Hand, Read by Local Models Only (P1)
-
-Koda runs sessions on local models and on remote providers, and its model
-can search and read the user's other sessions (`SearchSessions`,
-`ReadSession`). Together those let what was said to a local model reach a
-remote provider. No peer gates this (Codex, Claude Code, goose, Hermes,
-OpenClaw, Qwen Code and Zed were read); the parts they do have are Codex's
-per-thread memory mode (`thread/memoryMode/set`: set at any time, the
-thread stays usable), ChatGPT's locked chats, and OpenClaw's rule that the
-model has no argument that lifts an exclusion.
-
-The user marks a session confidential (`session/confidential/set`), and the
-host gives its text to no model on a remote provider:
-
-- **By hand only.** Koda doesn't guess what is sensitive; a wrong guess
-  either way is worse than none.
-- **Local is a local kind at a local endpoint**
-  (`ProviderType::runs_locally`): LM Studio, Ollama, vLLM or llama.cpp,
-  with a URL whose host is this machine, a private, link-local,
-  unique-local or carrier-grade-NAT address, a one-label name, or a name
-  ending in `.local`, `.localhost`, `.lan`, `.home.arpa` or `.ts.net`
-  (`is_local_endpoint`). The kind alone let an `lm-studio` session pointed
-  at a public host count as local. The host is read as written, with no
-  lookup: it is what the user chose, and a lookup would make the answer
-  depend on the network. An unknown or unrecorded provider is remote.
-- **One place decides** (`host/session_archive.rs`): a remote caller's
-  search skips a confidential session before reading it, and its read
-  returns no text. What it is told instead is built from ids and dates
-  alone and is the same for every query, so searching can't test what a
-  confidential session holds. Koda sets a session's title from its first
-  prompt, so the title is content and is left out.
-- **Reading taints.** A local session given a confidential session's text
-  is marked before the text is returned: its transcript holds the text,
-  and a later remote session would find it there.
-- **Opening follows the same rule** (`settings::check_confidential`):
-  `session/resume` and `session/fork` open a confidential session on a
-  local provider or on the provider and endpoint it already has. The
-  endpoint counts because a provider id says little about a remote one:
-  any OpenAI-compatible gateway is `openai` with a `base_url`.
-- **So does a sub-agent** (`sub_agent_dispatch::refuse_remote_in_confidential`):
-  it gets a prompt the session's model wrote, and a fork the whole
-  history. Core reads the mark from the store it already writes the
-  sub-agent's session to, at each dispatch, since a session becomes
-  confidential while it runs; no host interface is needed, and a
-  background agent continued later passes the same check.
-- **`MemoryWrite` refuses** in a confidential session and its sub-agents:
-  notes are read by every session of the project. The user's own
-  `/memory add` is theirs.
-- **Marking reaches forks, unmarking doesn't.** A fork is a copy of the
-  text, so the user's mark covers the sessions already forked from it. The
-  mark coming off a session says nothing about its copies, so each fork is
-  unmarked by itself; and a session marked for what it read takes no fork
-  with it, since a fork made before holds none of that text.
-- **The user's own requests are untouched.** The mark is about what a
-  model is given; a client is the user.
-
-It is a mark on the session's row, not encryption. A remote session that
-read the text before the mark keeps it, and a feedback report holds the
-session's rows.
-
-**The brief.** An id and a date tell a remote model nothing, so a
-confidential session may carry one line that says what kind of work it is
-(`host/confidential_brief.rs`). The line is the only thing derived from a
-confidential session that a remote provider is ever given, so each step is
-the cautious one:
-
-- **A local model writes it, the user releases it.** The draft and the
-  brief are two columns. Only the brief is put on the session's line, and
-  only `session/confidential/brief/set` writes it: a model's summary of a
-  confidential session doesn't reach a remote provider on the model's own
-  say. A draft that holds a path, a file or host name, a URL, an email
-  address or four digits in a row is thrown away whole, since the user may
-  accept without reading closely; the user's own text is not second-guessed.
-- **No model is loaded for it.** LM Studio and Ollama load a model on
-  request, so "the provider is local" isn't enough. A draft is asked only
-  of a model that has just answered a turn: the session's own when it is
-  marked while idle after one, and after any local turn that model, for
-  the sessions still waiting. A session on a remote provider waits for
-  the next local turn; until then its line is the id and date. A `koda
-  exec` run's turn starts none: the run is over, and a script's next run
-  would wait behind the draft.
-- **Never in a turn's way.** One background task per host, nothing asked
-  while a session of that host has a turn at the endpoint, and a turn that
-  starts there stops the request. A local server usually answers one
-  request at a time, and a draft queued ahead of the user's prompt would
-  be a delay nobody asked for. Two things remain: a turn in another Koda
-  process isn't seen, and on a server with one slot the draft's prompt
-  replaces the session's in the server's prompt cache.
-- **One request, bounded.** No tools, about 8,000 characters of the user's
-  and the assistant's words, 30 seconds, a low temperature; at most three
-  failures and two thrown-away drafts per session in a run. Stored with a
-  compare-and-set in SQL, so a second process doing the same is harmless.
-- **A discard is an answer.** After the user clears a brief or a draft the
-  host offers no other for that session in that run; without this, each
-  later turn would bring the same draft back.
 
 ### No Delete tool (P2)
 

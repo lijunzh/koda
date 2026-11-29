@@ -231,8 +231,8 @@ impl ProviderType {
     /// Whether a model of this provider at `base_url` runs on the user's
     /// own machine or network: a local kind ([`Self::is_local`]) whose
     /// endpoint is a local one ([`is_local_endpoint`]). Without a
-    /// `base_url`, the kind's own endpoint. A confidential session's text
-    /// may be given to such a model and to no other.
+    /// `base_url`, the kind's own endpoint. Such a server usually answers
+    /// one request at a time, so background work waits for it to be idle.
     pub fn runs_locally(&self, base_url: Option<&str>) -> bool {
         self.is_local() && is_local_endpoint(base_url.unwrap_or(self.default_base_url()))
     }
@@ -397,11 +397,6 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
     }
 }
 
-/// Whether two endpoints are the same address, a trailing `/` aside.
-pub fn same_endpoint(a: &str, b: &str) -> bool {
-    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
-}
-
 impl std::fmt::Display for ProviderType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.meta().name)
@@ -508,11 +503,5 @@ mod tests {
         ] {
             assert_eq!(provider.runs_locally(Some(url)), local, "{provider} {url}");
         }
-    }
-
-    #[test]
-    fn endpoints_are_the_same_but_for_a_trailing_slash() {
-        assert!(same_endpoint("http://a/v1/", " http://a/v1"));
-        assert!(!same_endpoint("http://a/v1", "http://b/v1"));
     }
 }
