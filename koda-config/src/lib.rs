@@ -48,6 +48,35 @@ pub mod runtime_env;
 
 pub use mcp_json::mcp_config_overrides;
 
+/// The folder `notes_vault` names: `~` and `~/…` are under the home
+/// folder, and anything else must be absolute. Whether the folder exists is
+/// the caller's to check; a relative path is refused, since it would mean a
+/// different folder in each project.
+pub fn resolve_notes_vault(value: &str) -> Result<PathBuf, String> {
+    expand_notes_vault(value, runtime_env::get("HOME").as_deref())
+}
+
+fn expand_notes_vault(value: &str, home: Option<&str>) -> Result<PathBuf, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("notes_vault is empty; remove the key to unset it".into());
+    }
+    let path = match value.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let home = home.ok_or("notes_vault starts with ~, but HOME isn't set")?;
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(value),
+    };
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "notes_vault {value:?} isn't an absolute path (or one starting with ~/)"
+        ))
+    }
+}
+
 /// Koda's folder: `$XDG_CONFIG_HOME/koda`, else `~/.config/koda`, else
 /// `%APPDATA%\koda` on Windows. The config file, the database and the TUI's
 /// own files live in it, as Codex keeps its files under `$CODEX_HOME`
@@ -240,6 +269,14 @@ pub struct ConfigToml {
     /// log database is the only log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_dir: Option<String>,
+    /// The user's notes vault: a folder of notes (an Obsidian vault, say)
+    /// that sessions in any project are told about, to search before asking
+    /// about something the user may have written down. An absolute path, or
+    /// one starting with `~/` for the home folder ([`resolve_notes_vault`]).
+    /// Writing there asks first, and a "this session" answer covers the
+    /// whole vault for the rest of the session. Unset by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_vault: Option<String>,
     /// Memories Koda generates from past sessions, as Codex's `[memories]`.
     #[serde(default, skip_serializing_if = "MemoriesToml::is_empty")]
     pub memories: MemoriesToml,

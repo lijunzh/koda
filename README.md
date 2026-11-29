@@ -75,6 +75,10 @@ commands and keys.
   servers](https://lijunzh.github.io/koda/mcp.html).
 - **Sessions** saved per project, to resume or fork, and searched by what was
   said in them, by you and by Koda.
+- **Your notes vault:** name the folder you keep notes in (`notes_vault` in
+  `config.toml`, or Settings in the desktop app) and every session knows to
+  look there. Koda asks before writing to it; "this session" covers the whole
+  vault, commands included, until the session ends.
 - **For programs:** `koda exec --json` streams the run as JSON-RPC lines, and
   `koda serve --stdio` serves Koda's [client
   protocol](https://lijunzh.github.io/koda/serve.html) to a GUI, an editor or a

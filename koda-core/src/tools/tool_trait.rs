@@ -138,6 +138,15 @@ pub struct ToolExecCtx<'a> {
     /// every per-tool function today.
     pub project_root: &'a std::path::Path,
 
+    /// The user's notes vault, if the session has one. `Write` and `Edit`
+    /// land there only when [`Self::vault_approved`].
+    pub notes_vault: Option<&'a std::path::Path>,
+
+    /// Whether this call asked and was approved
+    /// ([`crate::tools::CallApproval::confirmed`]), which lets `Write` and
+    /// `Edit` land in the notes vault.
+    pub vault_approved: bool,
+
     /// File-read cache shared with [`crate::tools::ToolRegistry`].
     /// Held as `&Arc<...>` (rather than `&Mutex<...>` directly)
     /// because file tools sometimes need to clone the handle to
@@ -452,6 +461,15 @@ impl<'a> ToolExecCtx<'a> {
     /// the same set of provided values. If a future field can't be
     /// safely defaulted, this constructor stops compiling and the
     /// test author has to think about the field. Good failure mode.
+    /// Where this call's `Write` or `Edit` may land.
+    pub fn write_scope(&self) -> crate::tools::WriteScope<'a> {
+        crate::tools::WriteScope {
+            project_root: self.project_root,
+            notes_vault: self.notes_vault,
+            vault_approved: self.vault_approved,
+        }
+    }
+
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // test fixture, all args are borrows
     pub(crate) fn for_test(
@@ -466,6 +484,8 @@ impl<'a> ToolExecCtx<'a> {
     ) -> Self {
         Self {
             project_root,
+            notes_vault: None,
+            vault_approved: false,
             read_cache,
             fs,
             caps,
@@ -615,6 +635,8 @@ mod tests {
     ) -> ToolExecCtx<'a> {
         ToolExecCtx {
             project_root: root,
+            notes_vault: None,
+            vault_approved: false,
             read_cache: cache,
             fs,
             caps,

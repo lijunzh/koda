@@ -53,6 +53,8 @@ reopens in Plan, and one switched to Auto writes as an Auto session does.
 | Edit or Write in a temp directory (`/tmp`, `$TMPDIR`) | ✅ runs | ❌ refused |
 | Edit or Write of Koda's own settings (`~/.config/koda`) | ⏸ asks | ❌ refused |
 | Edit or Write in `.git`, `.koda/agents` or `.koda/skills` | ⏸ asks | ❌ refused |
+| Edit or Write in your [notes vault](#the-notes-vault) | ⏸ asks; "this session" covers the vault | ❌ refused |
+| Edit or Write in the notes vault's `.git` | ⏸ asks | ❌ refused |
 | An MCP tool its server doesn't mark read-only, or non-destructive and closed-world ([MCP](./mcp.md#which-tools-ask)) | ⏸ asks | ❌ refused |
 | Edit or Write anywhere else outside the project | ❌ refused | ❌ refused |
 
@@ -120,7 +122,8 @@ Clients see a sub-agent's request as `item/toolCall/requestApproval` with an
 These apply in both modes:
 
 1. **Kernel sandbox** (macOS seatbelt / Linux bwrap) restricts file
-   writes to the project directory, `/tmp` and `$TMPDIR`, as Codex's does
+   writes to the project directory, `/tmp` and `$TMPDIR` (and the notes
+   vault once you allow it for the session), as Codex's does
    (package caches such as `~/.cargo` are read-only), keeps `.git` read-only, and protects credential
    directories and files. See [Sandbox](./sandbox.md).
 2. **Outside-project floor:** Edit and Write work only in the project and
@@ -166,12 +169,50 @@ What `s` covers is what the prompt showed:
 - **A host off the proxy's allow-list:** the host, protocol and port, for
   every later connection ([Sandbox](./sandbox.md#a-host-that-isnt-on-the-list)).
 - **A web page:** the site.
+- **An edit in your notes vault:** the whole vault, as Codex's `grant_root`:
+  every later Edit and Write there (its `.git` aside), and every command,
+  which may then write there in the sandbox. The prompt shows
+  `` [s] edits in ~/notes this session ``.
 - **On a machine with no sandbox:** the exact command, or the file for Edit and
   Write.
 
-Destructive actions and anything outside the project ask every time. The
-allow lives in memory for this session only, as in Codex. Koda never writes
+Destructive actions and anything else outside the project ask every time.
+The allow lives in memory for this session only, as in Codex. Koda never writes
 it to a config file, so a new session or a restart asks again.
+
+## The notes vault
+
+`notes_vault` in `config.toml` (or Settings → Notes in the desktop app) names
+the folder you keep notes in, such as an Obsidian vault. Every session's
+instructions then carry a few lines saying where it is: to search it before
+asking you about something you may have written down, and, when it has an
+`AGENTS.md`, to read that before writing there. Reading it needs nothing:
+Koda's tools read anywhere.
+
+Writing there asks first, as an edit outside the project does, but the
+prompt offers "this session":
+
+- **`y`** writes that one file. The next edit in the vault asks again, and a
+  command still can't write there.
+- **`s`** writes it and allows the whole vault for the rest of the session:
+  later Edit and Write calls there run without asking, and sandboxed commands
+  may write there too, as Codex adds a granted root to its sandbox (see
+  [Sandbox](./sandbox.md#write-restrictions)). The vault's `.git` stays as a
+  project's is: an edit there asks every time, and commands can't write it.
+  A sub-agent's edit counts the same, and a yes given to one covers the
+  whole session.
+- **Before that yes,** a command that writes in the vault fails in the
+  sandbox, and the model asks to run it outside, as for any folder outside
+  the project.
+
+Plan refuses edits there as it refuses every edit. `koda exec`, with nobody
+to ask, refuses them too, as it refuses an edit of `.git` or Koda's
+settings. The allow is never saved: a new session, or a restart, asks again.
+
+A session started in the vault, or in a folder of it, works on it as its
+project: its own files follow the project's rules, and only the rest of the
+vault asks. A session started in a folder that holds the vault (your home
+folder) still asks for the vault.
 
 ## Per-agent trust declaration
 

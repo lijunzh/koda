@@ -410,6 +410,35 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
     policy
 }
 
+/// `policy` with the user's notes vault writable, its `.git` aside: an Auto
+/// command's sandbox once the person allowed the vault for the session
+/// ([`crate::trust::notes_vault_key`]), as Codex adds a granted root to the
+/// sandbox's writable roots. The vault is resolved through symlinks, as the
+/// project root is, and its `.git` stays read-only as the project's does.
+/// The parent's denies stay: both backends apply `deny_write_within_allow`
+/// after `allow_write`, so a sub-agent's composed policy isn't widened past
+/// what its denies keep out.
+pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolicy {
+    let mut policy = policy.clone();
+    let vault = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
+    let git = vault.join(".git");
+    let git_denies = if git.is_file() {
+        git_file_denies(&git)
+    } else if git.is_dir() || !cfg!(target_os = "linux") {
+        // Seatbelt denies a path that doesn't exist yet, so a `git init`
+        // there can't add hooks. bwrap binds only what exists.
+        vec![git]
+    } else {
+        Vec::new()
+    };
+    policy.fs.allow_write.push(vault.into());
+    policy
+        .fs
+        .deny_write_within_allow
+        .extend(git_denies.into_iter().map(Into::into));
+    policy
+}
+
 /// `[sandbox] allow_local_binding` in the user's config file: every local
 /// port, both ways, for a test that starts a server and connects to it, a
 /// database, a dev server started outside Koda. Off by default, as Codex's
@@ -545,6 +574,104 @@ fn warn_if_unavailable_once(runtime: &dyn SandboxRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── The notes vault after a session grant ─────────────────────────────
+
+    /// The grant adds the vault, resolved through links, to what commands
+    /// may write and keeps its `.git` read-only, after what the policy
+    /// already allows and denies.
+    #[test]
+    fn a_granted_vault_is_writable_except_its_git() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes");
+        std::fs::create_dir_all(vault.join(".git")).unwrap();
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(&vault, &link).unwrap();
+        let canon = vault.canonicalize().unwrap();
+        let project = home.path().join("code");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let base = policy_for_agent(crate::trust::TrustMode::Auto, &project);
+        let granted = with_writable_vault(&base, &link);
+        let paths = |list: &[koda_sandbox::policy::PathPattern]| {
+            list.iter()
+                .map(|p| p.as_path().to_path_buf())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(&granted.fs.allow_write),
+            [paths(&base.fs.allow_write), vec![canon.clone()]].concat()
+        );
+        assert_eq!(
+            paths(&granted.fs.deny_write_within_allow),
+            [
+                paths(&base.fs.deny_write_within_allow),
+                vec![canon.join(".git")]
+            ]
+            .concat()
+        );
+        // The rest of the policy is the parent's.
+        assert_eq!(granted.net, base.net);
+        assert_eq!(granted.fs.deny_read, base.fs.deny_read);
+    }
+
+    /// What each kernel backend is given for a granted vault: bwrap binds it
+    /// writable, then its `.git` read-only on top; Seatbelt allows writes
+    /// under it, then denies them under `.git` (last match wins).
+    #[test]
+    fn a_granted_vault_reaches_the_backend_after_its_allow() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes");
+        std::fs::create_dir_all(vault.join(".git")).unwrap();
+        let canon = vault.canonicalize().unwrap();
+        let project = home.path().join("code");
+        std::fs::create_dir_all(&project).unwrap();
+        let policy = with_writable_vault(
+            &policy_for_agent(crate::trust::TrustMode::Auto, &project),
+            &vault,
+        );
+        let v = canon.to_string_lossy().into_owned();
+        let git = canon.join(".git").to_string_lossy().into_owned();
+        #[cfg(target_os = "linux")]
+        {
+            if !koda_sandbox::bwrap::is_available() {
+                koda_sandbox::skip_test("bwrap not available");
+                return;
+            }
+            let cmd = koda_sandbox::bwrap::build_command("true", &project, &policy).unwrap();
+            let args: Vec<String> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let at = |flag: &str, path: &str| {
+                args.windows(3)
+                    .position(|w| w[0] == flag && w[1] == path && w[2] == path)
+                    .unwrap_or_else(|| panic!("{flag} {path} in {args:?}"))
+            };
+            assert!(at("--bind", &v) < at("--ro-bind", &git), "{args:?}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let cmd = koda_sandbox::seatbelt::build_command("true", &project, &policy).unwrap();
+            let profile: String = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let at = |rule: String| {
+                profile
+                    .find(&rule)
+                    .unwrap_or_else(|| panic!("{rule} in {profile}"))
+            };
+            assert!(
+                at(format!("(allow file-write* (subpath \"{v}\"))"))
+                    < at(format!("(deny file-write* (subpath \"{git}\"))"))
+            );
+        }
+        let _ = (v, git);
+    }
 
     // ── Phase 3b: proxy env-var injection ──────────────────────────────────
 

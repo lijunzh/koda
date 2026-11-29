@@ -25,6 +25,9 @@ interface KodaBridge {
   deleteSession(id: string): Promise<boolean>;
   setMode(id: string, mode: 'auto' | 'plan'): Promise<boolean>;
   setAppPrefs(prefs: { notifications: boolean; keepAwake: boolean }): Promise<void>;
+  notesVault(): Promise<string | null>;
+  pickNotesVault(): Promise<string | null>;
+  clearNotesVault(): Promise<string | null>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;
   retry(): Promise<void>;
   relaunch(): Promise<void>;

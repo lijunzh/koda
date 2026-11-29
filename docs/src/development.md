@@ -478,7 +478,11 @@ npm start                 # build into out/ and open the app
   in. Notifications and "Keep computer awake" are the main process's to act
   on: the page sends the two switches (`setAppPrefs`), and
   `src/main/app-prefs.ts` checks their shape, gates the notifications and
-  holds Electron's `powerSaveBlocker`.
+  holds Electron's `powerSaveBlocker`. Notes is the one section kept in
+  Koda's `config.toml`: the notes vault, read and written by the main process
+  (`src/main/notes-vault.ts`, `config/read` and `config/batchWrite` of
+  `notes_vault` only), to a folder the user picks in the system's dialog, as
+  the relay keeps the config methods closed to the page.
 - **The look** (`src/renderer/styles.css`): every colour, corner and gap
   comes from the tokens at the top of the file, set once for light and once
   for dark, after Claude Code's desktop app (neutral white and grey in

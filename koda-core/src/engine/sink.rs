@@ -862,6 +862,7 @@ mod tests {
             preview: None,
             effect: crate::tools::ToolEffect::Destructive,
             allow_for_session: false,
+            grant_root: None,
         });
         let lines = sink.take_lines();
         assert_eq!(lines.len(), 1);
@@ -1581,6 +1582,7 @@ mod tests {
             preview: None,
             effect: crate::tools::ToolEffect::LocalMutation,
             allow_for_session: false,
+            grant_root: None,
         };
         let (kind, payload) = classify_for_persist(&event, Some("parent-call"))
             .expect("ApprovalRequest must persist on sub-agent path");

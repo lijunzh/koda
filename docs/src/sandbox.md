@@ -63,6 +63,13 @@ through Bash, inside the kernel sandbox.
 Bash commands can only write to Codex's writable roots:
 - The project directory, except `.git`, which is read-only
 - `/tmp` and `$TMPDIR`
+- Your [notes vault](./approval.md#the-notes-vault), once you allowed it for
+  the session (`s` on an edit there), except its `.git`, which is read-only.
+  It is added to that session's sandbox, resolved through symlinks, for
+  every later command in Auto, as Codex adds a granted root to its writable
+  roots: a Seatbelt `allow file-write*` rule on macOS and a writable bind on
+  Linux, with the vault's `.git` denied after it. Before that answer, and in
+  any other session, a command can't write there. Plan never gets it.
 
 Package caches in your home folder (`~/.cargo`, `~/.npm`, `~/.cache`) are
 read-only, as in Codex: a command could otherwise put a program in
@@ -84,7 +91,8 @@ to run them outside it (see
 [When a command needs to leave the sandbox](#when-a-command-needs-to-leave-the-sandbox)).
 
 The in-process file tools (`Write`, `Edit`) enforce the
-same perimeter via `safe_resolve_path` (logical check) and
+same perimeter, plus the notes vault for a call you approved, via
+`safe_resolve_path` (logical check) and
 `koda_sandbox::fs::verify_mutation_safe` (canonicalizing
 symlink-aware check). The two layer: the first rejects literal
 `../etc/passwd` style escapes, the second rejects symlink escapes

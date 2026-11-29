@@ -39,7 +39,11 @@ they were private.
 ## Instructions and notes are sent apart
 
 Memory opens the first user message, not the system prompt, as in Claude
-Code and Codex, in two blocks:
+Code and Codex, in two blocks, with a third between them when you set a
+[notes vault](./approval.md#the-notes-vault): a few lines saying where your
+notes are, to search them before asking you, and to read the vault's
+`AGENTS.md` (named only when there is one) before writing there. Its
+contents aren't sent.
 
 1. **The instruction files.** The model is told they are the project's
    instructions and tips, ranked above Koda's built-in guidance and below
