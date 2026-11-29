@@ -2557,6 +2557,7 @@ impl HostSink {
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,
+                grant_root: None,
             };
             return Ok(match policy_answer(&event) {
                 Some((_, EngineCommand::ApprovalResponse { decision, .. })) => decision,
@@ -2854,14 +2855,15 @@ fn policy_answer(event: &EngineEvent) -> Option<(String, EngineCommand)> {
                 }
             } else if matches!(tool_name.as_str(), "Write" | "Edit") {
                 // An edit asks only for what nobody should change unwatched:
-                // Koda's settings, `.git`, agents and skills, or every edit
-                // with no sandbox. Codex's `exec` rejects what would ask.
+                // Koda's settings, `.git`, agents and skills, the user's
+                // notes vault, or every edit with no sandbox. Codex's
+                // `exec` rejects what would ask.
                 ApprovalDecision::RejectAuto {
                     reason: format!(
                         "'{tool_name}' auto-rejected: this edit needs a person's yes (Koda's \
-                         settings, .git, agents or skills, or a machine with no kernel \
-                         sandbox), and headless mode has none. Leave that file alone, or \
-                         tell the operator what to change."
+                         settings, .git, agents or skills, the user's notes vault, or a \
+                         machine with no kernel sandbox), and headless mode has none. Leave \
+                         that file alone, or tell the operator what to change."
                     ),
                 }
             } else if !koda_core::sandbox::is_available()
@@ -3059,6 +3061,7 @@ mod tests {
             preview: None,
             effect,
             allow_for_session: false,
+            grant_root: None,
         }
     }
 
@@ -3089,6 +3092,7 @@ mod tests {
             preview: None,
             effect,
             allow_for_session: true,
+            grant_root: None,
         }
     }
 

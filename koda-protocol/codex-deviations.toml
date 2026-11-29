@@ -75,6 +75,7 @@
 "KodaConfigValues.file_mentions" = "config/read gives Koda's config file"
 "KodaConfigValues.mcp_servers" = "config/read gives Koda's config file"
 "KodaConfigValues.mode" = "config/read gives Koda's config file"
+"KodaConfigValues.notes_vault" = "config/read gives Koda's config file: the user's notes vault, which Codex has no setting for (its writable_roots are generic and write without asking)"
 "KodaConfigValues.model_input_modalities" = "config/read gives Koda's config file"
 "KodaConfigValues.model_max_output_tokens" = "config/read gives Koda's config file"
 "KodaConfigValues.model_post_turn_compact_threshold_percent" = "config/read gives Koda's config file"

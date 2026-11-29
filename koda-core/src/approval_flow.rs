@@ -32,6 +32,9 @@ pub struct AgentApproval {
     pub effect: crate::tools::ToolEffect,
     /// Whether "allow for session" may be answered.
     pub allow_for_session: bool,
+    /// The folder "allow for session" would cover: the notes vault, for an
+    /// edit there ([`crate::trust::grant_root`]).
+    pub grant_root: Option<std::path::PathBuf>,
 }
 
 /// Where a sub-agent's approval goes: the session's client. Answered on a
@@ -201,6 +204,7 @@ pub(crate) async fn request_approval(
     preview: Option<crate::preview::DiffPreview>,
     effect: crate::tools::ToolEffect,
     allow_for_session: bool,
+    grant_root: Option<std::path::PathBuf>,
 ) -> Option<ApprovalDecision> {
     let approval_id = uuid::Uuid::new_v4().to_string();
     sink.emit(EngineEvent::ApprovalRequest {
@@ -212,6 +216,7 @@ pub(crate) async fn request_approval(
         preview,
         effect,
         allow_for_session,
+        grant_root,
     });
 
     // The cancel goes first: a stop the user pressed outranks an answer
@@ -542,6 +547,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await
         });
@@ -639,6 +645,7 @@ mod tests {
                 None,
                 ToolEffect::Destructive,
                 false,
+                None,
             )
             .await
         });
@@ -685,6 +692,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await
         });
@@ -727,6 +735,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await
         });
@@ -783,6 +792,7 @@ mod tests {
                 None,
                 ToolEffect::Destructive,
                 false,
+                None,
             )
             .await
         });
@@ -820,6 +830,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await
         });
@@ -856,6 +867,7 @@ mod tests {
                 None,
                 ToolEffect::LocalMutation,
                 false,
+                None,
             )
             .await
         });

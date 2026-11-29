@@ -1670,6 +1670,20 @@ textarea {
   font-size: 12px;
   max-width: 440px;
 }
+/* A setting's value and its buttons, such as the notes vault's folder */
+.setting-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  max-width: 50%;
+}
+.setting-actions code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
 .switch {
   width: 34px;
   height: 20px;

@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld('koda', {
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
   /** Put a session in Auto (after the user confirms) or Plan; resolves with whether it changed. */
   setMode: (id: string, mode: 'auto' | 'plan') => ipcRenderer.invoke('koda:setMode', id, mode),
+  /** The notes vault config.toml names, or null. */
+  notesVault: () => ipcRenderer.invoke('koda:notesVault'),
+  /** Ask the user for their notes vault in the system's dialog and save it; resolves with the vault now set. */
+  pickNotesVault: () => ipcRenderer.invoke('koda:pickNotesVault'),
+  /** Forget the notes vault; resolves with null. */
+  clearNotesVault: () => ipcRenderer.invoke('koda:clearNotesVault'),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
   /** Try starting or joining the server again. */

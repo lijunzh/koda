@@ -273,6 +273,10 @@ pub struct KodaConfig {
     /// Instructions added to the end of the system prompt
     /// (`developer_instructions`), as Codex's developer instructions.
     pub developer_instructions: Option<String>,
+    /// The user's notes vault (`notes_vault`), resolved and checked to be a
+    /// folder: the session's instructions point at it, and a Write or Edit
+    /// there asks first ([`crate::trust`]). `None` when unset.
+    pub notes_vault: Option<PathBuf>,
     /// Tokens one turn may spend (`turn_token_budget`); `None` for no
     /// limit. See [`crate::budget`].
     pub turn_token_budget: Option<u64>,
@@ -473,6 +477,7 @@ impl KodaConfig {
             max_goal_token_budget: None,
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
+            notes_vault: None,
             turn_token_budget: None,
             max_web_searches_per_session:
                 crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,
@@ -782,6 +787,7 @@ impl KodaConfig {
             max_goal_token_budget: None,
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
+            notes_vault: None,
             turn_token_budget: None,
             max_web_searches_per_session:
                 crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,

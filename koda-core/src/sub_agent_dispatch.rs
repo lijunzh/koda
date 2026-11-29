@@ -201,6 +201,9 @@ pub(crate) struct Parent<'a> {
     /// The session's proxies and what they ask, which a sub-agent's
     /// commands go through as the parent's do.
     pub network: Network,
+    /// The session's notes vault: a sub-agent's edits there ask as the
+    /// main agent's do.
+    pub notes_vault: Option<std::path::PathBuf>,
 }
 
 /// The session's egress proxies and the questions they ask.
@@ -247,6 +250,7 @@ impl<'a> Parent<'a> {
             caller_spawner: tx.caller_spawner,
             approver: turn.tools.approver(),
             network: Network::of(turn.tools),
+            notes_vault: turn.tools.notes_vault(),
         }
     }
 }
@@ -355,6 +359,7 @@ fn run_sub_agent<'a>(
             caller_spawner: parent_spawner,
             approver,
             network,
+            notes_vault,
         } = parent;
         // A background agent being continued works in its own session again.
         let resume_session = background.and_then(|b| b.session.lock().clone());
@@ -655,7 +660,10 @@ fn run_sub_agent<'a>(
         let memory_context = if sub_config.skip_memory {
             None
         } else {
-            crate::prompt::memory_context(&memory::load(project_root)?)
+            crate::prompt::memory_context_with_vault(
+                &memory::load(project_root)?,
+                notes_vault.as_deref(),
+            )
         };
 
         let provider = crate::providers::create_provider(&sub_config.provider_settings());
@@ -780,6 +788,7 @@ fn run_sub_agent<'a>(
             registry.set_page_reader(Some(std::sync::Arc::new(
                 crate::tools::web_fetch::ModelPageReader::new(&sub_config),
             )));
+            registry.set_notes_vault(notes_vault.clone());
             registry
         };
         let tool_defs = {
@@ -1264,9 +1273,13 @@ fn run_sub_agent<'a>(
                         serde_json::from_str(&tc.arguments).unwrap_or_default();
                     // What an edit will change, once, before it runs, as
                     // the main agent's calls carry it.
-                    let diff_preview =
-                        preview::compute(&tc.function_name, &parsed_args, effective_root_ref)
-                            .await;
+                    let diff_preview = preview::compute_in(
+                        &tc.function_name,
+                        &parsed_args,
+                        effective_root_ref,
+                        notes_vault.as_deref(),
+                    )
+                    .await;
                     sink.emit(EngineEvent::ToolCallStart {
                         id: tc.id.clone(),
                         name: tc.function_name.clone(),
@@ -1441,16 +1454,21 @@ fn run_sub_agent<'a>(
                                 &parsed_args,
                                 effect,
                                 effective_root_ref,
+                                notes_vault.as_deref(),
                             )
                         });
-                        if effect.is_some_and(|effect| {
+                        // Covered by a yes for the session: it runs as
+                        // approved, which lets an edit land in the vault.
+                        let covered = effect.is_some_and(|effect| {
                             session_allows.covers(
                                 &tc.function_name,
                                 &parsed_args,
                                 effect,
                                 effective_root_ref,
+                                notes_vault.as_deref(),
                             )
-                        }) {
+                        });
+                        if covered {
                             approval = ToolApproval::AutoApprove;
                         }
 
@@ -1462,7 +1480,8 @@ fn run_sub_agent<'a>(
                                     // Through `execute_one_tool`, so mutating
                                     // calls invalidate the sub-agent cache and
                                     // Bash output streams (#1022 B6, B7).
-                                    tool_output(tc, sub_tx, &cancel, &mut images, &mut ran).await
+                                    let tx = if covered { sub_tx.confirmed() } else { sub_tx };
+                                    tool_output(tc, tx, &cancel, &mut images, &mut ran).await
                                 }
                                 ToolApproval::Blocked => {
                                     let detail =
@@ -1496,6 +1515,12 @@ fn run_sub_agent<'a>(
                                         preview: diff_preview.clone(),
                                         effect: effect.expect("computed for every NeedsConfirmation"),
                                         allow_for_session: session_key.is_some(),
+                                        grant_root: trust::grant_root(
+                                            &tc.function_name,
+                                            &parsed_args,
+                                            effective_root_ref,
+                                            notes_vault.as_deref(),
+                                        ),
                                     };
                                     let waiting = background.map(|b| &b.waiting);
                                     let set_waiting = |on: bool| {
@@ -1516,13 +1541,15 @@ fn run_sub_agent<'a>(
                                     match answer {
                                         Err(()) => ("[cancelled]".to_string(), ToolOutcome::Cancelled),
                                         Ok(Some(ApprovalDecision::Approve)) => {
-                                            tool_output(tc, sub_tx, &cancel, &mut images, &mut ran).await
+                                            let tx = sub_tx.confirmed();
+                                            tool_output(tc, tx, &cancel, &mut images, &mut ran).await
                                         }
                                         Ok(Some(ApprovalDecision::ApproveForSession)) => {
                                             if let Some(key) = session_key {
                                                 session_allows.insert(key);
                                             }
-                                            tool_output(tc, sub_tx, &cancel, &mut images, &mut ran).await
+                                            let tx = sub_tx.confirmed();
+                                            tool_output(tc, tx, &cancel, &mut images, &mut ran).await
                                         }
                                         Ok(Some(ApprovalDecision::Reject)) => (
                                             "User rejected this action.".to_string(),
@@ -1910,6 +1937,7 @@ fn spawn_run(
     let table = std::sync::Arc::downgrade(agents);
     let approver = turn.tools.approver();
     let network = Network::of(turn.tools);
+    let notes_vault = turn.tools.notes_vault();
     let session_sink = turn.tools.session_sink();
     // The session's "allow for session" set, shared.
     let allows = turn.session_allows.clone();
@@ -1945,6 +1973,7 @@ fn spawn_run(
             caller_spawner,
             approver,
             network,
+            notes_vault,
         };
         let result = execute_sub_agent(
             parent,

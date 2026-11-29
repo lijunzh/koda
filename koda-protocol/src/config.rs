@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Koda takes `model_providers.<id>.<key>` ([`PROVIDERS_KEY`]),
 /// `mcp_servers.<name>`, `tui.<key>` and `sandbox.<key>`; any other is
 /// refused.
-pub const KEYS: [&str; 12] = [
+pub const KEYS: [&str; 13] = [
     "model",
     "model_provider",
     "model_reasoning_effort",
@@ -28,6 +28,7 @@ pub const KEYS: [&str; 12] = [
     "model_input_modalities",
     "mode",
     "agent",
+    "notes_vault",
 ];
 
 /// The config key that holds per-provider settings:
@@ -146,6 +147,11 @@ pub struct KodaConfigValues {
     /// The agent new sessions run: a built-in, or one from an agent file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The user's notes vault, as the file has it (`~/notes` or an
+    /// absolute path): sessions are told to search it, and writing there
+    /// asks first, with "this session" covering the whole vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_vault: Option<String>,
     /// Settings per provider, by provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_providers: BTreeMap<String, ModelProviderConfigValue>,

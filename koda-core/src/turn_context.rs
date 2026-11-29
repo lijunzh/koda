@@ -161,6 +161,12 @@ pub struct ToolExecutionContext<'a> {
     /// reservations with `spawner = caller_spawner` so the parent
     /// owns the right to cancel/wait its bg children.
     pub caller_spawner: Option<u32>,
+
+    /// Whether the call run with this context asked and was approved, by
+    /// the person or a "this session" answer that covers it
+    /// ([`crate::tools::CallApproval::confirmed`]). False for a batch; the
+    /// dispatcher sets it per call with [`Self::confirmed`].
+    pub confirmed: bool,
 }
 
 impl<'a> ToolExecutionContext<'a> {
@@ -169,6 +175,15 @@ impl<'a> ToolExecutionContext<'a> {
         Self {
             turn,
             caller_spawner,
+            confirmed: false,
+        }
+    }
+
+    /// This context for a call that asked and was approved.
+    pub fn confirmed(self) -> Self {
+        Self {
+            confirmed: true,
+            ..self
         }
     }
 }

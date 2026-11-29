@@ -645,3 +645,44 @@ fn memories_are_off_by_default_and_their_limits_are_clamped() {
         ["memories.max_rollouts_per_startup"]
     );
 }
+
+/// `notes_vault`: `~` is the home folder, an absolute path is kept, and
+/// anything relative or empty is refused with the reason.
+#[test]
+fn notes_vault_expands_home_and_must_be_absolute() {
+    for (value, want) in [
+        ("~/notes", Ok("/home/me/notes")),
+        ("~", Ok("/home/me")),
+        ("  /srv/notes  ", Ok("/srv/notes")),
+        ("notes", Err("isn't an absolute path")),
+        ("~other/notes", Err("isn't an absolute path")),
+        ("", Err("is empty")),
+    ] {
+        let got = expand_notes_vault(value, Some("/home/me"));
+        match want {
+            Ok(path) => assert_eq!(got, Ok(PathBuf::from(path)), "{value:?}"),
+            Err(why) => assert!(
+                got.as_ref().is_err_and(|e| e.contains(why)),
+                "{value:?}: {got:?}"
+            ),
+        }
+    }
+    assert!(
+        expand_notes_vault("~/notes", None).is_err_and(|e| e.contains("HOME")),
+        "no home to expand"
+    );
+}
+
+/// `notes_vault` is a known key: it loads, and `-c` sets it for a run.
+#[test]
+fn notes_vault_loads_from_the_file_and_from_c() {
+    let (_dir, file) = file_with("notes_vault = \"~/notes\"\n");
+    let loaded = file.load().unwrap();
+    assert_eq!(loaded.config.notes_vault.as_deref(), Some("~/notes"));
+    assert!(loaded.unknown_keys.is_empty());
+    let over = file
+        .with_overrides(vec![parse_override("notes_vault=/srv/notes").unwrap()])
+        .load()
+        .unwrap();
+    assert_eq!(over.config.notes_vault.as_deref(), Some("/srv/notes"));
+}

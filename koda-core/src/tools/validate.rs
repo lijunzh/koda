@@ -15,7 +15,7 @@
 //! Validation errors are returned as tool results (not panics), so the
 //! model sees the error and can self-correct.
 
-use super::safe_resolve_path;
+use super::{WriteScope, resolve_write_path};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -59,9 +59,30 @@ pub async fn validate_tool_call(
     last_writer: Option<&super::LastWriterCache>,
     last_bash: Option<&super::LastBashCache>,
 ) -> Option<String> {
+    validate_tool_call_in(
+        tool_name,
+        args,
+        &WriteScope::project(project_root),
+        read_cache,
+        last_writer,
+        last_bash,
+    )
+    .await
+}
+
+/// [`validate_tool_call`] in `scope`: an edit in the notes vault is checked
+/// as if it will be approved, since the approval comes after.
+async fn validate_tool_call_in(
+    tool_name: &str,
+    args: &serde_json::Value,
+    scope: &WriteScope<'_>,
+    read_cache: Option<&super::FileReadCache>,
+    last_writer: Option<&super::LastWriterCache>,
+    last_bash: Option<&super::LastBashCache>,
+) -> Option<String> {
     match tool_name {
-        "Edit" => validate_edit(args, project_root, read_cache, last_writer, last_bash).await,
-        "Write" => validate_write(args, project_root, read_cache).await,
+        "Edit" => validate_edit(args, scope, read_cache, last_writer, last_bash).await,
+        "Write" => validate_write(args, scope, read_cache).await,
         "Bash" => validate_bash(args),
         _ => None,
     }
@@ -94,10 +115,16 @@ pub async fn validate_with_registry(
     let read_cache = registry.file_read_cache();
     let last_writer = registry.last_writer_cache();
     let last_bash = registry.last_bash_cache();
-    validate_tool_call(
+    let vault = registry.notes_vault();
+    let scope = WriteScope {
+        project_root,
+        notes_vault: vault.as_deref(),
+        vault_approved: true,
+    };
+    validate_tool_call_in(
         tool_name,
         args,
-        project_root,
+        &scope,
         Some(&read_cache),
         Some(&last_writer),
         Some(&last_bash),
@@ -148,7 +175,7 @@ fn writer_hint(
 /// been modified on disk since the model last read it.
 async fn validate_edit(
     args: &serde_json::Value,
-    project_root: &Path,
+    scope: &WriteScope<'_>,
     read_cache: Option<&super::FileReadCache>,
     last_writer: Option<&super::LastWriterCache>,
     last_bash: Option<&super::LastBashCache>,
@@ -161,7 +188,7 @@ async fn validate_edit(
         return Some("Missing 'file_path' argument.".into());
     }
 
-    let resolved = match safe_resolve_path(project_root, path_str) {
+    let resolved = match resolve_write_path(scope, path_str) {
         Ok(p) => p,
         Err(e) => return Some(format!("Invalid path: {e}")),
     };
@@ -271,7 +298,7 @@ async fn validate_edit(
 /// hasn't read, before approval.
 async fn validate_write(
     args: &serde_json::Value,
-    project_root: &Path,
+    scope: &WriteScope<'_>,
     read_cache: Option<&super::FileReadCache>,
 ) -> Option<String> {
     let path_str = args["file_path"]
@@ -286,7 +313,7 @@ async fn validate_write(
         return Some("Missing 'content' argument.".into());
     }
 
-    let resolved = match safe_resolve_path(project_root, path_str) {
+    let resolved = match resolve_write_path(scope, path_str) {
         Ok(p) => p,
         Err(e) => return Some(format!("Invalid path: {e}")),
     };
@@ -456,7 +483,7 @@ mod tests {
             "old_str": "line two", "new_str": "line TWO"
         });
         assert!(
-            validate_edit(&args, dir.path(), None, None, None)
+            validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );
@@ -466,7 +493,7 @@ mod tests {
     async fn edit_missing_path() {
         let dir = setup();
         let args = json!({"old_str": "x", "new_str": "y"});
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("path"), "{err}");
@@ -479,7 +506,7 @@ mod tests {
             "path": "nope.txt",
             "old_str": "x", "new_str": "y"
         });
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("Cannot read"), "{err}");
@@ -490,7 +517,7 @@ mod tests {
     async fn edit_without_old_str_says_what_to_send() {
         let dir = setup();
         let args = json!({"path": "hello.txt", "replacements": []});
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert_eq!(err, super::super::file_tools::MISSING_OLD_STR);
@@ -503,7 +530,7 @@ mod tests {
             "path": "hello.txt",
             "old_str": "", "new_str": "y"
         });
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("empty"), "{err}");
@@ -523,7 +550,7 @@ mod tests {
             "old_str": "line two", "new_str": "LINE TWO"
         });
         assert!(
-            validate_edit(&args, dir.path(), None, None, None)
+            validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none(),
             "fuzzy match should pass validation"
@@ -537,7 +564,7 @@ mod tests {
             "path": "hello.txt",
             "old_str": "does not exist", "new_str": "y"
         });
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("not found"), "{err}");
@@ -550,7 +577,7 @@ mod tests {
             "path": "hello.txt",
             "old_str": "line one"
         });
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("new_str"), "{err}");
@@ -562,14 +589,20 @@ mod tests {
     async fn write_new_file_valid() {
         let dir = setup();
         let args = json!({"path": "brand_new.txt", "content": "hello"});
-        assert!(validate_write(&args, dir.path(), None).await.is_none());
+        assert!(
+            validate_write(&args, &WriteScope::project(dir.path()), None)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn write_existing_without_overwrite() {
         let dir = setup();
         let args = json!({"path": "hello.txt", "content": "replaced"});
-        let err = validate_write(&args, dir.path(), None).await.unwrap();
+        let err = validate_write(&args, &WriteScope::project(dir.path()), None)
+            .await
+            .unwrap();
         assert!(err.contains("already exists"), "{err}");
         assert!(err.contains("overwrite=true"), "{err}");
     }
@@ -578,14 +611,20 @@ mod tests {
     async fn write_existing_with_overwrite() {
         let dir = setup();
         let args = json!({"path": "hello.txt", "content": "replaced", "overwrite": true});
-        assert!(validate_write(&args, dir.path(), None).await.is_none());
+        assert!(
+            validate_write(&args, &WriteScope::project(dir.path()), None)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn write_missing_content() {
         let dir = setup();
         let args = json!({"path": "foo.txt"});
-        let err = validate_write(&args, dir.path(), None).await.unwrap();
+        let err = validate_write(&args, &WriteScope::project(dir.path()), None)
+            .await
+            .unwrap();
         assert!(err.contains("content"), "{err}");
     }
 
@@ -599,7 +638,7 @@ mod tests {
             "old_str": "line two", "new_str": "LINE TWO"
         });
         assert!(
-            validate_edit(&args, dir.path(), None, None, None)
+            validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );
@@ -609,7 +648,11 @@ mod tests {
     async fn write_accepts_file_path_param() {
         let dir = setup();
         let args = json!({"file_path": "brand_new.txt", "content": "hello"});
-        assert!(validate_write(&args, dir.path(), None).await.is_none());
+        assert!(
+            validate_write(&args, &WriteScope::project(dir.path()), None)
+                .await
+                .is_none()
+        );
     }
 
     // ── Bash validation ───────────────────────────────────────
@@ -657,9 +700,15 @@ mod tests {
             "path": "hello.txt",
             "old_str": "line two", "new_str": "LINE TWO"
         });
-        let err = validate_edit(&args, dir.path(), Some(&cache), None, None)
-            .await
-            .unwrap();
+        let err = validate_edit(
+            &args,
+            &WriteScope::project(dir.path()),
+            Some(&cache),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(err.contains("modified on disk"), "{err}");
         assert!(err.contains("Read it again"), "{err}");
     }
@@ -676,9 +725,15 @@ mod tests {
             "old_str": "line two", "new_str": "LINE TWO"
         });
         assert!(
-            validate_edit(&args, dir.path(), Some(&cache), None, None)
-                .await
-                .is_none(),
+            validate_edit(
+                &args,
+                &WriteScope::project(dir.path()),
+                Some(&cache),
+                None,
+                None
+            )
+            .await
+            .is_none(),
             "up-to-date file should not trigger stale warning"
         );
     }
@@ -702,17 +757,29 @@ mod tests {
             "path": "hello.txt",
             "old_str": "line two", "new_str": "LINE TWO"
         });
-        let err = validate_edit(&args, dir.path(), Some(&cache_with(&[])), None, None)
-            .await
-            .unwrap();
+        let err = validate_edit(
+            &args,
+            &WriteScope::project(dir.path()),
+            Some(&cache_with(&[])),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert!(err.contains("hasn't been read yet"), "{err}");
         assert!(err.contains("hello.txt"), "{err}");
         // Another file's read doesn't count, even one whose name starts the same.
         let other = format!("{}:None:None", dir.path().join("hello.txt.bak").display());
         assert!(
-            validate_edit(&args, dir.path(), Some(&cache_with(&[other])), None, None)
-                .await
-                .is_some()
+            validate_edit(
+                &args,
+                &WriteScope::project(dir.path()),
+                Some(&cache_with(&[other])),
+                None,
+                None
+            )
+            .await
+            .is_some()
         );
     }
 
@@ -732,7 +799,7 @@ mod tests {
             assert!(
                 validate_edit(
                     &args,
-                    dir.path(),
+                    &WriteScope::project(dir.path()),
                     Some(&cache_with(std::slice::from_ref(&key))),
                     None,
                     None
@@ -749,22 +816,34 @@ mod tests {
         let dir = setup();
         let file = dir.path().join("hello.txt");
         let args = json!({"path": "hello.txt", "content": "new", "overwrite": true});
-        let err = validate_write(&args, dir.path(), Some(&cache_with(&[])))
-            .await
-            .unwrap();
+        let err = validate_write(
+            &args,
+            &WriteScope::project(dir.path()),
+            Some(&cache_with(&[])),
+        )
+        .await
+        .unwrap();
         assert!(err.contains("hasn't been read yet"), "{err}");
         let read = format!("{}:None:None", file.display());
         assert!(
-            validate_write(&args, dir.path(), Some(&cache_with(&[read])))
-                .await
-                .is_none()
+            validate_write(
+                &args,
+                &WriteScope::project(dir.path()),
+                Some(&cache_with(&[read]))
+            )
+            .await
+            .is_none()
         );
         // A new file needs no read.
         let new = json!({"path": "fresh.txt", "content": "x"});
         assert!(
-            validate_write(&new, dir.path(), Some(&cache_with(&[])))
-                .await
-                .is_none()
+            validate_write(
+                &new,
+                &WriteScope::project(dir.path()),
+                Some(&cache_with(&[]))
+            )
+            .await
+            .is_none()
         );
     }
 
@@ -787,9 +866,15 @@ mod tests {
             "path": "hello.txt",
             "old_str": "line two", "new_str": "LINE TWO"
         });
-        let err = validate_edit(&args, dir.path(), Some(&cache), Some(&last_writer), None)
-            .await
-            .unwrap();
+        let err = validate_edit(
+            &args,
+            &WriteScope::project(dir.path()),
+            Some(&cache),
+            Some(&last_writer),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(err.contains("modified on disk"), "{err}");
         assert!(err.contains("last written by Edit"), "{err}");
     }
@@ -814,7 +899,7 @@ mod tests {
         });
         let err = validate_edit(
             &args,
-            dir.path(),
+            &WriteScope::project(dir.path()),
             Some(&cache),
             Some(&last_writer),
             Some(&last_bash),
@@ -850,7 +935,7 @@ mod tests {
         });
         let err = validate_edit(
             &args,
-            dir.path(),
+            &WriteScope::project(dir.path()),
             Some(&cache),
             Some(&last_writer),
             Some(&last_bash),
@@ -955,7 +1040,7 @@ mod tests {
             "old_str": "line two",
             "new_str": "// rest of code ..."
         });
-        let err = validate_edit(&args, dir.path(), None, None, None)
+        let err = validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("omission placeholder"), "{err}");
@@ -971,7 +1056,7 @@ mod tests {
         });
         // "..." without a known prefix should NOT be detected
         assert!(
-            validate_edit(&args, dir.path(), None, None, None)
+            validate_edit(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );

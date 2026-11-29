@@ -36,6 +36,7 @@
 //! | Destructive | ❌ deny | ⚠️ confirm |
 //! | Leaving the sandbox | ❌ deny | ⚠️ confirm |
 //! | Outside project | ❌ deny | ⚠️ confirm |
+//! | The notes vault (`notes_vault`) | ❌ deny | ⚠️ confirm; "this session" covers the vault |
 //!
 //! **Destructive confirms in Auto** (#1251): the sandbox can't undo an
 //! `rm -rf` inside the project or a `git push --force`.
@@ -54,6 +55,12 @@
 //!   `$TMPDIR`, `/var/folders/*/T`) and `~/.cache/koda` are exempt
 //!   (#560, #1236). A command's paths aren't checked: the kernel sandbox
 //!   decides what it can write, as in Codex.
+//! - **The notes vault:** an Edit or Write there asks in Auto, and the tool
+//!   writes there only once approved. A "this session" answer is Codex's
+//!   `grant_root`: one key for the vault ([`crate::trust::notes_vault_key`]) covering
+//!   every later edit there (its `.git` aside), which also lets the
+//!   session's Auto commands write there
+//!   ([`crate::sandbox::with_writable_vault`]).
 //! - **No sandbox on this machine** (#860): every command and change
 //!   asks first in Auto, as Claude Code asks with its sandbox off, and Plan
 //!   refuses commands it can't contain.
@@ -251,14 +258,28 @@ pub fn check_tool(
     mode: TrustMode,
     project_root: Option<&Path>,
 ) -> ToolApproval {
-    check_tool_inner(tool_name, args, mode, project_root, None)
+    check_tool_inner(tool_name, args, mode, project_root, None, None)
+}
+
+/// [`check_tool`] for a session with a notes vault (`notes_vault`): a
+/// Write or Edit there asks, as one outside the project does, but a "this
+/// session" answer covers the whole vault ([`session_allow_key`]).
+pub fn check_tool_with_vault(
+    tool_name: &str,
+    args: &serde_json::Value,
+    mode: TrustMode,
+    project_root: Option<&Path>,
+    notes_vault: Option<&Path>,
+) -> ToolApproval {
+    check_tool_inner(tool_name, args, mode, project_root, notes_vault, None)
 }
 
 /// [`check_tool`], classifying with `registry`'s catalog, which knows the
 /// connected MCP servers: a tool its server marks `readOnlyHint` counts as
 /// read-only, so Plan runs it. [`check_tool`] uses a
 /// catalog without MCP servers, where every MCP tool counts as a remote
-/// action.
+/// action. The registry's notes vault counts too, as in
+/// [`check_tool_with_vault`].
 pub fn check_tool_with_registry(
     tool_name: &str,
     args: &serde_json::Value,
@@ -266,7 +287,15 @@ pub fn check_tool_with_registry(
     project_root: Option<&Path>,
     registry: &crate::tools::ToolRegistry,
 ) -> ToolApproval {
-    check_tool_inner(tool_name, args, mode, project_root, Some(registry))
+    let vault = registry.notes_vault();
+    check_tool_inner(
+        tool_name,
+        args,
+        mode,
+        project_root,
+        vault.as_deref(),
+        Some(registry),
+    )
 }
 
 /// Shared implementation of [`check_tool`] and [`check_tool_with_registry`].
@@ -275,6 +304,7 @@ fn check_tool_inner(
     args: &serde_json::Value,
     mode: TrustMode,
     project_root: Option<&Path>,
+    notes_vault: Option<&Path>,
     registry: Option<&crate::tools::ToolRegistry>,
 ) -> ToolApproval {
     let effect = resolve_tool_effect_inner(tool_name, args, registry);
@@ -306,11 +336,12 @@ fn check_tool_inner(
         return ToolApproval::Blocked;
     }
 
-    // A file tool aimed outside the project asks (#218). A command's paths
-    // aren't read: the kernel sandbox decides what it can write, as in
-    // Codex, and a forced `rm` asks wherever it points.
+    // A file tool aimed outside the project asks (#218), and so does one
+    // aimed into the notes vault. A command's paths aren't read: the kernel
+    // sandbox decides what it can write, as in Codex, and a forced `rm` asks
+    // wherever it points.
     if let Some(root) = project_root
-        && is_outside_project(tool_name, args, root)
+        && edit_target(tool_name, args, root, notes_vault) != EditTarget::Free
     {
         return ToolApproval::NeedsConfirmation;
     }
@@ -396,44 +427,109 @@ fn resolve_tool_effect_inner(
     }
 }
 
-/// Whether a file tool targets a path outside the project root (#218).
-/// Hardcoded floor: always NeedsConfirmation regardless of mode.
-///
-/// Temp directories (`/tmp`, `$TMPDIR`) are explicitly allowed (#560).
-fn is_outside_project(tool_name: &str, args: &serde_json::Value, project_root: &Path) -> bool {
-    match file_tool_target(tool_name, args, project_root) {
-        Some(resolved) => {
-            // Koda's own settings ask even inside the project (a session
-            // started in `~`): a change there decides what the next
-            // session runs.
-            if koda_sandbox::is_koda_config(&resolved) {
-                return true;
-            }
-            let root = resolve_through_links(project_root);
-            // What the kernel sandbox keeps read-only inside the project
-            // asks too, as Codex's patches do for `.git` and `.codex`: git
-            // runs hooks and `config` programs outside the sandbox, and
-            // agents and skills decide what the next session runs.
-            let protected = std::iter::once(".git")
-                .chain(
-                    koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
-                        .iter()
-                        .copied(),
-                )
-                .any(|rel| resolved.starts_with(root.join(rel)));
-            if protected {
-                return true;
-            }
-            let outside = !resolved.starts_with(&root);
-            // Allow temp directories (#560)
-            if outside && crate::scratch_path::is_safe_external_path(&resolved) {
-                return false;
-            }
-            outside
-        }
-        None => false,
+/// Where a Write or Edit lands, as the approval rules see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditTarget {
+    /// Not a file edit, or one in the project or a temp directory: the
+    /// mode decides.
+    Free,
+    /// Somewhere that asks every time: Koda's settings, `.git`, agents and
+    /// skills, the notes vault's `.git`, anywhere else outside the project
+    /// (#218), where the tool then refuses it.
+    AsksEveryTime,
+    /// The notes vault, outside its `.git`: asks, and a "this session"
+    /// answer covers the whole vault, the folder held here (resolved).
+    NotesVault(std::path::PathBuf),
+}
+
+/// Where a Write or Edit of `tool_name` with `args` lands
+/// ([`EditTarget`]). Temp directories (`/tmp`, `$TMPDIR`) are free
+/// (#560).
+fn edit_target(
+    tool_name: &str,
+    args: &serde_json::Value,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> EditTarget {
+    let Some(resolved) = file_tool_target(tool_name, args, project_root) else {
+        return EditTarget::Free;
+    };
+    // Koda's own settings ask even inside the project (a session started in
+    // `~`): a change there decides what the next session runs.
+    if koda_sandbox::is_koda_config(&resolved) {
+        return EditTarget::AsksEveryTime;
+    }
+    let root = resolve_through_links(project_root);
+    // What the kernel sandbox keeps read-only inside the project asks too,
+    // as Codex's patches do for `.git` and `.codex`: git runs hooks and
+    // `config` programs outside the sandbox, and agents and skills decide
+    // what the next session runs.
+    let protected = std::iter::once(".git")
+        .chain(
+            koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
+                .iter()
+                .copied(),
+        )
+        .any(|rel| resolved.starts_with(root.join(rel)));
+    if protected {
+        return EditTarget::AsksEveryTime;
+    }
+    if let Some(vault) = vault_holding(&resolved, &root, notes_vault) {
+        // The vault's `.git` is the project `.git`'s case: hooks and config
+        // programs run outside the sandbox, so it asks every time.
+        return if resolved.starts_with(vault.join(".git")) {
+            EditTarget::AsksEveryTime
+        } else {
+            EditTarget::NotesVault(vault)
+        };
+    }
+    let outside = !resolved.starts_with(&root);
+    if !outside || crate::scratch_path::is_safe_external_path(&resolved) {
+        EditTarget::Free
+    } else {
+        EditTarget::AsksEveryTime
     }
 }
+
+/// The notes vault's folder, resolved, when `path` (resolved with
+/// [`resolve_through_links`]) is in it and the vault's rules apply there.
+/// They don't where the project is the vault or a folder in it: a session
+/// started in the vault works on it as its project. They do where the
+/// project holds the vault (a session started in `~`).
+pub(crate) fn vault_holding(
+    path: &Path,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    let vault = resolve_through_links(notes_vault?);
+    let in_project = path.starts_with(project_root) && project_root.starts_with(&vault);
+    (path.starts_with(&vault) && !in_project).then_some(vault)
+}
+
+/// The folder a "this session" answer to a Write or Edit of `tool_name`
+/// would cover: the notes vault, when the call edits a file there (outside
+/// its `.git`), as Codex's file-change approval carries a `grant_root`.
+pub fn grant_root(
+    tool_name: &str,
+    args: &serde_json::Value,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    match edit_target(tool_name, args, project_root, notes_vault) {
+        EditTarget::NotesVault(vault) => Some(vault),
+        _ => None,
+    }
+}
+
+/// The session key that allows writing anywhere in the notes vault at
+/// `vault`: what a "this session" answer to an edit there adds, and what
+/// widens the session's Bash sandbox to the vault.
+pub fn notes_vault_key(vault: &Path) -> String {
+    format!("{VAULT_KEY}{}", resolve_through_links(vault).display())
+}
+
+/// The start of the session key that allows writing in the notes vault.
+const VAULT_KEY: &str = "NotesVault\0";
 
 /// The file a Write or Edit targets, resolved with [`resolve_through_links`].
 fn file_tool_target(
@@ -455,7 +551,7 @@ fn file_tool_target(
 /// `path` with its deepest existing ancestor canonicalized (symlinks, macOS
 /// /var → /private/var) and the rest appended, so a path resolves the same
 /// before and after the file or its directories are created.
-fn resolve_through_links(path: &Path) -> std::path::PathBuf {
+pub(crate) fn resolve_through_links(path: &Path) -> std::path::PathBuf {
     let clean = path.clean();
     let mut base = clean.as_path();
     let mut rest = Vec::new();
@@ -511,6 +607,7 @@ impl SessionAllows {
         args: &serde_json::Value,
         effect: ToolEffect,
         project_root: &Path,
+        notes_vault: Option<&Path>,
     ) -> bool {
         let leaving = tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args);
         if leaving {
@@ -525,7 +622,7 @@ impl SessionAllows {
                 return false;
             }
         }
-        if session_allow_key(tool_name, args, effect, project_root)
+        if session_allow_key(tool_name, args, effect, project_root, notes_vault)
             .is_some_and(|key| self.contains(&key))
         {
             return true;
@@ -688,19 +785,23 @@ fn prefix_rule_key(args: &serde_json::Value) -> Option<String> {
 /// The key a call can be allowed for the session under, or `None` when it
 /// has to ask every time.
 ///
-/// Only a [`ToolEffect::LocalMutation`] inside the project qualifies.
-/// Destructive calls (including leaving the sandbox), remote actions and
-/// anything that trips the outside-project floor keep asking.
+/// Only a [`ToolEffect::LocalMutation`] inside the project or the notes
+/// vault qualifies. Destructive calls (including leaving the sandbox),
+/// remote actions and anything else that trips the outside-project floor
+/// keep asking.
 ///
 /// The key is what the user saw and said yes to, as in Codex:
 /// - **Bash:** the exact command (and whether it runs in the background).
-/// - **Edit, Write:** the file, so later edits to it don't ask.
+/// - **Edit, Write:** the file, so later edits to it don't ask; in the
+///   notes vault, the vault ([`notes_vault_key`]), as Codex's `grant_root`
+///   allows writes under a root for the rest of the session.
 /// - **Anything else:** the exact arguments.
 pub fn session_allow_key(
     tool_name: &str,
     args: &serde_json::Value,
     effect: ToolEffect,
     project_root: &Path,
+    notes_vault: Option<&Path>,
 ) -> Option<String> {
     // A fetch from a site: "allow for session" covers the site, as Claude
     // Code's allow covers a domain.
@@ -714,8 +815,13 @@ pub fn session_allow_key(
     if tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args) {
         return prefix_rule_key(args);
     }
-    if effect != ToolEffect::LocalMutation || is_outside_project(tool_name, args, project_root) {
+    if effect != ToolEffect::LocalMutation {
         return None;
+    }
+    match edit_target(tool_name, args, project_root, notes_vault) {
+        EditTarget::Free => {}
+        EditTarget::AsksEveryTime => return None,
+        EditTarget::NotesVault(vault) => return Some(notes_vault_key(&vault)),
     }
     let subject = match tool_name {
         "Bash" => {
@@ -942,6 +1048,7 @@ mod tests {
                 &args,
                 resolve_tool_effect("WebFetch", &args),
                 root,
+                None,
             )
         };
         assert_eq!(
@@ -1333,7 +1440,13 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            session_allow_key("Bash", &args, resolve_tool_effect("Bash", &args), root)
+            session_allow_key(
+                "Bash",
+                &args,
+                resolve_tool_effect("Bash", &args),
+                root,
+                None,
+            )
         };
         let commit = serde_json::json!(["git", "commit"]);
         assert!(key("git commit -m 'one'", commit.clone()).is_some());
@@ -1351,7 +1464,13 @@ mod tests {
         // No prefix, no session answer: it asks every time.
         let bare = serde_json::json!({"command": "git commit -m x", "outside_sandbox": true});
         assert_eq!(
-            session_allow_key("Bash", &bare, resolve_tool_effect("Bash", &bare), root),
+            session_allow_key(
+                "Bash",
+                &bare,
+                resolve_tool_effect("Bash", &bare),
+                root,
+                None
+            ),
             None
         );
     }
@@ -1395,7 +1514,13 @@ mod tests {
         let call = |command: &str| serde_json::json!({"command": command, "outside_sandbox": true});
         let covers = |command: &str| {
             let args = call(command);
-            allows.covers("Bash", &args, resolve_tool_effect("Bash", &args), root)
+            allows.covers(
+                "Bash",
+                &args,
+                resolve_tool_effect("Bash", &args),
+                root,
+                None,
+            )
         };
         assert!(!covers("git commit -m one"), "nothing allowed yet");
         for rule in [
@@ -1407,7 +1532,13 @@ mod tests {
             if rule[1] == "push" {
                 args["command"] = serde_json::json!("git push origin main");
             }
-            let key = session_allow_key("Bash", &args, resolve_tool_effect("Bash", &args), root);
+            let key = session_allow_key(
+                "Bash",
+                &args,
+                resolve_tool_effect("Bash", &args),
+                root,
+                None,
+            );
             allows.insert(key.expect("a valid prefix"));
         }
         assert!(covers("git commit -m two"));
@@ -1421,7 +1552,13 @@ mod tests {
         let mut forced = call("git push --force origin main");
         forced["prefix_rule"] = serde_json::json!(["git", "push"]);
         assert!(
-            !allows.covers("Bash", &forced, resolve_tool_effect("Bash", &forced), root),
+            !allows.covers(
+                "Bash",
+                &forced,
+                resolve_tool_effect("Bash", &forced),
+                root,
+                None
+            ),
             "dangerous under its own prefix_rule"
         );
         assert!(!covers("git checkout main"), "another prefix");
@@ -1431,14 +1568,20 @@ mod tests {
         );
         let inside = serde_json::json!({"command": "git commit -m two"});
         assert!(
-            !allows.covers("Bash", &inside, resolve_tool_effect("Bash", &inside), root),
+            !allows.covers(
+                "Bash",
+                &inside,
+                resolve_tool_effect("Bash", &inside),
+                root,
+                None
+            ),
             "a prefix is for commands that leave the sandbox"
         );
     }
 
     fn key(tool: &str, args: serde_json::Value, root: &Path) -> Option<String> {
         let effect = resolve_tool_effect(tool, &args);
-        session_allow_key(tool, &args, effect, root)
+        session_allow_key(tool, &args, effect, root, None)
     }
 
     #[test]
@@ -1465,12 +1608,18 @@ mod tests {
         // Read-only calls don't ask; remote actions (MCP tools) always do.
         let read = serde_json::json!({"file_path": "src/lib.rs"});
         assert_eq!(
-            session_allow_key("Read", &read, ToolEffect::ReadOnly, root),
+            session_allow_key("Read", &read, ToolEffect::ReadOnly, root, None),
             None
         );
         let args = serde_json::json!({"issue": 1});
         assert_eq!(
-            session_allow_key("tracker__close", &args, ToolEffect::RemoteAction, root),
+            session_allow_key(
+                "tracker__close",
+                &args,
+                ToolEffect::RemoteAction,
+                root,
+                None
+            ),
             None
         );
     }
@@ -1519,6 +1668,123 @@ mod tests {
         std::fs::create_dir_all(root.join("new")).unwrap();
         std::fs::write(root.join("new/a.txt"), "x").unwrap();
         assert_eq!(key("Write", args, root).unwrap(), before);
+    }
+
+    // ── The notes vault ──
+
+    /// A Write or Edit in the notes vault asks in Auto, outside the project
+    /// or inside one that holds the vault, and is refused in Plan; the
+    /// vault's `.git` asks too. A session started in the vault, or in a
+    /// folder of it, edits it as its project.
+    #[test]
+    fn an_edit_in_the_notes_vault_asks_unless_the_vault_is_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes");
+        let project = home.path().join("code");
+        std::fs::create_dir_all(vault.join("daily")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let free = if crate::sandbox::is_available() {
+            ToolApproval::AutoApprove
+        } else {
+            ToolApproval::NeedsConfirmation
+        };
+        let note = vault.join("daily/today.md");
+        let git = vault.join(".git/config");
+        for (root, path, auto) in [
+            // The project is elsewhere, or holds the vault (a session in `~`).
+            (&project, &note, ToolApproval::NeedsConfirmation),
+            (&project, &git, ToolApproval::NeedsConfirmation),
+            (
+                &home.path().to_path_buf(),
+                &note,
+                ToolApproval::NeedsConfirmation,
+            ),
+            // The project is the vault, or a folder in it: its own rules.
+            (&vault, &note, free.clone()),
+            (&vault.join("daily"), &note, free.clone()),
+            (
+                &vault.join("daily"),
+                &vault.join("inbox.md"),
+                ToolApproval::NeedsConfirmation,
+            ),
+        ] {
+            for tool in ["Write", "Edit"] {
+                let args = serde_json::json!({ "file_path": path });
+                let got = |mode| check_tool_with_vault(tool, &args, mode, Some(root), Some(&vault));
+                assert_eq!(got(TrustMode::Auto), auto, "{tool} {path:?} from {root:?}");
+                assert_eq!(
+                    got(TrustMode::Plan),
+                    ToolApproval::Blocked,
+                    "{tool} {path:?}"
+                );
+            }
+        }
+        // Without a vault the same edit is just outside the project.
+        let args = serde_json::json!({ "file_path": note });
+        assert_eq!(
+            grant_root("Write", &args, &project, None),
+            None,
+            "no vault, no grant"
+        );
+        assert_eq!(
+            grant_root("Write", &args, &project, Some(&vault)),
+            Some(vault.canonicalize().unwrap())
+        );
+    }
+
+    /// "This session" on an edit in the vault covers every later Write or
+    /// Edit in it, as Codex's `grant_root`, but not its `.git`, and not a
+    /// file outside it.
+    #[test]
+    fn a_session_answer_in_the_vault_covers_the_vault_and_nothing_else() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes");
+        let project = home.path().join("code");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let call = |tool: &str, path: &Path| {
+            let args = serde_json::json!({ "file_path": path, "content": "x" });
+            let effect = resolve_tool_effect(tool, &args);
+            (args, effect)
+        };
+        let key = |tool: &str, path: &Path| {
+            let (args, effect) = call(tool, path);
+            session_allow_key(tool, &args, effect, &project, Some(&vault))
+        };
+        let first = key("Write", &vault.join("a.md")).expect("a vault edit can be allowed");
+        assert_eq!(first, notes_vault_key(&vault));
+        assert_eq!(
+            key("Edit", &vault.join("deep/b.md")).as_deref(),
+            Some(&*first)
+        );
+        assert_eq!(key("Write", &vault.join(".git/hooks/pre-commit")), None);
+        assert_eq!(key("Write", Path::new("/elsewhere/notes.md")), None);
+
+        let allows = SessionAllows::default();
+        allows.insert(first);
+        let covers = |tool: &str, path: &Path| {
+            let (args, effect) = call(tool, path);
+            allows.covers(tool, &args, effect, &project, Some(&vault))
+        };
+        assert!(
+            covers("Edit", &vault.join("other/c.md")),
+            "another file in the vault"
+        );
+        assert!(
+            !covers("Write", &vault.join(".git/config")),
+            "the vault's .git"
+        );
+        assert!(
+            !covers("Write", Path::new("/elsewhere/notes.md")),
+            "outside the vault"
+        );
+        assert!(
+            !covers("Write", &project.join(".git/config")),
+            "the project's .git"
+        );
+        // A session whose vault is set elsewhere doesn't get it either.
+        let (args, effect) = call("Write", &vault.join("a.md"));
+        assert!(!allows.covers("Write", &args, effect, &project, None));
     }
 
     #[test]

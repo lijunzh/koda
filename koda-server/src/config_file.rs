@@ -59,6 +59,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         }),
         mode: config.mode,
         agent: config.agent.clone(),
+        notes_vault: config.notes_vault.clone(),
         model_providers: config
             .model_providers
             .iter()
@@ -186,6 +187,12 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         config.input_modalities = Some(list.clone());
     }
     config.memories = file.memories.clone().into();
+    // A vault that can't be used is left out, with a warning, as the
+    // client hears after `initialize` ([`warnings`]).
+    config.notes_vault = notes_vault(loaded).unwrap_or_else(|e| {
+        tracing::warn!("{e}");
+        None
+    });
     // Retries are capped as Codex caps them.
     let retries =
         |n: u64| n.min(u64::from(koda_core::inference_helpers::MAX_RETRIES_SETTING)) as u32;
@@ -201,6 +208,39 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     koda_core::sandbox::set_local_binding_configured(
         file.sandbox.allow_local_binding.unwrap_or(false),
     );
+}
+
+/// The notes vault the file names (`notes_vault`), resolved through
+/// symlinks: `None` when unset, an error saying why when it can't be used
+/// (not absolute, not a folder, or holding Koda's own folder, whose
+/// settings would then be writable to a command once the vault is allowed).
+pub(crate) fn notes_vault(loaded: &Loaded) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(value) = loaded.config.notes_vault.as_deref() else {
+        return Ok(None);
+    };
+    let path = koda_config::resolve_notes_vault(value)?;
+    let vault = match path.canonicalize() {
+        Ok(vault) if vault.is_dir() => vault,
+        Ok(_) => {
+            return Err(format!(
+                "notes_vault {} isn't a folder; ignoring it",
+                path.display()
+            ));
+        }
+        Err(e) => return Err(format!("notes_vault {}: {e}; ignoring it", path.display())),
+    };
+    if let Ok(config) = koda_config::config_dir() {
+        let config = config.canonicalize().unwrap_or(config);
+        if config.starts_with(&vault) {
+            return Err(format!(
+                "notes_vault {} holds Koda's own folder ({}); ignoring it. Name the \
+                 notes folder itself.",
+                vault.display(),
+                config.display()
+            ));
+        }
+    }
+    Ok(Some(vault))
 }
 
 /// Put `value` in `slot` when it is unset, or whatever it holds when
@@ -322,6 +362,14 @@ pub(crate) fn write(
             };
             *slot = value.as_str().map(str::to_string);
             value
+        } else if key_path == "notes_vault" {
+            // A path that resolves, so a typo fails here rather than at the
+            // next session; whether the folder exists is checked then.
+            let value = string_or_null(&key_path, edit.value).map_err(invalid)?;
+            if let Some(text) = value.as_str() {
+                koda_config::resolve_notes_vault(text).map_err(invalid)?;
+            }
+            value
         } else if KEYS.contains(&key_path.as_str())
             || key_path.starts_with("tui.")
             || key_path.starts_with("sandbox.")
@@ -435,6 +483,13 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
             path: path.clone(),
         })
         .collect();
+    if let Err(e) = notes_vault(loaded) {
+        warnings.push(ConfigWarningNotification {
+            summary: e,
+            details: None,
+            path: path.clone(),
+        });
+    }
     for (name, value) in servers(loaded) {
         if let Err(e) =
             crate::mcp::check_edit(&name, serde_json::to_value(value).unwrap_or_default())
@@ -639,6 +694,74 @@ mod tests {
 
     fn code(error: &ErrorObject) -> Value {
         error.data.as_ref().unwrap()["configWriteErrorCode"].clone()
+    }
+
+    /// `notes_vault` round-trips through `config/batchWrite` and
+    /// `config/read`; a relative path or a non-string is refused with the
+    /// file unchanged, and `null` removes it.
+    #[tokio::test]
+    async fn the_notes_vault_is_written_read_and_checked() {
+        let (dir, _db, file) = scratch().await;
+        let vault = dir.path().join("notes");
+        std::fs::create_dir(&vault).unwrap();
+        let path = vault.display().to_string();
+        let written = write(&file, batch(&[("notes_vault", json!(path))], None)).unwrap();
+        assert_eq!(written.config.notes_vault.as_deref(), Some(path.as_str()));
+        let read = read(&file, &ConfigReadParams::default()).unwrap();
+        assert_eq!(read.config.notes_vault.as_deref(), Some(path.as_str()));
+        assert!(read.origins.contains_key("notes_vault"));
+        assert_eq!(
+            notes_vault(&load(&file).unwrap()),
+            Ok(Some(vault.canonicalize().unwrap()))
+        );
+
+        for (value, why) in [
+            (json!("notes"), "isn't an absolute path"),
+            (json!(""), "is empty"),
+            (json!(42), "takes a string or null"),
+        ] {
+            let err = write(&file, batch(&[("notes_vault", value.clone())], None)).unwrap_err();
+            assert!(err.message.contains(why), "{value}: {}", err.message);
+            assert_eq!(code(&err), json!("configValidationError"), "{value}");
+        }
+        assert_eq!(
+            file.load().unwrap().config.notes_vault.as_deref(),
+            Some(path.as_str()),
+            "a refused write leaves the file alone"
+        );
+
+        let cleared = write(&file, batch(&[("notes_vault", Value::Null)], None)).unwrap();
+        assert_eq!(cleared.config.notes_vault, None);
+    }
+
+    /// A vault that can't be used is left out of the session, with the
+    /// reason in the warnings a client gets: a missing folder, a file, or a
+    /// folder holding Koda's own.
+    #[tokio::test]
+    async fn an_unusable_notes_vault_is_ignored_with_a_warning() {
+        let (dir, _db, file) = scratch().await;
+        let missing = dir.path().join("missing");
+        let a_file = dir.path().join("file.md");
+        std::fs::write(&a_file, "x").unwrap();
+        for (value, why) in [
+            (missing.display().to_string(), "No such file"),
+            (a_file.display().to_string(), "isn't a folder"),
+            ("/".to_string(), "holds Koda's own folder"),
+        ] {
+            std::fs::write(file.path(), format!("notes_vault = {value:?}\n")).unwrap();
+            let loaded = load(&file).unwrap();
+            let err = notes_vault(&loaded).unwrap_err();
+            assert!(err.contains(why), "{value}: {err}");
+            let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+            apply_settings(&mut config, &loaded);
+            assert_eq!(config.notes_vault, None, "{value}");
+            assert!(
+                warnings(&file, &loaded)
+                    .iter()
+                    .any(|w| w.summary.contains(why)),
+                "{value}"
+            );
+        }
     }
 
     #[tokio::test]

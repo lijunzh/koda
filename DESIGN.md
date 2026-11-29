@@ -1436,6 +1436,63 @@ radius, not targeted attacks.
 
 For operational details, see the [trust module docs](https://docs.rs/koda-core/latest/koda_core/trust/).
 
+### The Notes Vault: Named, Asked For, Granted per Session (P1)
+
+`notes_vault` in `config.toml` names one folder outside the project that
+Koda knows about: the user's notes (an Obsidian vault, say). Peers have a
+generic version of this, and Koda deliberately doesn't copy it as is:
+
+- **Codex** has `sandbox_workspace_write.writable_roots` and `--add-dir`,
+  extra folders the sandbox writes without asking. Separately, a file
+  change's approval can carry a `grant_root`, "allow writes under this root
+  for the remainder of the session", cached as approved-for-session, with
+  the root added to the sandbox's writable roots.
+- **Claude Code** has `additionalDirectories` and `/add-dir`, and its edit
+  prompt offers to allow all edits for the session.
+
+**Why a named vault, not a list of extra folders.** The setting does two
+things a generic extra folder can't: it tells every session where the
+user's notes are (a few lines next to the instruction files, so the model
+searches there before asking about something the user wrote down, and reads
+the vault's own `AGENTS.md` before writing there), and it gets its own
+approval rule. One folder with one meaning keeps both short; Koda is for one
+person, who has one notes folder (P1).
+
+**Why it asks, when peers' extra folders don't.** A project's files are
+under version control and reviewed in a diff; a notes vault holds the
+user's own writing, often synced elsewhere at once, and a wrong write there
+is not caught by `git diff` before it spreads. So writing there asks by
+default (the maintainer's decision), and the "this session" answer is
+Codex's `grant_root`: one key for the vault's root
+(`trust::notes_vault_key`), not per file, which every later Write and Edit
+under the vault matches. The vault's `.git` keeps the project `.git`'s rule
+(asks every time, never covered), since git runs hooks and config programs
+outside the sandbox.
+
+**How the grant reaches the kernel.** The grant is a `SessionAllows` key,
+held in memory for the session and shared with its sub-agents, never saved.
+The sandbox policy is still built once per registry; the grant is applied
+per call instead of as session state: the dispatcher reads the session's
+allows for each call (`tools::CallApproval::vault_granted`) and, for a
+command in Auto, `sandbox::with_writable_vault` adds the vault (resolved
+through symlinks) to that call's `allow_write` and its `.git` to
+`deny_write_within_allow`, which both backends apply after the allows. A
+sub-agent's command gets the same widening on top of its own composed
+policy, whose denies still apply, and only in Auto: a Plan child or session
+never gets it. Another session has its own allows and isn't affected.
+
+**Defense in depth.** The trust layer decides that a vault edit asks
+(`trust::check_tool`); the file tools accept a vault path only when the
+dispatcher says this call asked and was approved (`CallApproval::confirmed`,
+`tools::resolve_write_path`), and `verify_mutation_safe` gets the vault as a
+root only then. So a path through the dispatcher that skipped the approval
+would still be refused, rather than the vault becoming a silently writable
+root. A vault that holds Koda's own folder (the home folder, `/`) is
+refused, since the grant would make Koda's settings writable to a command.
+
+A session started in the vault, or a folder of it, treats it as its project
+(the project's rules), since the user chose to work there.
+
 ### Security Model (P2)
 
 Per-tool safety classification with two trust modes and hardcoded floors

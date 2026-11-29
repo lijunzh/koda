@@ -383,6 +383,7 @@ async fn sub_agent_approval_request_persists_as_auto_reject_marker() {
         preview: None,
         effect: ToolEffect::Destructive,
         allow_for_session: false,
+        grant_root: None,
     });
 
     let events = wait_for_events(&db, &session_id, 1).await;

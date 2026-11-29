@@ -132,6 +132,11 @@ unknown key in `-c` stops the run instead.
 # session's own model.
 # review_model = "claude-haiku-5-5"
 
+# The folder you keep notes in, such as an Obsidian vault. Sessions are
+# told where it is; writing there asks first, and "this session" covers
+# the whole vault. Absolute, or starting with "~/". Unset: none.
+# notes_vault = "~/notes"
+
 # Text added to the end of the system prompt, as Codex's developer
 # instructions. Unset: none.
 # developer_instructions = "Answer in British English."

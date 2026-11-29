@@ -109,11 +109,15 @@ pub(crate) fn show_request(
 }
 
 /// What `s` covers on an approval, in the words the prompt shows: the host
-/// a command asks to reach, as Codex's "allow this host", or the command
-/// prefix, as Claude Code's "don't ask again for `git commit:*`".
+/// a command asks to reach, as Codex's "allow this host", the command
+/// prefix, as Claude Code's "don't ask again for `git commit:*`", or the
+/// notes vault an edit is in, as Claude Code's "allow all edits".
 fn session_label(params: &koda_client::protocol::item::ToolCallApprovalParams) -> Option<String> {
     if let Some(network) = &params.network_approval_context {
         return Some(format!("{} this session", network.host));
+    }
+    if let Some(root) = &params.grant_root {
+        return Some(format!("edits in {root} this session"));
     }
     params
         .session_prefix

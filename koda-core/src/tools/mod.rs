@@ -332,6 +332,49 @@ pub struct ToolRegistry {
     /// also route through the hostname-filtered proxy. Independent
     /// from `proxy_port` so tests can attach one without the other.
     socks5_port: std::sync::RwLock<Option<u16>>,
+    /// The user's notes vault (`notes_vault`), resolved: a Write or Edit
+    /// there asks first ([`crate::trust`]) and runs only once approved
+    /// ([`CallApproval`]). Set per turn by the session, and from the
+    /// parent's for a sub-agent.
+    notes_vault: std::sync::RwLock<Option<PathBuf>>,
+}
+
+/// What the person allowed a call beyond what its mode lets through,
+/// handed from the dispatcher to [`ToolRegistry::execute_in`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallApproval {
+    /// The call asked and was approved: by the person, or by a "this
+    /// session" answer that covers it. Only then may a Write or Edit land
+    /// in the notes vault.
+    pub confirmed: bool,
+    /// The person allowed writing in the notes vault for the rest of the
+    /// session ([`crate::trust::notes_vault_key`]): an Auto command's
+    /// sandbox may then write there too (its `.git` aside), as Codex adds a
+    /// granted root to the sandbox's writable roots.
+    pub vault_granted: bool,
+}
+
+/// Where a Write or Edit may land: the project and temp directories, and
+/// the notes vault once the call was approved.
+#[derive(Debug, Clone, Copy)]
+pub struct WriteScope<'a> {
+    /// The project root relative paths resolve against.
+    pub project_root: &'a Path,
+    /// The notes vault, if the session has one.
+    pub notes_vault: Option<&'a Path>,
+    /// Whether this call was approved to write in the vault.
+    pub vault_approved: bool,
+}
+
+impl<'a> WriteScope<'a> {
+    /// The project and temp directories only.
+    pub fn project(project_root: &'a Path) -> Self {
+        Self {
+            project_root,
+            notes_vault: None,
+            vault_approved: false,
+        }
+    }
 }
 
 impl ToolRegistry {
@@ -395,6 +438,7 @@ impl ToolRegistry {
             shell_search: std::sync::atomic::AtomicBool::new(false),
             takes_pdfs: std::sync::atomic::AtomicBool::new(false),
             socks5_port: std::sync::RwLock::new(None),
+            notes_vault: std::sync::RwLock::new(None),
         }
     }
 
@@ -582,6 +626,18 @@ impl ToolRegistry {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The user's notes vault, resolved, or `None` for none.
+    pub fn set_notes_vault(&self, vault: Option<PathBuf>) {
+        if let Ok(mut slot) = self.notes_vault.write() {
+            *slot = vault;
+        }
+    }
+
+    /// The notes vault, as last set.
+    pub fn notes_vault(&self) -> Option<PathBuf> {
+        self.notes_vault.read().ok().and_then(|g| g.clone())
+    }
+
     /// Whether the model searches through the shell, as last set.
     pub fn shell_search(&self) -> bool {
         self.shell_search.load(std::sync::atomic::Ordering::Relaxed)
@@ -738,6 +794,7 @@ impl ToolRegistry {
             caller_spawner,
             can_ask,
             self.trust,
+            CallApproval::default(),
         )
         .await
     }
@@ -746,7 +803,9 @@ impl ToolRegistry {
     /// person answers can change between turns. A Plan turn on a registry
     /// built for another mode runs a command under Plan's sandbox policy
     /// ([`crate::sandbox::policy_for_agent`]), so the project is read-only
-    /// in the kernel too, as in a headless Plan session.
+    /// in the kernel too, as in a headless Plan session. `approval` is what
+    /// the person allowed this call beyond the mode ([`CallApproval`]).
+    #[allow(clippy::too_many_arguments)]
     pub async fn execute_in(
         &self,
         name: &str,
@@ -755,6 +814,7 @@ impl ToolRegistry {
         caller_spawner: Option<u32>,
         can_ask: bool,
         mode: crate::trust::TrustMode,
+        approval: CallApproval,
     ) -> ToolResult {
         let raw = arguments.trim();
         let raw = if raw.is_empty() { "{}" } else { raw };
@@ -804,6 +864,15 @@ impl ToolRegistry {
             let mode_policy = (mode != self.trust)
                 .then(|| crate::sandbox::policy_for_agent(mode, &self.project_root));
             let policy = mode_policy.as_ref().unwrap_or(self.sandbox_policy());
+            // Once the person allowed the notes vault for the session, an
+            // Auto command may write there too, as Codex adds a granted
+            // root to the sandbox; its `.git` stays read-only.
+            let notes_vault = self.notes_vault();
+            let vault_policy = notes_vault
+                .as_deref()
+                .filter(|_| approval.vault_granted && mode == crate::trust::TrustMode::Auto)
+                .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
+            let policy = vault_policy.as_ref().unwrap_or(policy);
             let proxy_port = self.proxy_port();
             let socks5_port = self.socks5_port();
             // Snapshot the session pair under one lock-acquisition
@@ -817,6 +886,8 @@ impl ToolRegistry {
             };
             let ctx = tool_trait::ToolExecCtx {
                 project_root: &self.project_root,
+                notes_vault: notes_vault.as_deref(),
+                vault_approved: approval.confirmed,
                 read_cache: &self.read_cache,
                 fs: &*self.fs,
                 caps: &self.caps,
@@ -892,7 +963,7 @@ impl ToolRegistry {
                     // Our own write must not look like a foreign change to
                     // the next Edit's staleness check.
                     file_tools::record_own_write(
-                        &self.project_root,
+                        &ctx.write_scope(),
                         &args,
                         &self.read_cache,
                         &*self.fs,
@@ -1151,6 +1222,53 @@ fn is_allowed_write_root(path: &Path) -> bool {
     // Resolved at call time so test environments overriding TMPDIR
     // are honoured. `temp_dir()` is infallible — falls back to /tmp on Unix.
     path.starts_with(std::env::temp_dir())
+}
+
+/// [`safe_resolve_path`] for a Write or Edit in `scope`. A path in the
+/// notes vault (where its rules apply: [`crate::trust`]) resolves only when
+/// the call was approved to write there; the approval layer asks for every
+/// such call, so one that wasn't is refused here as well.
+pub fn resolve_write_path(scope: &WriteScope<'_>, requested: &str) -> Result<PathBuf> {
+    if let Some(vault) = scope.notes_vault {
+        let requested_path = Path::new(requested);
+        let resolved = if requested_path.is_absolute() {
+            requested_path.to_path_buf().clean()
+        } else {
+            scope.project_root.join(requested_path).clean()
+        };
+        let through = crate::trust::resolve_through_links(&resolved);
+        let root = crate::trust::resolve_through_links(scope.project_root);
+        if let Some(vault) = crate::trust::vault_holding(&through, &root, Some(vault)) {
+            if !scope.vault_approved {
+                anyhow::bail!(
+                    "Path {requested:?} is in the user's notes vault ({}). Writing \
+                     there needs the user's approval, which this call didn't get.",
+                    vault.display()
+                );
+            }
+            if crate::sandbox::is_fully_denied(&resolved) {
+                anyhow::bail!(
+                    "Path {requested:?} is denied: this path contains koda's \
+                     internal secrets and cannot be modified by tool calls."
+                );
+            }
+            return Ok(resolved);
+        }
+    }
+    safe_resolve_path(scope.project_root, requested)
+}
+
+/// The roots a Write or Edit in `scope` may touch:
+/// [`allowed_mutation_roots`], and the notes vault once the call was
+/// approved to write there.
+pub fn write_roots(scope: &WriteScope<'_>) -> Vec<PathBuf> {
+    let mut roots = allowed_mutation_roots(scope.project_root);
+    if scope.vault_approved
+        && let Some(vault) = scope.notes_vault
+    {
+        roots.push(vault.to_path_buf());
+    }
+    roots
 }
 
 /// Return the policy list of roots a mutation tool (Write/Edit/Delete) is
@@ -1628,6 +1746,102 @@ mod tests {
     // same file was rejected as "modified on disk since you last read it
     // (last written by Edit …)", and only a full Read cleared it.
 
+    /// A Write or Edit lands in the notes vault only when the call was
+    /// approved; the project and temp rules are unchanged, and a project
+    /// that is the vault, or a folder in it, writes there as usual.
+    #[test]
+    fn the_vault_is_writable_only_to_an_approved_call() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes").canonicalize_or_create();
+        let project = home.path().join("code").canonicalize_or_create();
+        let note = vault.join("a.md");
+        let note = note.to_str().unwrap();
+        fn scope<'a>(root: &'a Path, vault: &'a Path, approved: bool) -> WriteScope<'a> {
+            WriteScope {
+                project_root: root,
+                notes_vault: Some(vault),
+                vault_approved: approved,
+            }
+        }
+        let err = resolve_write_path(&scope(&project, &vault, false), note).unwrap_err();
+        assert!(
+            err.to_string().contains("needs the user's approval"),
+            "{err}"
+        );
+        assert_eq!(
+            resolve_write_path(&scope(&project, &vault, true), note).unwrap(),
+            Path::new(note)
+        );
+        // Approval to write the vault isn't approval to write elsewhere.
+        // (Not a temp directory, which every call may write.)
+        assert!(resolve_write_path(&scope(&project, &vault, true), "/elsewhere/a.md").is_err());
+        // The project's own files don't need it; in the vault, its rules.
+        assert!(resolve_write_path(&scope(&project, &vault, false), "src/lib.rs").is_ok());
+        assert!(resolve_write_path(&scope(&vault, &vault, false), note).is_ok());
+        // The symlink check gets the vault as a root only once approved.
+        assert!(!write_roots(&scope(&project, &vault, false)).contains(&vault));
+        assert!(write_roots(&scope(&project, &vault, true)).contains(&vault));
+    }
+
+    /// Through the registry, as the dispatcher runs it: an unapproved
+    /// Write to the vault is refused, an approved one lands, and the next
+    /// Edit of it isn't taken for a foreign change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_approved_write_lands_in_the_vault_and_can_be_edited() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = home.path().join("notes").canonicalize_or_create();
+        let project = home.path().join("code").canonicalize_or_create();
+        let registry = ToolRegistry::new(project, 100_000);
+        registry.set_notes_vault(Some(vault.clone()));
+        let note = vault.join("a.md");
+        let registry = &registry;
+        let run = |name: &'static str, args: String, confirmed: bool| async move {
+            registry
+                .execute_in(
+                    name,
+                    &args,
+                    None,
+                    None,
+                    true,
+                    crate::trust::TrustMode::Auto,
+                    CallApproval {
+                        confirmed,
+                        vault_granted: false,
+                    },
+                )
+                .await
+        };
+        let write = json!({"file_path": note, "content": "one\n"}).to_string();
+        let refused = run("Write", write.clone(), false).await;
+        assert!(
+            !refused.success && refused.output.contains("approval"),
+            "{}",
+            refused.output
+        );
+        assert!(!note.exists());
+        let written = run("Write", write, true).await;
+        assert!(written.success, "{}", written.output);
+        let edited = run(
+            "Edit",
+            edit_json(note.to_str().unwrap(), "one", "two"),
+            true,
+        )
+        .await;
+        assert!(edited.success, "{}", edited.output);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "two\n");
+    }
+
+    trait CanonicalizeOrCreate {
+        fn canonicalize_or_create(&self) -> PathBuf;
+    }
+
+    impl CanonicalizeOrCreate for PathBuf {
+        fn canonicalize_or_create(&self) -> PathBuf {
+            std::fs::create_dir_all(self).unwrap();
+            self.canonicalize().unwrap()
+        }
+    }
+
     fn edit_json(file: &str, old: &str, new: &str) -> String {
         json!({
             "file_path": file,
@@ -1978,7 +2192,15 @@ mod tests {
             let registry = &registry;
             async move {
                 registry
-                    .execute_in("Bash", &args, None, None, true, mode)
+                    .execute_in(
+                        "Bash",
+                        &args,
+                        None,
+                        None,
+                        true,
+                        mode,
+                        CallApproval::default(),
+                    )
                     .await
             }
         };
@@ -2024,6 +2246,7 @@ mod tests {
                         None,
                         true,
                         crate::trust::TrustMode::Auto,
+                        CallApproval::default(),
                     )
                     .await
             }
