@@ -73,7 +73,13 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
   // Esc stops the turn, or for a sub-agent's request refuses just that call.
   useEscape(() => void send({ decision: params.agent ? 'decline' : 'cancel' }));
   const what = params.command ?? params.detail;
-  const forSession = params.sessionPrefix?.length ? params.sessionPrefix.join(' ') : 'this session';
+  // What "for the session" covers: a command prefix, the notes vault an
+  // edit is in (Codex's grant root), or the same call.
+  const forSession = params.sessionPrefix?.length
+    ? params.sessionPrefix.join(' ')
+    : params.grantRoot
+      ? `edits in ${params.grantRoot}`
+      : 'this session';
   return (
     <>
       {params.agent && <div className="request-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}

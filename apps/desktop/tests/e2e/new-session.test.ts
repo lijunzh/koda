@@ -1,7 +1,7 @@
 // A new session, as Claude Code's desktop app starts one: the prompt box
 // with the folder, the model and the mode under it, and nothing started
 // until the first prompt.
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!koda)('a new session', () => {
-  it('asks for a folder once, starts with the first prompt in the mode picked, offers the folder again; Settings set the theme', async () => {
+  it('asks for a folder once, starts with the first prompt in the mode picked, offers the folder again; Settings set the theme and the notes vault', async () => {
     const home = scratch();
     homes.push(home);
     model = await scriptedModel([{ text: 'First answer.' }, { text: 'Second answer.' }]);
@@ -92,6 +92,22 @@ describe.skipIf(!koda)('a new session', () => {
     await settings.getByRole('button', { name: 'Conversation' }).click();
     await settings.getByRole('group', { name: 'Default transcript view' }).getByRole('button', { name: 'Verbose' }).click();
     expect(await page.getByTestId('session-view').getAttribute('data-view')).toBe('verbose');
+    // The notes vault: a folder picked in the system's dialog, saved in
+    // Koda's config.toml, and cleared from it.
+    mkdirSync(path.join(home, 'notes'));
+    const vault = realpathSync(path.join(home, 'notes'));
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, vault);
+    await settings.getByRole('button', { name: 'Notes' }).click();
+    expect(await settings.getByTestId('notes-vault').textContent()).toBe('Not set');
+    await settings.getByRole('button', { name: 'Choose…' }).click();
+    await expect.poll(() => settings.getByTestId('notes-vault').textContent()).toBe(vault);
+    const configFile = path.join(home, 'koda', 'config.toml');
+    expect(readFileSync(configFile, 'utf8')).toContain(`notes_vault = ${JSON.stringify(vault)}`);
+    await settings.getByRole('button', { name: 'Clear' }).click();
+    await expect.poll(() => settings.getByTestId('notes-vault').textContent()).toBe('Not set');
+    expect(readFileSync(configFile, 'utf8')).not.toContain('notes_vault');
     // The desktop app's switches reach the main process, which holds the computer awake.
     await settings.getByRole('button', { name: 'Desktop app' }).click();
     await settings.getByRole('switch', { name: 'Keep computer awake' }).click();

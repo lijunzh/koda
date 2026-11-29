@@ -1,8 +1,9 @@
 // Settings, as a window over the app, as Claude Code's desktop app has
 // them, with the sections Koda has something behind: Appearance (the theme,
-// the conversation's width), Conversation (the view the app opens in), the
-// desktop app itself (notifications, keeping the computer awake, versions)
-// and the keyboard shortcuts.
+// the conversation's width), Conversation (the view the app opens in), Notes
+// (the notes vault, kept in Koda's config.toml), the desktop app itself
+// (notifications, keeping the computer awake, versions) and the keyboard
+// shortcuts.
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
@@ -16,11 +17,12 @@ interface Props {
   onClose(): void;
 }
 
-type Section = 'appearance' | 'conversation' | 'app' | 'shortcuts';
+type Section = 'appearance' | 'conversation' | 'notes' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
+  { id: 'notes', label: 'Notes' },
   { id: 'app', label: 'Desktop app' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
 ];
@@ -108,6 +110,40 @@ function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle(
   );
 }
 
+/**
+ * The notes vault, from Koda's config.toml through the main process: the
+ * folder is picked in the system's dialog, and Clear removes the setting.
+ */
+function NotesVault() {
+  // `undefined` until read.
+  const [vault, setVault] = useState<string | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: () => Promise<string | null>) => {
+    setError(null);
+    action().then(setVault, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  useEffect(() => run(() => window.koda.notesVault()), []);
+  return (
+    <>
+      <Setting
+        label="Notes vault"
+        description="A folder of your notes, such as an Obsidian vault. Koda searches it before asking about something you wrote down, and asks before writing there; “for this session” then covers the whole vault. New sessions use the change."
+      >
+        <div className="setting-actions">
+          <code data-testid="notes-vault">{vault === undefined ? '…' : (vault ?? 'Not set')}</code>
+          <button onClick={() => run(() => window.koda.pickNotesVault())}>Choose…</button>
+          {vault && <button onClick={() => run(() => window.koda.clearNotesVault())}>Clear</button>}
+        </div>
+      </Setting>
+      {error && (
+        <p className="meta" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props) {
   const [section, setSection] = useState<Section>('appearance');
   useEffect(() => {
@@ -160,6 +196,12 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props
               <Setting label="Default transcript view" description="How much detail the app shows when it opens. Ctrl+O changes it at any time.">
                 <Choice label="Default transcript view" value={prefs.view} choices={VIEWS} onPick={(view) => onPrefs({ ...prefs, view })} />
               </Setting>
+            </section>
+          )}
+          {section === 'notes' && (
+            <section>
+              <h2>Notes</h2>
+              <NotesVault />
             </section>
           )}
           {section === 'app' && (

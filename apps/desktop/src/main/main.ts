@@ -23,6 +23,7 @@ import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
 import type { RpcId } from './koda-client';
 import { refusal } from './relay';
+import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
@@ -236,6 +237,24 @@ async function main() {
   ipcMain.handle('koda:startSession', guarded((options: unknown) => startSession(sessionDeps, pickedFolders, options)));
   ipcMain.handle('koda:deleteSession', guarded((id: unknown) => deleteSession(sessionDeps, id)));
   ipcMain.handle('koda:setMode', guarded((id: unknown, mode: unknown) => setMode(sessionDeps, id, mode)));
+  // The notes vault Settings shows: read and changed here, in config.toml,
+  // to a folder the user picks in the system's dialog.
+  const vaultDeps: NotesVaultDeps = {
+    request: (method, params) => conn.request(method, params),
+    pickFolder: async () => {
+      const picked = win
+        ? await dialog.showOpenDialog(win, {
+            title: 'Your notes vault',
+            buttonLabel: 'Use this folder',
+            properties: ['openDirectory'],
+          })
+        : { canceled: true, filePaths: [] };
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+  };
+  ipcMain.handle('koda:notesVault', guarded(() => readNotesVault(vaultDeps)));
+  ipcMain.handle('koda:pickNotesVault', guarded(() => pickNotesVault(vaultDeps)));
+  ipcMain.handle('koda:clearNotesVault', guarded(() => clearNotesVault(vaultDeps)));
   ipcMain.handle(
     'koda:retry',
     guarded(() => {
