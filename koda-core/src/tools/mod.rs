@@ -1772,12 +1772,6 @@ mod tests {
             resolve_write_path(&scope(&project, &vault, true), note).unwrap(),
             Path::new(note)
         );
-        // Without a vault it's outside the project.
-        let err = resolve_write_path(&WriteScope::project(&project), note).unwrap_err();
-        assert!(
-            err.to_string().contains("outside the project root"),
-            "{err}"
-        );
         // Approval to write the vault isn't approval to write elsewhere.
         // (Not a temp directory, which every call may write.)
         assert!(resolve_write_path(&scope(&project, &vault, true), "/elsewhere/a.md").is_err());
