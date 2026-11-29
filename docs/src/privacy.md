@@ -27,6 +27,14 @@ are collected or transmitted anywhere.
   accepted one, its [brief](./sessions.md#the-brief): one line a local
   model drafted or you wrote. The mark
   isn't encryption: the session stays in the database as plain text
+- With `[memories] generate_memories` on (it is off by default), Koda sends
+  the text of your earlier sessions to the provider of the session you are
+  in, one request per session, to have each summarized, and keeps the
+  summaries in a database file of their own, `db/memories_1.db` (see
+  [Memory from past sessions](./memory.md#memory-from-past-sessions)). A
+  confidential session is never sent for this, to any model, and what looks
+  like a key, a token or a password is taken out first, by its shape: one
+  with nothing to mark it isn't caught
 - Version checks query crates.io only (no Koda-specific server)
 - With an Anthropic key, the Claude aliases ask Anthropic's Models API for the
   newest model ids
@@ -47,6 +55,10 @@ SQLite browser or the `sqlite3` CLI.
 ```bash
 # Delete all sessions
 rm ~/.config/koda/db/koda.db
+
+# Delete the summaries of past sessions (there only with [memories] on).
+# With Koda stopped, and with SQLite's files beside it (-wal, -shm):
+rm ~/.config/koda/db/memories_1.db*
 
 # Delete what you typed (the TUI's ↑ / ↓ history)
 rm ~/.config/koda/history.jsonl

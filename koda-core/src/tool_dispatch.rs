@@ -761,7 +761,7 @@ pub(crate) async fn execute_tools_sequential(
             let answer = handle_ask_user(sink, cmd_rx, cancel, &tc.id, &parsed_args).await;
             let result = match answer {
                 Some(text) if !text.trim().is_empty() => text,
-                Some(_) => "User did not provide an answer.".into(),
+                Some(_) => tools::ask_user::NO_ANSWER.into(),
                 None => return record_stopped_after_start(&tool_calls[i..], ctx).await,
             };
             record_tool_result(tc, &result, true, None, &[], Ran::default(), ctx).await?;

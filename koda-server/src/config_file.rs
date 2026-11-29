@@ -185,6 +185,7 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     if let Some(list) = &file.model_input_modalities {
         config.input_modalities = Some(list.clone());
     }
+    config.memories = file.memories.clone().into();
     // Retries are capped as Codex caps them.
     let retries =
         |n: u64| n.min(u64::from(koda_core::inference_helpers::MAX_RETRIES_SETTING)) as u32;

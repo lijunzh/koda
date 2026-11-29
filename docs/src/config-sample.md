@@ -159,6 +159,38 @@ unknown key in `-c` stops the run instead.
 # Unset: only the log database (see the Debugging chapter).
 # log_dir = "logs"
 
+# ── Memory from past sessions ──────────────────────────────────────────
+# Off unless generate_memories is true. So far Koda only collects a summary
+# of each earlier session; nothing is added to a prompt yet.
+
+# [memories]
+# true: when you send a message, Koda summarizes earlier sessions of yours
+# in the background, one model call each. Unset: false.
+# generate_memories = true
+# Whether memory built from those summaries is given to new sessions.
+# Nothing reads it yet. Unset: false.
+# use_memories = true
+# The most sessions summarized each time (1 to 128). Unset: 2.
+# max_sessions_per_startup = 2
+# Hours a session must have been left alone first (1 to 48). Unset: 6.
+# min_session_idle_hours = 6
+# How many days back a session may have last been used (0 to 90). Unset: 10.
+# max_session_age_days = 10
+# Days after which a summary nothing has used is dropped (0 to 365).
+# Unset: 30.
+# max_unused_days = 30
+# The most summaries a consolidation takes (1 to 4096); nothing
+# consolidates yet. Unset: 256.
+# max_raw_memories_for_consolidation = 256
+# The model summaries are asked of, on the provider of the session you are
+# in. Unset: that session's model.
+# extract_model = "claude-haiku-5-5"
+# The model consolidation will run on; nothing reads it yet.
+# consolidation_model = "claude-sonnet-5"
+# On a local model: minutes Koda must have run no turn before it asks for
+# summaries (1 to 1440), so they never hold up your turn. Unset: 15.
+# local_idle_minutes = 15
+
 # ── Providers ──────────────────────────────────────────────────────────
 # One table per provider id, with its endpoint and its retries.
 

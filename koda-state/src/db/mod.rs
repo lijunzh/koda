@@ -23,6 +23,9 @@
 //! - **mod.rs** — `Database` struct, init/open, schema migrations, row types
 //! - **queries.rs** — `SessionStore` trait implementation (all SQL queries)
 //! - **goals.rs** — a session's goal
+//!
+//! Generated memory is a domain of its own, with a file of its own:
+//! [`crate::memories`].
 
 mod context_cache;
 pub mod goals;
@@ -64,6 +67,9 @@ pub struct Database {
     /// Which process writes each session, beside the database file
     /// ([`crate::writer_lock`]).
     writer_locks: std::sync::Arc<crate::writer_lock::WriterLocks>,
+    /// Generated memory, in a file of its own beside this one, opened
+    /// when first needed ([`crate::memories`]).
+    pub(crate) memories: crate::memories::MemoryStore,
 }
 
 /// The folder holding the database file at `path`.
@@ -86,6 +92,13 @@ impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// What the memory pipeline extracted from this database's sessions,
+    /// and its jobs: a file of its own beside this one, which exists only
+    /// once a pass has had a session to claim.
+    pub fn memories(&self) -> &crate::memories::MemoryStore {
+        &self.memories
     }
 
     /// Drop the cached `load_context` snapshot for `session_id`, if any.
@@ -123,6 +136,7 @@ impl Database {
     async fn with_pool(pool: SqlitePool, folder: &Path) -> Result<Self> {
         crate::busy_retry::retry_on_busy(|| Self::migrate(&pool)).await?;
         Ok(Self {
+            memories: crate::memories::MemoryStore::beside(folder, pool.clone()),
             pool,
             context_cache: std::sync::Arc::new(ContextCache::new()),
             compaction_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),

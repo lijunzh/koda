@@ -20,13 +20,13 @@
 //!   opened ([`Host::draft_for_marked`]). After a turn on a local model,
 //!   when its session goes idle, up to [`DRAFTS_PER_TURN`] of the sessions
 //!   waiting for a draft are drafted on that model, the most recently
-//!   active first ([`TurnWatch::went_idle`]). Not after a `koda exec`
+//!   active first ([`crate::session::TurnWatch::went_idle`]). Not after a `koda exec`
 //!   run's turn: the run is over, and the next one would wait on the
 //!   draft.
 //! - **One task at a time,** and out of a turn's way: nothing is asked
 //!   while a session of this host has a turn running at the same
 //!   endpoint, and a turn that starts there stops the task
-//!   ([`TurnWatch::turn_starting`]).
+//!   ([`crate::session::TurnWatch::turn_starting`]).
 //! - **A draft is stored only if the session still needs one,** in one SQL
 //!   statement, so another Koda process drafting the same session does no
 //!   harm.
@@ -34,7 +34,7 @@
 //! [`ProviderType::runs_locally`]: koda_core::config::ProviderType::runs_locally
 
 use std::collections::HashMap;
-use std::sync::{Arc, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use koda_core::config::KodaConfig;
@@ -51,7 +51,7 @@ use tokio::sync::oneshot;
 use super::session_archive::a_persons;
 use super::{ErrorObject, Host, internal, invalid};
 use crate::events::Outgoing;
-use crate::session::{SessionCommand, TurnWatch};
+use crate::session::SessionCommand;
 use crate::session_text::{Row, RowKind};
 
 /// How much of a session the drafting model is given, in characters, and
@@ -315,7 +315,7 @@ impl Drafts {
     /// A turn is starting at `endpoint`: a draft being asked for there
     /// gives way. The attempt isn't counted; the session is drafted at the
     /// next occasion.
-    fn make_way(&self, endpoint: &str) {
+    pub(super) fn make_way(&self, endpoint: &str) {
         let mut state = self.lock();
         if let Some(running) = &state.running
             && same_endpoint(&running.endpoint, endpoint)
@@ -370,23 +370,6 @@ impl Drop for Finished {
             .is_some_and(|running| running.run == self.run)
         {
             state.running = None;
-        }
-    }
-}
-
-/// The host as its sessions' tasks reach it ([`TurnWatch`]).
-pub(super) struct Watch(pub(super) Weak<Host>);
-
-impl TurnWatch for Watch {
-    fn turn_starting(&self, config: &KodaConfig) {
-        if let Some(host) = self.0.upgrade() {
-            host.briefs.make_way(&config.base_url);
-        }
-    }
-
-    fn went_idle(&self, config: &KodaConfig) {
-        if let Some(host) = self.0.upgrade() {
-            host.draft_on(config.clone(), Which::Waiting);
         }
     }
 }
@@ -494,7 +477,7 @@ impl Host {
     /// for one that is open here on a local model at rest, on that model.
     /// A session in the middle of a turn, and one whose model hasn't
     /// answered since it opened, waits for a turn to end
-    /// ([`TurnWatch::went_idle`]). Called once the request is answered;
+    /// ([`crate::session::TurnWatch::went_idle`]). Called once the request is answered;
     /// it asks each session's task, which answers at once.
     pub(super) async fn draft_for_marked(&self, marked: Vec<String>) {
         for id in marked {
@@ -509,6 +492,13 @@ impl Host {
                 self.draft_on(*config, Which::One(id));
             }
         }
+    }
+
+    /// A session went idle after a turn on `config`'s model
+    /// ([`crate::session::TurnWatch::went_idle`]): draft, on that model, for the sessions
+    /// waiting for a brief.
+    pub(super) fn draft_for_waiting(&self, config: &KodaConfig) {
+        self.draft_on(config.clone(), Which::Waiting);
     }
 
     /// Start the drafting task on `config`'s model, unless that model

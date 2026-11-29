@@ -1379,11 +1379,6 @@ impl SessionStore for Database {
 
         tx.commit().await?;
 
-        // Reclaim freed pages from the deletion.
-        sqlx::query("PRAGMA incremental_vacuum")
-            .execute_write(&self.pool)
-            .await?;
-
         // (#1166) Drop any cached context for these sessions so a future
         // `load_context` call doesn't return stale data if the same
         // session_id were ever to be re-created (defensive; sessions
@@ -1391,6 +1386,18 @@ impl SessionStore for Database {
         for (id,) in &doomed {
             self.context_cache.invalidate(id);
         }
+
+        // What was extracted from them for memory goes too, as Codex's
+        // thread deletion takes a thread's memory rows: after the
+        // sessions, since it is another file, and before anything that
+        // can fail and return.
+        let ids: Vec<&str> = doomed.iter().map(|(id,)| id.as_str()).collect();
+        self.memories.forget_after_write(&ids).await;
+
+        // Reclaim freed pages from the deletion.
+        sqlx::query("PRAGMA incremental_vacuum")
+            .execute_write(&self.pool)
+            .await?;
 
         Ok(existed)
     }
@@ -1453,6 +1460,12 @@ impl SessionStore for Database {
             changed.push(id);
         }
         tx.commit().await?;
+        // A summary of it made for memory would reach other sessions,
+        // remote ones among them: it goes, and so does a job on it.
+        if confidential {
+            let ids: Vec<&str> = changed.iter().map(String::as_str).collect();
+            self.memories.forget_after_write(&ids).await;
+        }
         Ok(changed)
     }
 
@@ -1523,6 +1536,8 @@ impl SessionStore for Database {
             marked.sessions.push(id);
         }
         tx.commit().await?;
+        let ids: Vec<&str> = marked.sessions.iter().map(String::as_str).collect();
+        self.memories.forget_after_write(&ids).await;
         Ok(marked)
     }
 
@@ -1754,9 +1769,20 @@ impl SessionStore for Database {
             .bind(first)
             .execute(&mut *tx)
             .await?;
+        // The session was written now, as by any message: what reads
+        // "changed since" from its updated time (the memory pipeline, a
+        // list by last use) sees the rewind, as Codex's rollback changes
+        // a thread.
+        sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now') WHERE id = ?")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         // Rows the cache returned are gone: it assumes an append-only log.
         self.context_cache.invalidate(session_id);
+        // A summary made before describes turns that are gone: it goes
+        // now, and the session is extracted afresh once it is idle again.
+        self.memories.forget_after_write(&[session_id]).await;
         Ok(())
     }
 
