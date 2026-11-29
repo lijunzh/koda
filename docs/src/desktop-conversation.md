@@ -66,7 +66,7 @@ and it steps aside while the side panel is open unless the window is wide:
 | Card | What it shows |
 |---|---|
 | Environment | The folder the session works in, its provider and model |
-| Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
+| Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates scaled to the provider's count and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
 | Changes | The files the last changes touched; click one to [review it](./desktop-changes.md) |
 | Goal | What the session works toward, with an optional token budget |
 | Background | Commands running in the background, each with Stop |

@@ -99,6 +99,11 @@ pub(crate) fn context_lines(
         ])
     };
     for (label, n, colour) in window {
+        // Koda measures afresh on each call and read, so a reply since is
+        // rare: its row shows only when there is one.
+        if label == "Since last update" && n == 0 {
+            continue;
+        }
         lines.push(row(label, n, percent(n), Style::new().fg(colour)));
     }
     if c.mcp_tools_deferred > 0 {
@@ -220,7 +225,8 @@ mod tests {
 
     /// The rows Claude Code's `/context` has, with the window's share; a
     /// deferred row with a dash; the largest MCP tools, then how many more;
-    /// memory files relative to the project.
+    /// memory files relative to the project; Since last update only when
+    /// a reply came after the measure.
     #[test]
     fn the_breakdown_prints_a_row_per_category() {
         let mut context = ContextBreakdown {
@@ -266,6 +272,14 @@ mod tests {
             assert!(shown.contains(expected), "{expected:?} in\n{shown}");
         }
         assert!(!shown.contains("mail__tool11"), "{shown}");
+        assert!(!shown.contains("Since last update"), "none since: {shown}");
+        context.categories.since_last_update = 4_200;
+        context.settle();
+        let since = text(&context_lines(&context, std::path::Path::new("/p"), false));
+        assert!(
+            since.contains("Since last update             4.2K"),
+            "{since}"
+        );
         let all = text(&context_lines(&context, std::path::Path::new("/p"), true));
         assert!(
             all.contains("mail__tool11") && !all.contains("more"),

@@ -100,9 +100,13 @@ free space, each with its tokens and its share of the window.
   window until found.
 - The largest MCP tools and every memory file are listed below the rows;
   `/context all` lists every MCP tool.
-- The numbers are Koda's estimates of the request it would send next, at
-  about 3.5 characters a token. The provider counts only a request as a
-  whole; its count of the last call is shown beside them.
+- The numbers are Koda's estimates of the request it would send next,
+  scaled to the provider's count of the last request: the provider counts
+  only a request as a whole, so Koda estimates each part and scales the
+  parts to add up to that count.
+- **Since last update** shows only when a reply came after the rest was
+  measured, such as while a long tool call runs: Koda measures afresh on
+  each model call and each `/context`.
 
 The desktop app's Context card shows the same numbers.
 

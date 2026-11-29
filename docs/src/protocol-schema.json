@@ -825,7 +825,7 @@
       "properties": {
         "categories": {
           "$ref": "#/$defs/ContextCategories",
-          "description": "Tokens by category, estimated."
+          "description": "Tokens by category: estimated, scaled to the provider's count."
         },
         "contextWindow": {
           "description": "The context window, in tokens.",
@@ -834,7 +834,7 @@
           "type": "integer"
         },
         "lastCallInputTokens": {
-          "description": "The input tokens the provider counted on the session's latest model\ncall, if it has made one: the one exact count, to check the\nestimates against.",
+          "description": "The input tokens the provider counted on the session's latest model\ncall whose request was measured, if there is one: what the\nestimates are scaled to.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -918,7 +918,7 @@
           "type": "integer"
         },
         "sinceLastUpdate": {
-          "description": "What the latest model call's reply added after the rest was counted.\nZero when the session is idle, whose request is counted afresh.",
+          "description": "What the session's model calls replied after the rest was measured,\nas the provider counted it. Zero when the session is idle, whose\nrequest is measured afresh.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -969,7 +969,7 @@
           "type": "string"
         },
         "tokens": {
-          "description": "Its tokens, estimated.",
+          "description": "Its tokens, estimated as the categories are.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

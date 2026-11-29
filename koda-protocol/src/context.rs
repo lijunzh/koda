@@ -6,8 +6,10 @@
 //!
 //! The categories are Koda's estimates of the request it builds, at about
 //! 3.5 characters a token: Koda has no tokenizer, and a provider counts
-//! only the request as a whole. That count, from the session's latest
-//! model call, comes beside them as a check.
+//! only the request as a whole. Once a model call has returned, they are
+//! scaled by the provider's count of that call's request over Koda's
+//! estimate of it (within a factor of two), so they add up to what the
+//! provider counts; the count itself comes beside them.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,15 +41,15 @@ pub struct ContextBreakdown {
     /// Tokens in the window: every category but the autocompact buffer, the
     /// free space and what is deferred, added up.
     pub used: u64,
-    /// Tokens by category, estimated.
+    /// Tokens by category: estimated, scaled to the provider's count.
     pub categories: ContextCategories,
     /// The MCP tools the request offers, loaded or deferred, largest first.
     pub mcp_tools: Vec<ContextItem>,
     /// The instruction and notes files the request carries, in its order.
     pub memory_files: Vec<ContextItem>,
     /// The input tokens the provider counted on the session's latest model
-    /// call, if it has made one: the one exact count, to check the
-    /// estimates against.
+    /// call whose request was measured, if there is one: what the
+    /// estimates are scaled to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_call_input_tokens: Option<u64>,
 }
@@ -72,8 +74,9 @@ pub struct ContextCategories {
     pub memory_files: u64,
     /// What connected MCP servers ask the model to know.
     pub mcp_server_instructions: u64,
-    /// What the latest model call's reply added after the rest was counted.
-    /// Zero when the session is idle, whose request is counted afresh.
+    /// What the session's model calls replied after the rest was measured,
+    /// as the provider counted it. Zero when the session is idle, whose
+    /// request is measured afresh.
     pub since_last_update: u64,
     /// Room kept free: Koda compacts the conversation before a request
     /// would reach into it.
@@ -91,7 +94,7 @@ pub struct ContextCategories {
 pub struct ContextItem {
     /// The tool's name as the model calls it, or the file's path.
     pub name: String,
-    /// Its tokens, estimated.
+    /// Its tokens, estimated as the categories are.
     pub tokens: u64,
     /// An MCP tool found through tool search, not loaded up front.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

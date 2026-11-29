@@ -188,7 +188,11 @@ function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; r
         <span data-testid="context-left">{percent}% used</span>
         <span
           className="meta"
-          title={`Estimated from the request${context.lastCallInputTokens != null ? `; the provider counted ${tokenCount(context.lastCallInputTokens)} on the last call` : ''}`}
+          title={
+            context.lastCallInputTokens != null
+              ? `Estimated, scaled to the provider's count of the last call (${tokenCount(context.lastCallInputTokens)})`
+              : 'Estimated from the request'
+          }
         >
           {tokenCount(context.used)} / {tokenCount(window)}
         </span>

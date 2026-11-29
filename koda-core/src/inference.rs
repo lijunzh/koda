@@ -1772,6 +1772,12 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         if context_tokens > 0 {
             let correction = (context_tokens as usize).saturating_sub(estimated_tokens);
             context_correction.store(correction, Ordering::Relaxed);
+            if prompt_parts.is_some() {
+                sink.emit(EngineEvent::ContextCounted {
+                    input_tokens: context_tokens as u64,
+                    output_tokens: stream_result.usage.completion_tokens.max(0) as u64,
+                });
+            }
         }
         ModelCall {
             purpose: "turn",

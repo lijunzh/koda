@@ -51,17 +51,23 @@ export function usedPercent(context: ContextBreakdown): number {
   return context.contextWindow > 0 ? Math.round((context.used * 100) / context.contextWindow) : 0;
 }
 
-/** Every row the card shows; a deferred row only when something is deferred. */
+/**
+ * Every row the card shows. Since last update only when a reply came after
+ * the measure (Koda measures afresh on each call, so it rarely has one); a
+ * deferred row only when something is deferred.
+ */
 export function contextRows(context: ContextBreakdown): ContextRow[] {
   const c = context.categories;
-  const rows: ContextRow[] = ROWS.map(([key, label, colour]) => ({
-    key,
-    label,
-    tokens: c[key],
-    share: share(c[key], context.contextWindow),
-    colour,
-    inWindow: key !== 'autocompactBuffer' && key !== 'freeSpace',
-  }));
+  const rows: ContextRow[] = ROWS.filter(([key]) => key !== 'sinceLastUpdate' || c.sinceLastUpdate > 0).map(
+    ([key, label, colour]) => ({
+      key,
+      label,
+      tokens: c[key],
+      share: share(c[key], context.contextWindow),
+      colour,
+      inWindow: key !== 'autocompactBuffer' && key !== 'freeSpace',
+    }),
+  );
   if (c.mcpToolsDeferred > 0) {
     rows.push({
       key: 'mcpToolsDeferred',

@@ -3138,8 +3138,8 @@ fn assert_adds_up(context: &ContextBreakdown) {
 
 /// `session/context/read` breaks the window down by category: measured
 /// afresh while the session is idle, before its first turn too, and during
-/// a turn as its latest model call measured it. The provider's count of the
-/// latest call comes beside the estimates.
+/// a turn as its latest model call measured it. The estimates are scaled to
+/// the provider's count of the latest call, which comes beside them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_read_breaks_the_window_down() {
     let dir = tempfile::tempdir().unwrap();
@@ -3170,7 +3170,13 @@ async fn context_read_breaks_the_window_down() {
     assert!(idle.categories.messages > 0, "{idle:#?}");
     assert_eq!(idle.categories.since_last_update, 0, "measured afresh");
     assert_eq!(idle.last_call_input_tokens, Some(1234));
-    assert_eq!(idle.categories.system_tools, c.system_tools);
+    // The provider counted far fewer than the estimate of that request
+    // (some 12,000), so the estimates are scaled down, by half at most.
+    assert_eq!(
+        idle.categories.system_tools,
+        (c.system_tools as f64 * 0.5).round() as u64,
+        "{idle:#?}"
+    );
 
     // During a turn, while its call waits: as that call's request was
     // measured, which carries the second prompt. Until the request is

@@ -148,6 +148,51 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
     breakdown
 }
 
+/// How far a calibration may scale the estimates, either way. A count far
+/// outside it says more about the server (one that reports only uncached
+/// tokens, or a stub) than about how text tokenizes.
+const CALIBRATION_LIMIT: f64 = 2.0;
+
+/// The factor that brings the estimate of a request, `estimated`, to the
+/// provider's count of it, `counted`; `None` when either is zero. Kept
+/// within [`CALIBRATION_LIMIT`].
+pub fn calibration(counted: u64, estimated: u64) -> Option<f64> {
+    if counted == 0 || estimated == 0 {
+        return None;
+    }
+    let ratio = counted as f64 / estimated as f64;
+    Some(ratio.clamp(1.0 / CALIBRATION_LIMIT, CALIBRATION_LIMIT))
+}
+
+/// `breakdown`'s estimates scaled by `ratio`, so they add up to what the
+/// provider would count: every category measured from the request, and
+/// each MCP tool and memory file. What the reply added since is the
+/// provider's own count and stays; the buffer is a share of the window.
+pub fn calibrate(breakdown: &mut ContextBreakdown, ratio: f64) {
+    let scale = |n: &mut u64| *n = (*n as f64 * ratio).round() as u64;
+    let c = &mut breakdown.categories;
+    for n in [
+        &mut c.messages,
+        &mut c.system_tools,
+        &mut c.mcp_tools,
+        &mut c.system_prompt,
+        &mut c.skills,
+        &mut c.memory_files,
+        &mut c.mcp_server_instructions,
+        &mut c.mcp_tools_deferred,
+    ] {
+        scale(n);
+    }
+    for item in breakdown
+        .mcp_tools
+        .iter_mut()
+        .chain(breakdown.memory_files.iter_mut())
+    {
+        scale(&mut item.tokens);
+    }
+    breakdown.settle();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +275,59 @@ mod tests {
         );
         assert_eq!(breakdown.memory_files[0].name, "/p/AGENTS.md");
         assert_eq!(breakdown.memory_files[0].tokens, 200);
+    }
+
+    /// The factor is the provider's count over the estimate, within a
+    /// factor of two either way; none without both.
+    #[test]
+    fn calibration_is_the_count_over_the_estimate() {
+        for (counted, estimated, ratio) in [
+            (1_300, 1_000, Some(1.3)),
+            (800, 1_000, Some(0.8)),
+            (9_000, 1_000, Some(2.0)),
+            (20, 1_000, Some(0.5)),
+            (0, 1_000, None),
+            (1_000, 0, None),
+        ] {
+            assert_eq!(
+                calibration(counted, estimated),
+                ratio,
+                "{counted} counted, {estimated} estimated"
+            );
+        }
+    }
+
+    /// Calibrating scales what was estimated, items included, and leaves
+    /// the reply since (counted) and the buffer (a share of the window).
+    #[test]
+    fn calibrating_scales_the_estimates_only() {
+        let mut breakdown = ContextBreakdown {
+            context_window: 10_000,
+            categories: ContextCategories {
+                messages: 1_000,
+                system_prompt: 200,
+                since_last_update: 50,
+                autocompact_buffer: 1_500,
+                mcp_tools_deferred: 400,
+                ..Default::default()
+            },
+            mcp_tools: vec![ContextItem {
+                name: "mail__send".into(),
+                tokens: 100,
+                deferred: true,
+            }],
+            ..Default::default()
+        };
+        calibrate(&mut breakdown, 1.5);
+        let c = &breakdown.categories;
+        assert_eq!(
+            (c.messages, c.system_prompt, c.mcp_tools_deferred),
+            (1_500, 300, 600)
+        );
+        assert_eq!((c.since_last_update, c.autocompact_buffer), (50, 1_500));
+        assert_eq!(breakdown.mcp_tools[0].tokens, 150);
+        assert_eq!(breakdown.used, 1_500 + 300 + 50);
+        assert_eq!(c.free_space, 10_000 - 1_850 - 1_500);
     }
 
     /// A prompt without a skills list counts none, and the rest of the

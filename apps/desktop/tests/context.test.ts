@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { ContextBreakdown } from '../src/protocol/types.gen';
 import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from '../src/renderer/context';
 
-const breakdown = (deferred: number): ContextBreakdown => ({
+const breakdown = (deferred: number, since = 9_561): ContextBreakdown => ({
   contextWindow: 1_000_000,
   used: 113_900,
   categories: {
@@ -15,7 +15,7 @@ const breakdown = (deferred: number): ContextBreakdown => ({
     skills: 7_500,
     memoryFiles: 4_600,
     mcpServerInstructions: 39,
-    sinceLastUpdate: 9_561,
+    sinceLastUpdate: since,
     autocompactBuffer: 33_000,
     freeSpace: 853_100,
     mcpToolsDeferred: deferred,
@@ -55,6 +55,12 @@ describe('context card', () => {
     expect(rows[6].share).toBe('0.0%');
     expect(rows.filter((r) => r.inWindow).length).toBe(8);
     expect(usedPercent(breakdown(0))).toBe(11);
+  });
+
+  it('leaves out Since last update when no reply came after the measure', () => {
+    const labels = contextRows(breakdown(0, 0)).map((r) => r.label);
+    expect(labels).not.toContain('Since last update');
+    expect(labels).toHaveLength(9);
   });
 
   it('adds a greyed deferred row, outside the window, only when tools are deferred', () => {

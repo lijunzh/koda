@@ -349,6 +349,17 @@ pub enum EngineEvent {
         breakdown: koda_protocol::context::ContextBreakdown,
     },
 
+    /// The provider's count of the request the latest
+    /// [`Self::ContextBreakdown`] measured, and of its reply, once the call
+    /// has returned: what calibrates that breakdown's estimates, and what
+    /// the reply added since.
+    ContextCounted {
+        /// Input tokens, cached ones included.
+        input_tokens: u64,
+        /// The reply's tokens.
+        output_tokens: u64,
+    },
+
     /// The server's real context window differs from the one Koda assumed,
     /// learned from its context-overflow error.
     ///
