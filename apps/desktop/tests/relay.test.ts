@@ -13,6 +13,8 @@ describe('relay', () => {
     expect(refusal('session/list', {})).toBeNull();
     expect(refusal('session/list', undefined)).toBeNull();
     expect(refusal('turn/interrupt', { sessionId: 's' })).toBeNull();
+    // The Context card: a read.
+    expect(refusal('session/context/read', { sessionId: 's' })).toBeNull();
   });
 
   it('lets the page archive a session and bring it back: both are undone by the other', () => {

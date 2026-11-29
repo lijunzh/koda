@@ -301,6 +301,33 @@ pub fn instruction_sources(project_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Every file a prompt for `project_root` carries, in the order it carries
+/// them, with its length in characters: the instruction files, then Koda's
+/// notes, global then the project's. Empty or unreadable files are left out,
+/// as [`load`] leaves them out.
+pub fn loaded_files(project_root: &Path) -> Vec<(PathBuf, usize)> {
+    loaded_files_in(project_root, koda_config::config_dir().ok().as_deref())
+}
+
+/// [`loaded_files`] with an explicit config directory, `None` for none.
+pub fn loaded_files_in(project_root: &Path, config: Option<&Path>) -> Vec<(PathBuf, usize)> {
+    let notes = config.into_iter().flat_map(|config| {
+        [
+            global_notes_file(config),
+            project_notes_file(config, project_root),
+        ]
+    });
+    instruction_files_in(project_root, config)
+        .into_iter()
+        .chain(notes)
+        .filter_map(|path| {
+            let (text, _) = read_through_cache(&path).ok()?;
+            let chars = text.trim().chars().count();
+            (chars > 0).then_some((path, chars))
+        })
+        .collect()
+}
+
 /// The global instruction file, then the project's from the git root down.
 fn instruction_files_in(project_root: &Path, config: Option<&Path>) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = config
@@ -643,6 +670,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The files listed are the ones `load_in` reads, in its order, with
+    /// their lengths: a blank file and a missing notes file are left out.
+    #[test]
+    fn loaded_files_are_the_files_load_reads() {
+        let (root, config) = project();
+        write(&root.path().join("AGENTS.md"), "agents-rules\n");
+        write(&global_notes_file(config.path()), "- a global note");
+        write(&project_notes_file(config.path(), root.path()), "  \n");
+        let files = loaded_files_in(root.path(), Some(config.path()));
+        let memory = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(
+            files,
+            [
+                (root.path().join("AGENTS.md"), "agents-rules".len()),
+                (global_notes_file(config.path()), "- a global note".len()),
+            ],
+            "{memory:?}"
+        );
+        assert!(memory.instructions.contains("agents-rules"));
+        assert!(memory.notes.contains("a global note"));
     }
 
     #[test]

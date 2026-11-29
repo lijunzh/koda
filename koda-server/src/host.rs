@@ -865,6 +865,9 @@ impl Host {
             ClientRequest::SessionCompactStart { params, .. } => {
                 (params.session_id, SessionCommand::Compact { reply })
             }
+            ClientRequest::SessionContextRead { params, .. } => {
+                (params.session_id, SessionCommand::ReadContext { reply })
+            }
             ClientRequest::SessionRevert { params, .. } => (
                 params.session_id,
                 SessionCommand::Rewind {

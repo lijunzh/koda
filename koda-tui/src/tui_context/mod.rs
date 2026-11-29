@@ -7,6 +7,7 @@
 //! - **menus.rs** — dropdown pickers, menu navigation, wizard state machines
 
 pub(crate) mod background;
+mod context;
 mod events;
 pub(crate) mod goal;
 mod host_messages;
@@ -1230,6 +1231,10 @@ impl TuiContext {
             }
             SlashAction::Memory(arg) => {
                 self.memory_command(arg.as_deref()).await;
+                CommandOutcome::Handled
+            }
+            SlashAction::Context(arg) => {
+                self.context_command(arg.as_deref()).await;
                 CommandOutcome::Handled
             }
             SlashAction::Compact => CommandOutcome::Compact,

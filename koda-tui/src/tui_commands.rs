@@ -29,6 +29,8 @@ pub enum SlashAction {
     Compact,
     /// `/memory`, with what follows it: the host reads and saves the notes.
     Memory(Option<String>),
+    /// `/context`, with what follows it: the host breaks the window down.
+    Context(Option<String>),
 }
 
 use tui_output::{BOLD, CYAN, DIM};
@@ -181,6 +183,8 @@ pub async fn handle_slash_command(
         }
 
         "/memory" => SlashAction::Memory(arg.map(str::to_string)),
+
+        "/context" => SlashAction::Context(arg.map(str::to_string)),
 
         "/skills" => {
             crate::tui_context::skills::show_skills(

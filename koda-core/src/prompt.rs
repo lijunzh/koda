@@ -42,6 +42,13 @@ const MEMORY_MAX_CHARS: usize = 32_768;
 /// returns it.
 const NOTES_MAX_CHARS: usize = 10_000;
 
+/// Opens the system prompt's list of skills, which runs to
+/// [`MEMORY_HEADING`]. `session/context/read` counts it apart.
+pub(crate) const SKILLS_HEADING: &str = "\n## Skills\n";
+
+/// Opens the system prompt's section after the skills.
+pub(crate) const MEMORY_HEADING: &str = "\n## Memory\n";
+
 /// The environment section's line naming the model.
 pub fn model_line(model: &str) -> String {
     format!("- Model: {model}\n")
@@ -200,14 +207,16 @@ pub fn build_system_prompt(
     // Skills — live listing so the model sees every skill upfront, no ListSkills call needed.
     let skills = skill_registry.list();
     if skills.is_empty() {
+        prompt.push_str(SKILLS_HEADING);
         prompt.push_str(
-            "\n## Skills\n\n\
+            "\n\
              No skills are currently available. \
              Add custom skills to `.koda/skills/<name>/SKILL.md`.\n",
         );
     } else {
+        prompt.push_str(SKILLS_HEADING);
         prompt.push_str(
-            "\n## Skills\n\n\
+            "\n\
              Expert instruction modules — zero LLM cost, instant activation via `ActivateSkill`.\n\
              IMPORTANT: If the user's request matches a skill below, you MUST call \
              `ActivateSkill` FIRST — before writing any response. \
@@ -243,8 +252,9 @@ pub fn build_system_prompt(
     }
 
     // Memory paths
+    prompt.push_str(MEMORY_HEADING);
     prompt.push_str(
-        "\n## Memory\n\n\
+        "\n\
          Instructions: `AGENTS.md` in each folder from the git root down (`CLAUDE.md` \
          where a folder has none), plus a global `AGENTS.md` in Koda's config directory. \
          `MemoryWrite` saves notes outside the project.\n",

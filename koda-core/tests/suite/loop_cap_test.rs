@@ -41,6 +41,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         tools: &env.tools,
         tool_defs: &tool_defs,
         deferred_tools: &[],
+        prompt_parts: None,
         pending_images: None,
         mode: env.trust,
         sink: sink.as_ref(),
