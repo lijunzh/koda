@@ -14,10 +14,10 @@ import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { SessionDetails } from './SessionDetails';
-import { Background } from './SessionExtras';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
+import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
 import { useWorkingTree } from './workingTree';
@@ -84,6 +84,8 @@ export function SessionView({
   const [renaming, setRenaming] = useState<string | null>(null);
   // The side panel: whether it shows, and the panes open in it.
   const [sideShown, setSideShown] = useState(false);
+  // The side panel with the session's width, the conversation set aside (Expand).
+  const [expanded, setExpanded] = useState(false);
   const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
   // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
   const setSide = (next: SideState | ((state: SideState) => SideState)) =>
@@ -144,6 +146,8 @@ export function SessionView({
   // Everything the working tree changes, for Changes: an open session in a
   // repository only (its `gitInfo` says so).
   const working = useWorkingTree(selected.id, Boolean(session?.gitInfo) && !archived, transcript, diffs);
+  // Its background work, kept whether the pane is open or not.
+  useBackgroundTracking(selected.id, Boolean(session) && !archived);
   const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
   const failed = (e: Error) => setError(e.message);
@@ -250,7 +254,7 @@ export function SessionView({
       </header>
       {(selected.error || error) && <p className="problem">{selected.error ?? error}</p>}
       {!session && !selected.error && <p className="detail">Opening…</p>}
-      <div className="session-split">
+      <div className={sideShown && expanded && transcript ? 'session-split side-expanded' : 'session-split'}>
         <div className="conversation-column">
           {transcript && <Conversation transcript={transcript} view={view} at={at} />}
           {archived ? (
@@ -299,6 +303,10 @@ export function SessionView({
             state={side}
             onState={setSide}
             onOpen={openPane}
+            expanded={expanded}
+            onExpand={setExpanded}
+            onHide={() => setSideShown(false)}
+            actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : null)}
             render={(kind) =>
               kind === 'side' ? (
                 <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} />
@@ -312,7 +320,7 @@ export function SessionView({
                   working={working}
                 />
               ) : (
-                <Background sessionId={selected.id} pane />
+                <BackgroundTasks sessionId={selected.id} />
               )
             }
           />

@@ -1982,6 +1982,39 @@ kbd {
 .side-tab.active {
   background: var(--raised);
   color: var(--text);
+  /* Claude outlines the tab in front */
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.menu .menu-icon {
+  display: inline-flex;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.side-tab-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* What the pane in front offers, then Expand and Hide */
+.side-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.side-actions .icon-button {
+  padding: 3px 5px;
+}
+/* Expanded: the side panel has the session's width */
+.session-split.side-expanded > .conversation-column,
+.session-split.side-expanded > .details {
+  display: none;
+}
+.session-split.side-expanded > .side-panel {
+  flex: 1;
+  border-left: none;
 }
 .side-tab button {
   display: inline-flex;
@@ -2054,10 +2087,80 @@ kbd {
   min-width: 0;
   border-left: none;
 }
-.background.as-pane {
-  display: block;
-  padding: 8px 12px;
+/* Background tasks: groups of rows, as Claude's pane has them */
+.tasks {
+  flex: 1;
   overflow-y: auto;
+  padding: 8px 10px;
+}
+.tasks ul {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.task-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 2px;
+}
+.task {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0 0 6px;
+  background: var(--surface);
+}
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  background: none;
+  text-align: left;
+  padding: 8px 10px;
+}
+.task-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.task-row .chevron {
+  display: inline-flex;
+  color: var(--muted);
+}
+.task-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.task-time.failed {
+  color: var(--danger);
+}
+.task-detail {
+  padding: 0 10px 10px 30px;
+}
+.task-detail code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-detail button {
+  margin-top: 6px;
+}
+.task-more {
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 2px;
 }
 .background.as-pane .background-list {
   position: static;

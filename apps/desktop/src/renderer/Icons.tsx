@@ -71,6 +71,24 @@ export const TasksIcon = () => (
     <path d="m8 6.2 1.8 1.8L8 9.8 6.2 8z" />
   </Icon>
 );
+/** Make the side panel take the session's width: arrows to two corners. */
+export const ExpandIcon = () => (
+  <Icon>
+    <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
+  </Icon>
+);
+/** Give the conversation its room back: arrows in from two corners. */
+export const CollapseIcon = () => (
+  <Icon>
+    <path d="M13 7H9V3M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5" />
+  </Icon>
+);
+/** Clear what has finished. */
+export const TrashIcon = () => (
+  <Icon>
+    <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9M6.8 7v4M9.2 7v4" />
+  </Icon>
+);
 export const FolderIcon = () => (
   <Icon>
     <path d="M2 5.2c0-.9.7-1.6 1.6-1.6h2.5l1.5 1.6h4.8c.9 0 1.6.7 1.6 1.6v4.4c0 .9-.7 1.6-1.6 1.6H3.6c-.9 0-1.6-.7-1.6-1.6z" />
