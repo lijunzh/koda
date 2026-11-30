@@ -68,4 +68,59 @@ describe.skipIf(!koda)('the files pane', () => {
     await tree.getByRole('button', { name: 'src/deep.ts' }).click();
     await expect.poll(() => text.inputValue()).toBe('export const x = 1;\n');
   });
+
+  it('shows what changes on disk: the tree lists again, and the open file reloads unless edited', async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(path.join(project, 'src'), { recursive: true });
+    writeFileSync(path.join(project, 'notes.md'), 'one\n');
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    await page.keyboard.press('Meta+Shift+f');
+    const pane = page.getByTestId('files-pane');
+    const tree = pane.getByRole('navigation', { name: 'Files' });
+    await tree.getByRole('button', { name: 'notes.md' }).waitFor({ timeout: 15_000 });
+    await tree.getByRole('button', { name: 'src' }).click();
+    await tree.getByRole('button', { name: 'notes.md' }).click();
+    const text = pane.getByRole('textbox', { name: 'File text' });
+    await expect.poll(() => text.inputValue()).toBe('one\n');
+    // The watches start a moment after the pane shows them.
+    await page.waitForTimeout(500);
+
+    // Made elsewhere, as the model's commands make them: no click, no focus.
+    writeFileSync(path.join(project, 'made.txt'), 'x');
+    writeFileSync(path.join(project, 'src', 'inner.ts'), 'x');
+    await tree.getByRole('button', { name: 'made.txt' }).waitFor({ timeout: 10_000 });
+    await tree.getByRole('button', { name: 'inner.ts' }).waitFor({ timeout: 10_000 });
+
+    // The open file, changed elsewhere, reloads.
+    writeFileSync(path.join(project, 'notes.md'), 'two\n');
+    await expect.poll(() => text.inputValue(), { timeout: 10_000 }).toBe('two\n');
+
+    // With edits not saved, they stay, and the pane says it changed.
+    await page.getByRole('button', { name: 'Files settings' }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Auto save' }).click();
+    await text.click();
+    await page.keyboard.press('Meta+ArrowDown');
+    await page.keyboard.type('mine');
+    writeFileSync(path.join(project, 'notes.md'), 'three\n');
+    await pane.getByTestId('file-stale').waitFor({ timeout: 10_000 });
+    expect(await text.inputValue()).toBe('two\nmine');
+    await pane.getByTestId('file-stale').getByRole('button', { name: 'Reload' }).click();
+    await expect.poll(() => text.inputValue(), { timeout: 10_000 }).toBe('three\n');
+    await expect(pane.getByTestId('file-stale').count()).resolves.toBe(0);
+  });
 });

@@ -113,6 +113,12 @@ colours; a file that isn't text, or is over 2 MB, says so instead. Only
 files in the session's folder open here, links included only when they lead
 inside it.
 
+The tree and the open file follow the disk: a file Koda or a command makes or
+changes shows at once, in the folders you have open, and the open file
+reloads. If it changes while you have edits not saved, your edits stay and
+the pane says **Changed on disk**, with **Reload**; saving keeps your
+version.
+
 ## Terminal
 
 **Terminal** (Cmd+J) is a shell in the session's folder, as in Claude Code's

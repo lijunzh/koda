@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { type FilesDeps, listFolder, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { FileWatches, type FilesDeps, listFolder, readFileIn, relative, writeFileIn } from '../src/main/files';
 import { filterTree } from '../src/renderer/FilesPane';
 
 function setup() {
@@ -16,6 +16,7 @@ function setup() {
   writeFileSync(path.join(root, 'secret.txt'), 'outside\n');
   symlinkSync(path.join(root, 'secret.txt'), path.join(folder, 'link.txt'));
   const written: Array<{ path: string; data: string }> = [];
+  const watched: Array<Record<string, unknown>> = [];
   const deps: FilesDeps = {
     request: async (method, params) => {
       const p = (params as { path: string }).path;
@@ -27,6 +28,10 @@ function setup() {
         };
       if (method === 'fs/getMetadata') return { isFile: fs.statSync(p).isFile(), sizeBytes: fs.statSync(p).size };
       if (method === 'fs/readFile') return { dataBase64: fs.readFileSync(p).toString('base64') };
+      if (method === 'fs/watch' || method === 'fs/unwatch') {
+        watched.push({ method, ...(params as object) });
+        return method === 'fs/watch' ? { path: p } : {};
+      }
       if (method === 'fs/writeFile') {
         written.push({ path: p, data: Buffer.from((params as { dataBase64: string }).dataBase64, 'base64').toString() });
         return {};
@@ -37,7 +42,7 @@ function setup() {
     reveal: () => {},
     openTerminal: async () => {},
   };
-  return { folder, deps, written };
+  return { folder, deps, written, watched };
 }
 
 describe('files in the session folder', () => {
@@ -71,6 +76,29 @@ describe('files in the session folder', () => {
       { path: path.join(folder, 'a.txt'), data: 'changed\n' },
       { path: path.join(folder, 'src', 'new.ts'), data: 'x' },
     ]);
+  });
+});
+
+describe('watching files in the session folder', () => {
+  it('watches folders and files inside it, by an id it makes, and unwatches only its own', async () => {
+    const { deps, folder, watched } = setup();
+    const watches = new FileWatches();
+    const top = await watches.watch(deps, { sessionId: 's', path: '' });
+    const file = await watches.watch(deps, { sessionId: 's', path: 'src/../a.txt' });
+    expect(top).not.toBe(file);
+    expect(watched).toEqual([
+      { method: 'fs/watch', watchId: top, path: folder },
+      { method: 'fs/watch', watchId: file, path: path.join(folder, 'a.txt') },
+    ]);
+    await expect(watches.watch(deps, { sessionId: 's', path: '../secret.txt' })).rejects.toThrow(/refused/);
+    await expect(watches.watch(deps, { sessionId: 's', path: 'link.txt' })).rejects.toThrow(/refused/);
+    await expect(watches.watch(deps, { sessionId: 's', path: 'missing.txt' })).rejects.toThrow();
+    await watches.unwatch(deps, top);
+    expect(watched.at(-1)).toEqual({ method: 'fs/unwatch', watchId: top });
+    // Once, and only ids this window made.
+    await expect(watches.unwatch(deps, top)).rejects.toThrow(/refused/);
+    await expect(watches.unwatch(deps, 'terminal-1')).rejects.toThrow(/refused/);
+    expect(watched).toHaveLength(3);
   });
 });
 

@@ -1474,6 +1474,26 @@
       ],
       "type": "object"
     },
+    "FsChangedNotification": {
+      "description": "`fs/changed`: what changed under a watch, gathered over a moment (200 ms).",
+      "properties": {
+        "changedPaths": {
+          "description": "The paths that changed, absolute, in the spelling the watch asked\nfor, sorted: the watched file, or entries directly in the folder.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "watchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "watchId",
+        "changedPaths"
+      ],
+      "type": "object"
+    },
     "FsGetMetadataParams": {
       "description": "`fs/getMetadata`.",
       "properties": {
@@ -1604,6 +1624,53 @@
       },
       "required": [
         "dataBase64"
+      ],
+      "type": "object"
+    },
+    "FsUnwatchParams": {
+      "description": "`fs/unwatch`: stop a watch; no `fs/changed` for it comes after the answer.",
+      "properties": {
+        "watchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "watchId"
+      ],
+      "type": "object"
+    },
+    "FsUnwatchResponse": {
+      "description": "The answer to `fs/unwatch`.",
+      "type": "object"
+    },
+    "FsWatchParams": {
+      "description": "`fs/watch`: tell this connection when a file, or a folder's entries,\nchange. Not recursive, as Codex's: a folder's watch covers what is\ndirectly in it.",
+      "properties": {
+        "path": {
+          "description": "The file or folder, absolute.",
+          "type": "string"
+        },
+        "watchId": {
+          "description": "The client's name for the watch, for `fs/unwatch` and `fs/changed`;\none connection's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "watchId",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsWatchResponse": {
+      "description": "The answer to `fs/watch`.",
+      "properties": {
+        "path": {
+          "description": "The path watched, as asked for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -7196,6 +7263,22 @@
         "$ref": "#/$defs/FsReadFileResponse"
       }
     },
+    "fs/unwatch": {
+      "params": {
+        "$ref": "#/$defs/FsUnwatchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsUnwatchResponse"
+      }
+    },
+    "fs/watch": {
+      "params": {
+        "$ref": "#/$defs/FsWatchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsWatchResponse"
+      }
+    },
     "fs/writeFile": {
       "params": {
         "$ref": "#/$defs/FsWriteFileParams"
@@ -7568,6 +7651,11 @@
     "exec/summary": {
       "params": {
         "$ref": "#/$defs/ExecSummary"
+      }
+    },
+    "fs/changed": {
+      "params": {
+        "$ref": "#/$defs/FsChangedNotification"
       }
     },
     "item/agentMessage/delta": {

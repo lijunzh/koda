@@ -46,6 +46,9 @@ interface KodaBridge {
     path: string;
   }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
   fileWrite(target: { sessionId: string; path: string; text: string }): Promise<void>;
+  /** Watch a folder ('' is the session's) or a file in the session's folder; `fs/changed` comes with the id. */
+  filesWatch(target: { sessionId: string; path: string }): Promise<string>;
+  filesUnwatch(watchId: string): Promise<void>;
   terminalStart(target: {
     sessionId: string;
     unsandboxed?: boolean;

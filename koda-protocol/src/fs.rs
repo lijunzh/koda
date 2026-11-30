@@ -3,8 +3,9 @@
 //! the desktop app's Files pane lists a folder, reads a file and saves it.
 //! As in Codex, they run as the user, outside the sandbox: they are the
 //! person's edits, not the model's. Koda serves `fs/readDirectory`,
-//! `fs/readFile`, `fs/writeFile` and `fs/getMetadata`; not yet
-//! `fs/createDirectory`, `fs/remove`, `fs/copy` or `fs/watch`.
+//! `fs/readFile`, `fs/writeFile`, `fs/getMetadata`, and `fs/watch` and
+//! `fs/unwatch` with the `fs/changed` notification (read at `ae78265f08`);
+//! not yet `fs/createDirectory`, `fs/remove` or `fs/copy`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,4 +90,46 @@ pub struct FsGetMetadataResponse {
     /// Its size, for a regular file; null otherwise, as Codex's.
     #[serde(default)]
     pub size_bytes: Option<u64>,
+}
+
+/// `fs/watch`: tell this connection when a file, or a folder's entries,
+/// change. Not recursive, as Codex's: a folder's watch covers what is
+/// directly in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsWatchParams {
+    /// The client's name for the watch, for `fs/unwatch` and `fs/changed`;
+    /// one connection's.
+    pub watch_id: String,
+    /// The file or folder, absolute.
+    pub path: String,
+}
+
+/// The answer to `fs/watch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsWatchResponse {
+    /// The path watched, as asked for.
+    pub path: String,
+}
+
+/// `fs/unwatch`: stop a watch; no `fs/changed` for it comes after the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsUnwatchParams {
+    pub watch_id: String,
+}
+
+/// The answer to `fs/unwatch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FsUnwatchResponse {}
+
+/// `fs/changed`: what changed under a watch, gathered over a moment (200 ms).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FsChangedNotification {
+    pub watch_id: String,
+    /// The paths that changed, absolute, in the spelling the watch asked
+    /// for, sorted: the watched file, or entries directly in the folder.
+    pub changed_paths: Vec<String>,
 }

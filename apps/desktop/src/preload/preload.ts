@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('koda', {
   fileRead: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
   /** Save a file in the session's folder. */
   fileWrite: (target: { sessionId: string; path: string; text: string }) => ipcRenderer.invoke('koda:fileWrite', target),
+  filesWatch: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:filesWatch', target),
+  filesUnwatch: (watchId: string) => ipcRenderer.invoke('koda:filesUnwatch', watchId),
   /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */
   terminalStart: (target: { sessionId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
     ipcRenderer.invoke('koda:terminalStart', target),

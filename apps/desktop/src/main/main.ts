@@ -33,7 +33,7 @@ import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
-import { listFolder, readFileIn, writeFileIn } from './files';
+import { FileWatches, listFolder, readFileIn, writeFileIn } from './files';
 import { BrowserViews } from './browser-views';
 import { openOnceQuit, Updates } from './updates';
 
@@ -373,6 +373,9 @@ async function main() {
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
+  const fileWatches = new FileWatches();
+  ipcMain.handle('koda:filesWatch', guarded((sent: unknown) => fileWatches.watch(folderDeps, sent)));
+  ipcMain.handle('koda:filesUnwatch', guarded((watchId: unknown) => fileWatches.unwatch(folderDeps, watchId)));
   ipcMain.handle('koda:terminalStart', guarded((sent: unknown) => terminals.start(terminalDeps, sent)));
   ipcMain.handle('koda:terminalWrite', guarded((sent: unknown) => terminals.write(terminalDeps, sent)));
   ipcMain.handle('koda:terminalResize', guarded((sent: unknown) => terminals.resize(terminalDeps, sent)));

@@ -3156,6 +3156,55 @@ async fn a_terminals_keys_arrive_in_the_order_sent() {
     );
 }
 
+/// `fs/watch` over the socket, as Codex's: a change in the watched folder
+/// comes to the connection that watches it as `fs/changed`, not to another,
+/// and the id is that connection's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_hears_what_changes_in_a_folder_it_watches() {
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().display().to_string();
+    let mut client = Client::ready(&koda).await;
+    let mut other = Client::ready(&koda).await;
+    let watched = client
+        .request("fs/watch", json!({"watchId": "tree", "path": path}))
+        .await;
+    assert_eq!(watched, Ok(json!({"path": path})));
+    // The other connection may use the same id: ids are a connection's.
+    other
+        .request("fs/watch", json!({"watchId": "tree", "path": path}))
+        .await
+        .unwrap();
+    other
+        .request("fs/unwatch", json!({"watchId": "tree"}))
+        .await
+        .unwrap();
+    // FSEvents starts a moment late.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(folder.path().join("new.txt"), "hi").unwrap();
+    let expected = folder.path().join("new.txt").display().to_string();
+    let lines = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.until(|l| {
+            l["method"] == "fs/changed"
+                && l["params"]["changedPaths"]
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|p| p == &json!(expected)))
+        }),
+    )
+    .await
+    .expect("fs/changed came");
+    assert_eq!(lines.last().unwrap()["params"]["watchId"], "tree");
+    assert_eq!(
+        client
+            .request("fs/unwatch", json!({"watchId": "tree"}))
+            .await,
+        Ok(json!({}))
+    );
+    assert!(other.seen().iter().all(|l| l["method"] != "fs/changed"));
+}
+
 /// Without `dangerFullAccess`, the command runs in Koda's sandbox, as
 /// Codex's `command/exec` runs in the user's: it writes in its folder, not
 /// outside it.
