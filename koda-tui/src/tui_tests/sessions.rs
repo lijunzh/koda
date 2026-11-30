@@ -475,3 +475,86 @@ async fn a_turn_started_during_a_review_is_followed_after_it() {
     assert!(driver.project.path().join("a.txt").exists());
     assert!(!driver.project.path().join("r.txt").exists());
 }
+
+/// `/archive` asks first, as Codex's TUI does: Enter alone keeps the
+/// session; "Yes, archive" archives it and the TUI quits, its session out
+/// of the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn archive_asks_then_archives_and_quits() {
+    let tui = TestTui::start(vec![text("All done.")]).await;
+    let (driver, id) = one_turn(tui, "alpha session words").await;
+
+    let tui = TestTui::start_again(driver, Some(crate::session_id::Resume::Id(id.clone()))).await;
+    let driver = tui
+        .run(async |driver: Driver| {
+            // No is first: Enter keeps the session.
+            driver.submit("/archive").await;
+            driver.wait_for_screen("Archive this session?").await;
+            driver.press(KeyCode::Enter);
+            driver
+                .wait_for_screen_without("Archive this session?")
+                .await;
+            assert!(driver.sessions().await.contains(&id));
+
+            // Yes archives it, and the TUI quits by itself.
+            driver.submit("/archive").await;
+            driver.wait_for_screen("Yes, archive").await;
+            driver.press(KeyCode::Down);
+            driver.press(KeyCode::Enter);
+            driver
+        })
+        .await;
+    assert!(
+        !driver.sessions().await.contains(&id),
+        "the archived session is still listed"
+    );
+}
+
+/// In the `/resume` picker, as in Codex's: Ctrl+A archives the session
+/// selected and takes it off the list; Tab lists the archived sessions,
+/// and Enter on one brings it back and opens it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn the_picker_archives_lists_archived_and_brings_one_back() {
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let (driver, charlie) = one_turn(
+        TestTui::start_again(driver, None).await,
+        "charlie session words",
+    )
+    .await;
+
+    let tui = TestTui::start_again(driver, None).await;
+    let driver = tui
+        .run(async |driver: Driver| {
+            driver.submit("/resume").await;
+            driver.wait_for_screen("Sessions").await;
+            driver.type_keys("bravo");
+            driver.wait_for_screen("Sessions matching \"bravo\"").await;
+            driver.key(ctrl('a'));
+            driver
+                .wait_for_screen(&format!("Archived session {}", &bravo[..8]))
+                .await;
+            assert!(!driver.sessions().await.contains(&bravo));
+
+            // Tab: the archived sessions, bravo among them and charlie not.
+            for _ in 0.."bravo".len() {
+                driver.press(KeyCode::Backspace);
+            }
+            driver.wait_for_screen_without("matching").await;
+            driver.press(KeyCode::Tab);
+            driver.wait_for_screen("Archived sessions").await;
+            let listed = picker_lines(&driver.screen(), "Archived sessions");
+            assert!(listed.contains(&bravo[..8]), "{listed}");
+            assert!(!listed.contains(&charlie[..8]), "{listed}");
+
+            // Enter brings it back and opens it.
+            driver.press(KeyCode::Enter);
+            driver.wait_for_screen("bravo session words").await;
+            driver.wait_for_screen("Resumed session").await;
+            driver
+        })
+        .await;
+    assert!(driver.sessions().await.contains(&bravo));
+}

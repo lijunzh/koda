@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Restart now in the desktop app opens the new version.** When a newer Koda replaced the server, the app said so and offered Restart now, which reopened the same old app until `koda app` had been run, and that app said the same again.
 
+- **Archive from the TUI, as Codex's TUI does.** `/archive` asks "Archive this session?", archives the session you're in and quits, saying `Session archived: <id>` and how to bring it back with `koda unarchive`. In the `/resume` picker, Ctrl+A archives the selected session, and Tab shows the archived sessions instead; Enter on one brings it back and opens it. See [Archiving a session](docs/src/sessions.md#archiving-a-session).
+
 ### Changed
 
 - **The desktop app's icons and small controls are Claude Code's size.** Its icons were drawn 12 pixels across against Claude's 14 and are now drawn at Claude's sizes, measured from its window; the title's menu, the session list's "…", menu chevrons and close buttons are drawn icons in place of text characters (the title's chevron was 6 pixels wide, Claude's is 10).

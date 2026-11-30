@@ -43,6 +43,11 @@ use ratatui::text::Line;
 pub const SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("/agents", "List the sub-agents Koda can invoke", None),
     (
+        "/archive",
+        "Archive this session and quit (koda unarchive brings it back)",
+        None,
+    ),
+    (
         "/compact",
         "Summarize conversation to reclaim context",
         None,

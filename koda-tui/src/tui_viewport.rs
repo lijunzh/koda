@@ -93,6 +93,7 @@ pub(crate) fn draw_viewport(
         MenuContent::Key(dd) => dd.visible_count() as u16 + 1,
         MenuContent::Feedback { dropdown, .. } => dropdown.visible_count() as u16 + 1,
         MenuContent::PlanImplement(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::ArchiveConfirm(dd) => dd.visible_count() as u16 + 1,
         MenuContent::Session(picker) => picker.dropdown.visible_count() as u16 + 1,
         MenuContent::File { dropdown: dd, .. } => dd.visible_count() as u16 + 1,
         MenuContent::HistorySearch { matches, .. } => {
@@ -412,6 +413,10 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             frame.render_widget(Paragraph::new(lines), menu_area);
         }
         MenuContent::PlanImplement(dd) => {
+            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
+            frame.render_widget(Paragraph::new(lines), menu_area);
+        }
+        MenuContent::ArchiveConfirm(dd) => {
             let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
             frame.render_widget(Paragraph::new(lines), menu_area);
         }

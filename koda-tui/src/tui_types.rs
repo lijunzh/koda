@@ -195,6 +195,10 @@ pub enum MenuContent {
             crate::widgets::dropdown::DropdownState<crate::widgets::feedback_menu::FeedbackItem>,
         classification: Option<&'static str>,
     },
+    /// "Archive this session?", after `/archive`.
+    ArchiveConfirm(
+        crate::widgets::dropdown::DropdownState<crate::widgets::archive_menu::ArchiveChoice>,
+    ),
     /// "Implement this plan?", after a Plan turn that proposed one.
     PlanImplement(crate::widgets::dropdown::DropdownState<crate::widgets::plan_menu::PlanChoice>),
     /// File picker dropdown (auto-appears when the user types `@`).

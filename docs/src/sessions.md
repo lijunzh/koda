@@ -32,6 +32,7 @@ koda exec fork a3f8bc "try it the other way"
 # The older flag still works: koda -s <ID>, koda exec -s <ID> "..."
 
 # Archive a session: kept, but out of the lists; and bring it back
+/archive               ← the one you're in, then quit
 koda archive a3f8bc
 koda unarchive a3f8bc
 
@@ -98,6 +99,17 @@ the original stays as it was, in `/resume`. Over the protocol,
 `codex archive` does. Nothing stored changes, and `koda unarchive <SESSION>`
 brings it back.
 
+In the TUI, as in Codex's:
+
+- **`/archive`** archives the session you're in and quits, after asking
+  first. The terminal says `Session archived: <id>` and gives the
+  `koda unarchive` command.
+- **In the `/resume` picker,** Ctrl+A archives the selected session (not
+  the one you're in), and Tab shows the archived sessions instead. Enter on
+  an archived one brings it back and opens it. Typing there narrows the
+  list by name, first prompt, ID or date; what was said in a session is
+  searched among the sessions in use only.
+
 - **What archiving hides:** the session leaves `/resume`, `koda resume`'s
   list and `--last`, and the start of its ID no longer finds it. Resuming it
   by its full ID is refused, with the `koda unarchive` command to run first.
@@ -117,8 +129,7 @@ brings it back.
 
 Both commands use the [background server](./background-server.md), starting
 it if needed, so a session open in a window is closed there; `--no-daemon`
-runs them in their own process instead. The TUI has no command for this yet.
-Over the protocol they are `session/archive` and `session/unarchive`, Codex's
+runs them in their own process instead. Over the protocol they are `session/archive` and `session/unarchive`, Codex's
 `thread/archive` and `thread/unarchive` ([Archiving](./serve.md#archiving-a-session)).
 
 ## Session title

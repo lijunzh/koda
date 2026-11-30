@@ -160,6 +160,9 @@ pub(crate) struct TuiContext {
     /// The side conversation the TUI is in (`/side`), with the main
     /// session it left.
     pub(crate) side: Option<side::SideState>,
+    /// `/archive` put the session away: the TUI quits saying so, with how
+    /// to bring it back, rather than how to resume it.
+    pub(crate) archived: bool,
     /// `/side` typed while a turn ran: its question and the turn left
     /// running.
     pub(crate) side_from_turn: Option<(String, String)>,
@@ -681,6 +684,7 @@ impl TuiContext {
             host_session: session.id.clone(),
             fork_on_pick: false,
             side: None,
+            archived: false,
             side_from_turn: None,
             leave_side_requested: false,
             pending_review: None,
@@ -831,7 +835,14 @@ impl TuiContext {
                 .await;
             self.session = side.main;
         }
-        crate::startup::print_resume_hint(&self.session.id);
+        if self.archived {
+            println!(
+                "{}",
+                crate::widgets::archive_menu::exit_message(&self.session.id)
+            );
+        } else {
+            crate::startup::print_resume_hint(&self.session.id);
+        }
     }
 
     /// The main event loop.
@@ -1100,6 +1111,10 @@ impl TuiContext {
         }
         if input.trim() == "/fork" {
             self.fork_session().await;
+            return CommandOutcome::Handled;
+        }
+        if input.trim() == "/archive" {
+            self.ask_archive();
             return CommandOutcome::Handled;
         }
         if let Some(arg) = input

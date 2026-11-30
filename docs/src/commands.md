@@ -122,13 +122,18 @@ new files git doesn't track yet, as Codex's `/diff` includes them. Then offers:
 ## `/resume [<id> | delete <id>]`
 
 ```text
-/resume                ← open the session picker (shows last 100 sessions)
+/resume                ← open the session picker (the last 10 sessions)
 /resume abc            ← resume the session whose ID starts with "abc"
 /resume delete abc     ← permanently delete that session
 ```
 
 Named `/sessions` before; that name still works and says the new one. A
 resumed session reopens on its own provider and model, as in Codex.
+
+In the picker, as in Codex's: **Tab** shows the archived sessions instead
+(Tab again goes back), and Enter on one brings it back and opens it;
+**Ctrl+A** archives the selected session, except the one you're in, which
+takes `/archive`.
 
 Session IDs are UUIDs; you only need 6–8 characters to be unambiguous.
 On resume, Koda draws the session's earlier turns as they were drawn live,
@@ -140,6 +145,15 @@ was interrupted.
 Starts a new session on the same model and mode, as Codex's `/new` and
 Claude Code's `/clear` do. The session you left stays stored, for
 `/resume`.
+
+## `/archive`
+
+Archives the session you're in and quits, as Codex's `/archive` does, after
+asking "Archive this session?" ("No, don't archive" is first, so Enter alone
+keeps it). The terminal then says `Session archived: <id>` and gives the
+`koda unarchive` command that brings it back. Not in a side conversation:
+go back to the main session first. See
+[Archiving a session](./sessions.md#archiving-a-session).
 
 ## `/fork`
 
