@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-11-30
+
+The desktop app closer to Claude Code's: a next-step box under a turn, with a recap and the one decision left to you; the recommended answer first in Koda's questions; code in colour in the Files pane, which now follows the disk; Claude's window size; and an icon macOS draws full size.
+
 ### Added
 
 - **A next-step box at the end of a turn, as Claude Code's desktop app has.** When a turn that changed files or ran commands is done, Koda can leave a short recap and, when the next move is yours, one question with one or two answers, the recommended one first. In the desktop app it is a box under the answer: a button, or Cmd+Enter from an empty prompt box, sends that answer as your next prompt. The TUI prints the same under the turn. The model fills it with the new `WrapUp` tool, offered in sessions a person is in. See [The next step](docs/src/desktop-conversation.md#the-next-step).
