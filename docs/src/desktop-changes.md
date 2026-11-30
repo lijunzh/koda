@@ -25,15 +25,22 @@ Each file is a row with its added and removed counts; click the row to fold
 it. Unchanged lines between the changes are folded to a count, and a bar at
 the left marks each added or removed line.
 
-Two buttons at the right of the pane's header, as in Claude Code's:
+At the right of the pane's header, as in Claude Code's:
 
-- **File list** opens a column of the changed files, each with its counts:
-  a new file's name in green, a removed one's in red. Click one to jump to
-  it, unfolded.
-- **Search changes** (or Cmd+F with the pane in focus) finds text in the
-  changes, ignoring case, and says which match of how many is shown. Enter
-  goes to the next, Shift+Enter to the one before; Esc closes it. A folded
-  file opens when a match in it comes up.
+- **Find in changes** (Cmd+F) finds text in the changes, ignoring case, and
+  says which match of how many is shown. Enter goes to the next,
+  Shift+Enter to the one before; Esc closes it. A folded file opens when a
+  match in it comes up.
+- **Show files** (Shift+Cmd+Y) shows or hides the file list, a column at the
+  right with each changed file and its counts: a new file's name in green, a
+  removed one's in red, and the file at the top of the diff marked. A long
+  name is cut in the middle so its end shows. Click a file to jump to it,
+  unfolded. Under the files, **Turns** lists what the pane can show, **All
+  changes** or one turn's own edits, where Claude's lists commits. The list
+  shows from the start; the pane remembers if you hide it.
+- **⋯** has both of those, **Collapse all files** and **Expand all files**,
+  **Word wrap** (on at first) and **Refresh**, which reads the working tree
+  again.
 
 To comment, hover a line and click the **+** beside its number. Enter adds
 the comment. Cmd+Enter, or **Send**, sends all your comments to Koda as one

@@ -108,8 +108,8 @@ export const ForwardIcon = () => (
   </Icon>
 );
 /** A page with its corner folded: an attached file. */
-export const FileIcon = () => (
-  <Icon>
+export const FileIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <path d="M4 2.5h5l3 3v8H4z" />
     <path d="M9 2.5v3h3" />
   </Icon>
@@ -131,13 +131,6 @@ export const ChevronDownIcon = ({ size = 18 }: { size?: number }) => (
 export const ChevronUpIcon = ({ size = 18 }: { size?: number }) => (
   <Icon size={size}>
     <path d="M4 9.5 8 5.5l4 4" />
-  </Icon>
-);
-/** The Changes pane's file list: a page beside a column of lines. */
-export const FilesIcon = () => (
-  <Icon>
-    <rect x="2" y="3" width="12" height="10" rx="2" />
-    <path d="M9.5 3v10M11.2 6h.9M11.2 8h.9M11.2 10h.9" />
   </Icon>
 );
 /** A chevron pointing right: a submenu, or something folded. */

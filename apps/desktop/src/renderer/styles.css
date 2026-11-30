@@ -944,39 +944,82 @@ textarea {
   border-left: 1px solid var(--border);
   padding: 6px;
 }
-.review-list > p {
-  margin: 4px 6px 6px;
-}
 .review-list button {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  column-gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
   background: none;
   text-align: left;
-  padding: 5px 6px;
+  padding: 4px 6px;
+  color: var(--text);
 }
-.review-list button:hover:not(:disabled) {
+.review-list button .icon {
+  flex: none;
+  color: var(--muted);
+}
+.review-list button:hover:not(:disabled),
+.review-list button[aria-current='true'],
+.review-list button[aria-pressed='true'] {
   background: var(--hover);
 }
-.review-list-name,
-.review-list-folder {
-  grid-column: 1;
+/* A name cut in the middle: its start gives way, its end stays */
+.middle {
+  display: flex;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.middle-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.middle-tail {
+  flex: none;
+}
+.review-list-name {
+  flex: 0 1 auto;
+}
+/* The folder gives way first, and goes when there's no room */
+.review-list-folder {
+  flex: 0 1000 auto;
+  font-size: 12px;
+}
+.review-list-counts {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding-left: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* What the pane can show, under the files, where Claude's lists commits */
+.review-turns {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+.review-list .review-turns-head {
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-list .review-turn {
+  display: block;
+}
+.review-turn > span {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.review-list-folder {
+.review-turn .meta {
   font-size: 12px;
 }
-.review-list-counts {
-  grid-column: 2;
-  grid-row: 1;
-  display: flex;
-  gap: 6px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+.review.no-wrap .review-line .code {
+  white-space: pre;
+  overflow-wrap: normal;
 }
 /* A new file's name in green, a removed one's in red, as Claude's list has them */
 .review-list-name.added,

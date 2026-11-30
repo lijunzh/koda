@@ -154,14 +154,15 @@ describe.skipIf(!koda)('reviewing changes', () => {
     expect(await page.getByRole('menuitemradio', { name: /Turn 1/ }).count()).toBe(0);
     await page.keyboard.press('Escape');
 
-    // The file list: each file with its counts, the new one in green; a click
-    // shows a folded file again.
-    await review.getByRole('button', { name: 'File list' }).click();
+    // The file list shows from the start, as Claude's: each file with its
+    // counts, the new one in green; a click shows a folded file again.
     const list = review.getByRole('navigation', { name: 'Changed files' });
-    expect(await list.locator('p').textContent()).toBe('2 files changed');
+    await list.waitFor();
     const made = list.getByRole('button', { name: /made\.txt/ });
     expect(await made.locator('.review-list-name').getAttribute('class')).toContain('added');
     expect(await made.textContent()).toContain('+1');
+    // A count of nothing isn't shown.
+    expect(await made.textContent()).not.toContain('−');
     expect(await list.getByRole('button', { name: /greeting\.txt/ }).locator('.review-list-name').getAttribute('class')).toContain(
       'modified',
     );
@@ -170,10 +171,28 @@ describe.skipIf(!koda)('reviewing changes', () => {
     expect(await madeRow.getAttribute('aria-expanded')).toBe('false');
     await made.click();
     expect(await madeRow.getAttribute('aria-expanded')).toBe('true');
+    // The button and Shift+Cmd+Y hide and show it.
+    await review.getByRole('button', { name: 'Show files' }).click();
+    expect(await list.count()).toBe(0);
+    await page.keyboard.press('ControlOrMeta+Shift+y');
+    await list.waitFor();
 
-    // Search: every place the text occurs, ignoring case; Enter moves on, Esc closes.
-    await review.getByRole('button', { name: 'Search changes' }).click();
-    const box = review.getByRole('textbox', { name: 'Search changes' });
+    // The "⋯" menu folds every file, unfolds them, and turns word wrap off.
+    const settings = () => review.getByRole('button', { name: 'Changes settings' }).click();
+    const rows = review.locator('.review-path');
+    await settings();
+    await page.getByRole('menuitem', { name: 'Collapse all files' }).click();
+    expect(await rows.evaluateAll((all) => all.map((r) => r.getAttribute('aria-expanded')))).toEqual(['false', 'false']);
+    await settings();
+    await page.getByRole('menuitem', { name: 'Expand all files' }).click();
+    expect(await rows.evaluateAll((all) => all.map((r) => r.getAttribute('aria-expanded')))).toEqual(['true', 'true']);
+    await settings();
+    await page.getByRole('menuitemcheckbox', { name: 'Word wrap' }).click();
+    expect(await review.getAttribute('class')).toContain('no-wrap');
+
+    // Find: every place the text occurs, ignoring case; Enter moves on, Esc closes.
+    await review.getByRole('button', { name: 'Find in changes' }).click();
+    const box = review.getByRole('textbox', { name: 'Find in changes' });
     await box.fill('AGAIN');
     expect(await review.getByTestId('search-count').textContent()).toBe('1 of 1');
     expect(await review.locator('mark.current').textContent()).toBe('again');
@@ -190,8 +209,7 @@ describe.skipIf(!koda)('reviewing changes', () => {
     await box.press('Escape');
     expect(await box.count()).toBe(0);
     expect(await review.locator('mark').count()).toBe(0);
-    // Cmd+F (Ctrl+F) inside the pane opens it again.
-    await review.locator('.review-files').click();
+    // Cmd+F (Ctrl+F) opens it again.
     await page.keyboard.press('ControlOrMeta+f');
     await box.waitFor();
   });

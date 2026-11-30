@@ -21,6 +21,8 @@ export interface WorkingTreeState {
   /** The latest answer; null before the first, or outside a repository. */
   tree: WorkingTree | null;
   error: string | null;
+  /** Read it again now (the Changes pane's Refresh). */
+  refresh(): void;
 }
 
 /** What the comparison is, as the Changes pane's menu names it. */
@@ -42,7 +44,7 @@ export function useWorkingTree(
   transcript: TranscriptState | null,
   diffs: TurnDiffs,
 ): WorkingTreeState {
-  const [state, setState] = useState<WorkingTreeState>({ tree: null, error: null });
+  const [state, setState] = useState<Omit<WorkingTreeState, 'refresh'>>({ tree: null, error: null });
   // The newest read: an older answer that comes later is dropped.
   const asked = useRef(0);
 
@@ -89,5 +91,5 @@ export function useWorkingTree(
     return () => window.removeEventListener('focus', refresh);
   }, [refresh]);
 
-  return state;
+  return { ...state, refresh };
 }
