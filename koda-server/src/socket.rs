@@ -1076,12 +1076,70 @@ impl Router {
     }
 }
 
+/// The work that answers a `command/exec` request.
+type ExecWork =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ErrorObject>> + Send>>;
+
+/// A `command/exec` request (`method` and its `params`) as the work that
+/// answers it, run on this connection's processes (`execs`), its output
+/// going out through `outbox`; `None` for any other method.
+fn command_exec(
+    method: &str,
+    params: Option<Value>,
+    execs: &Arc<crate::command_exec::CommandExecs>,
+    outbox: &Arc<Outbox>,
+) -> Option<ExecWork> {
+    fn parse<T: serde::de::DeserializeOwned>(
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<T, ErrorObject> {
+        serde_json::from_value(params.unwrap_or(Value::Null))
+            .map_err(|e| ErrorObject::new(codes::INVALID_PARAMS, format!("{method}: {e}")))
+    }
+    fn answer<T: serde::Serialize>(result: Result<T, ErrorObject>) -> Result<Value, ErrorObject> {
+        result.and_then(|r| {
+            serde_json::to_value(r)
+                .map_err(|e| ErrorObject::new(codes::INTERNAL_ERROR, e.to_string()))
+        })
+    }
+    let execs = Arc::clone(execs);
+    let method = method.to_string();
+    Some(match method.as_str() {
+        m if m == methods::CommandExec::NAME => {
+            let outbox = Arc::clone(outbox);
+            let send: crate::command_exec::Send = Arc::new(move |line| outbox.push(line));
+            Box::pin(async move {
+                answer(match parse(&method, params) {
+                    Ok(params) => execs.exec(params, send).await,
+                    Err(e) => Err(e),
+                })
+            })
+        }
+        m if m == methods::CommandExecWrite::NAME => Box::pin(async move {
+            answer(match parse(&method, params) {
+                Ok(params) => execs.write(params).await,
+                Err(e) => Err(e),
+            })
+        }),
+        m if m == methods::CommandExecResize::NAME => Box::pin(async move {
+            answer(parse(&method, params).and_then(|params| execs.resize(params)))
+        }),
+        m if m == methods::CommandExecTerminate::NAME => Box::pin(async move {
+            answer(parse(&method, params).and_then(|params| execs.terminate(params)))
+        }),
+        _ => return None,
+    })
+}
+
 /// Serve one client until it hangs up or its socket breaks.
 async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialized: Value) {
     let (input, output) = stream.into_split();
     let outbox = Arc::new(Outbox::bounded(SLOW_CLIENT_LIMIT));
     let writer = tokio::spawn(write_lines(Arc::clone(&outbox), output));
     let mut answering = tokio::task::JoinSet::new();
+    // The processes this connection started with `command/exec`, as Codex
+    // scopes them to the connection: they stop when it closes.
+    let execs = Arc::new(crate::command_exec::CommandExecs::default());
     let mut ready = false;
     let mut lines = BufReader::new(input);
     let mut line = Vec::new();
@@ -1188,6 +1246,20 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
                     if stop {
                         router.stop_requested.notify_one();
                     }
+                    continue;
+                }
+                if let Some(work) = command_exec(&method, request.params.clone(), &execs, &outbox) {
+                    let outbox = Arc::clone(&outbox);
+                    answering.spawn(async move {
+                        let line = match work.await {
+                            Ok(result) => {
+                                serde_json::to_string(&rpc::Response::new(request_id, result))
+                                    .unwrap_or_default()
+                            }
+                            Err(error) => error_line(Some(request_id), error).unwrap_or_default(),
+                        };
+                        outbox.push(line);
+                    });
                     continue;
                 }
                 // Making way for a newer Koda: no new turns.
@@ -1330,6 +1402,7 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
         }
         while answering.try_join_next().is_some() {}
     }
+    execs.stop_all();
     router.disconnect(id);
     if outbox.overflowed() {
         // Its socket may be full and never read again: don't wait on it.

@@ -2032,6 +2032,134 @@ kbd {
 .side-tab .tab-close:focus-visible {
   opacity: 1;
 }
+.side-body[hidden] {
+  display: none;
+}
+/* The Terminal pane: xterm fills it */
+.terminal-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 0 8px;
+}
+/* Without WebGL, xterm's DOM renderer: the font and colours it would set
+   with a run-time <style>, which the content policy refuses */
+.terminal-host .xterm-rows {
+  font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text);
+}
+.terminal-host .xterm-viewport {
+  background-color: var(--bg);
+}
+.terminal-host .xterm-rows .xterm-bold {
+  font-weight: 700;
+}
+.terminal-host .xterm-rows .xterm-cursor {
+  background-color: var(--text);
+  color: var(--bg);
+}
+.terminal-host .xterm-fg-0 {
+  color: #000000;
+}
+.terminal-host .xterm-bg-0 {
+  background-color: #000000;
+}
+.terminal-host .xterm-fg-1 {
+  color: #c91b00;
+}
+.terminal-host .xterm-bg-1 {
+  background-color: #c91b00;
+}
+.terminal-host .xterm-fg-2 {
+  color: #00c200;
+}
+.terminal-host .xterm-bg-2 {
+  background-color: #00c200;
+}
+.terminal-host .xterm-fg-3 {
+  color: #c7c400;
+}
+.terminal-host .xterm-bg-3 {
+  background-color: #c7c400;
+}
+.terminal-host .xterm-fg-4 {
+  color: #2225c4;
+}
+.terminal-host .xterm-bg-4 {
+  background-color: #2225c4;
+}
+.terminal-host .xterm-fg-5 {
+  color: #ca30c7;
+}
+.terminal-host .xterm-bg-5 {
+  background-color: #ca30c7;
+}
+.terminal-host .xterm-fg-6 {
+  color: #00c5c7;
+}
+.terminal-host .xterm-bg-6 {
+  background-color: #00c5c7;
+}
+.terminal-host .xterm-fg-7 {
+  color: #c7c7c7;
+}
+.terminal-host .xterm-bg-7 {
+  background-color: #c7c7c7;
+}
+.terminal-host .xterm-fg-8 {
+  color: #686868;
+}
+.terminal-host .xterm-bg-8 {
+  background-color: #686868;
+}
+.terminal-host .xterm-fg-9 {
+  color: #ff6e67;
+}
+.terminal-host .xterm-bg-9 {
+  background-color: #ff6e67;
+}
+.terminal-host .xterm-fg-10 {
+  color: #5ff967;
+}
+.terminal-host .xterm-bg-10 {
+  background-color: #5ff967;
+}
+.terminal-host .xterm-fg-11 {
+  color: #fefb67;
+}
+.terminal-host .xterm-bg-11 {
+  background-color: #fefb67;
+}
+.terminal-host .xterm-fg-12 {
+  color: #6871ff;
+}
+.terminal-host .xterm-bg-12 {
+  background-color: #6871ff;
+}
+.terminal-host .xterm-fg-13 {
+  color: #ff76ff;
+}
+.terminal-host .xterm-bg-13 {
+  background-color: #ff76ff;
+}
+.terminal-host .xterm-fg-14 {
+  color: #5ffdff;
+}
+.terminal-host .xterm-bg-14 {
+  background-color: #5ffdff;
+}
+.terminal-host .xterm-fg-15 {
+  color: #ffffff;
+}
+.terminal-host .xterm-bg-15 {
+  background-color: #ffffff;
+}
 .side-body {
   flex: 1;
   min-height: 0;

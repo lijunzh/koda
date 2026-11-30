@@ -17,6 +17,7 @@
 
 mod background;
 pub mod builtin_skills;
+mod command_exec;
 mod config_file;
 pub mod events;
 /// `feedback/save`: a report ZIP, as Codex writes one.

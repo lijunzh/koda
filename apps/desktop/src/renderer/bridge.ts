@@ -31,6 +31,15 @@ interface KodaBridge {
   deleteSession(id: string): Promise<boolean>;
   startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
   closeSideChat(target: { sessionId: string }): Promise<void>;
+  terminalStart(target: {
+    sessionId: string;
+    unsandboxed?: boolean;
+    size?: { rows: number; cols: number };
+  }): Promise<{ processId: string; folder: string; sandboxed: boolean } | null>;
+  terminalWrite(target: { processId: string; data: string }): Promise<void>;
+  terminalResize(target: { processId: string; size: { rows: number; cols: number } }): Promise<void>;
+  terminalClose(target: { processId: string }): Promise<void>;
+  onTerminalExited(listener: (exit: { processId: string; exitCode: number | null }) => void): () => void;
   setMode(id: string, mode: 'auto' | 'plan'): Promise<boolean>;
   setAppPrefs(prefs: { notifications: boolean; keepAwake: boolean }): Promise<void>;
   notesVault(): Promise<string | null>;

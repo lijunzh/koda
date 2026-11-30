@@ -119,6 +119,39 @@ fn set_cloexec(fd: &OwnedFd) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Set the terminal's size; the kernel tells the command (`SIGWINCH`).
+#[cfg(unix)]
+pub fn resize(controller: &OwnedFd, columns: u16, rows: u16) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the fd is open and the size is a valid winsize.
+    let rc = unsafe {
+        libc::ioctl(
+            controller.as_raw_fd(),
+            libc::TIOCSWINSZ as _,
+            &raw const size,
+        )
+    };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Windows shim, as [`open`] is.
+#[cfg(not(unix))]
+pub fn resize(_controller: &OwnedFd, _columns: u16, _rows: u16) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a terminal for a command needs Unix",
+    ))
+}
+
 /// Give `cmd` the terminal as stdin, stdout and stderr, and make it the
 /// terminal's session leader. Use this instead of
 /// [`crate::process_group::isolate`]: a group leader can't start a session.

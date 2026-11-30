@@ -1,0 +1,315 @@
+// The Terminal pane, as Claude Code's desktop app has one beside the
+// session (Lijun's screenshots, 2026-11-29): a shell in the session's
+// folder, drawn by xterm.js, with a "⋯" menu of Find in terminal (Cmd+F),
+// Cursor style, Blink cursor, Copy on select and Scrollback.
+//
+// Drawn with xterm's WebGL renderer, as VS Code's terminal is: its DOM
+// renderer styles text with `<style>` elements made at run time, which the
+// page's content policy (styles from the app's own files only) refuses.
+// Without WebGL it falls back to the DOM renderer, whose font and colours
+// then come from the app's stylesheet (`.terminal-host`).
+//
+// Koda's shell runs in its sandbox for the session's folder unless the
+// user opens one outside it, which a system dialog confirms each time; the
+// first line says which. The server runs it (`command/exec`, as Codex's);
+// its output comes with the other messages.
+import '@xterm/xterm/css/xterm.css';
+import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { Terminal } from '@xterm/xterm';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { RpcMessage } from './bridge';
+import { CloseIcon, MoreIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
+
+export type CursorStyle = 'block' | 'bar' | 'underline';
+
+export interface TerminalPrefs {
+  cursor: CursorStyle;
+  blink: boolean;
+  copyOnSelect: boolean;
+  scrollback: number;
+}
+
+const PREFS_KEY = 'koda.terminal';
+/** Claude's defaults, from its menu: Block, blinking, 10,000 lines. */
+export const DEFAULT_TERMINAL: TerminalPrefs = { cursor: 'block', blink: true, copyOnSelect: false, scrollback: 10_000 };
+
+export function loadTerminalPrefs(storage: Pick<Storage, 'getItem'>): TerminalPrefs {
+  try {
+    const s = JSON.parse(storage.getItem(PREFS_KEY) ?? '{}') as Partial<TerminalPrefs>;
+    return {
+      cursor: s.cursor === 'bar' || s.cursor === 'underline' ? s.cursor : 'block',
+      blink: s.blink !== false,
+      copyOnSelect: s.copyOnSelect === true,
+      scrollback: [1_000, 10_000, 100_000].includes(s.scrollback ?? 0) ? s.scrollback! : 10_000,
+    };
+  } catch {
+    return DEFAULT_TERMINAL;
+  }
+}
+
+/** The bytes in a `command/exec/outputDelta` for `processId`, if it is one. */
+export function outputFor(message: RpcMessage, processId: string): Uint8Array | null {
+  if (message.method !== 'command/exec/outputDelta') return null;
+  const p = message.params as { processId?: string; deltaBase64?: string } | undefined;
+  if (p?.processId !== processId || !p.deltaBase64) return null;
+  return Uint8Array.from(atob(p.deltaBase64), (c) => c.charCodeAt(0));
+}
+
+/** The theme from the app's own colours. */
+function theme() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string) => css.getPropertyValue(name).trim();
+  return { background: v('--bg'), foreground: v('--text'), cursor: v('--text'), selectionBackground: v('--hover') };
+}
+
+interface Props {
+  sessionId: string;
+  /** Buttons at the tab row's right: this pane's "⋯". */
+  onActions(actions: ReactNode): void;
+}
+
+export function TerminalPane({ sessionId, onActions }: Props) {
+  const host = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal | null>(null);
+  const search = useRef<SearchAddon | null>(null);
+
+  const [prefs, setPrefs] = useState<TerminalPrefs>(() => loadTerminalPrefs(localStorage));
+  const [finding, setFinding] = useState<string | null>(null);
+  // Starting again: a new shell, sandboxed unless asked.
+  const [run, setRun] = useState<{ n: number; unsandboxed: boolean }>({ n: 0, unsandboxed: false });
+
+  const change = (next: Partial<TerminalPrefs>) =>
+    setPrefs((now) => {
+      const merged = { ...now, ...next };
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
+      } catch {
+        // held until the app closes
+      }
+      return merged;
+    });
+
+  useEffect(() => {
+    const t = term.current;
+    if (!t) return;
+    t.options.cursorStyle = prefs.cursor;
+    t.options.cursorBlink = prefs.blink;
+    t.options.scrollback = prefs.scrollback;
+  }, [prefs]);
+
+  // One shell per run: xterm on the page, the shell on the server.
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const t = new Terminal({
+      cursorStyle: prefs.cursor,
+      cursorBlink: prefs.blink,
+      scrollback: prefs.scrollback,
+      // A monospace stack of its own: xterm measures one cell to lay out every row.
+      fontFamily: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
+      fontSize: 12,
+      theme: theme(),
+      allowProposedApi: false,
+      // Its text as an accessibility tree too, for VoiceOver: the WebGL
+      // renderer draws on a canvas, which a screen reader can't read.
+      screenReaderMode: true,
+      // Text a program coloured for a dark background stays readable on a
+      // light one, as VS Code's terminal keeps it.
+      minimumContrastRatio: 4.5,
+    });
+    const fit = new FitAddon();
+    const find = new SearchAddon();
+    t.loadAddon(fit);
+    t.loadAddon(find);
+    t.open(el);
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      t.loadAddon(webgl);
+    } catch {
+      // No WebGL here: the DOM renderer, styled by the stylesheet.
+    }
+    fit.fit();
+    term.current = t;
+    search.current = find;
+    let processId: string | null = null;
+    let ended = false;
+    // Output that comes before the page knows the shell's id waits for it.
+    const early: RpcMessage[] = [];
+    const stopMessages = window.koda.onMessages((batch: RpcMessage[]) => {
+      for (const m of batch) {
+        if (!processId) {
+          if (m.method === 'command/exec/outputDelta') early.push(m);
+          continue;
+        }
+        const bytes = outputFor(m, processId);
+        if (bytes) t.write(bytes);
+      }
+    });
+    const stopExit = window.koda.onTerminalExited((exit) => {
+      if (exit.processId !== processId) return;
+      ended = true;
+      t.write(`\r\n\x1b[2m[The shell ended${exit.exitCode === null ? '' : ` (${exit.exitCode})`}. ⋯ › Restart starts another.]\x1b[0m\r\n`);
+    });
+    const typed = t.onData((data) => {
+      if (processId && !ended) void window.koda.terminalWrite({ processId, data }).catch(() => {});
+    });
+    const selected = t.onSelectionChange(() => {
+      if (copyOnSelect.current && t.hasSelection()) void navigator.clipboard.writeText(t.getSelection()).catch(() => {});
+    });
+    const observer = new ResizeObserver(() => {
+      fit.fit();
+      if (processId && !ended) void window.koda.terminalResize({ processId, size: { rows: t.rows, cols: t.cols } }).catch(() => {});
+    });
+    observer.observe(el);
+    void window.koda
+      .terminalStart({ sessionId, unsandboxed: run.unsandboxed, size: { rows: t.rows, cols: t.cols } })
+      .then(
+        (opened) => {
+          if (!opened) {
+            t.write('\x1b[2mNot opened: the shell stays in the sandbox. ⋯ › Restart opens one there.\x1b[0m\r\n');
+            return;
+          }
+          processId = opened.processId;
+          t.write(
+            opened.sandboxed
+              ? `\x1b[2mIn Koda's sandbox: writes only in ${opened.folder} and temporary folders; no network.\x1b[0m\r\n`
+              : `\x1b[33mOutside Koda's sandbox: this shell runs as you.\x1b[0m\r\n`,
+          );
+          for (const m of early.splice(0)) {
+            const bytes = outputFor(m, opened.processId);
+            if (bytes) t.write(bytes);
+          }
+          t.focus();
+        },
+        (e: Error) => t.write(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
+      );
+    return () => {
+      observer.disconnect();
+      typed.dispose();
+      selected.dispose();
+      stopMessages();
+      stopExit();
+      if (processId && !ended) void window.koda.terminalClose({ processId }).catch(() => {});
+      t.dispose();
+      term.current = null;
+    };
+    // Prefs apply above without a new shell.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, run]);
+
+  const copyOnSelect = useRef(prefs.copyOnSelect);
+  copyOnSelect.current = prefs.copyOnSelect;
+
+  // Cmd+F with the terminal in focus finds in it.
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        setFinding((f) => f ?? '');
+      }
+    };
+    el.addEventListener('keydown', onKey, true);
+    return () => el.removeEventListener('keydown', onKey, true);
+  }, []);
+
+  const menu: Entry[] = [
+    { type: 'item', id: 'find', label: 'Find in terminal', hint: '⌘F', onPick: () => setFinding((f) => f ?? '') },
+    { type: 'separator' },
+    {
+      type: 'submenu',
+      id: 'cursor',
+      label: 'Cursor style',
+      detail: prefs.cursor[0].toUpperCase() + prefs.cursor.slice(1),
+      entries: (['block', 'bar', 'underline'] as CursorStyle[]).map(
+        (c): Entry => ({ type: 'item', id: c, label: c[0].toUpperCase() + c.slice(1), checked: prefs.cursor === c, onPick: () => change({ cursor: c }) }),
+      ),
+    },
+    { type: 'item', id: 'blink', label: 'Blink cursor', checked: prefs.blink, toggle: true, onPick: () => change({ blink: !prefs.blink }) },
+    {
+      type: 'item',
+      id: 'copy',
+      label: 'Copy on select',
+      checked: prefs.copyOnSelect,
+      toggle: true,
+      onPick: () => change({ copyOnSelect: !prefs.copyOnSelect }),
+    },
+    {
+      type: 'submenu',
+      id: 'scrollback',
+      label: 'Scrollback',
+      detail: `${prefs.scrollback.toLocaleString('en-US')} lines`,
+      entries: [1_000, 10_000, 100_000].map(
+        (n): Entry => ({
+          type: 'item',
+          id: String(n),
+          label: `${n.toLocaleString('en-US')} lines`,
+          checked: prefs.scrollback === n,
+          onPick: () => change({ scrollback: n }),
+        }),
+      ),
+    },
+    { type: 'separator' },
+    { type: 'item', id: 'restart', label: 'Restart', description: "A new shell in Koda's sandbox", onPick: () => setRun((r) => ({ n: r.n + 1, unsandboxed: false })) },
+    {
+      type: 'item',
+      id: 'outside',
+      label: 'Open outside the sandbox…',
+      description: 'A new shell that runs as you, after you confirm',
+      onPick: () => setRun((r) => ({ n: r.n + 1, unsandboxed: true })),
+    },
+  ];
+
+  // The "⋯" at the tab row's right, as Claude's terminal has it.
+  useEffect(() => {
+    onActions(
+      <MenuButton label="Terminal settings" entries={menu} right className="icon-button">
+        <MoreIcon />
+      </MenuButton>,
+    );
+    return () => onActions(null);
+    // `menu` is rebuilt each render from `prefs`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs]);
+
+  return (
+    <div className="terminal-pane" data-testid="terminal-pane">
+      {finding !== null && (
+        <div className="review-search">
+          <input
+            autoFocus
+            aria-label="Find in terminal"
+            placeholder="Find in terminal"
+            value={finding}
+            onChange={(e) => {
+              setFinding(e.target.value);
+              search.current?.findNext(e.target.value, { incremental: true });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (e.shiftKey) search.current?.findPrevious(finding);
+                else search.current?.findNext(finding);
+              }
+              if (e.key === 'Escape') {
+                setFinding(null);
+                search.current?.clearDecorations();
+                term.current?.focus();
+              }
+            }}
+          />
+          <button className="icon-button" aria-label="Close find" onClick={() => setFinding(null)}>
+            <CloseIcon />
+          </button>
+        </div>
+      )}
+      <div className="terminal-host" ref={host} data-testid="terminal" />
+    </div>
+  );
+}

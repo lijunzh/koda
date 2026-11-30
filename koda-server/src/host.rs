@@ -777,6 +777,19 @@ impl Host {
                 });
                 return;
             }
+            // A connection's own processes: the shared server serves them
+            // on each connection (`socket.rs`); a host in the client's
+            // process has none.
+            ClientRequest::CommandExec { .. }
+            | ClientRequest::CommandExecWrite { .. }
+            | ClientRequest::CommandExecResize { .. }
+            | ClientRequest::CommandExecTerminate { .. } => {
+                let _ = reply.send(Err(ErrorObject::new(
+                    codes::INVALID_REQUEST,
+                    "command/exec needs Koda's shared server (koda serve)",
+                )));
+                return;
+            }
             ClientRequest::FuzzyFileSearch { params, .. } => {
                 let found =
                     crate::fuzzy_file_search::fuzzy_file_search(&self.searches, params).await;

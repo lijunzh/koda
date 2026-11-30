@@ -53,6 +53,19 @@ contextBridge.exposeInMainWorld('koda', {
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
   /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
   startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
+  /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */
+  terminalStart: (target: { sessionId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
+    ipcRenderer.invoke('koda:terminalStart', target),
+  terminalWrite: (target: { processId: string; data: string }) => ipcRenderer.invoke('koda:terminalWrite', target),
+  terminalResize: (target: { processId: string; size: { rows: number; cols: number } }) =>
+    ipcRenderer.invoke('koda:terminalResize', target),
+  terminalClose: (target: { processId: string }) => ipcRenderer.invoke('koda:terminalClose', target),
+  /** Called when a terminal's shell ends. Returns a function that stops it. */
+  onTerminalExited: (listener: (exit: { processId: string; exitCode: number | null }) => void) => {
+    const handler = (_event: IpcRendererEvent, exit: { processId: string; exitCode: number | null }) => listener(exit);
+    ipcRenderer.on('koda:terminalExited', handler);
+    return () => ipcRenderer.removeListener('koda:terminalExited', handler);
+  },
   /** Delete a side chat this window opened. */
   closeSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:closeSideChat', target),
   /** Put a session in Auto (after the user confirms) or Plan; resolves with whether it changed. */

@@ -151,6 +151,34 @@ and nothing reaches the network.
 {"jsonrpc":"2.0","id":8,"method":"gitDiffToRemote","params":{"cwd":"/home/me/app"}}
 ```
 
+## Running a command for the client
+
+`command/exec` runs a command outside any session, as Codex's does; the
+desktop app's Terminal pane runs its shell with it. `command` is the program
+and its arguments; `cwd` an absolute folder; `env` variables to set (`null`
+unsets one). The answer comes when it exits: `exitCode` (124 when the time
+limit stopped it, -1 for a signal), and `stdout` and `stderr` unless they were
+streamed.
+
+- **In a terminal:** with `tty`, a `processId` of the client's choosing and an
+  optional `size` (`rows`, `cols`), its output comes as
+  `command/exec/outputDelta` (`processId`, `stream`, `deltaBase64`,
+  `capReached`) to this connection only; `command/exec/write` types into it
+  (`deltaBase64`), `command/exec/resize` resizes it and
+  `command/exec/terminate` stops it and what it started. `streamStdin` and
+  `streamStdoutStderr` do the same without a terminal.
+- **Limits, Codex's:** ten seconds unless `timeoutMs` or `disableTimeout`
+  (a terminal's client sends that), and 1 MiB per stream unless
+  `outputBytesCap` or `disableOutputCap`.
+- **In the sandbox,** as Codex's runs in the user's: Koda's sandbox for `cwd`,
+  as an Auto session's commands get it (writes there and in the temporary
+  folders; no network), without the model's time limit.
+  `sandboxPolicy: {"type": "dangerFullAccess"}` runs it as you; Koda takes no
+  other policy and no `permissionProfile`.
+- **This connection's:** a `processId` names a process on the connection that
+  started it, and its processes stop when the connection closes. A host in
+  the client's own process (`--no-daemon`) refuses `command/exec`.
+
 ## Named skills
 
 A `$name` in `input` that names a skill loads it, as Codex reads `$` mentions:

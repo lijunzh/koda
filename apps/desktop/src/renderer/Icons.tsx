@@ -151,6 +151,12 @@ export const ChevronUpIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M4 9.5 8 5.5l4 4" />
   </Icon>
 );
+/** A terminal: a prompt and a line, as Claude's ">_". */
+export const TerminalIcon = () => (
+  <Icon>
+    <path d="m3 4.5 3.5 3.5L3 11.5M8.5 12h4.5" />
+  </Icon>
+);
 /** A side chat: a speech bubble. */
 export const ChatIcon = () => (
   <Icon>

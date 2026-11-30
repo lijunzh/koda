@@ -534,6 +534,235 @@
         }
       ]
     },
+    "CommandExecEmptyResponse": {
+      "description": "The answer to `command/exec/write`, `resize` and `terminate`.",
+      "type": "object"
+    },
+    "CommandExecOutputDeltaNotification": {
+      "description": "`command/exec/outputDelta`: output of a command started with\n`streamStdoutStderr` or `tty`, to the connection that started it.",
+      "properties": {
+        "capReached": {
+          "description": "The stream's last piece: the output cap cut what followed.",
+          "type": "boolean"
+        },
+        "deltaBase64": {
+          "description": "The bytes, base64.",
+          "type": "string"
+        },
+        "processId": {
+          "type": "string"
+        },
+        "stream": {
+          "$ref": "#/$defs/CommandExecOutputStream"
+        }
+      },
+      "required": [
+        "processId",
+        "stream",
+        "deltaBase64",
+        "capReached"
+      ],
+      "type": "object"
+    },
+    "CommandExecOutputStream": {
+      "description": "Which stream a piece of output came from; a terminal's is `stdout`.",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "type": "string"
+    },
+    "CommandExecParams": {
+      "description": "`command/exec`.",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments. An empty list is refused.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "description": "The folder to run it in, absolute; the server's when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disableOutputCap": {
+          "description": "Keep all the output.",
+          "type": "boolean"
+        },
+        "disableTimeout": {
+          "description": "No time limit at all; not with `timeoutMs`.",
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Variables to set over the server's environment; `null` unsets one.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "outputBytesCap": {
+          "description": "How much of each stream the answer keeps, in bytes (1 MiB when\nabsent); not with `disableOutputCap`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "processId": {
+          "description": "The client's name for the process, unique on its connection;\nneeded for `tty`, `streamStdin`, `streamStdoutStderr` and the\n`command/exec/*` calls that follow.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandboxPolicy": {
+          "description": "`{\"type\": \"dangerFullAccess\"}` runs it outside the sandbox; absent,\nit runs in it. Codex's field; Koda takes only that value."
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandExecTerminalSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The terminal's size at the start, with `tty`."
+        },
+        "streamStdin": {
+          "description": "Take typing from `command/exec/write`.",
+          "type": "boolean"
+        },
+        "streamStdoutStderr": {
+          "description": "Send output as `command/exec/outputDelta` rather than in the answer.",
+          "type": "boolean"
+        },
+        "timeoutMs": {
+          "description": "Stop it after this many milliseconds; without it, ten seconds, as\nCodex's default (a terminal's client sends `disableTimeout`).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tty": {
+          "description": "Run it in a terminal; implies `streamStdin` and `streamStdoutStderr`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "CommandExecResizeParams": {
+      "description": "`command/exec/resize`: the terminal's new size.",
+      "properties": {
+        "processId": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/CommandExecTerminalSize"
+        }
+      },
+      "required": [
+        "processId",
+        "size"
+      ],
+      "type": "object"
+    },
+    "CommandExecResponse": {
+      "description": "The answer to `command/exec`, once the command has exited.",
+      "properties": {
+        "exitCode": {
+          "description": "Its exit code; -1 when a signal ended it.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "stderr": {
+          "description": "What it printed as errors, unless that was streamed.",
+          "type": "string"
+        },
+        "stdout": {
+          "description": "What it printed, unless that was streamed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "exitCode",
+        "stdout",
+        "stderr"
+      ],
+      "type": "object"
+    },
+    "CommandExecTerminalSize": {
+      "description": "A terminal's size in character cells.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "cols"
+      ],
+      "type": "object"
+    },
+    "CommandExecTerminateParams": {
+      "description": "`command/exec/terminate`: stop it, and what it started.",
+      "properties": {
+        "processId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "processId"
+      ],
+      "type": "object"
+    },
+    "CommandExecWriteParams": {
+      "description": "`command/exec/write`: typing for a command started with `streamStdin`\nor `tty`.",
+      "properties": {
+        "closeStdin": {
+          "description": "Close its input after these bytes (not in a terminal: type Ctrl+D).",
+          "type": "boolean"
+        },
+        "deltaBase64": {
+          "description": "The bytes, base64.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "processId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "processId"
+      ],
+      "type": "object"
+    },
     "CompactionStatus": {
       "description": "Where a compaction stands.",
       "oneOf": [
@@ -6724,6 +6953,38 @@
         "$ref": "#/$defs/AgentListResponse"
       }
     },
+    "command/exec": {
+      "params": {
+        "$ref": "#/$defs/CommandExecParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandExecResponse"
+      }
+    },
+    "command/exec/resize": {
+      "params": {
+        "$ref": "#/$defs/CommandExecResizeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandExecEmptyResponse"
+      }
+    },
+    "command/exec/terminate": {
+      "params": {
+        "$ref": "#/$defs/CommandExecTerminateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandExecEmptyResponse"
+      }
+    },
+    "command/exec/write": {
+      "params": {
+        "$ref": "#/$defs/CommandExecWriteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommandExecEmptyResponse"
+      }
+    },
     "config/batchWrite": {
       "params": {
         "$ref": "#/$defs/ConfigBatchWriteParams"
@@ -7102,6 +7363,11 @@
     }
   },
   "notifications": {
+    "command/exec/outputDelta": {
+      "params": {
+        "$ref": "#/$defs/CommandExecOutputDeltaNotification"
+      }
+    },
     "configWarning": {
       "params": {
         "$ref": "#/$defs/ConfigWarningNotification"

@@ -337,6 +337,28 @@ client_requests! {
         params: crate::git::GitDiffToRemoteParams,
         response: crate::git::GitDiffToRemoteResponse,
     },
+    /// Run a command for the client, in the sandbox unless it asks
+    /// otherwise; in a terminal with `tty`. Answered when it exits.
+    /// Codex's `command/exec`.
+    CommandExec => "command/exec" {
+        params: crate::command_exec::CommandExecParams,
+        response: crate::command_exec::CommandExecResponse,
+    },
+    /// Type into a command `command/exec` started. Codex's.
+    CommandExecWrite => "command/exec/write" {
+        params: crate::command_exec::CommandExecWriteParams,
+        response: crate::command_exec::CommandExecEmptyResponse,
+    },
+    /// Resize its terminal. Codex's.
+    CommandExecResize => "command/exec/resize" {
+        params: crate::command_exec::CommandExecResizeParams,
+        response: crate::command_exec::CommandExecEmptyResponse,
+    },
+    /// Stop it. Codex's.
+    CommandExecTerminate => "command/exec/terminate" {
+        params: crate::command_exec::CommandExecTerminateParams,
+        response: crate::command_exec::CommandExecEmptyResponse,
+    },
     /// Write a feedback report, and with consent the session's logs and
     /// history, to a ZIP on the host, as Codex's does.
     FeedbackSave => "feedback/save" {
