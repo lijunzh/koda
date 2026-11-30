@@ -58,4 +58,22 @@ ignore = [
     # Track resolution: remove this ignore once a sqlx release allows
     # libsqlite3-sys >= 0.39, and update to it.
     "RUSTSEC-2026-0459",
+
+    # RUSTSEC-2026-0543 — chrono: unmaintained (reviewed 2026-11-30; Codex ignores
+    # it too, since 2026-11-17, in codex-rs/.cargo/audit.toml)
+    #
+    # Pulled in as:
+    #   chrono 0.4.45  ←  oauth2 5.0.0  ←  rmcp 3.12.0  ←  koda-core, koda-mcp
+    #
+    # This is an "unmaintained" advisory, NOT a vulnerability: no CVE.
+    # Koda doesn't use chrono itself (it uses `time`); oauth2 uses it for
+    # token expiry times in MCP servers' sign-in.
+    #
+    # Why we cannot trivially fix:
+    # - oauth2 5.0.0 and rmcp 3.12.0 are the latest releases, and oauth2
+    #   depends on chrono unconditionally.
+    #
+    # Track resolution: remove this ignore once rmcp's oauth2 no longer
+    # pulls in chrono, and update to it.
+    "RUSTSEC-2026-0543",
 ]
