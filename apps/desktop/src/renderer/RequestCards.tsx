@@ -141,13 +141,18 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
   );
 }
 
-/** The model's question, as Claude Code's desktop app asks one: a choice per row, "Other" to type one, Skip and Submit. */
+/**
+ * The model's question, as Claude Code's desktop app asks one: a choice per
+ * row, "Other" to type one, Skip and Submit. The first choice, the one the
+ * model recommends, starts picked, as in Codex's `request_user_input`, so
+ * Cmd+Enter takes it.
+ */
 function Question({ params, send }: { params: Extract<Pending, { method: 'item/tool/requestUserInput' }>['params']; send: Send }) {
   const options = params.options;
   // The picked option's index; `options.length` is "Other".
-  const [picked, setPicked] = useState<number | null>(options.length ? null : 0);
+  const [picked, setPicked] = useState(0);
   const [other, setOther] = useState('');
-  const answer = picked === null ? '' : picked < options.length ? options[picked] : other.trim();
+  const answer = picked < options.length ? options[picked] : other.trim();
   const submit = () => {
     if (answer) void send({ answer });
   };
