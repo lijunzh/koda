@@ -5,7 +5,9 @@
 The conversation streams in as Koda works. What Koda does between two
 messages (reads, searches, commands, edits) folds into one quiet line such
 as "Read 3 files, ran 2 commands, edited 1 file"; click it to see each
-call and what it printed. Long output folds to its first lines; click to
+call and what it printed. When one file changed, the line names it, as
+Claude Code's does ("Read 1 file, edited greeting.txt +1 −1"); click the
+counts to open it in **Changes**, beside the conversation. Long output folds to its first lines; click to
 see the rest. A reply and each code block have a **Copy** button.
 
 There are three views: Normal, Thinking (the model's thoughts too, under "Thought

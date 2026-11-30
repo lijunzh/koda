@@ -1,12 +1,47 @@
 // The open session's conversation, in rows (`transcript.ts`), in Claude
 // Code's desktop views. A click opens or closes a folded row: a row of
 // lookups, or a command's longer output. A session opened from a search
-// result shows the item that matched.
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+// result shows the item that matched. A file a row of work changed shows
+// its counts, which open it in the side panel's Changes, as Claude Code's
+// "created side-chat.ts +61" does.
+import { createContext, memo, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
-import { callTitle, type Row, shownOutput, type TranscriptState, turnRows, type View, workedFor } from './transcript';
+import {
+  callTitle,
+  diffCounts,
+  type FileEdit,
+  type Row,
+  shownOutput,
+  type TranscriptState,
+  turnRows,
+  type View,
+  workedFor,
+} from './transcript';
+
+/** Open Changes at a file (or at all of them, with `null`); absent where there is no Changes to open. */
+export const ShowChange = createContext<((path: string | null) => void) | null>(null);
+
+/** A change's counts as a link to it in Changes: "+61", "+22 −6". */
+function ChangeCounts({ edits, path }: { edits: readonly Pick<FileEdit, 'added' | 'removed'>[]; path: string | null }) {
+  const show = useContext(ShowChange);
+  const added = edits.reduce((n, e) => n + e.added, 0);
+  const removed = edits.reduce((n, e) => n + e.removed, 0);
+  const counts = (
+    <>
+      {added > 0 && <span className="diff-add">+{added}</span>}
+      {removed > 0 && <span className="diff-del"> −{removed}</span>}
+    </>
+  );
+  if (!added && !removed) return null;
+  if (!show) return <span className="change-counts">{counts}</span>;
+  return (
+    <button className="change-counts" title="Open in Changes" aria-label="Open in Changes" onClick={() => show(path)}>
+      {counts}
+    </button>
+  );
+}
 
 interface Props {
   transcript: TranscriptState;
@@ -135,10 +170,13 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
           <button className="fold work" aria-expanded={opened} onClick={() => toggle(row.key)}>
             {row.label}
             {row.failed > 0 && <span className="failed"> · {row.failed} failed</span>}
-            <span className="chevron" aria-hidden>
-              {opened ? ' ⌄' : ' ›'}
-            </span>
           </button>
+          {row.edits.length > 0 && (
+            <ChangeCounts edits={row.edits} path={row.edits.length === 1 ? row.edits[0].path : null} />
+          )}
+          <span className="chevron fold-chevron" aria-hidden onClick={() => toggle(row.key)}>
+            {opened ? ' ⌄' : ' ›'}
+          </span>
           {/* Opened, as in the TUI: each call, with its output folded as a row of its own. */}
           {opened && (
             <div className="calls" data-testid="lookup-calls">
@@ -187,6 +225,14 @@ function ToolRow({
     <div className={`row tool status-${call.status}`} data-testid="tool-call" data-item={call.id}>
       <div className="tool-head">
         <span className={`dot ${call.effect ?? ''}`}>●</span> <code>{callTitle(call)}</code>
+        {call.status === 'completed' &&
+          (call.changes ?? []).map((change) => (
+            <ChangeCounts
+              key={change.path}
+              edits={[diffCounts(change.diff, change.kind.type === 'add')]}
+              path={change.path}
+            />
+          ))}
         {ms !== null && ms >= 1000 && <span className="meta"> · {workedFor(ms)}</span>}
         {failed && exitCode !== null && exitCode !== 0 && <span className="failed"> · exit {exitCode}</span>}
         {call.status === 'declined' && <span className="failed"> · declined</span>}

@@ -55,12 +55,19 @@ describe.skipIf(!koda)('reviewing changes', () => {
     // still ran would be added to it as it ends, and go nowhere.
     await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
 
-    // The side panel lists the panes that can be opened; Changes is one.
-    await page.getByRole('button', { name: 'Side panel' }).click();
+    // The row of work names the one file it changed, as Claude's does, and
+    // its counts open it in Changes.
+    const work = page.getByTestId('lookups');
+    expect(await work.textContent()).toContain('edited greeting.txt');
+    await work.getByRole('button', { name: 'Open in Changes' }).click();
     const side = page.getByTestId('side-panel');
-    await side.getByRole('button', { name: /Changes/ }).click();
     await side.getByRole('tab', { name: 'Changes' }).waitFor();
     const review = page.getByTestId('review');
+    await review.getByTestId('review-file').filter({ hasText: 'greeting.txt' }).waitFor({ timeout: 10_000 });
+    // The side panel lists the panes that can be opened; Changes is one.
+    await side.getByRole('button', { name: 'Close Changes' }).click();
+    await side.getByRole('button', { name: /Changes/ }).click();
+    await side.getByRole('tab', { name: 'Changes' }).waitFor();
     await review.getByTestId('review-file').filter({ hasText: 'greeting.txt' }).waitFor({ timeout: 10_000 });
     const added = review.locator('.review-line.add');
     expect(await added.count()).toBe(1);

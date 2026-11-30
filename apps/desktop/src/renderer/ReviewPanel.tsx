@@ -31,6 +31,13 @@ interface Props {
   diffs: TurnDiffs;
   /** The working tree's changes, when the session's folder is a repository. */
   working: WorkingTreeState;
+  /** A file to show, as a change clicked in the conversation names it (its path, absolute or not); `n` counts the clicks. */
+  focus?: { path: string; n: number } | null;
+}
+
+/** The file of `files` that `path` names: the same path, or one it ends in (an absolute path against the repository's). */
+export function fileFor<F extends { path: string }>(files: readonly F[], path: string): F | undefined {
+  return files.find((f) => f.path === path) ?? files.find((f) => path.endsWith(`/${f.path}`));
 }
 
 /** What the pane shows: the working tree, or one turn's edits. */
@@ -38,7 +45,7 @@ type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
-export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Props) {
+export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus }: Props) {
   // The turns that changed something, the latest first.
   const changed = useMemo(
     () =>
@@ -99,6 +106,22 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
       body.current?.querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start' }),
     );
   };
+  // A change clicked in the conversation: its file, unfolded, at the top;
+  // the whole working tree when the turn in front doesn't have it.
+  const focused = useRef(0);
+  useEffect(() => {
+    if (!focus || focus.n === focused.current) return;
+    const found = fileFor(files, focus.path);
+    if (found) {
+      focused.current = focus.n;
+      goTo(found.path);
+    } else if (picked?.kind === 'turn' && tree && fileFor(tree.files, focus.path)) {
+      setPicked({ kind: 'tree' });
+    }
+    // `goTo` is this render's; `files` changing brings the file in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, files]);
+
   // The current match: its file unfolded, and the match in view.
   useEffect(() => {
     if (!current) return;

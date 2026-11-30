@@ -206,11 +206,56 @@ export interface Counts {
   tool?: number;
 }
 
+/** A file a row of tool work changed: its lines added and removed, and whether it is new. */
+export interface FileEdit {
+  path: string;
+  added: number;
+  removed: number;
+  created: boolean;
+}
+
+/** The lines `diff` adds and removes: every line of a new file's, else the `+` and `-` lines. */
+export function diffCounts(diff: string, created: boolean): { added: number; removed: number } {
+  const lines = diff.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  if (created && !diff.startsWith('--- ') && !diff.startsWith('@@')) return { added: lines.length, removed: 0 };
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue;
+    if (line.startsWith('+')) added++;
+    else if (line.startsWith('-')) removed++;
+  }
+  return { added, removed };
+}
+
+/** The files `calls` changed, in the order first changed, each counted once over all its edits. */
+export function editsOf(calls: readonly ToolCall[]): FileEdit[] {
+  const byPath = new Map<string, FileEdit>();
+  for (const call of calls) {
+    if (call.status !== 'completed') continue;
+    for (const change of call.changes ?? []) {
+      const created = change.kind.type === 'add';
+      const { added, removed } = diffCounts(change.diff, created);
+      const before = byPath.get(change.path);
+      byPath.set(
+        change.path,
+        before
+          ? { ...before, added: before.added + added, removed: before.removed + removed }
+          : { path: change.path, added, removed, created },
+      );
+    }
+  }
+  return [...byPath.values()];
+}
+
 /**
  * A row of tool work in Claude Code's words: `Read 3 files, ran 2 commands,
- * edited 1 file`; `Reading …` while one runs.
+ * edited 1 file`; `Reading …` while one runs. One file changed is named,
+ * as Claude's row names it: `ran 2 commands, created side-chat.ts`.
  */
-export function lookupLabel(counts: Counts, running: boolean): string {
+export function lookupLabel(counts: Counts, running: boolean, edits: readonly FileEdit[] = []): string {
+  const one = !running && edits.length === 1 && (counts.edit ?? 0) > 0 ? edits[0] : null;
   const parts = (
     [
       [counts.read, 'read', 'reading', 'file', 'files'],
@@ -222,7 +267,11 @@ export function lookupLabel(counts: Counts, running: boolean): string {
     ] as const
   )
     .filter(([n]) => n > 0)
-    .map(([n, done, doing, one, many]) => `${running ? doing : done} ${n} ${n === 1 ? one : many}`);
+    .map(([n, done, doing, single, many]) =>
+      one && done === 'edited'
+        ? `${one.created ? 'created' : 'edited'} ${one.path.split('/').pop()}`
+        : `${running ? doing : done} ${n} ${n === 1 ? single : many}`,
+    );
   const words = parts.join(', ');
   return (words.charAt(0).toUpperCase() + words.slice(1)) + (running ? '…' : '');
 }
@@ -239,7 +288,16 @@ export function workedFor(ms: number): string {
 export type Row =
   | { kind: 'user'; key: string; text: string; attached: SentAttachment[] }
   | { kind: 'thought'; key: string; ms: number | null; text: string; running: boolean }
-  | { kind: 'lookups'; key: string; label: string; failed: number; calls: ToolCall[]; children: Record<string, ToolCall[]> }
+  | {
+      kind: 'lookups';
+      key: string;
+      label: string;
+      failed: number;
+      calls: ToolCall[];
+      children: Record<string, ToolCall[]>;
+      /** The files its edits changed, for the counts that open them in Changes. */
+      edits: FileEdit[];
+    }
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
   | { kind: 'message'; key: string; text: string; streaming: boolean }
   | { kind: 'compaction'; key: string; text: string }
@@ -309,7 +367,10 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     let counts: Required<Counts> = { read: 0, search: 0, list: 0, command: 0, edit: 0, tool: 0 };
     let groupRunning = false;
     const closeGroup = () => {
-      if (group) group.label = lookupLabel(counts, groupRunning);
+      if (group) {
+        group.edits = editsOf(group.calls);
+        group.label = lookupLabel(counts, groupRunning, group.edits);
+      }
       group = null;
     };
     for (const item of top) {
@@ -325,7 +386,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       if (item.type === 'toolCall') {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
-          group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, calls: [], children: {} };
+          group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, calls: [], children: {}, edits: [] };
           counts = { read: 0, search: 0, list: 0, command: 0, edit: 0, tool: 0 };
           groupRunning = false;
           rows.push(group);
