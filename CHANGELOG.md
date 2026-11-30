@@ -6,20 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-11-30
+
+The desktop app's side panel as Claude Code's: a Terminal (sandboxed by default), Files, a Browser, a side chat and Background tasks, with a click on a change opening it in Changes. Also attachments in the prompt box, Changes showing the whole working tree with a file list and search, a banner that restarts into a newly installed Koda, and archive in the TUI.
+
 ### Added
 
 - **The desktop app attaches files and images to a prompt, as Claude Code's does.** The + button under the prompt box has **Add files or photos**; you can also drop files or a folder on the box, paste an image (or a file copied in Finder) with Cmd+V, or type `@` to pick one of the session's files from a list, which puts its path in your text as the TUI's `@` does. What is attached shows as chips above the text, each with ✕ to take it off, and with the message once sent. Koda reads each file on your computer and sends it after your text, as an `@` mention in the TUI is sent: an image or a PDF as one, for models that take them, a text file as `Read` returns it, a folder as its listing. A pasted image is saved first, in `koda-app-pasted` in the system's temporary folder. See [Attaching files and images](docs/src/desktop-conversation.md#attaching-files-and-images).
   - **Only files you gave the app go:** picked in the file dialog, dropped, pasted, or found by `@` in the session's folder. The app refuses any other path the page names, since the server sends what it reads to the model.
+
 - **The desktop app's Changes shows everything the working tree changes, as Claude Code's does,** headed **origin/main → working tree**: files a command changed or created and a sub-agent's edits are there now, not only Koda's Edit and Write changes. The comparison is with the branch's fork point from the closest remote branch, so a branch shows all its work, commits included; a repository without a remote compares with the last commit. The Activity panel's Changes card lists the same files. Each turn's own edits are still in the pane's menu, and are what the pane shows outside a git repository. See [Reviewing changes](docs/src/desktop-changes.md).
   - **For clients:** `gitDiffToRemote` (Codex's) answers with `sha`, `diff` and `baseRef`, the remote branch the commit is on, which Codex's lacks. Koda diffs against the fork point rather than the remote branch's tip, and against `HEAD` without a remote; every git command runs without the repository's hooks, filters or diff programs, and none reaches the network.
 
 - **The desktop app says when Koda was updated, and restarts into the new version.** After `brew upgrade koda`, the open app shows "Koda 0.8.5 is installed; this window is 0.8.4" with **Restart now** and **Later**, and you can go on working meanwhile. Restart now quits the app and runs the new `koda app`, which installs the new app and opens it; the new app then replaces the older server, asking first if turns are running. The app asks the `koda` on your shell's `PATH` its version when it starts, when its window comes to the front and every hour. See [Updates and the server](docs/src/desktop-app.md#updates-and-the-server).
 
 - **The desktop app's Changes pane has a file list, search and a "⋯" menu, as Claude Code's does.** At the right of its header: **Find in changes** (Cmd+F) finds text in the changes, ignoring case, with the match count, Enter and Shift+Enter to move between matches and Esc to close; **Show files** (Shift+Cmd+Y) shows or hides a column of the changed files with their counts (new files in green, removed ones in red, the one in view marked), a click jumping to one, and under them the turns the pane can show; **⋯** adds Collapse all files, Expand all files, Word wrap and Refresh. The file list shows from the start, and the pane remembers if you hide it or turn wrapping off. See [Reviewing changes](docs/src/desktop-changes.md).
-
-### Fixed
-
-- **Restart now in the desktop app opens the new version.** When a newer Koda replaced the server, the app said so and offered Restart now, which reopened the same old app until `koda app` had been run, and that app said the same again.
 
 - **Archive from the TUI, as Codex's TUI does.** `/archive` asks "Archive this session?", archives the session you're in and quits, saying `Session archived: <id>` and how to bring it back with `koda unarchive`. In the `/resume` picker, Ctrl+A archives the selected session, and Tab shows the archived sessions instead; Enter on one brings it back and opens it. See [Archiving a session](docs/src/sessions.md#archiving-a-session).
 
@@ -36,6 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   - **For clients:** Codex's `fs/readDirectory`, `fs/readFile`, `fs/writeFile` and `fs/getMetadata`, as the user, on absolute paths. See [Files](docs/src/serve.md#files).
 
 - **A Browser pane in the desktop app, as Claude Code's.** Shift+Cmd+B (or **Browser** in the side panel) opens a web page beside the session, with Back, Forward, Reload and an address bar; empty, **Detect dev server** finds one on the usual local ports. Its **⋯** has Open in your browser, Copy link, Save screenshot, Open HTML file, Viewport and Clear browsing data. Its pages are kept apart from the app (their own session in memory, no Node, no permissions, only web addresses or the file you opened). Koda's model doesn't drive it, as Claude can drive Claude's. See [Browser](docs/src/desktop-conversation.md#browser).
+
+### Fixed
+
+- **Restart now in the desktop app opens the new version.** When a newer Koda replaced the server, the app said so and offered Restart now, which reopened the same old app until `koda app` had been run, and that app said the same again.
 
 ### Changed
 
