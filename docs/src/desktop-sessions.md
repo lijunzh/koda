@@ -2,6 +2,11 @@
 
 ## The top bar
 
+The window opens at 1200 by 800 the first time (smaller if the screen is),
+as Claude Code's desktop app does, and after that where you left it, at the
+size you left it, maximized or not. If that place is on a display no longer
+connected, it opens at the first size again.
+
 The top bar drags the window; on a Mac the window's own buttons sit
 in it. Beside them are three of the app's: hide or show the session list
 (Cmd+B), and **Back** and **Forward** (Cmd+[ and Cmd+]), which step

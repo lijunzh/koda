@@ -87,4 +87,25 @@ describe.skipIf(!koda)('the window', () => {
     await expect.poll(() => list.isVisible()).toBe(true);
     await page.getByRole('button', { name: 'Hide sidebar' }).waitFor();
   });
+
+  it('opens at Claude Code\'s size, then where it was left', async () => {
+    const home = scratch();
+    homes.push(home);
+    open = await openApp(home);
+    const bounds = () =>
+      open!.app.evaluate(({ BrowserWindow, screen }) => ({
+        window: BrowserWindow.getAllWindows()[0].getBounds(),
+        area: screen.getPrimaryDisplay().workArea,
+      }));
+    const first = await bounds();
+    // 1200 by 800, or what the screen has room for.
+    expect(first.window.width).toBe(Math.min(1200, first.area.width));
+    expect(first.window.height).toBe(Math.min(800, first.area.height));
+
+    const moved = { x: first.area.x + 20, y: first.area.y + 30, width: 900, height: 600 };
+    await open.app.evaluate(({ BrowserWindow }, to) => BrowserWindow.getAllWindows()[0].setBounds(to), moved);
+    await shutDown(open, [home]);
+    open = await openApp(home);
+    expect((await bounds()).window).toEqual(moved);
+  });
 });

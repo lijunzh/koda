@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The desktop app's Files pane follows the disk.** What Koda or a command makes or changes shows at once in the folders open in the tree, and the open file reloads; with edits not saved, they stay and the pane says **Changed on disk**, with **Reload**. See [Files](docs/src/desktop-conversation.md#files).
   - **For clients:** Codex's `fs/watch` and `fs/unwatch`, and the `fs/changed` notification, on the shared server's connections. See [Files](docs/src/serve.md#files).
 
+### Changed
+
+- **The desktop app's window opens at Claude Code's size, and where you left it.** 1200 by 800 the first time (it was 1100 by 760), no smaller than 600 by 400, and after that at the size and place it closed at, maximized or not, while that place is on a connected display. See [Sessions and the window](docs/src/desktop-sessions.md#the-top-bar).
+
 ### Fixed
 
 - **`kill` and a closed terminal stop the TUI even when its terminal takes no output.** On SIGTERM, SIGINT or SIGHUP the TUI puts the terminal back before it leaves; when nothing read the terminal (a stalled SSH session, a hung terminal tab), that write never finished, so koda, and the shared server it kept open, ran on. The terminal is now tried for half a second, then koda leaves without it.
