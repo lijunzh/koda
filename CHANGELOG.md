@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`kill` and a closed terminal stop the TUI even when its terminal takes no output.** On SIGTERM, SIGINT or SIGHUP the TUI puts the terminal back before it leaves; when nothing read the terminal (a stalled SSH session, a hung terminal tab), that write never finished, so koda, and the shared server it kept open, ran on. The terminal is now tried for half a second, then koda leaves without it.
+
 ## [0.8.5] - 2026-11-30
 
 The desktop app's side panel as Claude Code's: a Terminal (sandboxed by default), Files, a Browser, a side chat and Background tasks, with a click on a change opening it in Changes. Also attachments in the prompt box, Changes showing the whole working tree with a file list and search, a banner that restarts into a newly installed Koda, and archive in the TUI.

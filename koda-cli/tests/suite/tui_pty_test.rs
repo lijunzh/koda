@@ -129,48 +129,7 @@ impl Tui {
     }
 
     fn launch(home: &Path, flags: &[&str], model: Option<&str>, ready: &str, pinned: bool) -> Self {
-        let (master, slave) = open_pty();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_koda"));
-        command.args(model.map(|m| ["--model", m]).into_iter().flatten());
-        if pinned {
-            command.args(["--max-context-tokens", "64000"]);
-        }
-        command
-            .args(flags)
-            .arg("--project-root")
-            .arg(home)
-            .env("HOME", home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("TERM", "xterm-256color")
-            // No real provider is ever called: a key from the developer's
-            // shell would send the startup's Models API lookup to Anthropic.
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("GEMINI_API_KEY")
-            // `/copy` and mouse copies reach the system clipboard only
-            // outside SSH, and a tmux buffer only inside tmux: these keep
-            // them to OSC 52 on the test's own terminal.
-            .env("SSH_CONNECTION", "test")
-            .env_remove("TMUX")
-            .stdin(stdio(slave))
-            .stdout(stdio(slave))
-            .stderr(stdio(slave));
-        // SAFETY: both calls are async-signal-safe and touch no parent state.
-        unsafe {
-            command.pre_exec(|| {
-                // Make the pty this process's controlling terminal.
-                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = command.spawn().expect("failed to start koda");
-        // SAFETY: `slave` is open, and the child holds its own copies.
-        unsafe { libc::close(slave) };
-
-        // SAFETY: `master` is open and nothing else owns it.
-        let input = unsafe { File::from_raw_fd(master) };
+        let (child, input) = spawn_on_pty(home, flags, model, pinned);
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut reader = input.try_clone().unwrap();
         let sink = Arc::clone(&output);
@@ -374,6 +333,73 @@ fn plain_text(text: &str) -> String {
     plain
 }
 
+/// `koda` (with `flags`, `model`, and the pinned context window when
+/// `pinned`) started in `home` on a new pty it takes as its controlling
+/// terminal, and that pty's controlling end, which only this process holds
+/// (koda gets the terminal's other end as its stdin, stdout and stderr only).
+fn spawn_on_pty(home: &Path, flags: &[&str], model: Option<&str>, pinned: bool) -> (Child, File) {
+    spawn_on_pty_from(
+        Command::new(env!("CARGO_BIN_EXE_koda")),
+        home,
+        flags,
+        model,
+        pinned,
+    )
+}
+
+/// [`spawn_on_pty`] for `command`: koda itself, or a shell that runs it (in
+/// a terminal, the shell leads the session and koda is one of its programs).
+fn spawn_on_pty_from(
+    mut command: Command,
+    home: &Path,
+    flags: &[&str],
+    model: Option<&str>,
+    pinned: bool,
+) -> (Child, File) {
+    let (master, slave) = open_pty();
+    command.args(model.map(|m| ["--model", m]).into_iter().flatten());
+    if pinned {
+        command.args(["--max-context-tokens", "64000"]);
+    }
+    command
+        .args(flags)
+        .arg("--project-root")
+        .arg(home)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("TERM", "xterm-256color")
+        // No real provider is ever called: a key from the developer's
+        // shell would send the startup's Models API lookup to Anthropic.
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        // `/copy` and mouse copies reach the system clipboard only
+        // outside SSH, and a tmux buffer only inside tmux: these keep
+        // them to OSC 52 on the test's own terminal.
+        .env("SSH_CONNECTION", "test")
+        .env_remove("TMUX")
+        .stdin(stdio(slave))
+        .stdout(stdio(slave))
+        .stderr(stdio(slave));
+    // SAFETY: both calls are async-signal-safe and touch no parent state.
+    unsafe {
+        command.pre_exec(|| {
+            // Make the pty this process's controlling terminal.
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().expect("failed to start koda");
+    // SAFETY: `slave` is open, and the child holds its own copies.
+    unsafe { libc::close(slave) };
+
+    // SAFETY: `master` is open and nothing else owns it.
+    let input = unsafe { File::from_raw_fd(master) };
+    (child, input)
+}
+
 fn open_pty() -> (RawFd, RawFd) {
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize {
@@ -395,12 +421,20 @@ fn open_pty() -> (RawFd, RawFd) {
         )
     };
     assert_eq!(opened, 0, "openpty: {}", std::io::Error::last_os_error());
+    // Neither end may reach koda but as its stdin, stdout and stderr:
+    // holding its own terminal's controlling end, koda would keep that
+    // terminal open after this process dies, unread, and run on.
+    for fd in [master, slave] {
+        // SAFETY: `fd` was just opened.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     (master, slave)
 }
 
 fn stdio(fd: RawFd) -> Stdio {
-    // SAFETY: `fd` is open, and `dup` gives this `Stdio` its own descriptor.
-    unsafe { Stdio::from_raw_fd(libc::dup(fd)) }
+    // SAFETY: `fd` is open, and the copy is this `Stdio`'s own; it is closed
+    // on exec, so koda gets it only as the stream it becomes.
+    unsafe { Stdio::from_raw_fd(libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0)) }
 }
 
 /// A home directory that has been through first-run onboarding.
@@ -2792,4 +2826,129 @@ async fn rewind_takes_the_last_turn_out() {
     assert!(sent.contains("first prompt"), "{sent}");
     assert!(sent.contains("second prompt"), "{sent}");
     assert!(!sent.contains("Old reply."), "{sent}");
+}
+
+/// Read `master` without blocking until its output has `text`, or panic
+/// after `limit`; what was read so far is returned.
+fn read_until(master: &mut File, text: &str, limit: Duration) -> String {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `master` is an open descriptor.
+    unsafe {
+        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let deadline = Instant::now() + limit;
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while Instant::now() < deadline {
+        match master.read(&mut chunk) {
+            Ok(n @ 1..) => seen.extend_from_slice(&chunk[..n]),
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+        if plain_text(&String::from_utf8_lossy(&seen)).contains(text) {
+            return String::from_utf8_lossy(&seen).into_owned();
+        }
+    }
+    panic!("never saw {text:?}");
+}
+
+/// The pid of the process the shell `sh` started.
+fn koda_under(sh: u32) -> i32 {
+    let found = Command::new("pgrep")
+        .args(["-P", &sh.to_string()])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&found.stdout)
+        .lines()
+        .next()
+        .and_then(|pid| pid.trim().parse().ok())
+        .expect("koda under the shell")
+}
+
+/// Whether `child` exits within `limit`.
+fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// When its terminal goes away, koda gets the hangup and ends: here, as when
+/// a test run is killed before it can stop the TUI. The TUI must not hold
+/// its own terminal's controlling end, or the terminal never closes, nothing
+/// reads it, and the TUI (with the shared server it keeps open) runs on.
+#[test]
+fn koda_ends_when_its_terminal_goes_away() {
+    let home = home();
+    let (mut child, mut master) = spawn_on_pty(
+        home.path(),
+        &["--provider", "lmstudio", "--base-url", NO_SERVER],
+        Some("stub-model"),
+        true,
+    );
+    read_until(&mut master, IDLE_HINT, Duration::from_secs(30));
+    drop(master);
+    let ended = exits_within(&mut child, Duration::from_secs(10));
+    if !ended {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(ended, "koda kept running after its terminal closed");
+}
+
+/// SIGTERM ends koda even when its terminal takes no more output (nobody
+/// reads it: a stalled SSH session, a hung terminal): putting the terminal
+/// back is tried, not waited on forever.
+#[test]
+fn koda_ends_on_sigterm_while_its_terminal_takes_no_output() {
+    use std::os::fd::AsRawFd;
+    let home = home();
+    // Run by a shell, as in a terminal: the shell leads the session, so
+    // koda leaving doesn't wait on the terminal as its leader would.
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "\"$@\"; exit $?", "sh", env!("CARGO_BIN_EXE_koda")]);
+    let (mut sh, mut master) = spawn_on_pty_from(
+        shell,
+        home.path(),
+        &["--provider", "lmstudio", "--base-url", NO_SERVER],
+        Some("stub-model"),
+        true,
+    );
+    read_until(&mut master, IDLE_HINT, Duration::from_secs(30));
+    let koda = koda_under(sh.id());
+    // Type until the screen it redraws fills what the terminal holds: from
+    // here on nothing reads it.
+    let line = "the quick brown fox jumps over the lazy dog ".repeat(4);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        // SAFETY: `master` is open and `line` is valid for its length.
+        let wrote = unsafe { libc::write(master.as_raw_fd(), line.as_ptr().cast(), line.len()) };
+        if wrote < 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // SAFETY: sending a signal to koda.
+    unsafe { libc::kill(koda, libc::SIGTERM) };
+    // Gone once the shell has reaped it. (The shell itself, leading the
+    // session, then waits for the terminal's output to drain as it leaves,
+    // until the terminal closes.)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 only asks whether `koda` is there.
+    while unsafe { libc::kill(koda, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: as above.
+    let ended = unsafe { libc::kill(koda, 0) } != 0;
+    drop(master);
+    if !ended {
+        // SAFETY: sending a signal to koda.
+        unsafe { libc::kill(koda, libc::SIGKILL) };
+        let _ = sh.kill();
+    }
+    let _ = sh.wait();
+    assert!(ended, "koda kept running after SIGTERM");
 }
