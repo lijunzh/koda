@@ -1,6 +1,6 @@
 // The settings kept in the page's storage, and how they reach the stylesheet.
 import { describe, expect, it } from 'vitest';
-import { applyPrefs, DEFAULT_PREFS, loadPrefs, savePrefs } from '../src/renderer/prefs';
+import { applyPrefs, DEFAULT_PREFS, loadChangesPrefs, loadPrefs, saveChangesPrefs, savePrefs } from '../src/renderer/prefs';
 
 function storage(initial: Record<string, string> = {}) {
   const data = { ...initial };
@@ -48,5 +48,17 @@ describe('what the main process takes from Settings', () => {
     awake.set(false);
     awake.set(false);
     expect(calls).toEqual(['start', 'stop 7']);
+  });
+});
+
+describe("the Changes pane's settings", () => {
+  it('opens as Claude\'s does, file list shown and lines wrapped, and keeps what was changed', () => {
+    const kept = new Map<string, string>();
+    const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    expect(loadChangesPrefs(storage)).toEqual({ files: true, wrap: true });
+    saveChangesPrefs(storage, { files: false, wrap: true });
+    expect(loadChangesPrefs(storage)).toEqual({ files: false, wrap: true });
+    kept.set('koda.changes', 'not json');
+    expect(loadChangesPrefs(storage)).toEqual({ files: true, wrap: true });
   });
 });

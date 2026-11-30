@@ -108,8 +108,8 @@ export const ForwardIcon = () => (
   </Icon>
 );
 /** A page with its corner folded: an attached file. */
-export const FileIcon = () => (
-  <Icon>
+export const FileIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <path d="M4 2.5h5l3 3v8H4z" />
     <path d="M9 2.5v3h3" />
   </Icon>
@@ -126,6 +126,11 @@ export const ImageIcon = () => (
 export const ChevronDownIcon = ({ size = 18 }: { size?: number }) => (
   <Icon size={size}>
     <path d="M4 6.5 8 10.5l4-4" />
+  </Icon>
+);
+export const ChevronUpIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4 9.5 8 5.5l4 4" />
   </Icon>
 );
 /** A chevron pointing right: a submenu, or something folded. */

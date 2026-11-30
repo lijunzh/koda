@@ -16,6 +16,8 @@ export interface DiffLine {
 
 export interface DiffFile {
   path: string;
+  /** A new file, one removed, or one changed. */
+  status: 'added' | 'deleted' | 'modified';
   added: number;
   removed: number;
   lines: DiffLine[];
@@ -38,7 +40,8 @@ export function parseDiff(diff: string): DiffFile[] {
       const next = lines[i + 1].slice(4).trim();
       const before = line.slice(4).trim();
       const path = (next === '/dev/null' ? before : next).replace(/^[ab]\//, '');
-      file = { path, added: 0, removed: 0, lines: [] };
+      const status = before === '/dev/null' ? 'added' : next === '/dev/null' ? 'deleted' : 'modified';
+      file = { path, status, added: 0, removed: 0, lines: [] };
       files.push(file);
       i++;
       continue;

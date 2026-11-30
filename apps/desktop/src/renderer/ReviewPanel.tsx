@@ -7,13 +7,20 @@
 // to a count; old and new line numbers; a bar at the left of each added or
 // removed line. Hovering a line shows a "+" beside its number, which opens a
 // comment; Enter adds it, and Cmd+Enter (or the button) sends them all to
-// Koda as one message.
-import { useEffect, useMemo, useState } from 'react';
+// Koda as one message. At the header's right, as in Claude's: search, which
+// finds text in the changes (Cmd+F), the file list (Shift+Cmd+Y), and a
+// "⋯" menu with both, folding every file, word wrap and Refresh. The file
+// list is a column of the changed files with their counts, new ones in
+// green, the one in view marked; under it, what the pane can show (all
+// changes, or a turn's own edits), where Claude's lists commits.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from './bridge';
 import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessage, type TurnDiffs, turnDiff } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
-import { ChevronDownIcon, ChevronRightIcon } from './Icons';
+import { findMatches, type Match, pieces } from './find';
+import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
+import { type ChangesPrefs, loadChangesPrefs, saveChangesPrefs } from './prefs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
 
 interface Props {
@@ -51,6 +58,95 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
   const [comments, setComments] = useState<LineComment[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The files folded, by path; the file list; the search and its place.
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const [settings, setSettings] = useState<ChangesPrefs>(() => loadChangesPrefs(localStorage));
+  const change = (next: Partial<ChangesPrefs>) =>
+    setSettings((now) => {
+      const merged = { ...now, ...next };
+      saveChangesPrefs(localStorage, merged);
+      return merged;
+    });
+  const listShown = settings.files;
+  const [turnsOpen, setTurnsOpen] = useState(true);
+  // The file at the top of the diff, marked in the list.
+  const [inView, setInView] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState<string | null>(null);
+  const [at, setAt] = useState(0);
+  const body = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const matches = useMemo(() => findMatches(files, query ?? ''), [files, query]);
+  const current: Match | null = matches.length ? matches[Math.min(at, matches.length - 1)] : null;
+
+  const unfold = (path: string) =>
+    setClosed((now) => {
+      if (!now.has(path)) return now;
+      const next = new Set(now);
+      next.delete(path);
+      return next;
+    });
+  const toggle = (path: string) =>
+    setClosed((now) => {
+      const next = new Set(now);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  /** Show `path` at the top of the diff, unfolded. */
+  const goTo = (path: string) => {
+    unfold(path);
+    requestAnimationFrame(() =>
+      body.current?.querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start' }),
+    );
+  };
+  // The current match: its file unfolded, and the match in view.
+  useEffect(() => {
+    if (!current) return;
+    unfold(current.path);
+    requestAnimationFrame(() => body.current?.querySelector('mark.current')?.scrollIntoView({ block: 'center' }));
+  }, [current]);
+  const step = (by: number) => matches.length && setAt((i) => (Math.min(i, matches.length - 1) + by + matches.length) % matches.length);
+  const openSearch = () => {
+    setQuery((q) => q ?? '');
+    requestAnimationFrame(() => searchBox.current?.select());
+  };
+  const closeSearch = () => {
+    setQuery(null);
+    setAt(0);
+  };
+  /** Which file is at the top of the diff's view. */
+  const spy = () => {
+    const box = body.current;
+    if (!box) return;
+    const top = box.getBoundingClientRect().top + 1;
+    let found: string | null = null;
+    for (const section of box.querySelectorAll<HTMLElement>('[data-path]')) {
+      found = section.dataset.path ?? null;
+      if (section.getBoundingClientRect().bottom > top) break;
+    }
+    setInView(found);
+  };
+  useEffect(spy, [files, closed]);
+
+  // Cmd+F searches and Shift+Cmd+Y shows or hides the file list, in the
+  // focused pane when sessions are side by side.
+  const hasFiles = files.length > 0;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const find = key === 'f' && !e.shiftKey && hasFiles;
+      const list = key === 'y' && e.shiftKey;
+      if (!find && !list) return;
+      const pane = root.current?.closest('.pane');
+      if (pane && !pane.classList.contains('focused') && document.querySelectorAll('.pane').length > 1) return;
+      e.preventDefault();
+      if (find) openSearch();
+      else change({ files: !listShown });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const send = async (all: LineComment[]) => {
     if (!all.length) return;
@@ -119,9 +215,25 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
     ),
   ];
   const heading = turn ? `Turn ${turn.index}` : tree ? treeLabel(tree) : null;
+  const more: Entry[] = [
+    { type: 'item', id: 'files', label: 'Show files', hint: '⇧⌘Y', checked: listShown, toggle: true, onPick: () => change({ files: !listShown }) },
+    { type: 'separator' },
+    { type: 'item', id: 'find', label: 'Find in changes', hint: '⌘F', disabled: !hasFiles, onPick: openSearch },
+    {
+      type: 'item',
+      id: 'collapse',
+      label: 'Collapse all files',
+      disabled: !hasFiles,
+      onPick: () => setClosed(new Set(files.map((f) => f.path))),
+    },
+    { type: 'item', id: 'expand', label: 'Expand all files', disabled: !hasFiles, onPick: () => setClosed(new Set()) },
+    { type: 'separator' },
+    { type: 'item', id: 'wrap', label: 'Word wrap', checked: settings.wrap, toggle: true, onPick: () => change({ wrap: !settings.wrap }) },
+    ...(tree ? [{ type: 'separator' } as Entry, { type: 'item', id: 'refresh', label: 'Refresh', onPick: working.refresh } as Entry] : []),
+  ];
 
   return (
-    <div className="review" data-testid="review">
+    <div className={settings.wrap ? 'review' : 'review no-wrap'} data-testid="review" ref={root}>
       {heading && (
         <header>
           <MenuButton label="Changes to show" entries={views}>
@@ -130,7 +242,69 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
               <ChevronDownIcon size={14} />
             </span>
           </MenuButton>
+          <span className="spacer" />
+          {hasFiles && (
+            <button
+              className="icon-button"
+              aria-label="Find in changes"
+              title="Find in changes (⌘F)"
+              aria-pressed={query !== null}
+              onClick={() => (query === null ? openSearch() : closeSearch())}
+            >
+              <SearchIcon />
+            </button>
+          )}
+          <button
+            className="icon-button"
+            aria-label="Show files"
+            title="Show files (⇧⌘Y)"
+            aria-pressed={listShown}
+            onClick={() => change({ files: !listShown })}
+          >
+            <ListIcon />
+          </button>
+          <MenuButton label="Changes settings" entries={more} right className="icon-button">
+            <MoreIcon />
+          </MenuButton>
         </header>
+      )}
+      {heading && query !== null && (
+        <div className="review-search">
+          <SearchIcon />
+          <input
+            ref={searchBox}
+            autoFocus
+            aria-label="Find in changes"
+            placeholder="Find in changes"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setAt(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                step(e.shiftKey ? -1 : 1);
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                closeSearch();
+              }
+            }}
+          />
+          <span className="meta" data-testid="search-count">
+            {!query ? '' : matches.length ? `${Math.min(at, matches.length - 1) + 1} of ${matches.length}` : 'No results'}
+          </span>
+          <button className="icon-button" aria-label="Previous match" disabled={!matches.length} onClick={() => step(-1)}>
+            <ChevronUpIcon size={16} />
+          </button>
+          <button className="icon-button" aria-label="Next match" disabled={!matches.length} onClick={() => step(1)}>
+            <ChevronDownIcon size={16} />
+          </button>
+          <button className="icon-button" aria-label="Close search" onClick={closeSearch}>
+            <CloseIcon />
+          </button>
+        </div>
       )}
       {!turn && tree && tree.files.length === 0 && (
         <p className="review-empty">No changes against {tree.baseRef ?? 'the last commit'}.</p>
@@ -141,23 +315,85 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
           here, by turn.
         </p>
       )}
-      <div className="review-files">
-        {files.map((file) => (
-          <FileDiff
-            key={file.path}
-            file={file}
-            comments={comments.filter((c) => c.path === file.path)}
-            draft={draft}
-            onLine={(key, at) => setDraft({ key, at, text: '' })}
-            onDraft={(text) => setDraft((d) => (d ? { ...d, text } : d))}
-            onCancel={() => setDraft(null)}
-            onAdd={() => {
-              setComments(withDraft());
-              setDraft(null);
-            }}
-            onRemove={(c) => setComments(comments.filter((x) => x !== c))}
-          />
-        ))}
+      <div className="review-body">
+        <div className="review-files" ref={body} onScroll={spy}>
+          {files.map((file) => (
+            <FileDiff
+              key={file.path}
+              file={file}
+              open={!closed.has(file.path)}
+              onToggle={() => toggle(file.path)}
+              query={query ?? ''}
+              current={current?.path === file.path ? current : null}
+              comments={comments.filter((c) => c.path === file.path)}
+              draft={draft}
+              onLine={(key, at) => setDraft({ key, at, text: '' })}
+              onDraft={(text) => setDraft((d) => (d ? { ...d, text } : d))}
+              onCancel={() => setDraft(null)}
+              onAdd={() => {
+                setComments(withDraft());
+                setDraft(null);
+              }}
+              onRemove={(c) => setComments(comments.filter((x) => x !== c))}
+            />
+          ))}
+        </div>
+        {heading && listShown && (
+          <nav className="review-list" aria-label="Changed files">
+            {files.map((file) => {
+              const slash = file.path.lastIndexOf('/');
+              return (
+                <button
+                  key={file.path}
+                  title={file.path}
+                  aria-current={file.path === inView ? 'true' : undefined}
+                  onClick={() => goTo(file.path)}
+                >
+                  <FileIcon size={14} />
+                  <Middle className={`review-list-name ${file.status}`} text={file.path.slice(slash + 1)} tail={9} />
+                  {slash > 0 && <Middle className="meta review-list-folder" text={file.path.slice(0, slash)} tail={4} />}
+                  <span className="review-list-counts">
+                    {file.added > 0 && <span className="diff-add">+{file.added}</span>}
+                    {file.removed > 0 && <span className="diff-del">−{file.removed}</span>}
+                  </span>
+                </button>
+              );
+            })}
+            {views.length > 1 && (
+              <section className="review-turns">
+                <button className="review-turns-head" aria-expanded={turnsOpen} onClick={() => setTurnsOpen(!turnsOpen)}>
+                  {turnsOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+                  <span>Turns</span>
+                  <span className="spacer" />
+                  <span className="meta">{changed.length}</span>
+                </button>
+                {turnsOpen &&
+                  (tree ? [{ id: 'tree', label: 'All changes', detail: treeLabel(tree), on: !turn, pick: { kind: 'tree' } as Shown }] : [])
+                    .concat(
+                      changed.map((t) => ({
+                        id: t.turn.id,
+                        label: promptOf(t.turn) || `Turn ${t.index}`,
+                        detail: `Turn ${t.index}${t === changed[0] ? ' · latest' : ''}`,
+                        on: t === turn,
+                        pick: { kind: 'turn', id: t.turn.id } as Shown,
+                      })),
+                    )
+                    .map((row) => (
+                      <button
+                        key={row.id}
+                        className="review-turn"
+                        aria-pressed={row.on}
+                        title={row.label}
+                        onClick={() => setPicked(row.pick)}
+                      >
+                        <span className="review-turn-label">{row.label}</span>
+                        <span className="meta">{row.detail}</span>
+                      </button>
+                    ))}
+              </section>
+            )}
+          </nav>
+        )}
       </div>
       {comments.length > 0 && (
         <footer>
@@ -173,8 +409,38 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
   );
 }
 
+/**
+ * Text cut in the middle when it doesn't fit, as Claude's file list cuts a
+ * name ("Koda - Con… 2026).md"): its last `tail` characters always show.
+ */
+function Middle({ text, tail, className }: { text: string; tail: number; className: string }) {
+  if (text.length <= tail + 3) return <span className={`middle ${className}`}>{text}</span>;
+  return (
+    <span className={`middle ${className}`}>
+      <span className="middle-head">{text.slice(0, -tail)}</span>
+      <span className="middle-tail">{text.slice(-tail)}</span>
+    </span>
+  );
+}
+
+/** A turn's prompt, its first line: what the turn was asked. */
+function promptOf(turn: TranscriptState['turns'][number]): string {
+  for (const item of turn.items) {
+    if (item.type !== 'userMessage') continue;
+    const text = item.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(' ');
+    return text.trim().split('\n')[0];
+  }
+  return '';
+}
+
 interface FileProps {
   file: DiffFile;
+  open: boolean;
+  onToggle(): void;
+  /** The search, highlighted in the lines; empty when there is none. */
+  query: string;
+  /** The current match, when it is in this file. */
+  current: Match | null;
   comments: LineComment[];
   draft: Draft | null;
   onLine(key: string, at: Omit<LineComment, 'comment'>): void;
@@ -200,16 +466,16 @@ function skipped(lines: DiffLine[], at: number): number | null {
   return Math.max(0, start - before - 1);
 }
 
-function FileDiff({ file, comments, draft, onLine, onDraft, onCancel, onAdd, onRemove }: FileProps) {
-  const [open, setOpen] = useState(true);
+function FileDiff({ file, open, onToggle, query, current, comments, draft, onLine, onDraft, onCancel, onAdd, onRemove }: FileProps) {
   const slash = file.path.lastIndexOf('/');
   return (
-    <section className="review-file" data-testid="review-file">
-      <button className="review-path" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <section className="review-file" data-testid="review-file" data-path={file.path}>
+      <button className="review-path" aria-expanded={open} onClick={onToggle}>
         <span className="chevron" aria-hidden>
           {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </span>
-        <span className="review-name">
+        <FileIcon size={14} />
+        <span className={`review-name ${file.status}`}>
           {file.path.slice(slash + 1)}
           {slash > 0 && <span className="meta"> {file.path.slice(0, slash)}</span>}
         </span>
@@ -246,7 +512,22 @@ function FileDiff({ file, comments, draft, onLine, onDraft, onCancel, onAdd, onR
                     {line.oldLine ?? ''}
                   </td>
                   <td className="num">{line.newLine ?? ''}</td>
-                  <td className="code">{line.text}</td>
+                  <td className="code">
+                    {query
+                      ? pieces(line.text, query).map((piece) =>
+                          piece.match ? (
+                            <mark
+                              key={piece.start}
+                              className={current?.line === i && current.start === piece.start ? 'current' : undefined}
+                            >
+                              {piece.text}
+                            </mark>
+                          ) : (
+                            piece.text
+                          ),
+                        )
+                      : line.text}
+                  </td>
                 </tr>,
                 ...here.map((c, j) => (
                   <tr key={`${key}-c${j}`} className="review-comment" data-testid="review-comment">

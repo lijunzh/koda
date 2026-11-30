@@ -17,6 +17,8 @@ export type Entry =
       /** A key that picks it while the menu is open, shown at the right. */
       hint?: string;
       checked?: boolean;
+      /** A setting turned on or off (a checkbox), rather than one choice of several. */
+      toggle?: boolean;
       disabled?: boolean;
       danger?: boolean;
       onPick(): void;
@@ -90,7 +92,7 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
         return (
           <button
             key={entry.id}
-            role={entry.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            role={entry.checked === undefined ? 'menuitem' : entry.toggle ? 'menuitemcheckbox' : 'menuitemradio'}
             aria-checked={entry.checked}
             disabled={entry.disabled}
             className={entry.danger ? 'danger' : undefined}

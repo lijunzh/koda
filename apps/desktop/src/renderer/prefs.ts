@@ -55,3 +55,29 @@ export function applyPrefs(root: HTMLElement, prefs: Prefs) {
   else root.dataset.theme = prefs.theme;
   root.dataset.width = prefs.width;
 }
+
+/** The Changes pane's own settings, from its "⋯" menu: the file list, and wrapping long lines. */
+export interface ChangesPrefs {
+  files: boolean;
+  wrap: boolean;
+}
+
+const CHANGES_KEY = 'koda.changes';
+
+/** As Claude Code's pane opens: the file list shown, long lines wrapped. */
+export function loadChangesPrefs(storage: Pick<Storage, 'getItem'>): ChangesPrefs {
+  try {
+    const stored = JSON.parse(storage.getItem(CHANGES_KEY) ?? '{}') as Partial<ChangesPrefs>;
+    return { files: stored.files !== false, wrap: stored.wrap !== false };
+  } catch {
+    return { files: true, wrap: true };
+  }
+}
+
+export function saveChangesPrefs(storage: Pick<Storage, 'setItem'>, prefs: ChangesPrefs) {
+  try {
+    storage.setItem(CHANGES_KEY, JSON.stringify(prefs));
+  } catch {
+    // As for the other settings: held until the app closes.
+  }
+}
