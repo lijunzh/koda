@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **The desktop app's icon is an Icon Composer icon, as Claude Code's is.** macOS 26 and later draw it in their own shape, full size, where the old icon could sit on a white plate (as in System Settings' Login Items). Earlier macOS keep the old icon.
 - **Koda's questions say which answer it recommends.** Koda puts the choice it recommends first and marks it **(Recommended)**, as Codex and Claude Code do; in the desktop app it starts picked, so Cmd+Enter takes it. Before, nothing was picked and the choices had no order. See [Approvals and questions](docs/src/desktop-conversation.md#approvals-and-questions).
 - **The desktop app's Files pane shows code in colour.** Its editor is now CodeMirror, as Claude Code's is, with line numbers and folding; the language comes from the file's name. It was a plain text box. See [Files](docs/src/desktop-conversation.md#files).
 - **The desktop app's window opens at Claude Code's size, and where you left it.** 1200 by 800 the first time (it was 1100 by 760), no smaller than 600 by 400, and after that at the size and place it closed at, maximized or not, while that place is on a connected display. See [Sessions and the window](docs/src/desktop-sessions.md#the-top-bar).

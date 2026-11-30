@@ -50,8 +50,12 @@ const [built] = await packager({
   appCategoryType: 'public.app-category.developer-tools',
   appVersion: version,
   buildVersion: version,
-  // Koda's own icon in place of Electron's (assets/icon.svg; scripts/make-icon.sh builds this).
+  // Koda's own icon in place of Electron's (assets/icon.svg; scripts/make-icon.sh builds this),
+  // for macOS before 26. Later ones draw the Icon Composer icon, added below.
   icon: join(app, 'assets', 'icon.icns'),
+  // The Icon Composer icon in Assets.car, as Claude's app has its own: macOS 26 and later
+  // draw it in their shape at full size, where an .icns that isn't that shape gets a plate.
+  extendInfo: { CFBundleIconName: 'Koda' },
   platform: 'darwin',
   arch: 'arm64',
   out,
@@ -67,6 +71,9 @@ rmSync(staging, { recursive: true, force: true });
 
 const bundle = join(out, 'Koda.app');
 renameSync(join(built, 'Koda.app'), bundle);
+// The compiled Icon Composer icon (scripts/make-icon.sh builds it: actool needs Xcode 26,
+// which a release build doesn't).
+copyFileSync(join(app, 'assets', 'Assets.car'), join(bundle, 'Contents/Resources/Assets.car'));
 // Electron's and Chromium's licenses ship with the app.
 mkdirSync(join(out, 'licenses'));
 renameSync(join(built, 'LICENSE'), join(out, 'licenses', 'electron-LICENSE'));
