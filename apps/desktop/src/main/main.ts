@@ -11,6 +11,7 @@ import {
   Notification,
   powerSaveBlocker,
   protocol,
+  screen,
   session,
   shell,
   type IpcMainEvent,
@@ -20,6 +21,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { loadState, minimumSize, openingState, saveState } from './window-state';
 import { answerRefusal } from './answers';
 import { type AttachmentDeps, droppedFiles, pastedImage, pickFiles, searchFiles, Vouched } from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
@@ -401,9 +403,15 @@ async function main() {
     }),
   );
 
+  // Claude's size the first time, then where it was left (`window-state.ts`).
+  const stateFile = path.join(app.getPath('userData'), 'window-state.json');
+  const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+  const opening = openingState(loadState(stateFile), workAreas, screen.getPrimaryDisplay().workArea);
+  const smallest = minimumSize(workAreas);
   win = new BrowserWindow({
-    width: 1100,
-    height: 760,
+    ...opening.bounds,
+    minWidth: smallest.width,
+    minHeight: smallest.height,
     title: 'Koda',
     show: !TEST,
     // On a Mac the window has no title bar of its own: its buttons sit in the
@@ -432,6 +440,11 @@ async function main() {
   // Full screen has no window buttons: the page gives their room back.
   win.on('enter-full-screen', () => win?.webContents.send('koda:fullScreen', true));
   win.on('leave-full-screen', () => win?.webContents.send('koda:fullScreen', false));
+  if (opening.maximized) win.maximize();
+  // Its size and place when maximized are kept too, for when it is restored.
+  win.on('close', () => {
+    if (win && !win.isFullScreen()) saveState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() });
+  });
   win.on('closed', () => {
     win = null;
   });
