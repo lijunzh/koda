@@ -35,7 +35,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
         description: "Ask the user a specific question when you need clarification \
             before proceeding. Use this instead of guessing. \
             Keep the question short and direct. \
-            Provide options when the answer is one of a known set of choices."
+            Provide options when the answer is one of a known set of choices, \
+            with the one you recommend first."
             .to_string(),
         parameters: json!({
             "type": "object",
@@ -47,7 +48,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "options": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Optional list of answer choices (omit for freeform)"
+                    "description": "Answer choices, in display order. Put the recommended \
+                        choice first and end its label with \" (Recommended)\"; it starts \
+                        selected. Don't include an \"Other\" choice: the user can always \
+                        type their own answer. Omit for a free-text question."
                 }
             },
             "required": ["question"]
@@ -148,6 +152,15 @@ mod tests {
     fn test_options_is_array_type() {
         let options_type = &def().parameters["properties"]["options"]["type"];
         assert_eq!(options_type.as_str().unwrap(), "array");
+    }
+
+    #[test]
+    fn options_put_the_recommended_choice_first() {
+        // As Codex's `request_user_input` asks: first, marked "(Recommended)".
+        let options = def().parameters["properties"]["options"]["description"].clone();
+        let options = options.as_str().unwrap();
+        assert!(options.contains("recommended choice first"), "{options}");
+        assert!(options.contains("(Recommended)"), "{options}");
     }
 
     #[test]
