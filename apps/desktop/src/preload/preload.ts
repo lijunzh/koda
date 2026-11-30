@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('koda', {
   replaceServer: (turns: 'wait' | 'stop') => ipcRenderer.invoke('koda:replaceServer', turns),
   /** Ask the user for a folder in the system's dialog; resolves with it, or null if they cancelled. */
   pickFolder: () => ipcRenderer.invoke('koda:pickFolder'),
+  /** What the session's working tree changes against the closest commit a remote has. */
+  workingTreeDiff: (target: { sessionId: string }) => ipcRenderer.invoke('koda:workingTreeDiff', target),
   /** Ask the user for files to attach in the system's dialog; resolves with them, none if they cancelled. */
   pickFiles: () => ipcRenderer.invoke('koda:pickFiles'),
   /**

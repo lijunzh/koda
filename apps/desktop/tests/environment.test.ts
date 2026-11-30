@@ -1,7 +1,7 @@
 // The Environment card: its rows and what each menu offers, and the main
 // process's folder actions, which take a session and a kind, never a path.
 import { describe, expect, it } from 'vitest';
-import { expandHome, type FolderDeps, folderFor, openTerminalIn, revealFolder } from '../src/main/folders';
+import { expandHome, type FolderDeps, folderFor, openTerminalIn, revealFolder, workingTreeDiff } from '../src/main/folders';
 import { environmentRows, isVault } from '../src/renderer/environment';
 
 describe('the Environment card', () => {
@@ -105,5 +105,25 @@ describe('the folder actions', () => {
     const relative = deps('relative/dir', null, ['relative/dir']);
     await expect(folderFor(relative.all, { sessionId: 's1', folder: 'project' })).rejects.toThrow('no project folder');
     expect(done).toEqual([]);
+  });
+});
+
+describe("the working tree's changes", () => {
+  it("ask the server about the session's own folder, never one the page names", async () => {
+    const asked: Array<[string, unknown]> = [];
+    const all: FolderDeps = {
+      request: async (method, params) => {
+        asked.push([method, params]);
+        if (method === 'session/read') return { session: { id: 's1', cwd: '/w/koda' } };
+        if (method === 'gitDiffToRemote') return { sha: 'abc', diff: '' };
+        throw new Error(`unexpected ${method}`);
+      },
+      isFolder: async (folder) => folder === '/w/koda',
+      reveal: () => {},
+      openTerminal: async () => {},
+    };
+    expect(await workingTreeDiff(all, { sessionId: 's1', cwd: '/etc' })).toEqual({ sha: 'abc', diff: '' });
+    expect(asked.at(-1)).toEqual(['gitDiffToRemote', { cwd: '/w/koda' }]);
+    await expect(workingTreeDiff(all, {})).rejects.toThrow('no session');
   });
 });

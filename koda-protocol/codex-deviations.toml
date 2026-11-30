@@ -38,6 +38,12 @@
 "mcpServer/oauth/logout" = "Koda forgets an MCP server's sign-in; Codex has only login"
 # Koda's own features.
 "agent/list" = "Koda's sub-agent definitions (built-in, user, project)"
+# Codex's v1 method, which its v2 schema (what this check reads) leaves out.
+# Koda keeps its name and shape, adds baseRef (the remote branch of the
+# base commit, for "origin/main → working tree" as Claude Code's desktop
+# app heads its Changes pane), diffs against the fork point rather than the
+# remote branch's tip, and falls back to HEAD without a remote.
+"gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef added"
 "session/memory/add" = "Koda's memory notes, written by the user"
 "session/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
 "session/goal/held" = "Koda's goal: held after turns without progress"

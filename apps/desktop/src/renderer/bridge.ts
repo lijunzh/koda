@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { Methods, ServerRequests, Session } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
 
@@ -22,6 +22,7 @@ interface KodaBridge {
   respond(id: number | string, result: unknown): Promise<void>;
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
+  workingTreeDiff(target: { sessionId: string }): Promise<GitDiffToRemoteResponse>;
   pickFiles(): Promise<Attachment[]>;
   droppedFiles(files: File[]): Promise<Attachment[]>;
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;

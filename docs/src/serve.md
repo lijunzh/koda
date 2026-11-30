@@ -134,6 +134,23 @@ the same `cancellationToken` as one still running cancels it, and the earlier
 one answers with no files: send one token per text box, a request per
 keystroke. Koda's TUI fills its `@` list this way.
 
+
+## A folder's changes
+
+`gitDiffToRemote`, Codex's method, answers with what a folder's working tree
+changes against the closest commit a remote has: `sha`, the commit, `diff`,
+a unified diff with `a/` and `b/` paths (untracked files that aren't ignored
+are added), and `baseRef`, the remote branch the commit is on (`origin/main`),
+which Codex's answer lacks. Koda compares with the branch's fork point rather
+than the remote branch's tip, and with `HEAD` when no remote branch has a
+commit in `HEAD`'s history. Every git command runs hardened: no hooks,
+fsmonitor, filters, external diff or textconv of the repository's own run,
+and nothing reaches the network.
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"gitDiffToRemote","params":{"cwd":"/home/me/app"}}
+```
+
 ## Named skills
 
 A `$name` in `input` that names a skill loads it, as Codex reads `$` mentions:

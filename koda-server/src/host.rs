@@ -768,6 +768,15 @@ impl Host {
                 let _ = reply.send(to_json(listed));
                 return;
             }
+            ClientRequest::GitDiffToRemote { params, .. } => {
+                // git can take a while on a large tree: answered from a task
+                // of its own, so other requests don't wait on it.
+                tokio::spawn(async move {
+                    let answer = git_diff_to_remote(params).await;
+                    let _ = reply.send(answer.and_then(to_json));
+                });
+                return;
+            }
             ClientRequest::FuzzyFileSearch { params, .. } => {
                 let found =
                     crate::fuzzy_file_search::fuzzy_file_search(&self.searches, params).await;
@@ -2075,6 +2084,29 @@ fn session_folder(cwd: &str) -> Result<PathBuf, ErrorObject> {
         return Err(invalid(format!("cwd {cwd:?} isn't a folder")));
     }
     Ok(folder)
+}
+
+/// `gitDiffToRemote`: what `cwd`'s working tree changes against the closest
+/// commit a remote has (`koda_git::diff_to_remote`), read on a blocking
+/// thread. Codex's fails outside a repository as this does.
+async fn git_diff_to_remote(
+    params: koda_protocol::git::GitDiffToRemoteParams,
+) -> Result<koda_protocol::git::GitDiffToRemoteResponse, ErrorObject> {
+    let folder = session_folder(&params.cwd)?;
+    let found = tokio::task::spawn_blocking(move || koda_git::diff_to_remote(&folder))
+        .await
+        .map_err(|e| invalid(format!("the diff stopped: {e}")))?;
+    let found = found.ok_or_else(|| {
+        invalid(format!(
+            "{} isn't in a git repository with a commit",
+            params.cwd
+        ))
+    })?;
+    Ok(koda_protocol::git::GitDiffToRemoteResponse {
+        sha: found.sha,
+        diff: found.diff,
+        base_ref: found.base_ref,
+    })
 }
 
 /// The folder `session/list` filters on, as Codex resolves `thread/list`'s
