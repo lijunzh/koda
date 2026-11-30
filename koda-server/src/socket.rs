@@ -1108,12 +1108,14 @@ fn command_exec(
         m if m == methods::CommandExec::NAME => {
             let outbox = Arc::clone(outbox);
             let send: crate::command_exec::Send = Arc::new(move |line| outbox.push(line));
-            Box::pin(async move {
-                answer(match parse(&method, params) {
-                    Ok(params) => execs.exec(params, send).await,
-                    Err(e) => Err(e),
-                })
-            })
+            // Started here, before the next request is read, so a write or
+            // resize that follows finds the process (Codex registers it
+            // before the request's work goes on); only the wait for its
+            // exit runs in the background.
+            match parse(&method, params).and_then(|params| execs.start(params, send)) {
+                Ok(running) => Box::pin(async move { answer(running.finish().await) }),
+                Err(e) => Box::pin(async move { Err(e) }),
+            }
         }
         m if m == methods::CommandExecWrite::NAME => Box::pin(async move {
             answer(match parse(&method, params) {

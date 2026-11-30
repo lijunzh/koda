@@ -107,11 +107,24 @@ impl CommandExecs {
 
     /// Run `params`; answered once it has exited. Output it streams goes
     /// out through `send` before the answer.
+    #[cfg(test)]
     pub(crate) async fn exec(
         self: &Arc<Self>,
         params: CommandExecParams,
         send: Send,
     ) -> Result<CommandExecResponse, ErrorObject> {
+        self.start(params, send)?.finish().await
+    }
+
+    /// Start `params`: once this returns, its `processId` names it, so a
+    /// `command/exec/write` read after the request finds it, as Codex's
+    /// registers the process before the request's work goes on in the
+    /// background. [`Running::finish`] waits for it to exit.
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        params: CommandExecParams,
+        send: Send,
+    ) -> Result<Running, ErrorObject> {
         if params.command.is_empty() {
             return Err(invalid("command/exec needs a command"));
         }
@@ -286,7 +299,44 @@ impl CommandExecs {
                 readers.push(tokio::spawn(read_pipe(pipe, which, target, cap)));
             }
         }
+        Ok(Running {
+            execs: Arc::clone(self),
+            id,
+            child,
+            pid,
+            limit,
+            readers,
+            stream,
+            process,
+        })
+    }
+}
 
+/// A command [`CommandExecs::start`] started, until it exits.
+pub(crate) struct Running {
+    execs: Arc<CommandExecs>,
+    id: Option<String>,
+    child: tokio::process::Child,
+    pid: u32,
+    limit: Option<Duration>,
+    readers: Vec<tokio::task::JoinHandle<String>>,
+    stream: bool,
+    process: Arc<Process>,
+}
+
+impl Running {
+    /// Wait for it to exit (or its time limit), then answer.
+    pub(crate) async fn finish(self) -> Result<CommandExecResponse, ErrorObject> {
+        let Running {
+            execs,
+            id,
+            mut child,
+            pid,
+            limit,
+            readers,
+            stream,
+            process,
+        } = self;
         let status = match limit {
             Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
                 Ok(status) => status.ok(),
@@ -309,7 +359,8 @@ impl CommandExecs {
             }
         }
         if let Some(id) = &id {
-            self.processes
+            execs
+                .processes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(id);
@@ -334,7 +385,9 @@ impl CommandExecs {
             stderr,
         })
     }
+}
 
+impl CommandExecs {
     /// `command/exec/write`.
     pub(crate) async fn write(
         &self,
@@ -623,6 +676,34 @@ mod tests {
             .unwrap();
         assert_ne!(answer.exit_code, 0);
         assert!(execs.get("t1").is_err(), "it was forgotten");
+    }
+
+    /// Once `start` returns, its id names the process: a write the client
+    /// sends right after the request finds it (it failed on a busy Linux
+    /// runner when the start ran in the background).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_started_process_takes_typing_at_once() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, seen) = collect();
+        let mut p = params(&["sh", "-c", "read line; echo got:$line"]);
+        p.process_id = Some("t2".into());
+        p.tty = true;
+        p.disable_timeout = true;
+        let running = execs.start(p, send).unwrap();
+        execs
+            .write(CommandExecWriteParams {
+                process_id: "t2".into(),
+                delta_base64: Some(base64::engine::general_purpose::STANDARD.encode("now\n")),
+                close_stdin: false,
+            })
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), running.finish())
+            .await
+            .expect("it exited")
+            .unwrap();
+        assert_eq!(answer.exit_code, 0);
+        assert!(output(&seen).contains("got:now"), "{:?}", output(&seen));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
