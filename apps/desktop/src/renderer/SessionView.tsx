@@ -4,7 +4,7 @@ import type { Place, Selected } from './App';
 import { call } from './bridge';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
-import { Conversation } from './Conversation';
+import { Conversation, ShowChange } from './Conversation';
 import type { TurnDiffs } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { PlanPanel } from './Plan';
@@ -139,6 +139,13 @@ export function SessionView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // A change clicked in the conversation: Changes, at that file.
+  const [focus, setFocus] = useState<{ path: string; n: number } | null>(null);
+  const showChange = useCallback((path: string | null) => {
+    setSideState((state) => withPane(state, 'changes'));
+    setSideShown(true);
+    if (path) setFocus((f) => ({ path, n: (f?.n ?? 0) + 1 }));
+  }, []);
   const showChanges = () => {
     setSideState((state) => withPane(state, 'changes'));
     setSideShown(true);
@@ -266,7 +273,11 @@ export function SessionView({
       {!session && !selected.error && <p className="detail">Opening…</p>}
       <div className={sideShown && expanded && transcript ? 'session-split side-expanded' : 'session-split'}>
         <div className="conversation-column">
-          {transcript && <Conversation transcript={transcript} view={view} at={at} />}
+          {transcript && (
+            <ShowChange.Provider value={showChange}>
+              <Conversation transcript={transcript} view={view} at={at} />
+            </ShowChange.Provider>
+          )}
           {archived ? (
             <div className="bottom">
               <div className="archived-bar" data-testid="archived-bar">
@@ -325,6 +336,7 @@ export function SessionView({
               ) : kind === 'changes' ? (
                 <ReviewPanel
                   key={selected.id}
+                  focus={focus}
                   sessionId={selected.id}
                   cwd={folder}
                   transcript={transcript}

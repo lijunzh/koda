@@ -2032,6 +2032,21 @@ kbd {
 .side-tab .tab-close:focus-visible {
   opacity: 1;
 }
+.change-counts {
+  background: none;
+  padding: 0 4px;
+  margin-left: 4px;
+  font-size: 12px;
+  border-radius: var(--radius);
+}
+button.change-counts:hover:not(:disabled) {
+  background: var(--hover);
+  text-decoration: underline;
+}
+.fold-chevron {
+  cursor: pointer;
+  color: var(--muted);
+}
 .side-body[hidden] {
   display: none;
 }
