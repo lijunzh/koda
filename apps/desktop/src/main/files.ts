@@ -87,3 +87,29 @@ export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<void>
   const { full } = await inside(deps, sent, 'path', false);
   await deps.request('fs/writeFile', { path: full, dataBase64: Buffer.from(text, 'utf8').toString('base64') });
 }
+
+/**
+ * The Files pane's watches, as Codex's `fs/watch`: a folder shown in the tree
+ * or the file open, so the pane shows what the model or a command changed.
+ * The page names a session and a path inside its folder; the server's
+ * `fs/changed` comes to the page with the watch's id, which this makes. The
+ * page may unwatch only an id made here.
+ */
+export class FileWatches {
+  private readonly ids = new Set<string>();
+  private next = 1;
+
+  async watch(deps: FilesDeps, sent: unknown): Promise<string> {
+    const { full } = await inside(deps, sent, 'path', true);
+    const watchId = `files-${this.next++}`;
+    await deps.request('fs/watch', { watchId, path: full });
+    this.ids.add(watchId);
+    return watchId;
+  }
+
+  async unwatch(deps: FilesDeps, watchId: unknown): Promise<void> {
+    if (typeof watchId !== 'string' || !this.ids.has(watchId)) throw new Error('refused: not a watch this window made');
+    this.ids.delete(watchId);
+    await deps.request('fs/unwatch', { watchId });
+  }
+}

@@ -7,7 +7,10 @@
 //
 // The editor is a plain text box: no syntax colours yet. Saving goes
 // through the main process, inside the session's folder only, to Koda's
-// server (`fs/writeFile`, as Codex's).
+// server (`fs/writeFile`, as Codex's). The folders shown and the file open
+// are watched (`fs/watch`, as Codex's), so what the model or a command
+// changes shows at once: a folder lists again, and the open file reloads
+// unless it has edits not saved, when the pane says it changed on disk.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { FoundFile } from './bridge';
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon } from './Icons';
@@ -55,6 +58,39 @@ export function filterTree(children: ReadonlyMap<string, Item[]>, text: string):
   return keep;
 }
 
+/**
+ * Calls `onChange` when `path` ('' is the session's folder) changes on disk:
+ * a folder's entries, or the file. One per path watched; renders nothing.
+ */
+export function Watch({ sessionId, path, onChange }: { sessionId: string; path: string; onChange(): void }) {
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    let watchId: string | null = null;
+    let gone = false;
+    const stop = window.koda.onMessages((batch) => {
+      if (!watchId) return;
+      const ours = batch.some(
+        (m) => m.method === 'fs/changed' && (m.params as { watchId?: unknown } | undefined)?.watchId === watchId,
+      );
+      if (ours) latest.current();
+    });
+    window.koda.filesWatch({ sessionId, path }).then(
+      (id) => {
+        if (gone) void window.koda.filesUnwatch(id).catch(() => {});
+        else watchId = id;
+      },
+      () => {},
+    );
+    return () => {
+      gone = true;
+      stop();
+      if (watchId) void window.koda.filesUnwatch(watchId).catch(() => {});
+    };
+  }, [sessionId, path]);
+  return null;
+}
+
 /** How long typing rests before an auto save. */
 const SAVE_AFTER_MS = 800;
 
@@ -73,6 +109,8 @@ export function FilesPane({ sessionId, onActions }: Props) {
   const [file, setFile] = useState<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null } | null>(null);
   const [saved, setSaved] = useState<'saved' | 'unsaved' | 'saving' | string>('saved');
   const [error, setError] = useState<string | null>(null);
+  // The open file changed on disk while it had edits not saved.
+  const [stale, setStale] = useState(false);
   const filterBox = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -139,6 +177,8 @@ export function FilesPane({ sessionId, onActions }: Props) {
       try {
         await window.koda.fileWrite({ sessionId, path, text });
         setSaved('saved');
+        // What's on disk is now these edits.
+        setStale(false);
       } catch (e) {
         setSaved(`Not saved: ${(e as Error).message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}`);
       }
@@ -149,10 +189,30 @@ export function FilesPane({ sessionId, onActions }: Props) {
   const open = (path: string) => {
     if (timer.current) clearTimeout(timer.current);
     setError(null);
+    setStale(false);
     void window.koda.fileRead({ sessionId, path }).then(
       (opened) => {
         setFile(opened);
         setSaved('saved');
+      },
+      (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
+    );
+  };
+
+  // The open file changed on disk: read it again, unless it has edits not
+  // saved (they stay, and the pane says so). Its own save comes back as a
+  // change too, with the text it already shows, which leaves it alone.
+  const fileChanged = () => {
+    if (!file) return;
+    if (saved !== 'saved') {
+      setStale(true);
+      return;
+    }
+    const path = file.path;
+    void window.koda.fileRead({ sessionId, path }).then(
+      (opened) => {
+        setFile((now) => (now?.path !== path || (now.text === opened.text && now.readOnly === opened.readOnly) ? now : opened));
+        setError(null);
       },
       (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
     );
@@ -278,6 +338,11 @@ export function FilesPane({ sessionId, onActions }: Props) {
 
   return (
     <div className="files-pane" data-testid="files-pane" ref={pane}>
+      <Watch sessionId={sessionId} path="" onChange={() => void load('')} />
+      {[...expanded].map((dir) => (
+        <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />
+      ))}
+      {file && <Watch key={`file:${file.path}`} sessionId={sessionId} path={file.path} onChange={fileChanged} />}
       <div className="files-editor">
         {file ? (
           <>
@@ -285,6 +350,14 @@ export function FilesPane({ sessionId, onActions }: Props) {
               <span className="files-path" title={file.path}>
                 {file.path}
               </span>
+              {stale && (
+                <span className="meta" data-testid="file-stale">
+                  Changed on disk.{' '}
+                  <button className="link" onClick={() => open(file.path)}>
+                    Reload
+                  </button>
+                </span>
+              )}
               <span className="meta" data-testid="file-status">
                 {file.readOnly === 'binary'
                   ? 'Not a text file'

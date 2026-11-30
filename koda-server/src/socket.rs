@@ -1076,17 +1076,20 @@ impl Router {
     }
 }
 
-/// The work that answers a `command/exec` request.
+/// The work that answers one of a connection's own requests.
 type ExecWork =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ErrorObject>> + Send>>;
 
-/// A `command/exec` request (`method` and its `params`) as the work that
-/// answers it, run on this connection's processes (`execs`), its output
-/// going out through `outbox`; `None` for any other method.
-fn command_exec(
+/// A request that is this connection's own (`method` and its `params`):
+/// `command/exec` and its follow-ups, run on its processes (`execs`), and
+/// `fs/watch` and `fs/unwatch`, on its watches (`watches`), what they send
+/// going out through `outbox`; as the work that answers it, or `None` for
+/// any other method.
+fn connection_request(
     method: &str,
     params: Option<Value>,
     execs: &Arc<crate::command_exec::CommandExecs>,
+    watches: &Arc<crate::fs_watch::FsWatches>,
     outbox: &Arc<Outbox>,
 ) -> Option<ExecWork> {
     fn parse<T: serde::de::DeserializeOwned>(
@@ -1136,6 +1139,22 @@ fn command_exec(
             let stopped = answer(parse(&method, params).and_then(|params| execs.terminate(params)));
             Box::pin(async move { stopped })
         }
+        // Watched and unwatched here, in the order sent, so an unwatch and
+        // a watch of the same id that follow each other don't race.
+        m if m == methods::FsWatch::NAME => {
+            let outbox = Arc::clone(outbox);
+            let send: crate::command_exec::Send = Arc::new(move |line| outbox.push(line));
+            let watched =
+                answer(parse(&method, params).and_then(|params| watches.watch(params, send)));
+            Box::pin(async move { watched })
+        }
+        m if m == methods::FsUnwatch::NAME => match parse(&method, params) {
+            Ok(params) => {
+                let unwatched = watches.unwatch(params);
+                Box::pin(async move { answer(unwatched.await) })
+            }
+            Err(e) => Box::pin(async move { Err(e) }),
+        },
         _ => return None,
     })
 }
@@ -1149,6 +1168,8 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
     // The processes this connection started with `command/exec`, as Codex
     // scopes them to the connection: they stop when it closes.
     let execs = Arc::new(crate::command_exec::CommandExecs::default());
+    // Its `fs/watch` watches, as Codex scopes them to the connection.
+    let watches = Arc::new(crate::fs_watch::FsWatches::default());
     let mut ready = false;
     let mut lines = BufReader::new(input);
     let mut line = Vec::new();
@@ -1257,7 +1278,9 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
                     }
                     continue;
                 }
-                if let Some(work) = command_exec(&method, request.params.clone(), &execs, &outbox) {
+                if let Some(work) =
+                    connection_request(&method, request.params.clone(), &execs, &watches, &outbox)
+                {
                     let outbox = Arc::clone(&outbox);
                     answering.spawn(async move {
                         let line = match work.await {
@@ -1412,6 +1435,7 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
         while answering.try_join_next().is_some() {}
     }
     execs.stop_all();
+    watches.stop_all();
     router.disconnect(id);
     if outbox.overflowed() {
         // Its socket may be full and never read again: don't wait on it.

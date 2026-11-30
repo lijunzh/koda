@@ -140,6 +140,8 @@ server_notifications! {
     SessionGoalHeld => "session/goal/held" (crate::goal::SessionGoalHeldNotification),
     SessionBackgroundTerminalsExited => "session/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
+    /// What changed under an `fs/watch`. Codex's `fs/changed`.
+    FsChanged => "fs/changed" (crate::fs::FsChangedNotification),
     /// A session's MCP server started, failed or was stopped while starting.
     McpServerStatusUpdated => "mcpServer/startupStatus/updated" (crate::mcp::McpServerStatusUpdatedNotification),
     /// A sign-in started with `mcpServer/oauth/login` finished.
