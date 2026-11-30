@@ -53,11 +53,92 @@ enum Input {
 }
 
 struct Process {
-    input: tokio::sync::Mutex<Input>,
-    /// The terminal's near end, for resizing.
-    terminal: Option<OwnedFd>,
+    /// Its typing and resizes, carried out one after another in the order
+    /// the connection sent them, as Codex runs one process's requests in
+    /// order. A stop doesn't queue: it mustn't wait behind typing.
+    queue: tokio::sync::mpsc::UnboundedSender<Job>,
+    /// Whether it runs in a terminal.
+    tty: bool,
     /// The group leader, for stopping it and what it started.
     pid: u32,
+}
+
+/// What a process's queue carries.
+enum Change {
+    Write { bytes: Vec<u8>, close: bool },
+    Resize { cols: u16, rows: u16 },
+}
+
+struct Job {
+    change: Change,
+    done: tokio::sync::oneshot::Sender<Result<CommandExecEmptyResponse, ErrorObject>>,
+}
+
+/// A write or resize in a process's queue: [`Queued::answer`] waits for it.
+pub(crate) struct Queued(
+    tokio::sync::oneshot::Receiver<Result<CommandExecEmptyResponse, ErrorObject>>,
+);
+
+impl Queued {
+    pub(crate) async fn answer(self) -> Result<CommandExecEmptyResponse, ErrorObject> {
+        self.0
+            .await
+            .unwrap_or_else(|_| Err(failed("it exited before this was done")))
+    }
+}
+
+/// Carry out a process's queue in order until nothing can add to it.
+async fn serve_queue(
+    mut input: Input,
+    terminal: Option<OwnedFd>,
+    mut jobs: tokio::sync::mpsc::UnboundedReceiver<Job>,
+) {
+    while let Some(Job { change, done }) = jobs.recv().await {
+        let result = match change {
+            Change::Write { bytes, close } => write_input(&mut input, bytes, close).await,
+            Change::Resize { cols, rows } => match &terminal {
+                Some(terminal) => koda_sandbox::pty::resize(terminal, cols, rows)
+                    .map_err(|e| failed(format!("couldn't resize it: {e}"))),
+                None => Err(invalid("only a command in a terminal (tty) has a size")),
+            },
+        };
+        let _ = done.send(result.map(|()| CommandExecEmptyResponse {}));
+    }
+}
+
+/// Type `bytes` into it; `close` ends a pipe's input.
+async fn write_input(input: &mut Input, bytes: Vec<u8>, close: bool) -> Result<(), ErrorObject> {
+    match input {
+        Input::Terminal(terminal) => {
+            if close {
+                return Err(invalid(
+                    "a terminal's input closes with Ctrl+D, not closeStdin",
+                ));
+            }
+            // A blocking write, off the async threads: a command that
+            // doesn't read can fill the terminal.
+            let mut file = terminal
+                .try_clone()
+                .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
+            tokio::task::spawn_blocking(move || file.write_all(&bytes))
+                .await
+                .map_err(|e| failed(e.to_string()))?
+                .map_err(|e| failed(format!("couldn't type into it: {e}")))
+        }
+        Input::Pipe(pipe) => {
+            let Some(stdin) = pipe.as_mut() else {
+                return Err(invalid("its input is closed, or wasn't streamed"));
+            };
+            stdin
+                .write_all(&bytes)
+                .await
+                .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
+            if close {
+                *pipe = None;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// One connection's processes.
@@ -263,11 +344,10 @@ impl CommandExecs {
             }
             None => (None, None),
         };
-        let process = Arc::new(Process {
-            input: tokio::sync::Mutex::new(input),
-            terminal: resize_fd,
-            pid,
-        });
+        let (queue, jobs) = tokio::sync::mpsc::unbounded_channel();
+        let tty = resize_fd.is_some();
+        tokio::spawn(serve_queue(input, resize_fd, jobs));
+        let process = Arc::new(Process { queue, tty, pid });
         if let Some(id) = &id {
             self.processes
                 .lock()
@@ -370,7 +450,7 @@ impl Running {
         } else {
             status.and_then(|s| s.code()).unwrap_or(-1)
         };
-        let (stdout, stderr) = if stream || process.terminal.is_some() {
+        let (stdout, stderr) = if stream || process.tty {
             (String::new(), String::new())
         } else {
             let mut outputs = outputs.into_iter();
@@ -388,58 +468,42 @@ impl Running {
 }
 
 impl CommandExecs {
-    /// `command/exec/write`.
-    pub(crate) async fn write(
-        &self,
-        params: CommandExecWriteParams,
-    ) -> Result<CommandExecEmptyResponse, ErrorObject> {
-        let process = self.get(&params.process_id)?;
+    /// `command/exec/write`: queued at once, in the order sent.
+    pub(crate) fn write(&self, params: CommandExecWriteParams) -> Result<Queued, ErrorObject> {
         let bytes = match &params.delta_base64 {
             Some(text) => base64::engine::general_purpose::STANDARD
                 .decode(text)
                 .map_err(|e| invalid(format!("deltaBase64: {e}")))?,
             None => Vec::new(),
         };
-        let mut input = process.input.lock().await;
-        match &mut *input {
-            Input::Terminal(terminal) => {
-                if params.close_stdin {
-                    return Err(invalid(
-                        "a terminal's input closes with Ctrl+D, not closeStdin",
-                    ));
-                }
-                terminal
-                    .write_all(&bytes)
-                    .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
-            }
-            Input::Pipe(pipe) => {
-                let Some(stdin) = pipe.as_mut() else {
-                    return Err(invalid("its input is closed, or wasn't streamed"));
-                };
-                stdin
-                    .write_all(&bytes)
-                    .await
-                    .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
-                if params.close_stdin {
-                    *pipe = None;
-                }
-            }
-        }
-        Ok(CommandExecEmptyResponse {})
+        self.queue(
+            &params.process_id,
+            Change::Write {
+                bytes,
+                close: params.close_stdin,
+            },
+        )
     }
 
-    /// `command/exec/resize`.
-    pub(crate) fn resize(
-        &self,
-        params: CommandExecResizeParams,
-    ) -> Result<CommandExecEmptyResponse, ErrorObject> {
-        let process = self.get(&params.process_id)?;
-        let Some(terminal) = &process.terminal else {
-            return Err(invalid("only a command in a terminal (tty) has a size"));
-        };
-        koda_sandbox::pty::resize(terminal, params.size.cols, params.size.rows)
-            .map_err(|e| failed(format!("couldn't resize it: {e}")))?;
-        Ok(CommandExecEmptyResponse {})
+    /// `command/exec/resize`: queued at once, after the typing sent before it.
+    pub(crate) fn resize(&self, params: CommandExecResizeParams) -> Result<Queued, ErrorObject> {
+        self.queue(
+            &params.process_id,
+            Change::Resize {
+                cols: params.size.cols,
+                rows: params.size.rows,
+            },
+        )
+    }
+
+    fn queue(&self, id: &str, change: Change) -> Result<Queued, ErrorObject> {
+        let process = self.get(id)?;
+        let (done, answer) = tokio::sync::oneshot::channel();
+        process
+            .queue
+            .send(Job { change, done })
+            .map_err(|_| failed("it exited before this was done"))?;
+        Ok(Queued(answer))
     }
 
     /// `command/exec/terminate`: it and what it started.
@@ -654,6 +718,9 @@ mod tests {
                 process_id: "t1".into(),
                 size: koda_protocol::command_exec::CommandExecTerminalSize { rows: 10, cols: 40 },
             })
+            .unwrap()
+            .answer()
+            .await
             .unwrap();
         execs
             .write(CommandExecWriteParams {
@@ -661,6 +728,8 @@ mod tests {
                 delta_base64: Some(base64::engine::general_purpose::STANDARD.encode("hello\n")),
                 close_stdin: false,
             })
+            .unwrap()
+            .answer()
             .await
             .unwrap();
         wait_for("got:hello").await;
@@ -696,6 +765,8 @@ mod tests {
                 delta_base64: Some(base64::engine::general_purpose::STANDARD.encode("now\n")),
                 close_stdin: false,
             })
+            .unwrap()
+            .answer()
             .await
             .unwrap();
         let answer = tokio::time::timeout(Duration::from_secs(5), running.finish())
@@ -704,6 +775,51 @@ mod tests {
             .unwrap();
         assert_eq!(answer.exit_code, 0);
         assert!(output(&seen).contains("got:now"), "{:?}", output(&seen));
+    }
+
+    /// Typing sent in quick succession arrives in the order sent: each
+    /// write joins the process's queue before the next is taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typing_arrives_in_the_order_sent() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, seen) = collect();
+        let mut p = params(&["sh", "-c", "read line; echo got:$line"]);
+        p.process_id = Some("t3".into());
+        p.tty = true;
+        p.disable_timeout = true;
+        let running = execs.start(p, send).unwrap();
+        let typed: String = (0..200)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let queued: Vec<Queued> = typed
+            .chars()
+            .map(String::from)
+            .chain(["\n".to_string()])
+            .map(|key| {
+                execs
+                    .write(CommandExecWriteParams {
+                        process_id: "t3".into(),
+                        delta_base64: Some(base64::engine::general_purpose::STANDARD.encode(key)),
+                        close_stdin: false,
+                    })
+                    .unwrap()
+            })
+            .collect();
+        // The answers are awaited all at once, as a client sends keys
+        // without waiting for each one's answer.
+        for result in futures_util::future::join_all(queued.into_iter().map(Queued::answer)).await {
+            result.unwrap();
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(5), running.finish())
+            .await
+            .expect("it exited")
+            .unwrap();
+        assert_eq!(answer.exit_code, 0);
+        assert!(
+            output(&seen).contains(&format!("got:{typed}")),
+            "{:?}",
+            output(&seen)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
