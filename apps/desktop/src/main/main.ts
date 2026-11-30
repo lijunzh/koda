@@ -31,10 +31,13 @@ import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } 
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
+import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
 /** Tests run the app unseen, without taking focus. */
 const TEST = process.env.KODA_DESKTOP_TEST === '1';
+/** How often a newer Koda is looked for while the app runs. */
+const UPDATE_CHECK_MS = 60 * 60_000;
 const RENDERER_DIR = path.join(__dirname, '../renderer');
 const ORIGIN = 'app://koda';
 const CONTENT_POLICY = [
@@ -150,6 +153,14 @@ async function main() {
   // would then wait on.
   if (TEST) (globalThis as { kodaTestConnection?: Connection }).kodaTestConnection = conn;
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
+  // Koda installed past this app (`brew upgrade koda`): the `koda` on the
+  // login shell's PATH, never the app's own or KODA_BIN.
+  const updates = new Updates({ appVersion: APP_VERSION, find: () => findKoda({}, env.PATH ?? '') });
+  if (TEST) (globalThis as { kodaTestUpdates?: Updates }).kodaTestUpdates = updates;
+  updates.on('installed', (found) => win?.webContents.send('koda:update', found.version));
+  // A server making way for a newer Koda: look now, not at the next focus.
+  conn.on('status', (status) => status.state === 'updated' && void updates.check(true));
+  ipcMain.handle('koda:update', guarded(() => updates.installed?.version ?? null));
   conn.on('messages', (batch) => win?.webContents.send('koda:messages', batch));
 
   ipcMain.handle('koda:status', guarded(() => conn.status));
@@ -316,9 +327,13 @@ async function main() {
   );
   ipcMain.handle(
     'koda:relaunch',
-    guarded(() => {
-      // Koda was updated: the app on disk is the new one.
-      app.relaunch();
+    guarded(async () => {
+      // Koda was updated. With a newer `koda` installed, its `koda app` puts
+      // the new app in place and opens it once this one has quit; otherwise
+      // (a local build, say) the app on disk is already the new one.
+      const installed = await updates.check(true);
+      if (installed) openOnceQuit(installed.koda, process.pid, env);
+      else app.relaunch();
       app.exit(0);
     }),
   );
@@ -359,6 +374,14 @@ async function main() {
   });
   if (TEST) win.showInactive();
   await win.loadURL(`${ORIGIN}/index.html`);
+  // Look for a newer Koda at start, when the window comes to the front (at
+  // most every ten seconds) and every hour. Tests look only when they ask: the
+  // machine's own `koda` mustn't decide what they see.
+  if (!TEST) {
+    win.on('focus', () => void updates.check());
+    setInterval(() => void updates.check(true), UPDATE_CHECK_MS).unref();
+    void updates.check(true);
+  }
   await conn.open();
 }
 

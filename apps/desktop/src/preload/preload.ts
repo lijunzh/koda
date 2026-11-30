@@ -71,6 +71,14 @@ contextBridge.exposeInMainWorld('koda', {
   retry: () => ipcRenderer.invoke('koda:retry'),
   /** Quit and open the app again: after an update, the new one. */
   relaunch: () => ipcRenderer.invoke('koda:relaunch'),
+  /** The version of a newer Koda installed since the app started, or null. */
+  update: () => ipcRenderer.invoke('koda:update'),
+  /** Called with that version when one is found. Returns a function that stops it. */
+  onUpdate: (listener: (version: string) => void) => {
+    const handler = (_event: IpcRendererEvent, version: string) => listener(version);
+    ipcRenderer.on('koda:update', handler);
+    return () => ipcRenderer.removeListener('koda:update', handler);
+  },
   /** Notifications and server requests, in batches, in order. Returns a function that stops it. */
   onMessages: (listener: (batch: unknown[]) => void) => {
     const handler = (_event: IpcRendererEvent, batch: unknown[]) => listener(batch);

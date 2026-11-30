@@ -1,11 +1,11 @@
 // The app starts Koda's server, or joins it, and follows the version rule,
 // driven as a user would, against a real `koda serve`.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KodaClient } from '../../src/main/koda-client';
-import { scratch } from '../helpers';
+import { scratch, script } from '../helpers';
 import { type OpenApp, koda, openApp, socketOf, shutDown, stopServer } from './app';
 
 const appVersion = (JSON.parse(readFileSync(path.join(__dirname, '../../package.json'), 'utf8')) as { version: string })
@@ -59,6 +59,11 @@ function olderServer(socket: string): Promise<net.Server> {
     });
   });
   return new Promise((resolve) => server.listen(socket, () => resolve(server)));
+}
+
+interface TestUpdates {
+  deps: { find(): string };
+  check(force: boolean): Promise<unknown>;
 }
 
 describe.skipIf(!koda)('the app and the server', () => {
@@ -126,5 +131,52 @@ describe.skipIf(!koda)('the app and the server', () => {
     // The old window doesn't bring back a server of its own version.
     await new Promise((r) => setTimeout(r, 3000));
     expect(existsSync(socketOf(h))).toBe(false);
+  });
+
+  it('offers to restart when a newer Koda is installed, and opens it with koda app once quit', async () => {
+    const h = home();
+    open = await openApp(h);
+    await open.page.getByTestId('connected').waitFor({ timeout: 30_000 });
+
+    // `brew upgrade koda`: the koda on PATH is newer than the app.
+    const bin = scratch();
+    const ran = path.join(bin, 'ran');
+    const version = path.join(bin, 'version');
+    writeFileSync(version, 'koda 99.0.0\n');
+    const newer = script(bin, 'koda', `case "$1" in --version) cat '${version}';; app) echo app > '${ran}';; esac`);
+    const look = () =>
+      open!.app.evaluate((_electron, newer) => {
+        const updates = (globalThis as unknown as { kodaTestUpdates: TestUpdates }).kodaTestUpdates;
+        updates.deps.find = () => newer;
+        return updates.check(true).then(() => undefined);
+      }, newer);
+    await look();
+
+    const banner = open.page.getByTestId('update');
+    await banner.waitFor({ timeout: 10_000 });
+    expect(await banner.textContent()).toContain(`Koda 99.0.0 is installed; this window is ${appVersion}.`);
+    // The window still works: the session list is there.
+    expect(await open.page.getByRole('button', { name: /New session/ }).first().isVisible()).toBe(true);
+
+    // Later puts it away until a newer one still is installed.
+    await open.page.getByRole('button', { name: 'Later' }).click();
+    await expect.poll(() => banner.isVisible()).toBe(false);
+    await look();
+    expect(await banner.isVisible()).toBe(false);
+    writeFileSync(version, 'koda 99.0.1\n');
+    await look();
+    await banner.waitFor({ timeout: 10_000 });
+    expect(await banner.textContent()).toContain('Koda 99.0.1 is installed');
+
+    // Restart now quits, then the newer koda opens its app.
+    // The app's process, not Playwright's close: on Linux that waits for the
+    // server the app started, which holds one of the app's output pipes.
+    const app = open.app.process();
+    const quit = new Promise((resolve) => (app.exitCode !== null ? resolve(null) : app.once('exit', resolve)));
+    await open.page.getByRole('button', { name: 'Restart now' }).click();
+    await quit;
+    open = undefined;
+    await expect.poll(() => existsSync(ran), { timeout: 15_000 }).toBe(true);
+    expect(readFileSync(ran, 'utf8').trim()).toBe('app');
   });
 });

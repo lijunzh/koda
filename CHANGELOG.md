@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The desktop app's Changes shows everything the working tree changes, as Claude Code's does,** headed **origin/main → working tree**: files a command changed or created and a sub-agent's edits are there now, not only Koda's Edit and Write changes. The comparison is with the branch's fork point from the closest remote branch, so a branch shows all its work, commits included; a repository without a remote compares with the last commit. The Activity panel's Changes card lists the same files. Each turn's own edits are still in the pane's menu, and are what the pane shows outside a git repository. See [Reviewing changes](docs/src/desktop-changes.md).
   - **For clients:** `gitDiffToRemote` (Codex's) answers with `sha`, `diff` and `baseRef`, the remote branch the commit is on, which Codex's lacks. Koda diffs against the fork point rather than the remote branch's tip, and against `HEAD` without a remote; every git command runs without the repository's hooks, filters or diff programs, and none reaches the network.
 
+- **The desktop app says when Koda was updated, and restarts into the new version.** After `brew upgrade koda`, the open app shows "Koda 0.8.5 is installed; this window is 0.8.4" with **Restart now** and **Later**, and you can go on working meanwhile. Restart now quits the app and runs the new `koda app`, which installs the new app and opens it; the new app then replaces the older server, asking first if turns are running. The app asks the `koda` on your shell's `PATH` its version when it starts, when its window comes to the front and every hour. See [Updates and the server](docs/src/desktop-app.md#updates-and-the-server).
+
+### Fixed
+
+- **Restart now in the desktop app opens the new version.** When a newer Koda replaced the server, the app said so and offered Restart now, which reopened the same old app until `koda app` had been run, and that app said the same again.
+
 ### Changed
 
 - **The desktop app's icons and small controls are Claude Code's size.** Its icons were drawn 12 pixels across against Claude's 14 and are now drawn at Claude's sizes, measured from its window; the title's menu, the session list's "…", menu chevrons and close buttons are drawn icons in place of text characters (the title's chevron was 6 pixels wide, Claude's is 10).

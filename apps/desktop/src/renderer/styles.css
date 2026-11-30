@@ -454,7 +454,7 @@ textarea {
 }
 .main-column > p,
 .main-column > .banner {
-  margin: 12px 32px 0;
+  margin: 12px 32px;
 }
 
 /* Sessions side by side */
