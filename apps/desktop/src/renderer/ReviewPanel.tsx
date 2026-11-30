@@ -1,6 +1,9 @@
 // The Changes pane, in the side panel, laid out as Claude Code's
-// desktop app lays out a diff: one turn's changes (the latest first), file
-// by file, each with its counts; unchanged lines between the changes folded
+// desktop app lays out a diff. It shows what the working tree changes
+// against the closest commit a remote has ("origin/main → working tree", as
+// Claude's pane is headed), the session's commands' and sub-agents' edits
+// included; its menu also lists each turn's own edits (the latest first).
+// File by file, each with its counts; unchanged lines between the changes folded
 // to a count; old and new line numbers; a bar at the left of each added or
 // removed line. Hovering a line shows a "+" beside its number, which opens a
 // comment; Enter adds it, and Cmd+Enter (or the button) sends them all to
@@ -11,6 +14,7 @@ import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessag
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
 import { ChevronDownIcon, ChevronRightIcon } from './Icons';
+import { treeLabel, type WorkingTreeState } from './workingTree';
 
 interface Props {
   sessionId: string;
@@ -18,11 +22,16 @@ interface Props {
   cwd: string | null;
   transcript: TranscriptState;
   diffs: TurnDiffs;
+  /** The working tree's changes, when the session's folder is a repository. */
+  working: WorkingTreeState;
 }
+
+/** What the pane shows: the working tree, or one turn's edits. */
+type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
-export function ReviewPanel({ sessionId, cwd, transcript, diffs }: Props) {
+export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Props) {
   // The turns that changed something, the latest first.
   const changed = useMemo(
     () =>
@@ -32,9 +41,13 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs }: Props) {
         .reverse(),
     [transcript, diffs, cwd],
   );
-  const [turnId, setTurnId] = useState<string | null>(null);
-  const shown = changed.find((t) => t.turn.id === turnId) ?? changed[0];
-  const files = useMemo(() => (shown ? parseDiff(shown.diff) : []), [shown]);
+  // The working tree by default, as Claude's pane opens; a turn when picked.
+  const [picked, setPicked] = useState<Shown | null>(null);
+  const tree = working.tree;
+  const turn =
+    picked?.kind === 'turn' ? (changed.find((t) => t.turn.id === picked.id) ?? changed[0]) : tree ? undefined : changed[0];
+  const turnFiles = useMemo(() => (turn ? parseDiff(turn.diff) : []), [turn]);
+  const files = turn ? turnFiles : (tree?.files ?? []);
   const [comments, setComments] = useState<LineComment[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -79,30 +92,55 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const turns: Entry[] = changed.map(
-    (t): Entry => ({
-      type: 'item',
-      id: t.turn.id,
-      label: `Turn ${t.index}`,
-      detail: t === changed[0] ? 'latest' : undefined,
-      checked: t === shown,
-      onPick: () => setTurnId(t.turn.id),
-    }),
-  );
+  const views: Entry[] = [
+    ...(tree
+      ? [
+          {
+            type: 'item',
+            id: 'tree',
+            label: 'All changes',
+            detail: treeLabel(tree),
+            description: "Everything in the working tree, commands' edits included",
+            checked: !turn,
+            onPick: () => setPicked({ kind: 'tree' }),
+          } as Entry,
+          ...(changed.length ? [{ type: 'heading', label: "Koda's edits, by turn" } as Entry] : []),
+        ]
+      : []),
+    ...changed.map(
+      (t): Entry => ({
+        type: 'item',
+        id: t.turn.id,
+        label: `Turn ${t.index}`,
+        detail: t === changed[0] ? 'latest' : undefined,
+        checked: t === turn,
+        onPick: () => setPicked({ kind: 'turn', id: t.turn.id }),
+      }),
+    ),
+  ];
+  const heading = turn ? `Turn ${turn.index}` : tree ? treeLabel(tree) : null;
 
   return (
     <div className="review" data-testid="review">
-      {shown && (
+      {heading && (
         <header>
-          <MenuButton label="Turn" entries={turns}>
-            Turn {shown.index}
+          <MenuButton label="Changes to show" entries={views}>
+            <span data-testid="review-heading">{heading}</span>
             <span className="caret" aria-hidden>
               <ChevronDownIcon size={14} />
             </span>
           </MenuButton>
         </header>
       )}
-      {!shown && <p className="review-empty">No changes to show. What a command changed isn't shown here.</p>}
+      {!turn && tree && tree.files.length === 0 && (
+        <p className="review-empty">No changes against {tree.baseRef ?? 'the last commit'}.</p>
+      )}
+      {!heading && (
+        <p className="review-empty">
+          {cwd && working.error ? working.error : 'No changes to show.'} Outside a git repository, only Koda's own edits show
+          here, by turn.
+        </p>
+      )}
       <div className="review-files">
         {files.map((file) => (
           <FileDiff

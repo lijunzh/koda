@@ -65,3 +65,14 @@ export async function revealFolder(deps: FolderDeps, sent: unknown): Promise<voi
 export async function openTerminalIn(deps: FolderDeps, sent: unknown): Promise<void> {
   await deps.openTerminal(await folderFor(deps, sent));
 }
+
+/**
+ * What the session's working tree changes against the closest commit a
+ * remote has (`gitDiffToRemote`), for the Changes pane: its commands' and
+ * sub-agents' edits included. The folder is the session's, looked up here.
+ */
+export async function workingTreeDiff(deps: FolderDeps, sent: unknown): Promise<unknown> {
+  const { sessionId } = (sent ?? {}) as Record<string, unknown>;
+  const cwd = await folderFor(deps, { sessionId, folder: 'project' });
+  return deps.request('gitDiffToRemote', { cwd });
+}

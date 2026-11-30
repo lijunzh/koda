@@ -1,6 +1,7 @@
 // Reviewing a turn's changes: the Changes panel shows the edit Koda made,
 // line by line; a comment on a line goes back to Koda in one message with
 // the others, as Claude Code's desktop app sends review comments.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -95,5 +96,61 @@ describe.skipIf(!koda)('reviewing changes', () => {
     await page.getByTestId('review').waitFor();
     await page.keyboard.press('Meta+.');
     await expect.poll(() => page.getByTestId('side-panel').count()).toBe(0);
+  });
+
+  it("shows what a command changed, against the last commit, in a repository", async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: project });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(path.join(project, 'greeting.txt'), 'hello\n');
+    git('add', 'greeting.txt');
+    git('commit', '-q', '-m', 'first');
+    // The only change comes from a command: no Edit, so no turn diff.
+    model = await scriptedModel([
+      { tool: 'Bash', args: { command: "printf 'made by a command\\n' > made.txt && printf 'again\\n' >> greeting.txt" } },
+      { text: 'Ran it.' },
+    ]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('Make a file');
+    await prompt.press('Enter');
+    const done = page.getByTestId('agent-message').filter({ hasText: 'Ran it.' });
+    const asked = page.getByTestId('request');
+    await expect.poll(async () => (await done.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
+    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    await done.waitFor({ timeout: 30_000 });
+
+    // The Changes card lists both files, against the last commit (no remote).
+    await expect.poll(() => page.getByTestId('changes-base').textContent(), { timeout: 15_000 }).toBe('HEAD → working tree');
+    await page.getByTitle('Open in Changes').filter({ hasText: 'made.txt' }).waitFor({ timeout: 15_000 });
+
+    // The pane shows the working tree by default: the new file and the edit.
+    await page.getByRole('button', { name: 'Side panel' }).click();
+    const side = page.getByTestId('side-panel');
+    await side.getByRole('button', { name: /Changes/ }).click();
+    const review = page.getByTestId('review');
+    expect(await review.getByTestId('review-heading').textContent()).toBe('HEAD → working tree');
+    await review.getByTestId('review-file').filter({ hasText: 'made.txt' }).waitFor({ timeout: 10_000 });
+    const lines = await review.locator('.review-line.add').allTextContents();
+    expect(lines.join('\n')).toContain('made by a command');
+    expect(lines.join('\n')).toContain('again');
+    // Its menu names the comparison; the turn made no edit of Koda's own.
+    await review.getByRole('button', { name: 'Changes to show' }).click();
+    // A choice of views, so each is a radio item, the working tree checked.
+    const all = page.getByRole('menuitemradio', { name: /All changes/ });
+    await all.waitFor();
+    expect(await all.getAttribute('aria-checked')).toBe('true');
+    expect(await page.getByRole('menuitemradio', { name: /Turn 1/ }).count()).toBe(0);
   });
 });

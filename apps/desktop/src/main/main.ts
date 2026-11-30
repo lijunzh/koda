@@ -24,7 +24,7 @@ import { answerRefusal } from './answers';
 import { type AttachmentDeps, droppedFiles, pastedImage, pickFiles, searchFiles, Vouched } from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
-import { type FolderDeps, openTerminalIn, revealFolder } from './folders';
+import { type FolderDeps, openTerminalIn, revealFolder, workingTreeDiff } from './folders';
 import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
@@ -277,6 +277,7 @@ async function main() {
       }),
   };
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
+  ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
   // Files attached to a prompt: picked, dropped, pasted or found by `@`.
   const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');
   const attachmentDeps: AttachmentDeps = {

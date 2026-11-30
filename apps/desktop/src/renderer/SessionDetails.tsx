@@ -8,6 +8,7 @@ import { call } from './bridge';
 import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
+import { treeLabel, type WorkingTreeState } from './workingTree';
 import { environmentRows, type EnvironmentRow } from './environment';
 import { BranchIcon, FolderIcon } from './Icons';
 import { MenuButton } from './Menu';
@@ -23,13 +24,15 @@ interface Props {
   controls: ControlsState;
   transcript: TranscriptState | null;
   diffs: TurnDiffs;
+  /** The working tree's changes, when the folder is a repository. */
+  working: WorkingTreeState;
   /** Open the Changes pane. */
   onChanges(): void;
   /** An archived session isn't open: nothing here acts on it. */
   archived?: boolean;
 }
 
-export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, onChanges, archived }: Props) {
+export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, working, onChanges, archived }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   useEffect(() => {
@@ -43,15 +46,17 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
     };
   }, [sessionId]);
 
-  // The files of the latest turn that changed something.
+  // The working tree's changed files, as Claude's card lists them; outside a
+  // repository, the files of the latest turn that changed something.
   const changed = useMemo(() => {
+    if (working.tree) return working.tree.files;
     const turns = transcript?.turns ?? [];
     for (let i = turns.length - 1; i >= 0; i--) {
       const diff = turnDiff(turns[i], diffs, folder);
       if (diff.trim()) return parseDiff(diff);
     }
     return [];
-  }, [transcript, diffs, folder]);
+  }, [working.tree, transcript, diffs, folder]);
 
   // What fills the window, read again after each model call (its count
   // comes with the token usage), a change of model and a compaction.
@@ -109,8 +114,13 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
 
       <section className="card">
         <h2>Changes</h2>
+        {working.tree && (
+          <p className="meta card-note" data-testid="changes-base">
+            {treeLabel(working.tree)}
+          </p>
+        )}
         {changed.length === 0 ? (
-          <p className="meta">No file changes yet.</p>
+          <p className="meta">{working.tree ? 'No changes.' : 'No file changes yet.'}</p>
         ) : (
           <ul className="card-list">
             {changed.map((file) => (

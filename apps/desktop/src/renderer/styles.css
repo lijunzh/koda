@@ -2101,3 +2101,9 @@ kbd {
   display: inline-flex;
   margin-left: auto;
 }
+
+/* The Changes card: what its files are compared against */
+.card-note {
+  margin: -4px 0 6px;
+  font-size: 12px;
+}

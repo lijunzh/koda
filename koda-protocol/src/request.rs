@@ -330,6 +330,13 @@ client_requests! {
         params: crate::search::FuzzyFileSearchParams,
         response: crate::search::FuzzyFileSearchResponse,
     },
+    /// What a folder's working tree changes against the closest commit a
+    /// remote has: everything a session changed, its commands' edits
+    /// included. Codex's `gitDiffToRemote`.
+    GitDiffToRemote => "gitDiffToRemote" {
+        params: crate::git::GitDiffToRemoteParams,
+        response: crate::git::GitDiffToRemoteResponse,
+    },
     /// Write a feedback report, and with consent the session's logs and
     /// history, to a ZIP on the host, as Codex's does.
     FeedbackSave => "feedback/save" {

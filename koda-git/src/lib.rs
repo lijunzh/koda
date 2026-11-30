@@ -37,6 +37,11 @@ use std::process::Command;
 /// no external diff program and no textconv filter.
 pub const DIFF_ARGS: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 
+/// A diff that a program reads, whatever the user's own git config says
+/// (`diff.mnemonicPrefix`, `diff.noprefix`, `color.diff=always`): plain
+/// `a/` and `b/` paths and no colour.
+pub const PLAIN_DIFF_ARGS: [&str; 3] = ["--src-prefix=a/", "--dst-prefix=b/", "--no-color"];
+
 /// Environment variables that select a repository or add configuration. Git
 /// wrappers and hooks export them to their children; Koda's own git commands
 /// select the repository from their working directory instead.
@@ -246,12 +251,154 @@ pub fn untracked_diff(dir: &Path, file: &str) -> Option<String> {
         .ok()?
         .args(["diff"])
         .args(DIFF_ARGS)
+        .args(PLAIN_DIFF_ARGS)
         .args(["--no-index", "--", "/dev/null", file])
         .output()
         .ok()?;
     // 1: the files differ, which they always do here.
     matches!(out.status.code(), Some(0 | 1))
         .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// The working tree's changes against the closest commit a remote has, for
+/// Codex's `gitDiffToRemote`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDiff {
+    /// The commit compared against.
+    pub sha: String,
+    /// The remote branch it is on (`origin/main`); `None` when no remote
+    /// branch has a commit in `HEAD`'s history and `sha` is `HEAD`.
+    pub base_ref: Option<String>,
+    /// A unified diff: tracked files against `sha`, then each untracked
+    /// file as added.
+    pub diff: String,
+}
+
+/// What `dir`'s working tree changes against the closest commit a remote
+/// has, as Codex's `git_diff_to_remote` finds it: the branches to try are
+/// the current one, the default one ([`default_branch`]), then each remote
+/// branch that contains `HEAD`; of those with a remote ref (`origin` first),
+/// the one `HEAD` is fewest commits ahead of wins. Untracked files that
+/// aren't ignored are added as new files, as Codex adds them.
+///
+/// Two deviations from Codex, so the diff is the branch's own work:
+/// - the diff is against the fork point (`merge-base HEAD <remote ref>`),
+///   not the remote branch's tip, which may have moved on since; Codex's
+///   would show those newer commits as removed;
+/// - with no remote branch to compare with (a repository without a remote,
+///   say), the diff is the uncommitted changes against `HEAD`, where Codex's
+///   fails.
+///
+/// `None` outside a repository or before the first commit. Every command
+/// runs hardened (see the crate docs), with [`DIFF_ARGS`] on each diff, and
+/// none reaches the network.
+pub fn diff_to_remote(dir: &Path) -> Option<RemoteDiff> {
+    let stdout = |operation: Operation, args: &[&str]| {
+        command(dir, operation)
+            .ok()?
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let metadata = |args: &[&str]| stdout(Operation::Metadata, args);
+    let head = metadata(&["rev-parse", "--verify", "--quiet", "HEAD"])?;
+
+    let mut remotes: Vec<String> = metadata(&["remote"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    remotes.sort_by_key(|remote| remote != "origin");
+
+    // The branches to try, in Codex's order.
+    let mut branches: Vec<String> = Vec::new();
+    let mut add = |branch: String| {
+        if !branch.is_empty() && !branches.contains(&branch) {
+            branches.push(branch);
+        }
+    };
+    if let Some(current) = metadata(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        add(current);
+    }
+    if let Some(default) = default_branch(dir) {
+        add(default);
+    }
+    for remote in &remotes {
+        let containing = metadata(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--contains=HEAD",
+            &format!("refs/remotes/{remote}"),
+        ])
+        .unwrap_or_default();
+        for name in containing.lines() {
+            if let Some(branch) = name.trim().strip_prefix(&format!("{remote}/")) {
+                add(branch.to_string());
+            }
+        }
+    }
+
+    // The remote branch `HEAD` is fewest commits ahead of.
+    let mut best: Option<(usize, String)> = None;
+    for branch in &branches {
+        let Some(remote_ref) = remotes.iter().find_map(|remote| {
+            let short = format!("{remote}/{branch}");
+            metadata(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{short}"),
+            ])
+            .map(|_| short)
+        }) else {
+            continue;
+        };
+        let Some(ahead) = metadata(&["rev-list", "--count", &format!("{remote_ref}..HEAD")])
+            .and_then(|count| count.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(fewest, _)| ahead < *fewest) {
+            best = Some((ahead, remote_ref));
+        }
+        if ahead == 0 {
+            break;
+        }
+    }
+    let (sha, base_ref) = match best {
+        Some((_, remote_ref)) => (
+            metadata(&["merge-base", "HEAD", &remote_ref])?,
+            Some(remote_ref),
+        ),
+        None => (head, None),
+    };
+
+    let tracked = command(dir, Operation::WorkingTree)
+        .ok()?
+        .arg("diff")
+        .args(DIFF_ARGS)
+        .args(PLAIN_DIFF_ARGS)
+        .args([sha.as_str(), "--"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !matches!(tracked.status.code(), Some(0 | 1)) {
+        return None;
+    }
+    let mut diff = String::from_utf8_lossy(&tracked.stdout).to_string();
+    for file in untracked_files(dir) {
+        if let Some(added) = untracked_diff(dir, &file) {
+            diff.push_str(&added);
+        }
+    }
+    Some(RemoteDiff {
+        sha,
+        base_ref,
+        diff,
+    })
 }
 
 /// The hardened command without the filter overrides.
@@ -537,6 +684,141 @@ mod tests {
     async fn info_runs_none_of_the_repositorys_programs() {
         let (_tmp, repo) = hostile_repo();
         assert_eq!(info(&repo).await.unwrap().branch.as_deref(), Some("main"));
+        assert_eq!(ran(&repo), "", "a repository program ran");
+    }
+
+    /// A remote and a clone of it on `main`, with one commit.
+    fn cloned() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (origin, seed, repo) = (
+            tmp.path().join("origin.git"),
+            tmp.path().join("seed"),
+            tmp.path().join("repo"),
+        );
+        git(
+            tmp.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                origin.to_str().unwrap(),
+            ],
+        );
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                seed.to_str().unwrap(),
+            ],
+        );
+        fs::write(seed.join("a.txt"), "one\n").unwrap();
+        git(&seed, &["add", "a.txt"]);
+        git(&seed, &["commit", "-q", "-m", "first"]);
+        git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                repo.to_str().unwrap(),
+            ],
+        );
+        (tmp, seed, repo)
+    }
+
+    #[test]
+    fn the_diff_to_remote_is_the_branchs_own_work_against_its_fork_point() {
+        let (_tmp, seed, repo) = cloned();
+        // A branch with a commit, an edit not committed, and a new file.
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "two"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        fs::write(repo.join("new.txt"), "fresh\n").unwrap();
+        fs::write(repo.join(".gitignore"), "skip.txt\n").unwrap();
+        fs::write(repo.join("skip.txt"), "ignored\n").unwrap();
+        let fork = {
+            let out = Command::new("git")
+                .args(["rev-parse", "origin/main"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        // Meanwhile `main` moves on upstream, and the clone fetches it.
+        fs::write(seed.join("upstream.txt"), "later\n").unwrap();
+        git(&seed, &["add", "upstream.txt"]);
+        git(&seed, &["commit", "-q", "-m", "later"]);
+        git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        git(&repo, &["fetch", "-q"]);
+
+        let found = diff_to_remote(&repo).unwrap();
+        assert_eq!(found.base_ref.as_deref(), Some("origin/main"));
+        assert_eq!(found.sha, fork, "the fork point, not origin/main's new tip");
+        assert!(
+            found.diff.contains("+two\n") && found.diff.contains("+three\n"),
+            "{}",
+            found.diff
+        );
+        assert!(
+            found.diff.contains("+fresh\n"),
+            "the untracked file: {}",
+            found.diff
+        );
+        assert!(found.diff.contains("b/.gitignore"), "{}", found.diff);
+        assert!(
+            !found.diff.contains("ignored"),
+            "an ignored file: {}",
+            found.diff
+        );
+        assert!(
+            !found.diff.contains("upstream.txt"),
+            "upstream's later commit: {}",
+            found.diff
+        );
+
+        // Pushed, the branch is its own remote ref, and only the new edits show.
+        git(&repo, &["push", "-q", "origin", "feature"]);
+        git(&repo, &["fetch", "-q"]);
+        let pushed = diff_to_remote(&repo).unwrap();
+        assert_eq!(pushed.base_ref.as_deref(), Some("origin/feature"));
+        assert!(
+            !pushed.diff.contains("+two\n") && pushed.diff.contains("+three\n"),
+            "{}",
+            pushed.diff
+        );
+    }
+
+    #[test]
+    fn without_a_remote_the_diff_is_against_head() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        // Before the first commit, and outside a repository: nothing.
+        assert_eq!(diff_to_remote(&repo), None);
+        assert_eq!(diff_to_remote(tmp.path()), None);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        let clean = diff_to_remote(&repo).unwrap();
+        assert_eq!((clean.base_ref, clean.diff.as_str()), (None, ""));
+        fs::write(repo.join("a.txt"), "one\nmore\n").unwrap();
+        let changed = diff_to_remote(&repo).unwrap();
+        assert!(changed.diff.contains("+more\n"), "{}", changed.diff);
+    }
+
+    #[test]
+    fn the_diff_to_remote_runs_none_of_the_repositorys_programs() {
+        let (_tmp, repo) = hostile_repo();
+        fs::write(repo.join("new.txt"), "fresh\n").unwrap();
+        let found = diff_to_remote(&repo).expect("a diff");
+        assert!(found.diff.contains("new.txt"), "{}", found.diff);
         assert_eq!(ran(&repo), "", "a repository program ran");
     }
 

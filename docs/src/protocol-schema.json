@@ -1351,6 +1351,44 @@
       ],
       "type": "object"
     },
+    "GitDiffToRemoteParams": {
+      "description": "`gitDiffToRemote`.",
+      "properties": {
+        "cwd": {
+          "description": "The folder, absolute: its repository is the one compared.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "GitDiffToRemoteResponse": {
+      "description": "The answer to `gitDiffToRemote`.",
+      "properties": {
+        "baseRef": {
+          "description": "The remote branch `sha` is on, such as `origin/main`; absent when\n`sha` is `HEAD`, since no remote branch has a commit in its history.\nKoda's: Codex answers with the commit alone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diff": {
+          "description": "A unified diff with `a/` and `b/` paths: the tracked files against\n`sha`, then each untracked file that isn't ignored, as added.",
+          "type": "string"
+        },
+        "sha": {
+          "description": "The commit compared against.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha",
+        "diff"
+      ],
+      "type": "object"
+    },
     "GitInfo": {
       "description": "A session's repository, as Codex's `GitInfo`.",
       "properties": {
@@ -6717,6 +6755,14 @@
       },
       "result": {
         "$ref": "#/$defs/FuzzyFileSearchResponse"
+      }
+    },
+    "gitDiffToRemote": {
+      "params": {
+        "$ref": "#/$defs/GitDiffToRemoteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/GitDiffToRemoteResponse"
       }
     },
     "initialize": {

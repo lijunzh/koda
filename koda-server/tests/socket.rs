@@ -1257,6 +1257,79 @@ async fn an_open_session_says_which_branch_it_is_on() {
     assert!(outside["session"].get("gitInfo").is_none(), "{outside}");
 }
 
+/// `gitDiffToRemote` gives everything the working tree changed, a new file
+/// a command wrote included, and refuses a folder outside a repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_working_tree_diff_has_what_any_command_changed() {
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folders = tempfile::tempdir().unwrap();
+    let (repo, plain) = (folders.path().join("repo"), folders.path().join("plain"));
+    for folder in [&repo, &plain] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "first"]);
+    // What a Bash command might leave: an edit and a new file.
+    std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(repo.join("made.txt"), "by a command\n").unwrap();
+
+    let mut client = Client::ready(&koda).await;
+    let diff = client
+        .request(
+            "gitDiffToRemote",
+            json!({"cwd": repo.canonicalize().unwrap().display().to_string()}),
+        )
+        .await
+        .unwrap();
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("a/a.txt") && text.contains("+two"), "{diff}");
+    assert!(
+        text.contains("b/made.txt") && text.contains("+by a command"),
+        "{diff}"
+    );
+    assert_eq!(diff["sha"].as_str().map(str::len), Some(40), "{diff}");
+    // No remote: against HEAD, and no remote branch named.
+    assert!(diff.get("baseRef").is_none(), "{diff}");
+
+    let outside = client
+        .request(
+            "gitDiffToRemote",
+            json!({"cwd": plain.canonicalize().unwrap().display().to_string()}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        outside["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("isn't in a git repository"),
+        "{outside}"
+    );
+    let relative = client
+        .request("gitDiffToRemote", json!({"cwd": "repo"}))
+        .await
+        .unwrap_err();
+    assert!(
+        relative["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("absolute"),
+        "{relative}"
+    );
+}
+
 /// One server for every project: `session/start` takes the session's
 /// folder (`cwd`) and its own config values (`config`), as Codex's
 /// `thread/start` does, and `session/fork` takes them for the copy.

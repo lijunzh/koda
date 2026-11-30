@@ -18,6 +18,7 @@ import { Background } from './SessionExtras';
 import { type SideState, SidePanel, withPane } from './SidePanel';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
+import { useWorkingTree } from './workingTree';
 
 /** Claude Code's names for its desktop views. */
 /** A session not open yet has no turns; one array, so nothing re-renders for it. */
@@ -111,6 +112,9 @@ export function SessionView({
     preview: listed?.preview || session?.preview || prompted || '',
   });
   const folder = session?.cwd ?? listed?.cwd ?? null;
+  // Everything the working tree changes, for Changes: an open session in a
+  // repository only (its `gitInfo` says so).
+  const working = useWorkingTree(selected.id, Boolean(session?.gitInfo) && !archived, transcript, diffs);
   const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
   const failed = (e: Error) => setError(e.message);
@@ -259,7 +263,14 @@ export function SessionView({
             onState={setSide}
             render={(kind) =>
               kind === 'changes' ? (
-                <ReviewPanel key={selected.id} sessionId={selected.id} cwd={folder} transcript={transcript} diffs={diffs} />
+                <ReviewPanel
+                  key={selected.id}
+                  sessionId={selected.id}
+                  cwd={folder}
+                  transcript={transcript}
+                  diffs={diffs}
+                  working={working}
+                />
               ) : (
                 <Background sessionId={selected.id} pane />
               )
@@ -274,6 +285,7 @@ export function SessionView({
             controls={controls}
             transcript={transcript}
             diffs={diffs}
+            working={working}
             onChanges={showChanges}
             archived={archived}
           />
