@@ -790,6 +790,48 @@ impl Host {
                 )));
                 return;
             }
+            // The client's own file operations, as Codex's `fs/*`: answered
+            // from a task, so a slow disk keeps no other request waiting.
+            ClientRequest::FsReadFile { params, .. } => {
+                tokio::spawn(async move {
+                    let _ = reply.send(
+                        crate::fs_requests::read_file(params)
+                            .await
+                            .and_then(to_json),
+                    );
+                });
+                return;
+            }
+            ClientRequest::FsWriteFile { params, .. } => {
+                tokio::spawn(async move {
+                    let _ = reply.send(
+                        crate::fs_requests::write_file(params)
+                            .await
+                            .and_then(to_json),
+                    );
+                });
+                return;
+            }
+            ClientRequest::FsReadDirectory { params, .. } => {
+                tokio::spawn(async move {
+                    let _ = reply.send(
+                        crate::fs_requests::read_directory(params)
+                            .await
+                            .and_then(to_json),
+                    );
+                });
+                return;
+            }
+            ClientRequest::FsGetMetadata { params, .. } => {
+                tokio::spawn(async move {
+                    let _ = reply.send(
+                        crate::fs_requests::get_metadata(params)
+                            .await
+                            .and_then(to_json),
+                    );
+                });
+                return;
+            }
             ClientRequest::FuzzyFileSearch { params, .. } => {
                 let found =
                     crate::fuzzy_file_search::fuzzy_file_search(&self.searches, params).await;

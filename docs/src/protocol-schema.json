@@ -1474,6 +1474,161 @@
       ],
       "type": "object"
     },
+    "FsGetMetadataParams": {
+      "description": "`fs/getMetadata`.",
+      "properties": {
+        "path": {
+          "description": "The path, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsGetMetadataResponse": {
+      "description": "The answer to `fs/getMetadata`.",
+      "properties": {
+        "createdAtMs": {
+          "description": "When it was made, in Unix milliseconds; 0 when unknown.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "isDirectory": {
+          "type": "boolean"
+        },
+        "isFile": {
+          "type": "boolean"
+        },
+        "isSymlink": {
+          "description": "Whether the path itself is a symbolic link.",
+          "type": "boolean"
+        },
+        "modifiedAtMs": {
+          "description": "When it last changed, in Unix milliseconds; 0 when unknown.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "default": null,
+          "description": "Its size, for a regular file; null otherwise, as Codex's.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "isDirectory",
+        "isFile",
+        "isSymlink",
+        "createdAtMs",
+        "modifiedAtMs"
+      ],
+      "type": "object"
+    },
+    "FsReadDirectoryEntry": {
+      "description": "One entry of a folder.",
+      "properties": {
+        "fileName": {
+          "description": "Its name, not a path.",
+          "type": "string"
+        },
+        "isDirectory": {
+          "description": "Whether it is, or leads to, a folder.",
+          "type": "boolean"
+        },
+        "isFile": {
+          "description": "Whether it is, or leads to, a regular file.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fileName",
+        "isDirectory",
+        "isFile"
+      ],
+      "type": "object"
+    },
+    "FsReadDirectoryParams": {
+      "description": "`fs/readDirectory`: a folder's entries.",
+      "properties": {
+        "path": {
+          "description": "The folder, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsReadDirectoryResponse": {
+      "description": "The answer to `fs/readDirectory`.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FsReadDirectoryEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    },
+    "FsReadFileParams": {
+      "description": "`fs/readFile`.",
+      "properties": {
+        "path": {
+          "description": "The file, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsReadFileResponse": {
+      "description": "The answer to `fs/readFile`.",
+      "properties": {
+        "dataBase64": {
+          "description": "Its bytes, base64.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dataBase64"
+      ],
+      "type": "object"
+    },
+    "FsWriteFileParams": {
+      "description": "`fs/writeFile`: replace a file's bytes, making it if it isn't there.",
+      "properties": {
+        "dataBase64": {
+          "description": "Its new bytes, base64.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, absolute.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "dataBase64"
+      ],
+      "type": "object"
+    },
+    "FsWriteFileResponse": {
+      "description": "The answer to `fs/writeFile`.",
+      "type": "object"
+    },
     "FuzzyFileSearchMatchType": {
       "description": "Whether a match is a file or a folder. A link counts as what it points\nto.",
       "oneOf": [
@@ -7015,6 +7170,38 @@
       },
       "result": {
         "$ref": "#/$defs/FeedbackSaveResponse"
+      }
+    },
+    "fs/getMetadata": {
+      "params": {
+        "$ref": "#/$defs/FsGetMetadataParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsGetMetadataResponse"
+      }
+    },
+    "fs/readDirectory": {
+      "params": {
+        "$ref": "#/$defs/FsReadDirectoryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsReadDirectoryResponse"
+      }
+    },
+    "fs/readFile": {
+      "params": {
+        "$ref": "#/$defs/FsReadFileParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsReadFileResponse"
+      }
+    },
+    "fs/writeFile": {
+      "params": {
+        "$ref": "#/$defs/FsWriteFileParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FsWriteFileResponse"
       }
     },
     "fuzzyFileSearch": {

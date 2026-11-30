@@ -2050,6 +2050,144 @@ button.change-counts:hover:not(:disabled) {
 .side-body[hidden] {
   display: none;
 }
+/* The Browser pane: its bar over the page, which the main process draws */
+.browser-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.browser-url {
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+  box-sizing: border-box;
+}
+.browser-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.browser-error {
+  margin: 6px 12px;
+}
+button.link {
+  background: none;
+  padding: 0;
+  color: var(--text);
+  text-decoration: underline;
+}
+/* The Files pane: the open file, and the tree at its right */
+.files-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.files-editor {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.files-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.files-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.files-head .meta {
+  font-size: 12px;
+}
+.files-text {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: 10px 12px;
+  font: 12px/1.55 var(--mono);
+  background: var(--bg);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.files-text.no-wrap {
+  white-space: pre;
+  overflow-x: auto;
+}
+.files-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  gap: 4px;
+}
+.files-empty p {
+  margin: 0;
+}
+.files-empty p:first-of-type {
+  color: var(--text);
+}
+.files-tree {
+  width: 220px;
+  flex: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-left: 1px solid var(--border);
+  padding: 6px;
+}
+.files-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 6px;
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  background: none;
+  text-align: left;
+  padding: 3px 6px;
+  color: var(--text);
+}
+.tree-row .icon {
+  flex: none;
+  color: var(--muted);
+}
+.tree-row .chevron {
+  display: inline-flex;
+  width: 12px;
+  flex: none;
+  color: var(--muted);
+}
+.tree-row:hover:not(:disabled),
+.tree-row.current {
+  background: var(--hover);
+}
+.tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* The Terminal pane: xterm fills it */
 .terminal-pane {
   flex: 1;

@@ -1108,25 +1108,34 @@ fn command_exec(
         m if m == methods::CommandExec::NAME => {
             let outbox = Arc::clone(outbox);
             let send: crate::command_exec::Send = Arc::new(move |line| outbox.push(line));
-            Box::pin(async move {
-                answer(match parse(&method, params) {
-                    Ok(params) => execs.exec(params, send).await,
-                    Err(e) => Err(e),
-                })
-            })
+            // Started here, before the next request is read, so a write or
+            // resize that follows finds the process (Codex registers it
+            // before the request's work goes on); only the wait for its
+            // exit runs in the background.
+            match parse(&method, params).and_then(|params| execs.start(params, send)) {
+                Ok(running) => Box::pin(async move { answer(running.finish().await) }),
+                Err(e) => Box::pin(async move { Err(e) }),
+            }
         }
-        m if m == methods::CommandExecWrite::NAME => Box::pin(async move {
-            answer(match parse(&method, params) {
-                Ok(params) => execs.write(params).await,
-                Err(e) => Err(e),
-            })
-        }),
-        m if m == methods::CommandExecResize::NAME => Box::pin(async move {
-            answer(parse(&method, params).and_then(|params| execs.resize(params)))
-        }),
-        m if m == methods::CommandExecTerminate::NAME => Box::pin(async move {
-            answer(parse(&method, params).and_then(|params| execs.terminate(params)))
-        }),
+        // Typing and resizes join the process's queue here, in the order
+        // they were sent, as Codex runs one process's requests in order;
+        // only their answers wait in the background.
+        m if m == methods::CommandExecWrite::NAME => {
+            match parse(&method, params).and_then(|params| execs.write(params)) {
+                Ok(queued) => Box::pin(async move { answer(queued.answer().await) }),
+                Err(e) => Box::pin(async move { Err(e) }),
+            }
+        }
+        m if m == methods::CommandExecResize::NAME => {
+            match parse(&method, params).and_then(|params| execs.resize(params)) {
+                Ok(queued) => Box::pin(async move { answer(queued.answer().await) }),
+                Err(e) => Box::pin(async move { Err(e) }),
+            }
+        }
+        m if m == methods::CommandExecTerminate::NAME => {
+            let stopped = answer(parse(&method, params).and_then(|params| execs.terminate(params)));
+            Box::pin(async move { stopped })
+        }
         _ => return None,
     })
 }

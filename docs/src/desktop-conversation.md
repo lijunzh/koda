@@ -84,6 +84,35 @@ Click the session's title to rename it. The caret beside it opens the
 session's menu: **Rename**, **Fork** (a copy to go on in, leaving this one
 as it is), **Transcript view**, **Compact**, **Archive** and **Delete** (after asking).
 
+## Browser
+
+**Browser** (Shift+Cmd+B) is a web page beside the session, as in Claude
+Code's desktop app: Back, Forward and Reload, and an address bar
+(`localhost:5173` opens over http, a bare name over https). Empty, it offers
+**Detect dev server**, which looks for one on the usual local ports. Its
+**⋯** has **Open in your browser**, **Copy link**, **Save screenshot**,
+**Open HTML file…**, **Viewport** (Responsive, Mobile, Tablet) and **Clear
+browsing data**. Cookies last until Koda quits. The pane is yours: unlike
+Claude's, Koda's model doesn't browse it.
+
+Its pages are kept apart from the app: they can't reach Koda, they get no
+permission they ask for (camera, location, notifications), and they go only
+to web addresses or to the HTML file you opened. The page steps aside while
+one of the app's menus or dialogs is open over it.
+
+## Files
+
+**Files** (Shift+Cmd+F) shows the session's folder as a tree at the right,
+as in Claude Code's desktop app; pick a file to open it beside the tree.
+What you type is saved as you go (**Auto save**); with it off, Cmd+S saves.
+**Filter, or ? to search** narrows the tree by name, and `?` followed by text
+searches the whole folder. The **⋯** menu has **Go to file or search**
+(Cmd+P), **Show file tree** (Shift+Cmd+Y), **Collapse all folders**, **Word
+wrap**, **Auto save** and **Tab size**. Files open as plain text, without
+colours; a file that isn't text, or is over 2 MB, says so instead. Only
+files in the session's folder open here, links included only when they lead
+inside it.
+
 ## Terminal
 
 **Terminal** (Cmd+J) is a shell in the session's folder, as in Claude Code's
@@ -123,7 +152,8 @@ Two buttons at the top right open what sits beside the conversation. The
 **side panel** (Cmd+.) holds panes as tabs, laid out as Claude Code's: the
 tab in front is outlined, and each closes from the ✕ that shows when you
 point at it. **+** lists every pane with its shortcut: **Changes**
-(Shift+Cmd+D) and **Terminal** (Cmd+J), then **Side chat** (Cmd+;) and
+(Shift+Cmd+D), **Browser** (Shift+Cmd+B), **Files** (Shift+Cmd+F) and
+**Terminal** (Cmd+J), then **Side chat** (Cmd+;) and
 **Background tasks**; with none open, the panel lists them. A pane behind
 another tab keeps going: a shell keeps running, a side chat keeps
 answering. At the tabs' right are the pane's own

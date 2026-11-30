@@ -3105,6 +3105,57 @@ async fn a_client_runs_a_command_in_a_terminal() {
     assert!(exec_output(&other.seen(), "term-1").is_empty());
 }
 
+/// Keys sent one request each, without waiting for answers, as the app's
+/// Terminal sends them, arrive in the order sent: Codex runs one process's
+/// requests in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminals_keys_arrive_in_the_order_sent() {
+    use base64::Engine as _;
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut client = Client::ready(&koda).await;
+    let id = client
+        .send_request(
+            "command/exec",
+            json!({
+                "command": ["sh", "-c", "read x; echo got:$x"],
+                "processId": "keys",
+                "tty": true,
+                "disableTimeout": true,
+                "cwd": folder.path().canonicalize().unwrap().display().to_string(),
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+            }),
+        )
+        .await;
+    let typed: String = (0..200)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let mut writes = Vec::new();
+    for key in typed.chars().map(String::from).chain(["\n".to_string()]) {
+        let delta = base64::engine::general_purpose::STANDARD.encode(key);
+        writes.push(
+            client
+                .send_request(
+                    "command/exec/write",
+                    json!({"processId": "keys", "deltaBase64": delta}),
+                )
+                .await,
+        );
+    }
+    let answer = client.response(id).await.unwrap();
+    assert_eq!(answer["exitCode"], 0, "{answer}");
+    for write in writes {
+        assert_eq!(client.response(write).await, Ok(json!({})));
+    }
+    let lines = client.seen();
+    assert!(
+        exec_output(&lines, "keys").contains(&format!("got:{typed}")),
+        "{}",
+        exec_output(&lines, "keys")
+    );
+}
+
 /// Without `dangerFullAccess`, the command runs in Koda's sandbox, as
 /// Codex's `command/exec` runs in the user's: it writes in its folder, not
 /// outside it.

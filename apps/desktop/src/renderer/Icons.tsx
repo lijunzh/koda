@@ -157,6 +157,13 @@ export const TerminalIcon = () => (
     <path d="m3 4.5 3.5 3.5L3 11.5M8.5 12h4.5" />
   </Icon>
 );
+/** The browser: a globe. */
+export const GlobeIcon = () => (
+  <Icon>
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M2.5 8h11M8 2.5c-1.8 1.6-2.6 3.4-2.6 5.5s.8 3.9 2.6 5.5M8 2.5c1.8 1.6 2.6 3.4 2.6 5.5s-.8 3.9-2.6 5.5" />
+  </Icon>
+);
 /** A side chat: a speech bubble. */
 export const ChatIcon = () => (
   <Icon>

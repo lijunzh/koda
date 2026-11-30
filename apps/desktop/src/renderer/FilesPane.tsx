@@ -1,0 +1,361 @@
+// The Files pane, as Claude Code's desktop app has one (Lijun's
+// screenshots, 2026-11-29): the session's folder as a tree at the right,
+// with "Filter, or ? to search" over it, and the file picked open beside
+// it ("Open files appear here" until one is). Its "⋯" has Claude's Go to
+// file or search (Cmd+P), Show file tree (Shift+Cmd+Y), Collapse all
+// folders, Word wrap, Auto save and Tab size.
+//
+// The editor is a plain text box: no syntax colours yet. Saving goes
+// through the main process, inside the session's folder only, to Koda's
+// server (`fs/writeFile`, as Codex's).
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import type { FoundFile } from './bridge';
+import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
+
+type Item = { name: string; path: string; kind: 'dir' | 'file' };
+
+export interface FilesPrefs {
+  tree: boolean;
+  wrap: boolean;
+  autoSave: boolean;
+  tabSize: number;
+}
+
+const PREFS_KEY = 'koda.files';
+/** Claude's, from its menu: the tree shown, wrapped, saved as you type, tabs of 4. */
+export const DEFAULT_FILES: FilesPrefs = { tree: true, wrap: true, autoSave: true, tabSize: 4 };
+
+export function loadFilesPrefs(storage: Pick<Storage, 'getItem'>): FilesPrefs {
+  try {
+    const s = JSON.parse(storage.getItem(PREFS_KEY) ?? '{}') as Partial<FilesPrefs>;
+    return {
+      tree: s.tree !== false,
+      wrap: s.wrap !== false,
+      autoSave: s.autoSave !== false,
+      tabSize: [2, 4, 8].includes(s.tabSize ?? 0) ? s.tabSize! : 4,
+    };
+  } catch {
+    return DEFAULT_FILES;
+  }
+}
+
+/** The loaded entries a filter keeps: those whose name has the text, and the folders on the way to them. */
+export function filterTree(children: ReadonlyMap<string, Item[]>, text: string): Set<string> {
+  const keep = new Set<string>();
+  const needle = text.toLowerCase();
+  for (const items of children.values()) {
+    for (const item of items) {
+      if (!item.name.toLowerCase().includes(needle)) continue;
+      keep.add(item.path);
+      const parts = item.path.split('/');
+      for (let i = 1; i < parts.length; i++) keep.add(parts.slice(0, i).join('/'));
+    }
+  }
+  return keep;
+}
+
+/** How long typing rests before an auto save. */
+const SAVE_AFTER_MS = 800;
+
+interface Props {
+  sessionId: string;
+  onActions(actions: ReactNode): void;
+}
+
+export function FilesPane({ sessionId, onActions }: Props) {
+  const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
+  // Each folder's entries, by its path ('' is the session's folder), as loaded.
+  const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [filter, setFilter] = useState('');
+  const [found, setFound] = useState<FoundFile[] | null>(null);
+  const [file, setFile] = useState<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null } | null>(null);
+  const [saved, setSaved] = useState<'saved' | 'unsaved' | 'saving' | string>('saved');
+  const [error, setError] = useState<string | null>(null);
+  const filterBox = useRef<HTMLInputElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const change = (next: Partial<FilesPrefs>) =>
+    setPrefs((now) => {
+      const merged = { ...now, ...next };
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
+      } catch {
+        // held until the app closes
+      }
+      return merged;
+    });
+
+  const load = useCallback(
+    (dir: string) =>
+      window.koda.filesList({ sessionId, dir }).then(
+        (items) => setChildren((now) => new Map(now).set(dir, items)),
+        (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
+      ),
+    [sessionId],
+  );
+
+  // The folder's top, and again when the window comes back (files change elsewhere).
+  useEffect(() => {
+    setChildren(new Map());
+    setExpanded(new Set());
+    setFile(null);
+    void load('');
+  }, [load]);
+  useEffect(() => {
+    const again = () => {
+      void load('');
+      for (const dir of expanded) void load(dir);
+    };
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [load, expanded]);
+
+  // "?" searches the whole folder, as Claude's filter does; anything else narrows the tree.
+  useEffect(() => {
+    if (!filter.startsWith('?')) {
+      setFound(null);
+      return;
+    }
+    const query = filter.slice(1).trim();
+    if (!query) {
+      setFound([]);
+      return;
+    }
+    let current = true;
+    void window.koda.searchFiles({ sessionId, query }).then(
+      (files) => current && setFound(files),
+      () => current && setFound([]),
+    );
+    return () => {
+      current = false;
+    };
+  }, [filter, sessionId]);
+
+  const save = useCallback(
+    async (path: string, text: string) => {
+      setSaved('saving');
+      try {
+        await window.koda.fileWrite({ sessionId, path, text });
+        setSaved('saved');
+      } catch (e) {
+        setSaved(`Not saved: ${(e as Error).message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}`);
+      }
+    },
+    [sessionId],
+  );
+
+  const open = (path: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    setError(null);
+    void window.koda.fileRead({ sessionId, path }).then(
+      (opened) => {
+        setFile(opened);
+        setSaved('saved');
+      },
+      (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
+    );
+  };
+
+  const edit = (text: string) => {
+    if (!file) return;
+    setFile({ ...file, text });
+    setSaved('unsaved');
+    if (timer.current) clearTimeout(timer.current);
+    if (prefs.autoSave) timer.current = setTimeout(() => void save(file.path, text), SAVE_AFTER_MS);
+  };
+
+  const toggle = (dir: string) => {
+    setExpanded((now) => {
+      const next = new Set(now);
+      if (next.has(dir)) next.delete(dir);
+      else {
+        next.add(dir);
+        if (!children.has(dir)) void load(dir);
+      }
+      return next;
+    });
+  };
+
+  const goTo = () => {
+    change({ tree: true });
+    setFilter((f) => (f.startsWith('?') ? f : '?'));
+    requestAnimationFrame(() => filterBox.current?.focus());
+  };
+
+  // Cmd+P: go to a file; Cmd+S saves when auto save is off.
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = pane.current;
+    if (!el) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        goTo();
+      }
+      if (e.key.toLowerCase() === 's' && file && !file.readOnly) {
+        e.preventDefault();
+        if (timer.current) clearTimeout(timer.current);
+        void save(file.path, file.text);
+      }
+    };
+    el.addEventListener('keydown', onKey);
+    return () => el.removeEventListener('keydown', onKey);
+  });
+
+  const menu: Entry[] = [
+    { type: 'item', id: 'goto', label: 'Go to file or search', hint: '⌘P', onPick: goTo },
+    { type: 'separator' },
+    { type: 'item', id: 'tree', label: 'Show file tree', hint: '⇧⌘Y', checked: prefs.tree, toggle: true, onPick: () => change({ tree: !prefs.tree }) },
+    { type: 'item', id: 'collapse', label: 'Collapse all folders', disabled: expanded.size === 0, onPick: () => setExpanded(new Set()) },
+    { type: 'separator' },
+    { type: 'item', id: 'wrap', label: 'Word wrap', checked: prefs.wrap, toggle: true, onPick: () => change({ wrap: !prefs.wrap }) },
+    { type: 'item', id: 'save', label: 'Auto save', checked: prefs.autoSave, toggle: true, onPick: () => change({ autoSave: !prefs.autoSave }) },
+    {
+      type: 'submenu',
+      id: 'tab',
+      label: 'Tab size',
+      detail: String(prefs.tabSize),
+      entries: [2, 4, 8].map((n): Entry => ({ type: 'item', id: String(n), label: String(n), checked: prefs.tabSize === n, onPick: () => change({ tabSize: n }) })),
+    },
+  ];
+
+  useEffect(() => {
+    onActions(
+      <MenuButton label="Files settings" entries={menu} right className="icon-button">
+        <MoreIcon />
+      </MenuButton>,
+    );
+    return () => onActions(null);
+    // `menu` follows `prefs` and the folders open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs, expanded.size, file]);
+
+  // Shift+Cmd+Y shows or hides the tree, in this pane.
+  useEffect(() => {
+    const el = pane.current;
+    if (!el) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        change({ tree: !prefs.tree });
+      }
+    };
+    el.addEventListener('keydown', onKey);
+    return () => el.removeEventListener('keydown', onKey);
+  });
+
+  const keep = filter && !filter.startsWith('?') ? filterTree(children, filter) : null;
+  const rows = (dir: string, depth: number): ReactNode[] =>
+    (children.get(dir) ?? [])
+      .filter((item) => !keep || keep.has(item.path))
+      .flatMap((item) => {
+        const isOpen = item.kind === 'dir' && (expanded.has(item.path) || Boolean(keep));
+        const row = (
+          <button
+            key={item.path}
+            className={file?.path === item.path ? 'tree-row current' : 'tree-row'}
+            style={{ paddingLeft: 6 + depth * 12 }}
+            title={item.path}
+            aria-expanded={item.kind === 'dir' ? isOpen : undefined}
+            onClick={() => (item.kind === 'dir' ? toggle(item.path) : open(item.path))}
+          >
+            {item.kind === 'dir' ? (
+              <span className="chevron" aria-hidden>
+                {isOpen ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              </span>
+            ) : (
+              <span className="chevron" aria-hidden />
+            )}
+            {item.kind === 'dir' ? <FolderIcon /> : <FileIcon size={14} />}
+            <span className="tree-name">{item.name}</span>
+          </button>
+        );
+        return isOpen ? [row, ...rows(item.path, depth + 1)] : [row];
+      });
+
+  return (
+    <div className="files-pane" data-testid="files-pane" ref={pane}>
+      <div className="files-editor">
+        {file ? (
+          <>
+            <div className="files-head">
+              <span className="files-path" title={file.path}>
+                {file.path}
+              </span>
+              <span className="meta" data-testid="file-status">
+                {file.readOnly === 'binary'
+                  ? 'Not a text file'
+                  : file.readOnly === 'tooLarge'
+                    ? 'Too large to open here'
+                    : saved === 'saved'
+                      ? 'Saved'
+                      : saved === 'unsaved'
+                        ? prefs.autoSave
+                          ? 'Saving soon…'
+                          : 'Unsaved (⌘S)'
+                        : saved === 'saving'
+                          ? 'Saving…'
+                          : saved}
+              </span>
+            </div>
+            {!file.readOnly && (
+              <textarea
+                className={prefs.wrap ? 'files-text' : 'files-text no-wrap'}
+                aria-label="File text"
+                spellCheck={false}
+                style={{ tabSize: prefs.tabSize }}
+                value={file.text}
+                onChange={(e) => edit(e.target.value)}
+                onKeyDown={(e) => {
+                  // Tab indents, as an editor's does.
+                  if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                    e.preventDefault();
+                    const box = e.currentTarget;
+                    const at = box.selectionStart;
+                    const spaces = ' '.repeat(prefs.tabSize);
+                    const text = box.value.slice(0, at) + spaces + box.value.slice(box.selectionEnd);
+                    edit(text);
+                    requestAnimationFrame(() => box.setSelectionRange(at + spaces.length, at + spaces.length));
+                  }
+                }}
+              />
+            )}
+          </>
+        ) : (
+          <div className="files-empty">
+            <FolderIcon />
+            <p>Open files appear here</p>
+            <p className="meta">Pick a file in the tree.</p>
+          </div>
+        )}
+        {error && <p className="problem">{error}</p>}
+      </div>
+      {prefs.tree && (
+        <nav className="files-tree" aria-label="Files">
+          <input
+            ref={filterBox}
+            className="files-filter"
+            aria-label="Filter files"
+            placeholder="Filter, or ? to search"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setFilter('');
+            }}
+          />
+          {found
+            ? found.map((f) => (
+                <button key={f.relative} className="tree-row" title={f.relative} onClick={() => open(f.relative)}>
+                  <FileIcon size={14} />
+                  <span className="tree-name">{f.relative}</span>
+                </button>
+              ))
+            : rows('', 0)}
+        </nav>
+      )}
+    </div>
+  );
+}

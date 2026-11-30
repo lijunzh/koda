@@ -179,6 +179,17 @@ streamed.
   started it, and its processes stop when the connection closes. A host in
   the client's own process (`--no-daemon`) refuses `command/exec`.
 
+## Files
+
+The client's own file operations, as Codex's `fs/*`, on absolute paths, as
+you: the desktop app's Files pane uses them. `fs/readDirectory` gives a
+folder's entries (`fileName`, `isDirectory`, `isFile`, a link counted as what
+it leads to); `fs/readFile` a file's bytes as `dataBase64`; `fs/writeFile`
+replaces them (making the file); `fs/getMetadata` says what a path is, its
+times and size. Like Codex's, they run outside the sandbox: they are your own
+edits, not the model's. Koda doesn't serve `fs/createDirectory`, `fs/remove`,
+`fs/copy` or `fs/watch` yet.
+
 ## Named skills
 
 A `$name` in `input` that names a skill loads it, as Codex reads `$` mentions:

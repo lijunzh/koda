@@ -53,6 +53,26 @@ contextBridge.exposeInMainWorld('koda', {
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
   /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
   startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
+  /** The Browser pane: a page per pane, laid over `rect` in the window (null hides it). */
+  browserOpen: (id: string) => ipcRenderer.invoke('koda:browserOpen', id),
+  browserPlace: (id: string, rect: { x: number; y: number; width: number; height: number } | null) =>
+    ipcRenderer.invoke('koda:browserPlace', id, rect),
+  browserGo: (id: string, url: string) => ipcRenderer.invoke('koda:browserGo', id, url),
+  browserAct: (id: string, action: 'back' | 'forward' | 'reload' | 'stop') => ipcRenderer.invoke('koda:browserAct', id, action),
+  browserMenu: (id: string, action: string, value?: string) => ipcRenderer.invoke('koda:browserMenu', id, action, value),
+  browserClose: (id: string) => ipcRenderer.invoke('koda:browserClose', id),
+  browserDetect: () => ipcRenderer.invoke('koda:browserDetect'),
+  onBrowserState: (listener: (state: unknown) => void) => {
+    const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
+    ipcRenderer.on('koda:browserState', handler);
+    return () => ipcRenderer.removeListener('koda:browserState', handler);
+  },
+  /** A folder's entries in the session's folder (`dir` relative to it). */
+  filesList: (target: { sessionId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
+  /** A file in the session's folder, as text when it is. */
+  fileRead: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
+  /** Save a file in the session's folder. */
+  fileWrite: (target: { sessionId: string; path: string; text: string }) => ipcRenderer.invoke('koda:fileWrite', target),
   /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */
   terminalStart: (target: { sessionId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
     ipcRenderer.invoke('koda:terminalStart', target),

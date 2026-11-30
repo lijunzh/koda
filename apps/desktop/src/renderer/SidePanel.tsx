@@ -7,15 +7,30 @@
 // the panel the session's width, and Hide. With none open it lists what can
 // be opened. Every open pane stays drawn, the ones behind hidden, so a
 // shell or a side chat goes on while another tab is in front. Koda's
-// panes, in Claude's order: Changes, Terminal; Side chat, Background tasks.
+// panes, in Claude's order: Changes, Browser, Files, Terminal; Side chat,
+// Background tasks.
 import type { ReactNode } from 'react';
-import { ChangesIcon, ChatIcon, CloseIcon, CollapseIcon, ExpandIcon, PanelIcon, PlusIcon, TasksIcon, TerminalIcon } from './Icons';
+import {
+  ChangesIcon,
+  ChatIcon,
+  CloseIcon,
+  CollapseIcon,
+  ExpandIcon,
+  FolderIcon,
+  GlobeIcon,
+  PanelIcon,
+  PlusIcon,
+  TasksIcon,
+  TerminalIcon,
+} from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
-export type PaneKind = 'changes' | 'terminal' | 'side' | 'background';
+export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background';
 
 export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: ReactNode; group: number }> = [
   { kind: 'changes', label: 'Changes', keys: '⇧⌘D', icon: <ChangesIcon />, group: 0 },
+  { kind: 'browser', label: 'Browser', keys: '⇧⌘B', icon: <GlobeIcon />, group: 0 },
+  { kind: 'files', label: 'Files', keys: '⇧⌘F', icon: <FolderIcon />, group: 0 },
   { kind: 'terminal', label: 'Terminal', keys: '⌘J', icon: <TerminalIcon />, group: 0 },
   { kind: 'side', label: 'Side chat', keys: '⌘;', icon: <ChatIcon />, group: 1 },
   { kind: 'background', label: 'Background tasks', keys: '', icon: <TasksIcon />, group: 1 },

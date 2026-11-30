@@ -58,6 +58,8 @@ describe("the side panel's +", () => {
     const entries = addEntries(() => {});
     expect(entries.map((e) => (e.type === 'item' ? e.label : e.type))).toEqual([
       'Changes',
+      'Browser',
+      'Files',
       'Terminal',
       'separator',
       'Side chat',
