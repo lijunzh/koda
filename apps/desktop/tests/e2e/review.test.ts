@@ -152,5 +152,47 @@ describe.skipIf(!koda)('reviewing changes', () => {
     await all.waitFor();
     expect(await all.getAttribute('aria-checked')).toBe('true');
     expect(await page.getByRole('menuitemradio', { name: /Turn 1/ }).count()).toBe(0);
+    await page.keyboard.press('Escape');
+
+    // The file list: each file with its counts, the new one in green; a click
+    // shows a folded file again.
+    await review.getByRole('button', { name: 'File list' }).click();
+    const list = review.getByRole('navigation', { name: 'Changed files' });
+    expect(await list.locator('p').textContent()).toBe('2 files changed');
+    const made = list.getByRole('button', { name: /made\.txt/ });
+    expect(await made.locator('.review-list-name').getAttribute('class')).toContain('added');
+    expect(await made.textContent()).toContain('+1');
+    expect(await list.getByRole('button', { name: /greeting\.txt/ }).locator('.review-list-name').getAttribute('class')).toContain(
+      'modified',
+    );
+    const madeRow = review.getByTestId('review-file').filter({ hasText: 'made.txt' }).locator('.review-path');
+    await madeRow.click();
+    expect(await madeRow.getAttribute('aria-expanded')).toBe('false');
+    await made.click();
+    expect(await madeRow.getAttribute('aria-expanded')).toBe('true');
+
+    // Search: every place the text occurs, ignoring case; Enter moves on, Esc closes.
+    await review.getByRole('button', { name: 'Search changes' }).click();
+    const box = review.getByRole('textbox', { name: 'Search changes' });
+    await box.fill('AGAIN');
+    expect(await review.getByTestId('search-count').textContent()).toBe('1 of 1');
+    expect(await review.locator('mark.current').textContent()).toBe('again');
+    await box.fill('a');
+    const count = Number((await review.getByTestId('search-count').textContent())!.split(' of ')[1]);
+    expect(count).toBeGreaterThan(2);
+    await box.press('Enter');
+    expect(await review.getByTestId('search-count').textContent()).toBe(`2 of ${count}`);
+    await box.press('Shift+Enter');
+    await box.press('Shift+Enter');
+    expect(await review.getByTestId('search-count').textContent()).toBe(`${count} of ${count}`);
+    await box.fill('nowhere at all');
+    expect(await review.getByTestId('search-count').textContent()).toBe('No results');
+    await box.press('Escape');
+    expect(await box.count()).toBe(0);
+    expect(await review.locator('mark').count()).toBe(0);
+    // Cmd+F (Ctrl+F) inside the pane opens it again.
+    await review.locator('.review-files').click();
+    await page.keyboard.press('ControlOrMeta+f');
+    await box.waitFor();
   });
 });

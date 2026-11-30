@@ -920,9 +920,107 @@ textarea {
   padding: 24px;
   text-align: center;
 }
+.review:focus {
+  outline: none;
+}
+.review header .icon-button {
+  padding: 3px 5px;
+}
+/* The diff and, at its right, the file list */
+.review-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
 .review-files {
   flex: 1;
+  min-width: 0;
   overflow: auto;
+}
+.review-list {
+  width: 220px;
+  flex: none;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  padding: 6px;
+}
+.review-list > p {
+  margin: 4px 6px 6px;
+}
+.review-list button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 8px;
+  width: 100%;
+  background: none;
+  text-align: left;
+  padding: 5px 6px;
+}
+.review-list button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.review-list-name,
+.review-list-folder {
+  grid-column: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-list-folder {
+  font-size: 12px;
+}
+.review-list-counts {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* A new file's name in green, a removed one's in red, as Claude's list has them */
+.review-list-name.added,
+.review-name.added {
+  color: var(--green);
+}
+.review-list-name.deleted,
+.review-name.deleted {
+  color: var(--danger);
+}
+/* Search in the changes */
+.review-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+.review-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  padding: 4px;
+  color: var(--text);
+  outline: none;
+}
+.review-search .meta {
+  white-space: nowrap;
+  font-size: 12px;
+  margin-right: 4px;
+}
+.review-search .icon-button {
+  padding: 2px 4px;
+}
+.review-line mark {
+  background: color-mix(in srgb, var(--amber) 35%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.review-line mark.current {
+  background: color-mix(in srgb, var(--amber) 80%, transparent);
+  outline: 1px solid var(--amber);
 }
 .review-path {
   display: flex;

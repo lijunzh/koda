@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **The desktop app says when Koda was updated, and restarts into the new version.** After `brew upgrade koda`, the open app shows "Koda 0.8.5 is installed; this window is 0.8.4" with **Restart now** and **Later**, and you can go on working meanwhile. Restart now quits the app and runs the new `koda app`, which installs the new app and opens it; the new app then replaces the older server, asking first if turns are running. The app asks the `koda` on your shell's `PATH` its version when it starts, when its window comes to the front and every hour. See [Updates and the server](docs/src/desktop-app.md#updates-and-the-server).
 
+- **The desktop app's Changes pane has a file list and search, as Claude Code's does.** Two buttons at the right of its header: **File list** opens a column of the changed files with their counts (new files in green, removed ones in red), and a click jumps to one; **Search changes** (or Cmd+F in the pane) finds text in the changes, ignoring case, with the match count, Enter and Shift+Enter to move between matches and Esc to close. See [Reviewing changes](docs/src/desktop-changes.md).
+
 ### Fixed
 
 - **Restart now in the desktop app opens the new version.** When a newer Koda replaced the server, the app said so and offered Restart now, which reopened the same old app until `koda app` had been run, and that app said the same again.

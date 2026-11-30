@@ -58,6 +58,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Ctrl T', 'Hide or show the plan'],
   ['⌘.', 'Hide or show the side panel'],
   ['⌘⇧D', 'Open Changes in the side panel'],
+  ['⌘F', 'Search the changes, in Changes'],
   ['⌥ click', 'Open a session in split view'],
   ['⌘⌃W', 'Take the session out of split view'],
   ['⌘↵', 'Send review comments; submit an answer'],

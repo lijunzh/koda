@@ -32,6 +32,7 @@ everything else about Koda itself are still set with `koda` (`/key`,
 | Ctrl+T | Hide or show the plan |
 | Cmd+. | Hide or show the side panel |
 | Shift+Cmd+D | Open Changes in the side panel |
+| Cmd+F | Search the changes, with Changes in focus |
 | Option-click a session | Open it in split view |
 | Cmd+Ctrl+W | Take the session out of split view |
 | Cmd+Enter | Send review comments; submit an answer |
