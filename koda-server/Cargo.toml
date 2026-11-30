@@ -33,6 +33,8 @@ uuid = { workspace = true }
 # feedback/save: the ZIP, written through a temp file, as Codex writes its own.
 tempfile = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# fs/watch: the OS's file events, the crate Codex's file watcher uses.
+notify = "9"
 anyhow = { workspace = true }
 # fuzzyFileSearch: the walk and the matcher Codex's file search uses.
 ignore = { workspace = true }

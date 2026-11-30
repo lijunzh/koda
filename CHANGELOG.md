@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop app's Files pane follows the disk.** What Koda or a command makes or changes shows at once in the folders open in the tree, and the open file reloads; with edits not saved, they stay and the pane says **Changed on disk**, with **Reload**. See [Files](docs/src/desktop-conversation.md#files).
+  - **For clients:** Codex's `fs/watch` and `fs/unwatch`, and the `fs/changed` notification, on the shared server's connections. See [Files](docs/src/serve.md#files).
+
 ## [0.8.5] - 2026-11-30
 
 The desktop app's side panel as Claude Code's: a Terminal (sandboxed by default), Files, a Browser, a side chat and Background tasks, with a click on a change opening it in Changes. Also attachments in the prompt box, Changes showing the whole working tree with a file list and search, a banner that restarts into a newly installed Koda, and archive in the TUI.

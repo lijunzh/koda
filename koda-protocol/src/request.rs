@@ -357,6 +357,17 @@ client_requests! {
         params: crate::fs::FsGetMetadataParams,
         response: crate::fs::FsGetMetadataResponse,
     },
+    /// Tell this connection when a file or a folder's entries change.
+    /// Codex's `fs/watch`; served on the shared server's connections.
+    FsWatch => "fs/watch" {
+        params: crate::fs::FsWatchParams,
+        response: crate::fs::FsWatchResponse,
+    },
+    /// Stop a watch. Codex's `fs/unwatch`.
+    FsUnwatch => "fs/unwatch" {
+        params: crate::fs::FsUnwatchParams,
+        response: crate::fs::FsUnwatchResponse,
+    },
     /// Run a command for the client, in the sandbox unless it asks
     /// otherwise; in a terminal with `tty`. Answered when it exits.
     /// Codex's `command/exec`.

@@ -187,8 +187,17 @@ folder's entries (`fileName`, `isDirectory`, `isFile`, a link counted as what
 it leads to); `fs/readFile` a file's bytes as `dataBase64`; `fs/writeFile`
 replaces them (making the file); `fs/getMetadata` says what a path is, its
 times and size. Like Codex's, they run outside the sandbox: they are your own
-edits, not the model's. Koda doesn't serve `fs/createDirectory`, `fs/remove`,
-`fs/copy` or `fs/watch` yet.
+edits, not the model's. Koda doesn't serve `fs/createDirectory`, `fs/remove`
+or `fs/copy` yet.
+
+`fs/watch` (`watchId`, `path`) tells the connection that asked when a file, or
+what is directly in a folder, changes: an `fs/changed` notification with the
+`watchId` and the `changedPaths`, sorted, gathered over 200 ms, as Codex's. A
+watch isn't recursive, and its id is the connection's: a second watch with the
+same id is refused, and the watches end when the connection closes.
+`fs/unwatch` (`watchId`) stops one; no `fs/changed` for it follows the answer.
+Unlike Codex's, a path whose folder doesn't exist is refused. Watches need the
+shared server (`koda serve`).
 
 ## Named skills
 

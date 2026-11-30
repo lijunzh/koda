@@ -790,6 +790,14 @@ impl Host {
                 )));
                 return;
             }
+            // Watches are a connection's too (`fs_watch.rs`).
+            ClientRequest::FsWatch { .. } | ClientRequest::FsUnwatch { .. } => {
+                let _ = reply.send(Err(ErrorObject::new(
+                    codes::INVALID_REQUEST,
+                    "fs/watch needs Koda's shared server (koda serve)",
+                )));
+                return;
+            }
             // The client's own file operations, as Codex's `fs/*`: answered
             // from a task, so a slow disk keeps no other request waiting.
             ClientRequest::FsReadFile { params, .. } => {
