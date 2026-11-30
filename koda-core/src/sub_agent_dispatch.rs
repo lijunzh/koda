@@ -845,6 +845,11 @@ fn run_sub_agent<'a>(
             if !denied.contains(&"SendMessage".to_string()) {
                 denied.push("SendMessage".to_string());
             }
+            // The next-step box is the turn's, drawn for the user: a
+            // sub-agent's work ends in its report to the main agent.
+            if !denied.contains(&"WrapUp".to_string()) {
+                denied.push("WrapUp".to_string());
+            }
             // A goal is the session's, kept by its main agent; a sub-agent
             // works on the task it was given.
             for name in crate::goal::GOAL_TOOL_NAMES {

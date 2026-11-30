@@ -57,6 +57,8 @@ const META_TOOLS: &[&str] = &[
     // Reaches the background agents InvokeAgent started.
     "SendMessage",
     "AskUser",
+    // The turn's next-step box, whatever skill is active.
+    "WrapUp",
 ];
 
 /// Tracks the active skill's tool scope during an inference loop.

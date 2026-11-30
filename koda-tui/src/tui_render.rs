@@ -314,6 +314,8 @@ pub struct TuiRenderer {
     answer: Option<(u64, u64)>,
     /// What the turn did, for its row in focus view.
     stats: TurnStats,
+    /// The turn's `WrapUp` call, drawn once the turn has ended.
+    next_step: Option<serde_json::Value>,
 }
 
 /// What a turn did, for the row its steps fold behind in focus view: its
@@ -407,6 +409,7 @@ impl TuiRenderer {
             message_start: None,
             answer: None,
             stats: TurnStats::default(),
+            next_step: None,
         }
     }
 
@@ -468,6 +471,19 @@ impl TuiRenderer {
     pub fn fold_turn(&mut self, ms: Option<u64>, buffer: &mut ScrollBuffer) {
         if let (Some(start), Some(answer)) = (self.turn_start, self.answer) {
             buffer.fold_turn(start, answer, self.stats.row(ms));
+        }
+    }
+
+    /// The turn's next step, under it once it has completed, as Claude Code's
+    /// desktop app draws its box: the recap dimmed, the question, and its
+    /// answers, the recommended one first. Nothing when the turn asked
+    /// nothing, as Claude's app draws no box for a recap alone. A replayed
+    /// turn has none: the box is for the turn that just ended.
+    pub fn next_step(&mut self, buffer: &mut ScrollBuffer) {
+        if let Some(arguments) = self.next_step.take() {
+            for line in next_step_lines(&arguments) {
+                tui_output::emit_line(buffer, line);
+            }
         }
     }
 
@@ -753,7 +769,8 @@ impl TuiRenderer {
                         line_item = Some(self.groups[index].row);
                         group = Some(index);
                         quiet = true;
-                    } else if tool == "TodoWrite" {
+                    } else if tool == "TodoWrite" || tool == WRAP_UP {
+                        // `WrapUp` is drawn under the turn once it ends.
                         quiet = true;
                     } else {
                         self.break_run(buffer);
@@ -900,6 +917,9 @@ impl TuiRenderer {
                 let mut call = self.calls.remove(id);
                 let changes_shown = self.changes_shown.remove(id);
                 let failed = *status == ToolCallStatus::Failed;
+                if parent.is_none() && tool == WRAP_UP && *status == ToolCallStatus::Completed {
+                    self.next_step = call.as_ref().map(|call| call.arguments.clone());
+                }
                 if parent.is_none() {
                     self.working.call_ended(id);
                     if *status == ToolCallStatus::Completed {
@@ -1295,6 +1315,50 @@ pub(crate) fn context_left(tokens: u64, window: u64) -> u32 {
 }
 
 /// The line a turn ends with, as Codex's: `─ Worked for 12s ─`.
+/// The tool that fills the next-step box (`koda-core/src/tools/wrap_up.rs`).
+const WRAP_UP: &str = "WrapUp";
+
+/// A `WrapUp` call's box, or nothing when it asks nothing.
+fn next_step_lines(arguments: &serde_json::Value) -> Vec<Line<'static>> {
+    let text = |key: &str| {
+        arguments[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let answers: Vec<String> = arguments["answers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::trim))
+        .filter(|a| !a.is_empty())
+        .take(2)
+        .map(str::to_string)
+        .collect();
+    let Some(ask) = text("ask").filter(|_| !answers.is_empty()) else {
+        return Vec::new();
+    };
+    let mut lines = vec![Line::default()];
+    if let Some(recap) = text("recap") {
+        lines.push(Line::from(vec![Span::raw("  "), Span::styled(recap, DIM)]));
+    }
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(ask, tui_output::BOLD),
+    ]));
+    let mut row = vec![Span::raw("  ")];
+    for (i, answer) in answers.into_iter().enumerate() {
+        if i > 0 {
+            row.push(Span::styled("  \u{b7}  ", DIM));
+        }
+        let style = if i == 0 { CYAN } else { Style::default() };
+        row.push(Span::styled(format!("\u{203a} {answer}"), style));
+    }
+    lines.push(Line::from(row));
+    lines
+}
+
 pub(crate) fn worked_for_line(ms: u64) -> Line<'static> {
     Line::styled(
         format!("  \u{2500} Worked for {} \u{2500}", worked_for(ms)),
@@ -2529,6 +2593,57 @@ mod tests {
     }
 
     /// A turn with nothing before its answer isn't folded.
+    #[test]
+    fn the_next_step_goes_under_the_turn_only_when_it_asks() {
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(100);
+        let wrap_up = call(
+            "w1",
+            "WrapUp",
+            serde_json::json!({
+                "recap": "Built and tested.",
+                "ask": "Merge it?",
+                "answers": ["Yes, merge", "Not yet"]
+            }),
+        );
+        renderer.render(&started(None, wrap_up.clone()), &mut buffer);
+        renderer.render(
+            &completed(None, finished(wrap_up, ToolCallStatus::Completed, "Shown.")),
+            &mut buffer,
+        );
+        renderer.end_turn(&mut buffer);
+        renderer.next_step(&mut buffer);
+        let lines = text(&buffer);
+        let at = lines
+            .iter()
+            .position(|l| l.contains("Built and tested."))
+            .expect("the recap is drawn");
+        assert_eq!(
+            &lines[at..],
+            [
+                "  Built and tested.",
+                "  Merge it?",
+                "  \u{203a} Yes, merge  \u{b7}  \u{203a} Not yet"
+            ]
+        );
+        // Drawn once.
+        renderer.next_step(&mut buffer);
+        assert_eq!(text(&buffer).len(), lines.len());
+
+        // A recap alone draws nothing.
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(100);
+        let recap = call("w2", "WrapUp", serde_json::json!({"recap": "Done."}));
+        renderer.render(&started(None, recap.clone()), &mut buffer);
+        renderer.render(
+            &completed(None, finished(recap, ToolCallStatus::Completed, "No box.")),
+            &mut buffer,
+        );
+        renderer.end_turn(&mut buffer);
+        renderer.next_step(&mut buffer);
+        assert!(!text(&buffer).iter().any(|l| l.contains("Done.")));
+    }
+
     #[test]
     fn a_turn_that_only_answers_has_no_row() {
         let mut renderer = TuiRenderer::new();

@@ -51,6 +51,7 @@ const CANONICAL: &[&str] = &[
     "WebFetch",
     "WebSearch",
     "Write",
+    "WrapUp",
     "WriteStdin",
     "Monitor",
     "TaskStop",
@@ -88,6 +89,9 @@ static ALIASES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     m.insert("ask_user".into(), "AskUser");
     m.insert("ask_question".into(), "AskUser");
     m.insert("askquestion".into(), "AskUser");
+
+    // WrapUp, as Claude's app names it
+    m.insert("wrap_up".into(), "WrapUp");
 
     // File tools
     m.insert("list_files".into(), "List");

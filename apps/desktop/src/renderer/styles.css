@@ -2644,3 +2644,35 @@ button.link {
   margin: -4px 0 6px;
   font-size: 12px;
 }
+
+/* The next-step box under the last turn, as Claude Code's desktop app draws it */
+.after-turns {
+  max-width: var(--column);
+  margin: 0 auto;
+}
+.next-step {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  margin: 14px 0 6px;
+}
+.next-step-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+.next-step-recap {
+  color: var(--muted);
+  margin: 0 28px 12px 0;
+  line-height: 1.5;
+}
+.next-step-ask {
+  margin: 0 28px 10px 0;
+  line-height: 1.45;
+}
+.next-step-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

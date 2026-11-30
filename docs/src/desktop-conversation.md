@@ -79,6 +79,18 @@ and press **Submit** (Cmd+Enter), or **Skip**. Answer it there, or in the TUI: w
 the other withdraws its card. The app sends a system notification when its
 window isn't in front.
 
+## The next step
+
+When a turn that changed files or ran commands is done, Koda may leave a box
+under its answer, as Claude Code's desktop app does: a short recap of where
+things stand, dimmed, and, when the next move is yours, one question with
+one or two answers. The first is the one Koda recommends: press its button,
+or Cmd+Enter while the prompt box is empty, and its words go as your next
+prompt. The other button sends its own words; to say something else, type
+it. The box goes when the next turn starts, or with its close button. A
+recap with no question draws no box. The TUI shows the same recap,
+question and answers under the turn; type the answer there.
+
 ## The session's title and its menu
 
 Click the session's title to rename it. The caret beside it opens the

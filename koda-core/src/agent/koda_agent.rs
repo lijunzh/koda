@@ -168,6 +168,11 @@ impl KodaAgent {
         let mut tool_defs = tools.get_definitions(&config.allowed_tools, &config.disallowed_tools);
         // Built-ins only: `turn_tool_defs` adds the MCP tools each turn.
         tool_defs.retain(|d| !crate::mcp::is_mcp_tool_name(&d.name));
+        // The next-step box is for a person: a headless run has nobody to
+        // show it to, and the call would cost a request.
+        if !interactive {
+            tool_defs.retain(|d| d.name != crate::tools::wrap_up::NAME);
+        }
 
         let semantic_memory = memory::load(&project_root)?;
         let env = crate::prompt::EnvironmentInfo {
@@ -278,6 +283,22 @@ mod tests {
             semantic_memory: Default::default(),
             interactive: false,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_session_someone_attends_offers_wrap_up() {
+        use crate::config::{KodaConfig, ProviderType};
+        let dir = tempfile::tempdir().unwrap();
+        let config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        let offers = |agent: &KodaAgent| agent.tool_defs.iter().any(|d| d.name == "WrapUp");
+        let attended = KodaAgent::new(&config, dir.path().into(), true)
+            .await
+            .unwrap();
+        assert!(offers(&attended));
+        let headless = KodaAgent::new(&config, dir.path().into(), false)
+            .await
+            .unwrap();
+        assert!(!offers(&headless));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

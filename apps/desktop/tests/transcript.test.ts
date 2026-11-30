@@ -6,6 +6,7 @@ import {
   commandOutput,
   fromSession,
   lookupLabel,
+  nextStep,
   plain,
   type Row,
   shownOutput,
@@ -219,5 +220,36 @@ describe('tool output', () => {
 
   it('shows text, not terminal escapes', () => {
     expect(plain('\x1b[31mred\x1b[0m and \x1b]8;;http://x\x07link\x1b]8;;\x07')).toBe('red and link');
+  });
+});
+
+describe('the next-step box', () => {
+  const wrapUp = (args: object, extra: object = {}) => call('WrapUp', { arguments: args, ...extra });
+  const asked = { recap: 'Built it.', ask: 'Merge it?', answers: ['Yes, merge', ' Not yet ', 'Third'] };
+
+  it("comes from the last turn's WrapUp, once the turn completed, with at most two answers", () => {
+    expect(nextStep([turn([user('go'), wrapUp(asked), say('Done.')])])).toEqual({
+      turnId: 't1',
+      recap: 'Built it.',
+      ask: 'Merge it?',
+      answers: ['Yes, merge', 'Not yet'],
+    });
+    expect(nextStep([turn([user('go'), wrapUp(asked)], { status: 'inProgress' })])).toBeNull();
+    expect(nextStep([turn([user('go'), wrapUp(asked)], { status: 'interrupted' })])).toBeNull();
+    // Only the last turn's, and none for a sub-agent's call or a failed one.
+    expect(nextStep([turn([wrapUp(asked)]), turn([user('next'), say('ok')], { id: 't2' })])).toBeNull();
+    expect(nextStep([turn([wrapUp(asked, { parentItemId: 'a1' })])])).toBeNull();
+    expect(nextStep([turn([wrapUp(asked, { status: 'failed' })])])).toBeNull();
+  });
+
+  it('is not drawn for a recap alone, as Claude draws none', () => {
+    expect(nextStep([turn([wrapUp({ recap: 'Done.' })])])).toBeNull();
+    expect(nextStep([turn([wrapUp({ recap: 'Done.', ask: 'Go?', answers: [] })])])).toBeNull();
+  });
+
+  it("isn't a row of work, except in Verbose", () => {
+    const t = turn([user('go'), call('Read', { arguments: { file_path: '/a/x' } }), wrapUp(asked), say('Done.')]);
+    expect(kinds(turnRows(t, 'normal'))).toEqual(['user', 'lookups:Read 1 file', 'message']);
+    expect(turnRows(t, 'verbose').some((r) => r.kind === 'tool' && r.call.tool === 'WrapUp')).toBe(true);
   });
 });

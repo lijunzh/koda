@@ -155,6 +155,7 @@ pub fn build_system_prompt(
             "- Koda keeps no history of file changes. Git is how to get them back, so \
              tell the user to commit anything they want to keep.\n",
         );
+        prompt.push_str(WRAP_UP);
     }
 
     // Tool definitions intentionally NOT rendered here — each provider
@@ -511,6 +512,15 @@ fn list_available_agents(project_root: &Path) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// When to call `WrapUp`, in a session a person is in: as Claude Code's
+/// desktop app tells its model to fill its next-step box.
+const WRAP_UP: &str = "\n## Ending a turn\n\n\
+When a turn in which you changed files, ran commands or did multi-step work is done, \
+call `WrapUp` once: a two- or three-sentence recap and, only when the next move is the \
+user's, one question with one or two answers, the one you recommend first. Then write \
+your closing message, your answer in full; the box never replaces it. Skip `WrapUp` for \
+short answers and conversation.\n";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,6 +816,17 @@ mod tests {
         assert!(result.contains("## Executing Actions"));
         assert!(result.contains("## Using Your Tools"));
         assert!(result.contains("## Output"));
+    }
+
+    #[test]
+    fn only_a_session_a_person_is_in_is_told_to_wrap_up() {
+        let env = test_env();
+        let registry = SkillRegistry::default();
+        let attended = build_system_prompt("Base.", &env, true, true, &registry);
+        assert!(attended.contains("## Ending a turn"), "{attended}");
+        assert!(attended.contains("`WrapUp`"));
+        let headless = build_system_prompt("Base.", &env, false, false, &registry);
+        assert!(!headless.contains("WrapUp"), "{headless}");
     }
 
     #[test]

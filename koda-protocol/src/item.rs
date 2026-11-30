@@ -576,7 +576,7 @@ impl ToolKind {
             "Edit" | "Write" | "MemoryWrite" => Self::Edit,
             "Grep" | "Glob" | "RecallContext" | "SearchSessions" | "WebSearch" => Self::Search,
             "Bash" | "Cargo" | "WriteStdin" | "Monitor" => Self::Execute,
-            "TodoWrite" | "AskUser" => Self::Think,
+            "TodoWrite" | "AskUser" | "WrapUp" => Self::Think,
             "WebFetch" => Self::Fetch,
             _ => Self::Other,
         }

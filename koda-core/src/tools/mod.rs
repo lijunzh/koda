@@ -24,6 +24,7 @@
 //! | **MemoryWrite** | `memory` | LocalMutation | Save facts to memory |
 //! | **TodoWrite** | `todo` | ReadOnly | Update session task list (no FS impact) |
 //! | **AskUser** | `ask_user` | ReadOnly | Ask the user a question |
+//! | **WrapUp** | `wrap_up` | ReadOnly | The next-step box at the end of a turn |
 //! | **ActivateSkill** | `skills` | ReadOnly | Load a skill's instructions |
 //! | **ListSkills** | `skills` | ReadOnly | List available skills |
 //!
@@ -108,6 +109,8 @@ pub mod validate;
 pub mod web_fetch;
 /// Web search tool (`WebSearch`).
 pub mod web_search;
+/// The next-step box at the end of a turn (`WrapUp`).
+pub mod wrap_up;
 /// Typing into a background command's terminal (`WriteStdin`).
 pub mod write_stdin;
 
