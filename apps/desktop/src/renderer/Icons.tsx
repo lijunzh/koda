@@ -1,8 +1,10 @@
 // The app's icons: small line drawings of its own, at the size Claude Code's
-// desktop app draws its sidebar and title-bar icons.
+// desktop app draws its sidebar and title-bar icons: an 18-pixel box, whose
+// drawings come out about 14 pixels across, as Claude's do (measured from a
+// capture of its window, 2026-11-29).
 import type { ReactNode } from 'react';
 
-function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
+function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
   return (
     <svg
       className="icon"
@@ -23,7 +25,7 @@ function Icon({ children, size = 16 }: { children: ReactNode; size?: number }) {
 
 export const PlusIcon = () => (
   <Icon>
-    <path d="M8 3v10M3 8h10" />
+    <path d="M8 2.5v11M2.5 8h11" />
   </Icon>
 );
 export const SearchIcon = () => (
@@ -118,5 +120,25 @@ export const ImageIcon = () => (
     <rect x="2.5" y="3" width="11" height="10" rx="1.6" />
     <circle cx="6" cy="6.5" r="1.1" />
     <path d="M3 12l3.5-3.5 2.5 2.5 1.8-1.8L13 11.4" />
+  </Icon>
+);
+/** A chevron pointing down: a menu opens. 10 by 5 pixels, as Claude's beside a title. */
+export const ChevronDownIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4 6.5 8 10.5l4-4" />
+  </Icon>
+);
+/** A chevron pointing right: a submenu, or something folded. */
+export const ChevronRightIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M6.5 3.5 11 8l-4.5 4.5" />
+  </Icon>
+);
+/** Three dots in a row: more actions. 12 pixels across, as Claude's on a session. */
+export const MoreIcon = () => (
+  <Icon>
+    <circle cx="3.5" cy="8" r="0.75" fill="currentColor" stroke="none" />
+    <circle cx="8" cy="8" r="0.75" fill="currentColor" stroke="none" />
+    <circle cx="12.5" cy="8" r="0.75" fill="currentColor" stroke="none" />
   </Icon>
 );

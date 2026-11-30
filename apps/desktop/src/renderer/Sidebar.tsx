@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../protocol/types.gen';
 import { call } from './bridge';
-import { ArchiveIcon, GearIcon, PlusIcon, SearchIcon } from './Icons';
+import { ArchiveIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
 import { byFolder, folderName, type ListedSession, listedPage, type SessionsState, statusLabel, title } from './sessions';
@@ -243,7 +243,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
                     <span className="session-folder">{folderName(session.cwd)}</span>
                   </button>
                   <MenuButton label="Session actions" entries={archivedEntries(session)} className="row-menu" right>
-                    <span aria-hidden>⋯</span>
+                    <MoreIcon />
                   </MenuButton>
                 </li>
               ))}
@@ -310,7 +310,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
                       {label === 'needs you' && <span className="badge needs-you">needs you</span>}
                     </button>
                     <MenuButton label="Session actions" entries={entriesFor(session)} className="row-menu" right>
-                      <span aria-hidden>⋯</span>
+                      <MoreIcon />
                     </MenuButton>
                   </li>
                 );
