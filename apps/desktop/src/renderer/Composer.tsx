@@ -2,7 +2,11 @@
 // steers), Shift+Enter starts a new line, Stop or Esc stops the turn. Enter
 // while the session is still opening sends once it is open. Text added to a
 // turn that was stopped or failed before the model took it comes back here.
+// Files go with the prompt as Claude Code's desktop app attaches them: the
+// "+" button, a drop, a paste, or `@` (`Attachments.tsx`).
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
+import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { type SentSteer, settle, steerId, withDropped } from './steers';
 import { statusLine, type TurnView, workedFor } from './transcript';
@@ -45,6 +49,14 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   const [steers, setSteers] = useState<SentSteer[]>([]);
   const box = useRef<HTMLTextAreaElement>(null);
   const now = useClock(running !== undefined);
+  const attach = useAttachments({ sessionId }, box);
+  // Where the cursor goes once the text `@` changed is drawn.
+  const [cursorAt, setCursorAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (cursorAt === null) return;
+    box.current?.setSelectionRange(cursorAt, cursorAt);
+    setCursorAt(null);
+  }, [cursorAt]);
 
   useEffect(() => box.current?.focus(), [sessionId]);
 
@@ -53,16 +65,19 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   };
 
   const deliver = async (prompt: string) => {
+    const input = attach.input(prompt);
+    if (!input.length) return;
     setText('');
     setError(null);
-    const input = [{ type: 'text' as const, text: prompt }];
+    const held = attach.clear();
     try {
       if (running) {
         try {
           const id = steerId(running.id);
           await call('turn/steer', { sessionId, expectedTurnId: running.id, input, clientUserMessageId: id });
           // Kept once the server has it: one it refused starts the next turn below.
-          setSteers((sent) => [...sent, { id, turnId: running.id, text: prompt }]);
+          const names = held.attachments.map((a) => a.name).join(', ');
+          setSteers((sent) => [...sent, { id, turnId: running.id, text: prompt || names }]);
           return;
         } catch {
           // The turn ended meanwhile: this starts the next one.
@@ -71,6 +86,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
       await call('turn/start', { sessionId, input });
     } catch (e) {
       setText(prompt);
+      attach.restore(held);
       setError((e as Error).message);
     }
   };
@@ -85,7 +101,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
 
   const send = () => {
     const prompt = text.trim();
-    if (!prompt) return;
+    if (!prompt && !attach.any) return;
     if (!ready) {
       // Kept, and sent when the session is open; one that failed to open keeps the text.
       if (!failed) setPending(true);
@@ -111,8 +127,15 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   // pending steers above its composer (`pending_input_preview.rs`).
   const waitingSteers = running ? steers.filter((steer) => steer.turnId === running.id) : [];
 
+  const pickMention = (file: FoundFile) => {
+    const next = attach.choose(text, file);
+    if (!next) return;
+    setText(next.text);
+    setCursorAt(next.cursor);
+  };
+
   return (
-    <div className="composer">
+    <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
       {pending && !running && !failed && (
         <div className="working" data-testid="send-pending">
           <span className="spinner" aria-hidden>
@@ -138,6 +161,8 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
         </ul>
       )}
       {error && <p className="problem">{error}</p>}
+      <MentionList attach={attach} onPick={pickMention} />
+      <AttachmentChips attach={attach} />
       <div className="composer-row">
         <textarea
           ref={box}
@@ -145,12 +170,25 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
           rows={3}
           placeholder={running ? 'Add to what Koda is doing…' : 'Ask Koda…'}
           aria-label="Prompt"
+          onPaste={attach.onPaste}
           onChange={(e) => {
             setText(e.target.value);
+            attach.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.
             setPending(false);
           }}
+          onClick={(e) => attach.typed(text, e.currentTarget.selectionStart)}
+          onBlur={attach.closeSearch}
           onKeyDown={(e) => {
+            const listed = attach.listKey(e, text);
+            if (listed !== false) {
+              e.preventDefault();
+              if (listed !== true) {
+                setText(listed.text);
+                setCursorAt(listed.cursor);
+              }
+              return;
+            }
             // Enter that confirms an input method's candidate doesn't send.
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
@@ -169,17 +207,17 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
             ■
           </button>
         ) : (
-          <button className="send" aria-label="Send" onClick={send} disabled={!ready || !text.trim()}>
+          <button className="send" aria-label="Send" onClick={send} disabled={!ready || (!text.trim() && !attach.any)}>
             ↑
           </button>
         )}
       </div>
-      {foot && (
-        <div className="composer-foot">
-          <div className="foot-left" />
-          <div className="foot-right">{foot}</div>
+      <div className="composer-foot">
+        <div className="foot-left">
+          <AttachButton attach={attach} />
         </div>
-      )}
+        {foot && <div className="foot-right">{foot}</div>}
+      </div>
     </div>
   );
 }

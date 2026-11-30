@@ -1971,3 +1971,118 @@ kbd {
   flex-direction: column;
   gap: 2px;
 }
+
+/* Attachments: chips above the prompt, the "+" under it, and `@`'s list */
+.composer {
+  position: relative;
+}
+.composer.dropping .composer-row {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.attachments {
+  margin-bottom: 6px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.chip .icon {
+  flex: none;
+  color: var(--muted);
+}
+.chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-remove {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+}
+.chip-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.chip-remove .icon {
+  width: 12px;
+  height: 12px;
+}
+.row.user {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.chips.sent {
+  justify-content: flex-end;
+  max-width: 80%;
+}
+.chips.sent .chip {
+  padding-right: 8px;
+  background: var(--raised);
+  border-color: transparent;
+}
+.attach-button .icon {
+  width: 16px;
+  height: 16px;
+}
+.mention-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--menu);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.mention-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: default;
+}
+.mention-list li.meta {
+  color: var(--muted);
+}
+.mention-list li.selected {
+  background: var(--selected);
+}
+.mention-list .icon {
+  flex: none;
+  color: var(--muted);
+}
+.mention-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}

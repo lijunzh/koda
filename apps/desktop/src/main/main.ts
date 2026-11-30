@@ -17,9 +17,11 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import { execFile } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { answerRefusal } from './answers';
+import { type AttachmentDeps, droppedFiles, pastedImage, pickFiles, searchFiles, Vouched } from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
 import { type FolderDeps, openTerminalIn, revealFolder } from './folders';
@@ -151,10 +153,12 @@ async function main() {
   conn.on('messages', (batch) => win?.webContents.send('koda:messages', batch));
 
   ipcMain.handle('koda:status', guarded(() => conn.status));
+  // The files this window may attach to a prompt (`attachments.ts`).
+  const vouched = new Vouched();
   ipcMain.handle(
     'koda:request',
     guarded((method: unknown, params: unknown) => {
-      const why = refusal(method, params);
+      const why = refusal(method, params, vouched);
       if (why) throw new Error(`refused: ${why}`);
       return conn.request(method as string, params ?? {});
     }),
@@ -273,6 +277,34 @@ async function main() {
       }),
   };
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
+  // Files attached to a prompt: picked, dropped, pasted or found by `@`.
+  const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');
+  const attachmentDeps: AttachmentDeps = {
+    request: (method, params) => conn.request(method, params),
+    pickFiles: async () => {
+      const picked = win
+        ? await dialog.showOpenDialog(win, {
+            title: 'Add files or photos',
+            buttonLabel: 'Add',
+            properties: ['openFile', 'multiSelections'],
+          })
+        : { canceled: true, filePaths: [] };
+      return picked.canceled ? [] : picked.filePaths;
+    },
+    kindOf: async (p) => {
+      const found = await stat(p).catch(() => null);
+      return found?.isDirectory() ? 'folder' : found?.isFile() ? 'file' : null;
+    },
+    writeFile: async (p, bytes) => {
+      await mkdir(path.dirname(p), { recursive: true, mode: 0o700 });
+      await writeFile(p, bytes, { mode: 0o600, flag: 'wx' });
+    },
+    pasteFolder,
+  };
+  ipcMain.handle('koda:pickFiles', guarded(() => pickFiles(attachmentDeps, vouched)));
+  ipcMain.handle('koda:droppedFiles', guarded((sent: unknown) => droppedFiles(attachmentDeps, vouched, sent)));
+  ipcMain.handle('koda:pastedImage', guarded((sent: unknown) => pastedImage(attachmentDeps, vouched, sent)));
+  ipcMain.handle('koda:searchFiles', guarded((sent: unknown) => searchFiles(attachmentDeps, vouched, pickedFolders, sent)));
   ipcMain.handle('koda:openTerminal', guarded((sent: unknown) => openTerminalIn(folderDeps, sent)));
   ipcMain.handle(
     'koda:retry',

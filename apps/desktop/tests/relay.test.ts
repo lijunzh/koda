@@ -78,9 +78,35 @@ describe('relay', () => {
     expect(refusal('turn/start', { sessionId: 's', input: text, outputSchema: {} })).toMatch(/outputSchema/);
     expect(refusal('turn/start', { sessionId: 's', input: [] })).toMatch(/input/);
     expect(refusal('turn/start', { sessionId: 's', input: [{ type: 'mention', path: '/etc/passwd', name: 'p' }] })).toMatch(
-      /only text/,
+      /only files the app picked/,
     );
     expect(refusal('turn/start', { input: text })).toMatch(/sessionId/);
+  });
+
+  it('attaches only files the main process handed the page', () => {
+    const vouched = new Set(['/w/koda/src/main.rs', '/tmp/koda-app-pasted/pasted-1.png']);
+    const attachable = { has: (p: unknown) => typeof p === 'string' && vouched.has(p) };
+    const start = (...input: unknown[]) => refusal('turn/start', { sessionId: 's', input }, attachable);
+    const text = { type: 'text', text: 'look' };
+    expect(start(text, { type: 'mention', name: 'main.rs', path: '/w/koda/src/main.rs' })).toBeNull();
+    expect(start(text, { type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png' })).toBeNull();
+    expect(
+      refusal('turn/steer', { sessionId: 's', expectedTurnId: 't', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] }, attachable),
+    ).toBeNull();
+    // Anything else the page names, however it is spelled.
+    expect(start(text, { type: 'mention', name: 'id', path: '/Users/me/.ssh/id_ed25519' })).toMatch(/only files the app/);
+    expect(start(text, { type: 'localImage', path: '/w/koda/src/../../../etc/hosts' })).toMatch(/only files the app/);
+    expect(start(text, { type: 'mention', name: 'm', path: 'src/main.rs' })).toMatch(/only files the app/);
+    // Parts the page doesn't send at all: an inline image, a skill, extra fields.
+    expect(start({ type: 'image', url: 'data:image/png;base64,AA' })).toMatch(/text and attached files/);
+    expect(start({ type: 'skill', name: 's', path: '/w/SKILL.md' })).toMatch(/text and attached files/);
+    expect(start({ type: 'text', text: 'x', text_elements: [] })).toMatch(/a text part is its text/);
+    expect(start({ type: 'mention', path: '/w/koda/src/main.rs' })).toMatch(/name and path/);
+    expect(start({ type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png', detail: 'high' })).toMatch(/path/);
+    // With nothing vouched for, as before attachments: text only.
+    expect(refusal('turn/start', { sessionId: 's', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] })).toMatch(
+      /only files the app/,
+    );
   });
 
   it('refuses what is not a method and params that are not an object', () => {

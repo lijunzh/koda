@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Session } from '../protocol/types.gen';
+import type { Session, UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
@@ -29,7 +29,7 @@ interface PaneState {
   /** The session as the server just made it, for a fork. */
   initial?: Session;
   /** A new session's first prompt. */
-  firstPrompt?: string;
+  firstPrompt?: UserInput[];
   /** An archived session, shown to read. */
   archived?: boolean;
   /** Where a search result opened it: the conversation shows that item. */
@@ -206,7 +206,7 @@ export function App() {
   const open = useCallback(
     (
       id: string,
-      options: { session?: Session; beside?: boolean; pane?: number; firstPrompt?: string; archived?: boolean; item?: string | null } = {},
+      options: { session?: Session; beside?: boolean; pane?: number; firstPrompt?: UserInput[]; archived?: boolean; item?: string | null } = {},
     ) => {
       const { panes, focused } = current.current;
       const place = options.item ? { item: options.item, n: nextPlace++ } : undefined;
@@ -407,7 +407,7 @@ export function App() {
               ) : (
                 <NewSession
                   sessions={sessions}
-                  onStarted={(session, prompt) => open(session.id, { pane: i, firstPrompt: prompt })}
+                  onStarted={(session, input) => open(session.id, { pane: i, firstPrompt: input })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
               )}
