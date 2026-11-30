@@ -28,37 +28,39 @@ pub const MAX_ANSWERS: usize = 2;
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
         name: NAME.to_string(),
-        description: "Fill the next-step box shown under your last message when a turn's \
-            work is done: a short recap and, when the turn leaves the user a decision or a \
-            step to take, one question with buttons that answer it. Call it once, when the \
-            work is done, in a turn where you changed files, ran commands or did multi-step \
-            work; skip it for short answers and conversation. Then write your closing \
-            message, your answer in full, after it: the box never replaces it."
+        description: "Fill the next-step box shown under your answer: a short recap and, \
+            when the next move is the user's call, one question with buttons that answer it. \
+            Every turn in which you changed files, ran commands or did multi-step work ends \
+            with one call, made once the work is done and before your closing message. Skip \
+            it for short answers, conversation and a quick read-and-explain turn. Most turns \
+            leave no question: send the recap alone and no box is drawn. After the call, write \
+            your closing message, your answer in full: the box never replaces it."
             .to_string(),
         parameters: json!({
             "type": "object",
             "properties": {
                 "recap": {
                     "type": "string",
-                    "description": "Two or three short sentences to the user: what is now \
-                        true or changed, then where it stands, including what is not done \
-                        or not verified. No recommendation here."
+                    "description": "Two or three short sentences to the user, about 300 \
+                        characters: what is now true or changed, then where it stands, \
+                        including what is not done or not verified. No recommendation here."
                 },
                 "ask": {
                     "type": "string",
-                    "description": "The one question, only when the next move is the user's \
-                        (a choice, a go-ahead, an approval): the decision alone, in one short \
-                        sentence, without reasons or the options the answers give. Omit it \
-                        when nothing waits on the user; then no box is drawn."
+                    "description": "One question, only when the next move is the user's call: \
+                        a choice of approach, a go-ahead or an approval. The decision alone, in \
+                        one short sentence, without reasons, a recommendation or the options \
+                        the answers give. Omit it when nothing waits on the user."
                 },
                 "answers": {
                     "type": "array",
                     "items": { "type": "string" },
                     "maxItems": MAX_ANSWERS,
-                    "description": "One or two answers to `ask`, 1 to 3 words each, in the \
-                        user's words (\"Yes, fix it\", \"Not now\"). Put the one you recommend \
-                        first: it is the primary button. A click sends it as the user's next \
-                        message. Required with `ask`."
+                    "description": "The buttons that answer `ask`, required with it: 1 to 3 \
+                        words each, as the user would reply (\"Yes, fix it\", \"Not now\"). \
+                        The first accepts your recommendation and is the primary button; add a \
+                        second only when it is a realistic alternative. A click sends the \
+                        words as the user's next message."
                 }
             },
             "required": ["recap"]
@@ -195,6 +197,6 @@ mod tests {
         let answers = def.parameters["properties"]["answers"]["description"]
             .as_str()
             .unwrap();
-        assert!(answers.contains("recommend first"), "{answers}");
+        assert!(answers.contains("accepts your recommendation"), "{answers}");
     }
 }
