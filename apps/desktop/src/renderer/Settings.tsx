@@ -58,6 +58,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['Ctrl T', 'Hide or show the plan'],
   ['⌘.', 'Hide or show the side panel'],
   ['⌘⇧D', 'Open Changes in the side panel'],
+  ['⇧⌘B', 'Open the Browser'],
   ['⇧⌘F', 'Open Files'],
   ['⌘J', 'Open the Terminal'],
   ['⌘;', 'Open a side chat'],

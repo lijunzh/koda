@@ -1,0 +1,178 @@
+// The Browser pane, as Claude Code's desktop app has one (Lijun's
+// screenshots, 2026-11-29): Back, Forward, Reload and "Type a URL" over
+// the page, and a "⋯" of Open in your browser, Copy link, Save screenshot,
+// Open HTML file, Viewport and Clear browsing data; empty, it offers to
+// find a dev server to preview. The page is the main process's
+// (`browser-views.ts`), laid over this pane's place; it steps aside while
+// a menu or a dialog of the app's is open, since it is drawn above them.
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { BrowserState } from '../main/browser';
+import { BackIcon, ForwardIcon, GlobeIcon, MoreIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
+
+let next = 1;
+
+/** Whether something of the app's is open over the panes: a menu, a dialog. */
+function covered(): boolean {
+  return Boolean(document.querySelector('[role="menu"], [role="dialog"], .overlay'));
+}
+
+interface Props {
+  onActions(actions: ReactNode): void;
+}
+
+export function BrowserPane({ onActions }: Props) {
+  const [id] = useState(() => `browser-${next++}`);
+  const [state, setState] = useState<BrowserState | null>(null);
+  const [typed, setTyped] = useState('');
+  const [viewport, setViewport] = useState<'responsive' | 'mobile' | 'tablet'>('responsive');
+  const [servers, setServers] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const place = useRef<HTMLDivElement>(null);
+  const shown = Boolean(state?.url);
+
+  useEffect(() => {
+    void window.koda.browserOpen(id);
+    const stop = window.koda.onBrowserState((s) => {
+      if (s.id !== id) return;
+      setState(s);
+      setTyped(s.url);
+    });
+    return () => {
+      stop();
+      void window.koda.browserClose(id).catch(() => {});
+    };
+  }, [id]);
+
+  // The page goes where the pane is, and nowhere while it is hidden or covered.
+  useEffect(() => {
+    const el = place.current;
+    if (!el) return;
+    let last = '';
+    const report = () => {
+      const r = el.getBoundingClientRect();
+      const visible = shown && r.width > 0 && r.height > 0 && el.offsetParent !== null && !covered();
+      const rect = visible ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+      const key = JSON.stringify(rect);
+      if (key === last) return;
+      last = key;
+      void window.koda.browserPlace(id, rect).catch(() => {});
+    };
+    const resize = new ResizeObserver(report);
+    resize.observe(el);
+    const dom = new MutationObserver(report);
+    dom.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
+    window.addEventListener('resize', report);
+    report();
+    return () => {
+      resize.disconnect();
+      dom.disconnect();
+      window.removeEventListener('resize', report);
+      void window.koda.browserPlace(id, null).catch(() => {});
+    };
+  }, [id, shown]);
+
+  const go = (text: string) => {
+    setError(null);
+    void window.koda.browserGo(id, text).catch((e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')));
+  };
+  const menuAct = (action: string, value?: string) => void window.koda.browserMenu(id, action, value).catch(() => {});
+
+  const menu: Entry[] = [
+    { type: 'item', id: 'external', label: 'Open in your browser', disabled: !shown, onPick: () => menuAct('openExternal') },
+    { type: 'item', id: 'copy', label: 'Copy link', disabled: !shown, onPick: () => menuAct('copyLink') },
+    { type: 'item', id: 'shot', label: 'Save screenshot', disabled: !shown, onPick: () => menuAct('screenshot') },
+    { type: 'item', id: 'file', label: 'Open HTML file…', onPick: () => menuAct('openFile') },
+    { type: 'separator' },
+    {
+      type: 'submenu',
+      id: 'viewport',
+      label: 'Viewport',
+      detail: viewport[0].toUpperCase() + viewport.slice(1),
+      entries: (['responsive', 'mobile', 'tablet'] as const).map(
+        (v): Entry => ({
+          type: 'item',
+          id: v,
+          label: v[0].toUpperCase() + v.slice(1),
+          checked: viewport === v,
+          onPick: () => {
+            setViewport(v);
+            menuAct('viewport', v);
+          },
+        }),
+      ),
+    },
+    { type: 'item', id: 'cookies', label: 'Keep cookies', detail: 'Until quit', disabled: true, onPick: () => {} },
+    { type: 'item', id: 'clear', label: 'Clear browsing data', danger: true, onPick: () => menuAct('clear') },
+  ];
+
+  useEffect(() => {
+    onActions(
+      <MenuButton label="Browser settings" entries={menu} right className="icon-button">
+        <MoreIcon />
+      </MenuButton>,
+    );
+    return () => onActions(null);
+    // `menu` follows what the page shows.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, viewport]);
+
+  return (
+    <div className="browser-pane" data-testid="browser-pane">
+      <div className="browser-bar">
+        <button className="icon-button" aria-label="Back" disabled={!state?.canGoBack} onClick={() => void window.koda.browserAct(id, 'back')}>
+          <BackIcon />
+        </button>
+        <button
+          className="icon-button"
+          aria-label="Forward"
+          disabled={!state?.canGoForward}
+          onClick={() => void window.koda.browserAct(id, 'forward')}
+        >
+          <ForwardIcon />
+        </button>
+        <button
+          className="icon-button"
+          aria-label={state?.loading ? 'Stop' : 'Reload'}
+          disabled={!shown}
+          onClick={() => void window.koda.browserAct(id, state?.loading ? 'stop' : 'reload')}
+        >
+          {state?.loading ? '✕' : '↻'}
+        </button>
+        <input
+          className="browser-url"
+          aria-label="Address"
+          placeholder="Type a URL"
+          value={typed}
+          spellCheck={false}
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(typed);
+          }}
+        />
+      </div>
+      {error && <p className="problem browser-error">{error}</p>}
+      <div className="browser-page" ref={place} data-testid="browser-page">
+        {!shown && (
+          <div className="files-empty">
+            <GlobeIcon />
+            <p>Browse</p>
+            <p className="meta">Type a URL to open a site. Koda's model doesn't use this page; it's yours.</p>
+            <p className="meta">
+              Preview your app instead?{' '}
+              <button className="link" onClick={() => void window.koda.browserDetect().then(setServers)}>
+                Detect dev server
+              </button>
+            </p>
+            {servers && servers.length === 0 && <p className="meta">No dev server answers on the usual ports.</p>}
+            {servers?.map((url) => (
+              <button key={url} className="link" onClick={() => go(url)}>
+                {url}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

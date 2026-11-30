@@ -3,6 +3,7 @@
 import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session, SessionForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
+import type { BrowserState } from '../main/browser';
 
 export type { Attachment, FoundFile, ServerStatus };
 
@@ -31,6 +32,14 @@ interface KodaBridge {
   deleteSession(id: string): Promise<boolean>;
   startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
   closeSideChat(target: { sessionId: string }): Promise<void>;
+  browserOpen(id: string): Promise<void>;
+  browserPlace(id: string, rect: { x: number; y: number; width: number; height: number } | null): Promise<void>;
+  browserGo(id: string, url: string): Promise<void>;
+  browserAct(id: string, action: 'back' | 'forward' | 'reload' | 'stop'): Promise<void>;
+  browserMenu(id: string, action: string, value?: string): Promise<void>;
+  browserClose(id: string): Promise<void>;
+  browserDetect(): Promise<string[]>;
+  onBrowserState(listener: (state: BrowserState) => void): () => void;
   filesList(target: { sessionId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
   fileRead(target: {
     sessionId: string;

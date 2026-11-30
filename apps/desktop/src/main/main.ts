@@ -34,6 +34,7 @@ import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
 import { listFolder, readFileIn, writeFileIn } from './files';
+import { BrowserViews } from './browser-views';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -356,6 +357,18 @@ async function main() {
       return answer.response === 0;
     },
   };
+  // The Browser pane's pages (`browser-views.ts`).
+  const browsers = new BrowserViews(
+    () => win,
+    (state) => win?.webContents.send('koda:browserState', state),
+  );
+  ipcMain.handle('koda:browserOpen', guarded((id: unknown) => browsers.open(id)));
+  ipcMain.handle('koda:browserPlace', guarded((id: unknown, rect: unknown) => browsers.place(id, rect)));
+  ipcMain.handle('koda:browserGo', guarded((id: unknown, url: unknown) => browsers.go(id, url)));
+  ipcMain.handle('koda:browserAct', guarded((id: unknown, action: unknown) => browsers.act(id, action)));
+  ipcMain.handle('koda:browserMenu', guarded((id: unknown, action: unknown, value: unknown) => browsers.menu(id, action, value)));
+  ipcMain.handle('koda:browserClose', guarded((id: unknown) => browsers.close(id)));
+  ipcMain.handle('koda:browserDetect', guarded(() => BrowserViews.detect()));
   // The Files pane: the session's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));

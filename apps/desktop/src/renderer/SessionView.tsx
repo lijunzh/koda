@@ -19,6 +19,7 @@ import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
 import { FilesPane } from './FilesPane';
+import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
@@ -92,6 +93,7 @@ export function SessionView({
   const [paneActions, setPaneActions] = useState<Partial<Record<PaneKind, ReactNode>>>({});
   const terminalActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, terminal: actions })), []);
   const filesActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, files: actions })), []);
+  const browserActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, browser: actions })), []);
   const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
   // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
   const setSide = (next: SideState | ((state: SideState) => SideState)) =>
@@ -124,6 +126,12 @@ export function SessionView({
       if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         setSideState((state) => withPane(state, 'changes'));
+        setSideShown(true);
+      }
+      // Shift+Cmd+B opens the Browser, as in Claude Code's desktop app.
+      if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSideState((state) => withPane(state, 'browser'));
         setSideShown(true);
       }
       // Shift+Cmd+F opens Files, as in Claude Code's desktop app.
@@ -337,7 +345,9 @@ export function SessionView({
             onHide={() => setSideShown(false)}
             actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : (paneActions[kind] ?? null))}
             render={(kind) =>
-              kind === 'files' ? (
+              kind === 'browser' ? (
+                <BrowserPane onActions={browserActions} />
+              ) : kind === 'files' ? (
                 <FilesPane key={selected.id} sessionId={selected.id} onActions={filesActions} />
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />

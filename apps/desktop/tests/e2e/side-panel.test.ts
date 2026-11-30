@@ -54,7 +54,7 @@ describe.skipIf(!koda)('the side panel', () => {
     const side = page.getByTestId('side-panel');
     await side.getByRole('button', { name: 'Open a pane' }).click();
     const menu = page.getByRole('menu', { name: 'Open a pane' });
-    expect(await menu.getByRole('menuitem').allTextContents()).toEqual(['Changes⇧⌘D', 'Files⇧⌘F', 'Terminal⌘J', 'Side chat⌘;', 'Background tasks']);
+    expect(await menu.getByRole('menuitem').allTextContents()).toEqual(['Changes⇧⌘D', 'Browser⇧⌘B', 'Files⇧⌘F', 'Terminal⌘J', 'Side chat⌘;', 'Background tasks']);
     expect(await menu.locator('hr').count()).toBe(1);
     await menu.getByRole('menuitem', { name: /Background tasks/ }).click();
 
