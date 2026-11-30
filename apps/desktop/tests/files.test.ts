@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FileWatches, type FilesDeps, listFolder, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { languageFor } from '../src/renderer/CodeEditor';
 import { filterTree } from '../src/renderer/FilesPane';
 
 function setup() {
@@ -109,5 +110,15 @@ describe('the file tree filter', () => {
       ['src', [{ name: 'main.ts', path: 'src/main.ts', kind: 'file' as const }]],
     ]);
     expect([...filterTree(children, 'MAIN')].sort()).toEqual(['src', 'src/main.ts']);
+  });
+});
+
+describe("the editor's language", () => {
+  it('follows the file name, and is none for a name it does not know', () => {
+    expect(languageFor('src/main.ts')?.name).toBe('TypeScript');
+    expect(languageFor('koda-core/src/lib.rs')?.name).toBe('Rust');
+    expect(languageFor('notes/README.md')?.name).toBe('Markdown');
+    expect(languageFor('Dockerfile')?.name).toBe('Dockerfile');
+    expect(languageFor('data.unknownext')).toBeNull();
   });
 });

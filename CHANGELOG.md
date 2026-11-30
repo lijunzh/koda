@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **The desktop app's Files pane shows code in colour.** Its editor is now CodeMirror, as Claude Code's is, with line numbers and folding; the language comes from the file's name. It was a plain text box. See [Files](docs/src/desktop-conversation.md#files).
 - **The desktop app's window opens at Claude Code's size, and where you left it.** 1200 by 800 the first time (it was 1100 by 760), no smaller than 600 by 400, and after that at the size and place it closed at, maximized or not, while that place is on a connected display. See [Sessions and the window](docs/src/desktop-sessions.md#the-top-bar).
 
 ### Fixed

@@ -1,12 +1,16 @@
 // The Files pane, as Claude Code's desktop app has one: Shift+Cmd+F opens
-// the session's folder as a tree; a file picked opens beside it, and what
-// is typed is saved to it; "?" searches the folder.
+// the session's folder as a tree; a file picked opens beside it, code in
+// colour, and what is typed is saved to it; "?" searches the folder.
+import type { Locator } from 'playwright-core';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+
+/** The editor's text: its lines, all drawn for files this small. */
+const editorText = (editor: Locator) => editor.locator('.cm-line').allTextContents().then((lines) => lines.join('\n'));
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -52,7 +56,8 @@ describe.skipIf(!koda)('the files pane', () => {
     // A file opens; typing saves it.
     await tree.getByRole('button', { name: 'notes.md' }).click();
     const text = pane.getByRole('textbox', { name: 'File text' });
-    await expect.poll(() => text.inputValue()).toBe('first line\n');
+    const editor = pane.getByTestId('code-editor');
+    await expect.poll(() => editorText(editor)).toBe('first line\n');
     await text.click();
     await page.keyboard.press('Meta+ArrowDown');
     await page.keyboard.type('second line\n');
@@ -66,7 +71,26 @@ describe.skipIf(!koda)('the files pane', () => {
     await filter.fill('?deep');
     await tree.getByRole('button', { name: 'src/deep.ts' }).waitFor({ timeout: 10_000 });
     await tree.getByRole('button', { name: 'src/deep.ts' }).click();
-    await expect.poll(() => text.inputValue()).toBe('export const x = 1;\n');
+    await expect.poll(() => editorText(editor)).toBe('export const x = 1;\n');
+
+    // Code in colour, the conversation's: a keyword as its keywords, a
+    // number as its numbers, a name in the text's own colour. Drawn under the
+    // page's content policy, which refuses styles made in a <style> element.
+    const colour = (word: string) =>
+      editor.locator('.cm-line span', { hasText: new RegExp(`^${word}$`) }).first().evaluate((el) => getComputedStyle(el).color);
+    const like = (cls: string) =>
+      page.evaluate((c) => {
+        const probe = document.createElement('span');
+        probe.className = c;
+        document.body.append(probe);
+        const value = getComputedStyle(probe).color;
+        probe.remove();
+        return value;
+      }, cls);
+    await expect.poll(() => colour('export'), { timeout: 10_000 }).toBe(await like('hljs-keyword'));
+    expect(await colour('1')).toBe(await like('hljs-number'));
+    expect(await colour('export')).not.toBe(await colour('1'));
+    expect(await page.evaluate(() => getComputedStyle(document.body).color)).not.toBe(await colour('export'));
   });
 
   it('shows what changes on disk: the tree lists again, and the open file reloads unless edited', async () => {
@@ -96,7 +120,8 @@ describe.skipIf(!koda)('the files pane', () => {
     await tree.getByRole('button', { name: 'src' }).click();
     await tree.getByRole('button', { name: 'notes.md' }).click();
     const text = pane.getByRole('textbox', { name: 'File text' });
-    await expect.poll(() => text.inputValue()).toBe('one\n');
+    const editor = pane.getByTestId('code-editor');
+    await expect.poll(() => editorText(editor)).toBe('one\n');
     // The watches start a moment after the pane shows them.
     await page.waitForTimeout(500);
 
@@ -108,7 +133,9 @@ describe.skipIf(!koda)('the files pane', () => {
 
     // The open file, changed elsewhere, reloads.
     writeFileSync(path.join(project, 'notes.md'), 'two\n');
-    await expect.poll(() => text.inputValue(), { timeout: 10_000 }).toBe('two\n');
+    await expect.poll(() => editorText(editor), { timeout: 10_000 }).toBe('two\n');
+    // Read again, not typed: nothing to save.
+    expect(await pane.getByTestId('file-status').textContent()).toBe('Saved');
 
     // With edits not saved, they stay, and the pane says it changed.
     await page.getByRole('button', { name: 'Files settings' }).click();
@@ -118,9 +145,9 @@ describe.skipIf(!koda)('the files pane', () => {
     await page.keyboard.type('mine');
     writeFileSync(path.join(project, 'notes.md'), 'three\n');
     await pane.getByTestId('file-stale').waitFor({ timeout: 10_000 });
-    expect(await text.inputValue()).toBe('two\nmine');
+    expect(await editorText(editor)).toBe('two\nmine');
     await pane.getByTestId('file-stale').getByRole('button', { name: 'Reload' }).click();
-    await expect.poll(() => text.inputValue(), { timeout: 10_000 }).toBe('three\n');
+    await expect.poll(() => editorText(editor), { timeout: 10_000 }).toBe('three\n');
     await expect(pane.getByTestId('file-stale').count()).resolves.toBe(0);
   });
 });
