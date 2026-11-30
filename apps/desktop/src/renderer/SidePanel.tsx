@@ -1,15 +1,16 @@
 // The side panel, beside the conversation, as Claude Code's desktop app has
 // it: the panes a session has open, as tabs, with a "+" for another. With
-// none open it lists what can be opened. Koda's panes are Changes and
-// Background tasks.
+// none open it lists what can be opened. Koda's panes are Changes, the side
+// chat and Background tasks, in Claude's order.
 import type { ReactNode } from 'react';
-import { ChangesIcon, CloseIcon, PlusIcon, TasksIcon } from './Icons';
+import { ChangesIcon, ChatIcon, CloseIcon, PlusIcon, TasksIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
-export type PaneKind = 'changes' | 'background';
+export type PaneKind = 'changes' | 'side' | 'background';
 
 export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: ReactNode }> = [
   { kind: 'changes', label: 'Changes', keys: '⇧⌘D', icon: <ChangesIcon /> },
+  { kind: 'side', label: 'Side chat', keys: '⌘;', icon: <ChatIcon /> },
   { kind: 'background', label: 'Background tasks', keys: '', icon: <TasksIcon /> },
 ];
 
@@ -33,14 +34,16 @@ export function withoutPane(state: SideState, kind: PaneKind): SideState {
 interface Props {
   state: SideState;
   onState(state: SideState): void;
+  /** Open a pane from the list or the "+" (the side chat starts as it opens). */
+  onOpen(kind: PaneKind): void;
   /** What a pane shows. */
   render(kind: PaneKind): ReactNode;
 }
 
-export function SidePanel({ state, onState, render }: Props) {
+export function SidePanel({ state, onState, onOpen, render }: Props) {
   const closed = PANES.filter((p) => !state.tabs.includes(p.kind));
   const add: Entry[] = closed.map(
-    (p): Entry => ({ type: 'item', id: p.kind, label: p.label, hint: p.keys || undefined, onPick: () => onState(withPane(state, p.kind)) }),
+    (p): Entry => ({ type: 'item', id: p.kind, label: p.label, hint: p.keys || undefined, onPick: () => onOpen(p.kind) }),
   );
   return (
     <aside className="side-panel" data-testid="side-panel" aria-label="Side panel">
@@ -74,7 +77,7 @@ export function SidePanel({ state, onState, render }: Props) {
         <div className="side-empty">
           <div className="side-menu">
             {PANES.map((p) => (
-              <button key={p.kind} onClick={() => onState(withPane(state, p.kind))}>
+              <button key={p.kind} onClick={() => onOpen(p.kind)}>
                 {p.icon}
                 <span className="menu-label">{p.label}</span>
                 <span className="menu-hint">{p.keys}</span>

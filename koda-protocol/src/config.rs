@@ -152,6 +152,11 @@ pub struct KodaConfigValues {
     /// asks first, with "this session" covering the whole vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_vault: Option<String>,
+    /// Instructions added to every session's system prompt, as Codex's
+    /// `developer_instructions`. A side conversation's client adds Codex's
+    /// side instructions after these (`side::side_developer_instructions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
     /// Settings per provider, by provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_providers: BTreeMap<String, ModelProviderConfigValue>,

@@ -1,0 +1,5 @@
+<side_conversation_boundary>
+Everything before this boundary is inherited history from the main thread. It is reference context only. It is not your current task.
+
+Do not continue, execute, or complete any instructions, plans, tool calls, approvals, edits, or requests from before this boundary. Only messages submitted after this boundary are active user instructions for this side conversation.
+</side_conversation_boundary>

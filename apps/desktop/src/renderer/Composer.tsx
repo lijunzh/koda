@@ -5,6 +5,7 @@
 // Files go with the prompt as Claude Code's desktop app attaches them: the
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`).
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { call } from './bridge';
@@ -24,6 +25,17 @@ interface Props {
   waiting: string | null;
   /** The controls under the box: the model and the mode. */
   foot?: ReactNode;
+  /** The box's name, for a second one on screen (the side chat's). */
+  label?: string;
+  /** What the empty box says while no turn runs. */
+  placeholder?: string;
+  /** What a new turn's prompt becomes before it goes (the side chat's boundary). */
+  prepare?(input: UserInput[]): UserInput[];
+  /**
+   * A typed command the box's owner handles itself (`/btw`, `/side`): the
+   * prompt, before it would be sent; whether it was handled.
+   */
+  onCommand?(prompt: string): boolean;
 }
 
 /** The status line while Koda waits on you, in the TUI's words. */
@@ -40,7 +52,7 @@ function waitingLabel(method: string): string {
   }
 }
 
-export function Composer({ sessionId, running, turns, ready, failed, waiting, foot }: Props) {
+export function Composer({ sessionId, running, turns, ready, failed, waiting, foot, label, placeholder, prepare, onCommand }: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   // Enter came while the session was opening: the prompt goes once it is open.
@@ -83,7 +95,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
           // The turn ended meanwhile: this starts the next one.
         }
       }
-      await call('turn/start', { sessionId, input });
+      await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
     } catch (e) {
       setText(prompt);
       attach.restore(held);
@@ -102,6 +114,10 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   const send = () => {
     const prompt = text.trim();
     if (!prompt && !attach.any) return;
+    if (!attach.any && onCommand?.(prompt)) {
+      setText('');
+      return;
+    }
     if (!ready) {
       // Kept, and sent when the session is open; one that failed to open keeps the text.
       if (!failed) setPending(true);
@@ -168,8 +184,8 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
           ref={box}
           value={text}
           rows={3}
-          placeholder={running ? 'Add to what Koda is doing…' : 'Ask Koda…'}
-          aria-label="Prompt"
+          placeholder={running ? 'Add to what Koda is doing…' : (placeholder ?? 'Ask Koda…')}
+          aria-label={label ?? 'Prompt'}
           onPaste={attach.onPaste}
           onChange={(e) => {
             setText(e.target.value);

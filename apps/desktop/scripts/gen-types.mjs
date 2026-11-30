@@ -1,7 +1,9 @@
 // TypeScript types for Koda's protocol, generated from the schema the Rust
 // types produce (docs/src/protocol-schema.json, which a koda-protocol test
 // keeps current). Writes src/protocol/types.gen.ts, which isn't committed:
-// the page can't drift from the server it ships with.
+// the page can't drift from the server it ships with. Also writes
+// src/protocol/side.gen.ts: the words a side chat is opened with, which
+// koda-protocol keeps for the TUI's `/side` too (`koda-protocol/src/side.rs`).
 import { compile } from 'json-schema-to-typescript';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -55,3 +57,12 @@ ts += `export interface Notifications {\n${table(schema.notifications, ['params'
 ts += `export interface ServerRequests {\n${table(schema.serverRequests, ['params', 'result'])}\n}\n`;
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, ts);
+
+// A side chat's instructions and boundary, the TUI's words.
+const sideText = (file) => readFileSync(join(app, '../../koda-protocol/src', file), 'utf8');
+writeFileSync(
+  join(app, 'src/protocol/side.gen.ts'),
+  '/* Generated from koda-protocol/src/side_*.txt by scripts/gen-types.mjs. Do not edit. */\n' +
+    `export const SIDE_DEVELOPER_INSTRUCTIONS = ${JSON.stringify(sideText('side_instructions.txt'))};\n` +
+    `export const SIDE_BOUNDARY = ${JSON.stringify(sideText('side_boundary.txt'))};\n`,
+);

@@ -8,9 +8,10 @@ import type { Place, Selected } from './App';
 import { call, type RpcMessage } from './bridge';
 import { type ControlsState, controlsFor, withControls } from './controls';
 import { type TurnDiffs, withDiffs } from './diffs';
-import type { Pending } from './requests';
+import { forSession, type Pending } from './requests';
 import type { ListedSession } from './sessions';
 import { SessionView } from './SessionView';
+import { useSideChat } from './sideChat';
 import { fromSession, type TranscriptState, type View, withEvents } from './transcript';
 
 export type Listener = (batch: readonly RpcMessage[]) => void;
@@ -29,6 +30,8 @@ interface Props {
   subscribe(listener: Listener): () => void;
   listed?: ListedSession;
   requests: Pending[];
+  /** Everything the server waits on the user for: the side chat's requests are among them. */
+  pending: readonly Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
   view: View;
   onView(view: View): void;
@@ -41,7 +44,9 @@ interface Props {
   onClose?(): void;
 }
 
-export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onClose }: Props) {
+export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onClose }: Props) {
+  // The session's side chat (Cmd+;), while it is open.
+  const side = useSideChat(id, subscribe);
   const [selected, setSelected] = useState<Selected>({ id });
   const [transcript, setTranscript] = useState<TranscriptState | null>(null);
   const [controls, setControls] = useState<ControlsState | null>(null);
@@ -125,6 +130,8 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       view={view}
       onView={onView}
       requests={requests}
+      side={side}
+      sideRequests={side.id ? forSession(pending, side.id) : []}
       controls={controls}
       diffs={diffs}
       planShown={planShown}

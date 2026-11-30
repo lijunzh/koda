@@ -15,7 +15,9 @@ import { ReviewPanel } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { SessionDetails } from './SessionDetails';
 import { Background } from './SessionExtras';
-import { type SideState, SidePanel, withPane } from './SidePanel';
+import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
+import type { SideChat } from './sideChat';
+import { SideChatPane } from './SideChatPane';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
 import { useWorkingTree } from './workingTree';
@@ -37,6 +39,9 @@ interface Props {
   onView(view: View): void;
   /** What the server waits on the user for in this session. */
   requests: Pending[];
+  /** The session's side chat, and what it waits on the user for. */
+  side: SideChat;
+  sideRequests: Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
   controls: ControlsState | null;
   /** The turns' diffs the server sent while they ran. */
@@ -65,6 +70,8 @@ export function SessionView({
   view,
   onView,
   requests,
+  side: sideChat,
+  sideRequests,
   onAnswer,
   controls,
   diffs,
@@ -77,8 +84,25 @@ export function SessionView({
   const [renaming, setRenaming] = useState<string | null>(null);
   // The side panel: whether it shows, and the panes open in it.
   const [sideShown, setSideShown] = useState(false);
-  const [side, setSide] = useState<SideState>({ tabs: [], active: null });
+  const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
+  // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
+  const setSide = (next: SideState | ((state: SideState) => SideState)) =>
+    setSideState((state) => {
+      const after = typeof next === 'function' ? next(state) : next;
+      if (state.tabs.includes('side') && !after.tabs.includes('side')) sideChat.close();
+      return after;
+    });
   const view$ = useRef<HTMLElement>(null);
+  // The side chat's tab, opened and in front, and the chat started (with a
+  // question, asked): Cmd+;, the "+", or `/btw` and `/side` in the prompt box.
+  const openSideChat = (question?: string) => {
+    setSideState((state) => withPane(state, 'side'));
+    setSideShown(true);
+    sideChat.start(question);
+  };
+  const openPane = (kind: PaneKind) => (kind === 'side' ? openSideChat() : setSide((state) => withPane(state, kind)));
+  const opener = useRef(openSideChat);
+  opener.current = openSideChat;
   // Cmd+. hides or shows the side panel and Shift+Cmd+D opens Changes in
   // it, as in Claude Code's desktop app; in split view, for the focused pane.
   useEffect(() => {
@@ -91,15 +115,20 @@ export function SessionView({
       }
       if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        setSide((state) => withPane(state, 'changes'));
+        setSideState((state) => withPane(state, 'changes'));
         setSideShown(true);
+      }
+      // Cmd+; opens the side chat, as in Claude Code's desktop app.
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === ';') {
+        e.preventDefault();
+        opener.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const showChanges = () => {
-    setSide((state) => withPane(state, 'changes'));
+    setSideState((state) => withPane(state, 'changes'));
     setSideShown(true);
   };
   const [error, setError] = useState<string | null>(null);
@@ -242,6 +271,14 @@ export function SessionView({
               ready={Boolean(session)}
               failed={Boolean(selected.error) && !session}
               waiting={requests[0]?.method ?? null}
+              onCommand={(prompt) => {
+                // `/btw` and `/side` open the side chat, as Claude Code's `/btw`
+                // and Codex's `/side` do; with a question, it is asked there.
+                const command = /^\/(btw|side)(?:\s+([\s\S]*))?$/.exec(prompt);
+                if (!command) return false;
+                openSideChat(command[2]);
+                return true;
+              }}
               foot={
                 controls && (
                   <SessionControls
@@ -261,8 +298,11 @@ export function SessionView({
           <SidePanel
             state={side}
             onState={setSide}
+            onOpen={openPane}
             render={(kind) =>
-              kind === 'changes' ? (
+              kind === 'side' ? (
+                <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} />
+              ) : kind === 'changes' ? (
                 <ReviewPanel
                   key={selected.id}
                   sessionId={selected.id}

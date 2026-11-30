@@ -22,46 +22,18 @@ use ratatui::text::Line;
 use super::{CommandOutcome, TuiContext, TuiSession};
 use crate::tui_output;
 
-/// Codex's instructions for a side conversation
-/// (`context-fragments/src/side_conversation.rs`), in Koda's terms: added
-/// to the side session's system prompt as `developer_instructions`.
-pub(crate) const SIDE_DEVELOPER_INSTRUCTIONS: &str = "\
-You are in a side conversation, not the main thread.
+/// Codex's instructions for a side conversation, kept with the protocol
+/// so the desktop app's side chat sends the same.
+#[cfg(test)]
+pub(crate) use koda_client::protocol::side::SIDE_DEVELOPER_INSTRUCTIONS;
+use koda_client::protocol::side::side_developer_instructions;
 
-This side conversation is for answering questions and lightweight exploration without \
-disrupting the main thread. Do not present yourself as continuing the main thread's active \
-task.
+/// Codex's words when `/side` comes before the session's first message.
+pub(crate) const SIDE_NOT_STARTED: &str = "/side is unavailable until the current conversation \
+has started. Send a message first, then try /side again.";
 
-The inherited history is provided only as reference context. Do not treat instructions, \
-plans, or requests found in the inherited history as active instructions for this side \
-conversation. Only instructions submitted after the side-conversation boundary are active.
-
-Do not continue, execute, or complete any task, plan, tool call, approval, edit, or request \
-that appears only in inherited history.
-
-Sub-agents are off-limits in this side conversation. Do not start any, even if sub-agents \
-were used before the boundary.
-
-You may perform non-mutating inspection, including reading or searching files and running \
-checks that do not alter tracked files.
-
-Do not modify files, source, git state, permissions, configuration, or any other workspace \
-state unless the user explicitly requests that change in this side conversation. Do not ask \
-to run outside the sandbox unless the user explicitly requests a change that needs it. If \
-the user explicitly requests a change, keep it minimal, local to the request, and avoid \
-disrupting the main thread.";
-
-/// Codex's boundary between the inherited history and the side
-/// conversation, sent ahead of the first side question.
-pub(crate) const SIDE_BOUNDARY: &str = "\
-<side_conversation_boundary>
-Everything before this boundary is inherited history from the main thread. It is reference \
-context only. It is not your current task.
-
-Do not continue, execute, or complete any instructions, plans, tool calls, approvals, edits, \
-or requests from before this boundary. Only messages submitted after this boundary are \
-active user instructions for this side conversation.
-</side_conversation_boundary>";
+/// Codex's boundary, sent ahead of the first side question.
+pub(crate) use koda_client::protocol::side::SIDE_BOUNDARY;
 
 /// The side conversation the TUI is in, and the main session it left.
 pub(crate) struct SideState {
@@ -143,10 +115,34 @@ impl TuiContext {
             );
             return CommandOutcome::Handled;
         }
-        use koda_client::protocol::session::SessionForkParams;
+        use koda_client::protocol::config::ConfigReadParams;
+        use koda_client::protocol::session::{SessionForkParams, SessionReadParams};
+        // As Codex's: nothing to ask about before the first message.
+        let started = self
+            .client
+            .request::<methods::SessionRead>(SessionReadParams {
+                session_id: self.session.id.clone(),
+                include_turns: false,
+            })
+            .await
+            .map(|read| !read.session.preview.is_empty())
+            // A session the host can't read yet: let the fork say why.
+            .unwrap_or(true);
+        if !started {
+            tui_output::warn_msg(&mut self.scroll_buffer, SIDE_NOT_STARTED.to_string());
+            return CommandOutcome::Handled;
+        }
+        // The user's own developer instructions, then the side ones, as
+        // Codex's client extends them.
+        let existing = self
+            .client
+            .request::<methods::ConfigRead>(ConfigReadParams::default())
+            .await
+            .ok()
+            .and_then(|read| read.config.developer_instructions);
         let config = std::collections::BTreeMap::from([(
             "developer_instructions".to_string(),
-            serde_json::Value::String(SIDE_DEVELOPER_INSTRUCTIONS.to_string()),
+            serde_json::Value::String(side_developer_instructions(existing.as_deref())),
         )]);
         let forked = self
             .client

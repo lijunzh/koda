@@ -82,11 +82,34 @@ Click the session's title to rename it. The caret beside it opens the
 session's menu: **Rename**, **Fork** (a copy to go on in, leaving this one
 as it is), **Transcript view**, **Compact**, **Archive** and **Delete** (after asking).
 
+## Side chat
+
+A side chat asks Koda a question about the session without adding to it, as
+Claude Code's side chat does. Press **Cmd+;**, pick **Side chat** in the side
+panel, or type `/btw` (or `/side`) in the prompt box; `/btw what was that
+config file?` asks at once.
+
+- **It knows the session:** it starts from the conversation so far, and can
+  read files and search to look things up.
+- **It leaves the work alone:** it is told, in Codex's words, that the
+  history is for reference only and to change nothing (files, git, settings)
+  unless you ask it to there. It starts no sub-agents.
+- **The session goes on:** a turn running there keeps running, and nothing
+  said in the side chat reaches it.
+- **Closing its tab ends it:** the side chat is deleted. One per session; it
+  also goes when the session's pane closes or the app quits.
+
+It is the TUI's [`/side`](./tui.md#side-conversations) in a tab: a fork of
+the session, never listed, with the same instructions after any
+`developer_instructions` of yours. As in Codex, there is none before the
+session's first message.
+
 ## The side panel and the Activity panel
 
 Two buttons at the top right open what sits beside the conversation. The
 **side panel** (Cmd+.) holds panes as tabs; with none open it lists what you
-can open: **Changes** (Shift+Cmd+D) and **Background tasks**. The
+can open: **Changes** (Shift+Cmd+D), **Side chat** (Cmd+;) and **Background
+tasks**. The
 **Activity panel** is the session's details; a narrow pane leaves it out,
 and it steps aside while the side panel is open unless the window is wide:
 
