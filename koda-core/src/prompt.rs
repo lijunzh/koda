@@ -512,14 +512,24 @@ fn list_available_agents(project_root: &Path) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// When to call `WrapUp`, in a session a person is in: as Claude Code's
-/// desktop app tells its model to fill its next-step box.
+/// When and how to call `WrapUp`, in a session a person is in: the rules
+/// Claude Code's desktop app gives its model for its next-step box, in
+/// Koda's words, less what Koda has no counterpart for (app actions, the
+/// sidebar status, other sessions).
 const WRAP_UP: &str = "\n## Ending a turn\n\n\
-When a turn in which you changed files, ran commands or did multi-step work is done, \
-call `WrapUp` once: a two- or three-sentence recap and, only when the next move is the \
-user's, one question with one or two answers, the one you recommend first. Then write \
-your closing message, your answer in full; the box never replaces it. Skip `WrapUp` for \
-short answers and conversation.\n";
+Every turn in which you changed files, ran commands or did multi-step work ends with one \
+`WrapUp` call, made once the work is done and before your closing message. Skip it for short \
+answers, conversation and a quick read-and-explain turn. It fills the box under your answer:\n\
+- The recap: two or three short sentences, about 300 characters: what is now true or changed, \
+then where it stands, including what is not done or not verified. No recommendation in it.\n\
+- The question: only when the next move is the user's call, such as a choice of approach, a \
+go-ahead or an approval. Most turns leave none: send the recap alone, and no box is drawn. \
+Ask one decision in one short sentence, without reasons, a recommendation or the options the \
+answers give.\n\
+- The answers: one or two buttons, 1 to 3 words each, as the user would reply. The first \
+accepts your recommendation; add a second only when it is a realistic alternative.\n\n\
+After the call, write your closing message: your answer in full, the last thing you say this \
+turn. The box never replaces it, and the message doesn't repeat the box's question.\n";
 
 #[cfg(test)]
 mod tests {
@@ -825,6 +835,8 @@ mod tests {
         let attended = build_system_prompt("Base.", &env, true, true, &registry);
         assert!(attended.contains("## Ending a turn"), "{attended}");
         assert!(attended.contains("`WrapUp`"));
+        // As Claude's app tells its model: a question is the exception.
+        assert!(attended.contains("Most turns leave none"), "{attended}");
         let headless = build_system_prompt("Base.", &env, false, false, &registry);
         assert!(!headless.contains("WrapUp"), "{headless}");
     }
