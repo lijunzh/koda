@@ -537,7 +537,7 @@ mod tests {
         assert!(outside_sandbox(Some(&serde_json::json!({"type": "readOnly"}))).is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_buffered_command_answers_with_its_output_and_code() {
         let execs = Arc::new(CommandExecs::default());
         let (send, _) = collect();
@@ -558,7 +558,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_time_limit_stops_it_with_codexs_code() {
         let execs = Arc::new(CommandExecs::default());
         let (send, _) = collect();
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(execs.exec(p, send).await.unwrap().exit_code, TIMED_OUT);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_terminal_streams_takes_typing_resizes_and_stops() {
         let execs = Arc::new(CommandExecs::default());
         let (send, seen) = collect();
@@ -625,7 +625,7 @@ mod tests {
         assert!(execs.get("t1").is_err(), "it was forgotten");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn streaming_needs_a_process_id_and_one_id_runs_once() {
         let execs = Arc::new(CommandExecs::default());
         let (send, _) = collect();

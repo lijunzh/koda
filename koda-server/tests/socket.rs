@@ -3060,7 +3060,7 @@ fn exec_output(lines: &[Value], process: &str) -> String {
 /// `command/exec` in a terminal, as Codex's: output streamed to the
 /// connection that started it, typing taken with `command/exec/write`, the
 /// answer once it exits; nothing to another connection.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_runs_a_command_in_a_terminal() {
     use base64::Engine as _;
     let server = model(vec![]).await;
@@ -3108,7 +3108,7 @@ async fn a_client_runs_a_command_in_a_terminal() {
 /// Without `dangerFullAccess`, the command runs in Koda's sandbox, as
 /// Codex's `command/exec` runs in the user's: it writes in its folder, not
 /// outside it.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_runs_in_the_sandbox_unless_asked_otherwise() {
     if !koda_sandbox::is_available() {
         koda_sandbox::skip_test("no sandbox on this machine");
@@ -3141,7 +3141,7 @@ async fn a_command_runs_in_the_sandbox_unless_asked_otherwise() {
 
 /// A connection's processes stop when it closes, as Codex's are the
 /// connection's.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connections_commands_stop_when_it_closes() {
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
