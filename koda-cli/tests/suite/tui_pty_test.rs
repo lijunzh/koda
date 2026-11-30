@@ -2359,11 +2359,18 @@ async fn a_window_is_told_its_session_was_archived_and_goes_on_once_unarchived()
         "{restored}"
     );
     // The prompt is still in the input box.
+    let replies = tui.screen().matches("All done.").count();
     tui.type_text("\r");
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("remember the colour"), "history lost: {sent}");
     assert!(sent.contains("and the shape"), "{sent}");
-    tui.wait_for_screen_without(BUSY_PROMPT);
+    // The turn's reply, then no busy prompt, as `submit_and_finish` waits:
+    // on a slow machine the busy prompt alone can be gone before it was
+    // ever drawn, and `/exit` typed then goes to the running turn.
+    tui.wait_for_screen_that(
+        |screen| screen.matches("All done.").count() > replies && !screen.contains(BUSY_PROMPT),
+        "finish the turn sent once unarchived",
+    );
     tui.type_text("/exit\r");
     assert!(tui.exits());
 }
