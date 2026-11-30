@@ -19,6 +19,8 @@ export type Entry =
       checked?: boolean;
       /** A setting turned on or off (a checkbox), rather than one choice of several. */
       toggle?: boolean;
+      /** A drawn icon ahead of the label, as Claude's side panel "+" has. */
+      icon?: ReactNode;
       disabled?: boolean;
       danger?: boolean;
       onPick(): void;
@@ -102,6 +104,11 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
               entry.onPick();
             }}
           >
+            {entry.icon && (
+              <span className="menu-icon" aria-hidden>
+                {entry.icon}
+              </span>
+            )}
             <span className="menu-label">
               {entry.label}
               {entry.detail && <span className="meta"> {entry.detail}</span>}

@@ -107,9 +107,23 @@ session's first message.
 ## The side panel and the Activity panel
 
 Two buttons at the top right open what sits beside the conversation. The
-**side panel** (Cmd+.) holds panes as tabs; with none open it lists what you
-can open: **Changes** (Shift+Cmd+D), **Side chat** (Cmd+;) and **Background
-tasks**. The
+**side panel** (Cmd+.) holds panes as tabs, laid out as Claude Code's: the
+tab in front is outlined, and each closes from the ✕ that shows when you
+point at it. **+** lists every pane with its shortcut: **Changes**
+(Shift+Cmd+D), then **Side chat** (Cmd+;) and **Background tasks**; with
+none open, the panel lists them. At the tabs' right are the pane's own
+buttons, then **Expand**, which gives the panel the session's width until
+you collapse it, and **Hide**.
+
+**Background tasks** lists the session's background work in groups,
+**Running** and **Finished** with their counts: one row a command or
+sub-agent, with how long it ran, or **Failed** in red. A row opens to show
+the whole command and its folder, with **Stop** while it runs; ten finished
+show at first, then **Show more**, and the trash at the tab row's right
+clears them. Koda's server lists only what still runs, so the app keeps what
+finished while it is open.
+
+The
 **Activity panel** is the session's details; a narrow pane leaves it out,
 and it steps aside while the side panel is open unless the window is wide:
 
