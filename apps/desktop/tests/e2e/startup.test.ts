@@ -169,7 +169,10 @@ describe.skipIf(!koda)('the app and the server', () => {
     expect(await banner.textContent()).toContain('Koda 99.0.1 is installed');
 
     // Restart now quits, then the newer koda opens its app.
-    const quit = open.app.waitForEvent('close');
+    // The app's process, not Playwright's close: on Linux that waits for the
+    // server the app started, which holds one of the app's output pipes.
+    const app = open.app.process();
+    const quit = new Promise((resolve) => (app.exitCode !== null ? resolve(null) : app.once('exit', resolve)));
     await open.page.getByRole('button', { name: 'Restart now' }).click();
     await quit;
     open = undefined;
