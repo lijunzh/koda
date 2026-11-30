@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session, SessionForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
 
@@ -29,6 +29,8 @@ interface KodaBridge {
   searchFiles(search: { sessionId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
   startSession(options: { folder: string; provider?: string; model?: string }): Promise<Session>;
   deleteSession(id: string): Promise<boolean>;
+  startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
+  closeSideChat(target: { sessionId: string }): Promise<void>;
   setMode(id: string, mode: 'auto' | 'plan'): Promise<boolean>;
   setAppPrefs(prefs: { notifications: boolean; keepAwake: boolean }): Promise<void>;
   notesVault(): Promise<string | null>;

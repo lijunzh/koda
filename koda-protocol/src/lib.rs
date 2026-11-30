@@ -48,6 +48,7 @@ pub mod search;
 pub mod serve;
 pub mod server;
 pub mod session;
+pub mod side;
 pub mod skills;
 pub mod state;
 pub mod turn;

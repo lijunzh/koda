@@ -407,6 +407,7 @@ export function App() {
                   subscribe={subscribe}
                   listed={sessions.byId.get(pane.id)}
                   requests={forSession([...pending], pane.id)}
+                  pending={pending}
                   onAnswer={answer}
                   view={view}
                   onView={setView}

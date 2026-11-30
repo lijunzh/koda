@@ -558,3 +558,40 @@ async fn the_picker_archives_lists_archived_and_brings_one_back() {
         .await;
     assert!(driver.sessions().await.contains(&bravo));
 }
+
+/// `/side` as Codex's: refused before the session's first message, and the
+/// side conversation keeps the user's own developer instructions, with the
+/// side ones after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn side_waits_for_a_first_message_and_keeps_the_users_instructions() {
+    let server = koda_test_utils::openai::model(vec![text("All done."); 2]).await;
+    let tui = TestTui::start_with(
+        server,
+        tempfile::tempdir().unwrap(),
+        "developer_instructions = \"Answer in haiku.\"\n",
+    )
+    .await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/side anything yet").await;
+        driver.wait_for_screen("Send a message first").await;
+        assert_eq!(driver.model_calls().await, 0);
+
+        driver.submit_and_finish("pick a colour", "All done.").await;
+        driver.submit("/side which colour was it").await;
+        driver.wait_for_screen("side conversation").await;
+        let sent = driver.model_call(2).await;
+        let own = sent
+            .find("Answer in haiku.")
+            .expect("the user's instructions");
+        let side = sent
+            .find("You are in a side conversation")
+            .expect("the side instructions");
+        assert!(own < side, "the side instructions came first: {sent}");
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session").await;
+        driver
+    })
+    .await;
+}

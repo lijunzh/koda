@@ -60,6 +60,12 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         mode: config.mode,
         agent: config.agent.clone(),
         notes_vault: config.notes_vault.clone(),
+        developer_instructions: config
+            .developer_instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
         model_providers: config
             .model_providers
             .iter()

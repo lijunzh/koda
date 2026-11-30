@@ -1929,6 +1929,13 @@
             "null"
           ]
         },
+        "developer_instructions": {
+          "description": "Instructions added to every session's system prompt, as Codex's\n`developer_instructions`. A side conversation's client adds Codex's\nside instructions after these (`side::side_developer_instructions`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "file_mentions": {
           "description": "Whether a mentioned file is sent with its contents (on when unset),\nor only its path.",
           "type": [

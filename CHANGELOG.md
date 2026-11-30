@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Archive from the TUI, as Codex's TUI does.** `/archive` asks "Archive this session?", archives the session you're in and quits, saying `Session archived: <id>` and how to bring it back with `koda unarchive`. In the `/resume` picker, Ctrl+A archives the selected session, and Tab shows the archived sessions instead; Enter on one brings it back and opens it. See [Archiving a session](docs/src/sessions.md#archiving-a-session).
 
+- **A side chat in the desktop app, as Claude Code's.** Cmd+;, **Side chat** in the side panel, or `/btw` (or `/side`) in the prompt box opens a tab where you ask about the session without adding to it ("Ask a quick question"); `/btw <question>` asks at once. It starts from the conversation so far, can look things up, and is told to change nothing unless asked; closing its tab deletes it. Underneath it is the TUI's `/side`: an ephemeral fork with Codex's side-conversation instructions, which now live in `koda-protocol` for both. See [Side chat](docs/src/desktop-conversation.md#side-chat).
+  - **Checked against Codex's `/side`:** the side instructions now come after your own `developer_instructions` instead of replacing them, as Codex's client adds them, in the TUI too; and a side conversation is refused before the session's first message, with Codex's "Send a message first". Codex injects its boundary into the fork's history (`thread/inject_items`), which Koda doesn't have: the boundary goes at the start of the first question.
+  - **For clients:** `config/read` returns `developer_instructions`, as Codex's does.
+
 ### Changed
 
 - **The desktop app's icons and small controls are Claude Code's size.** Its icons were drawn 12 pixels across against Claude's 14 and are now drawn at Claude's sizes, measured from its window; the title's menu, the session list's "…", menu chevrons and close buttons are drawn icons in place of text characters (the title's chevron was 6 pixels wide, Claude's is 10).

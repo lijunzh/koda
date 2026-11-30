@@ -133,6 +133,12 @@ export const ChevronUpIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M4 9.5 8 5.5l4 4" />
   </Icon>
 );
+/** A side chat: a speech bubble. */
+export const ChatIcon = () => (
+  <Icon>
+    <path d="M2.5 4.5A1.5 1.5 0 0 1 4 3h8a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 12 11H7.5L4.5 13.5V11A1.5 1.5 0 0 1 2.5 9.5z" />
+  </Icon>
+);
 /** A chevron pointing right: a submenu, or something folded. */
 export const ChevronRightIcon = ({ size = 18 }: { size?: number }) => (
   <Icon size={size}>

@@ -12,8 +12,14 @@
 // - Verbose: every item and all its output.
 //
 // The grouping and wording are the TUI's (koda-tui's `tui_render.rs`).
+import { SIDE_BOUNDARY } from '../protocol/side.gen';
 import type { CommandAction, Item, Session, Turn } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
+
+/** A prompt's text as it was typed: without the boundary a side chat's first one carries. */
+export function withoutBoundary(text: string): string {
+  return text.startsWith(SIDE_BOUNDARY) ? text.slice(SIDE_BOUNDARY.length).trimStart() : text;
+}
 
 /** An item and what the live events added: its times, a running command's output, its progress. */
 export type ItemView = Item & {
@@ -261,9 +267,12 @@ const baseName = (p: string) => p.split('/').pop() || p;
  * only the others are listed.
  */
 function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'user' }> {
-  const text = item.content
-    .flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'skill' ? [`$${part.name}`] : []))
-    .join(' ');
+  // A side chat's first question carries Codex's boundary: not what was typed.
+  const text = withoutBoundary(
+    item.content
+      .flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'skill' ? [`$${part.name}`] : []))
+      .join(' '),
+  );
   const attached: SentAttachment[] = [];
   for (const part of item.content) {
     if (part.type === 'mention') {

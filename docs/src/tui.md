@@ -152,9 +152,14 @@ conversation and switches to it:
   the main session is drawn again with what it did meanwhile, and a turn still
   running there shows as it goes on, with any request it made.
 
-One side conversation at a time. Its rules reach the model through the
-session's [`developer_instructions`](./configuration.md), which replace any you
-set in `config.toml` for the side conversation only.
+One side conversation at a time, and none before the session's first
+message ("Send a message first"), as in Codex. Its rules reach the model
+through the session's [`developer_instructions`](./configuration.md): yours
+from `config.toml` first, then the side conversation's, as Codex's client
+adds them. Codex also puts its boundary into the fork's history before the
+first question; Koda has no way to add to a session's history without a
+turn, so the boundary goes at the start of the first question, where the
+model reads it the same way.
 
 ## Approval prompt
 

@@ -31,6 +31,7 @@ import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } 
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
+import { SideChats } from './side-chat';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -317,6 +318,23 @@ async function main() {
   ipcMain.handle('koda:droppedFiles', guarded((sent: unknown) => droppedFiles(attachmentDeps, vouched, sent)));
   ipcMain.handle('koda:pastedImage', guarded((sent: unknown) => pastedImage(attachmentDeps, vouched, sent)));
   ipcMain.handle('koda:searchFiles', guarded((sent: unknown) => searchFiles(attachmentDeps, vouched, pickedFolders, sent)));
+  // Side chats: made and deleted here (`side-chat.ts`).
+  const sideChats = new SideChats();
+  if (TEST) (globalThis as { kodaTestSideChats?: SideChats }).kodaTestSideChats = sideChats;
+  const sideDeps = { request: (method: string, params: unknown) => conn.request(method, params) };
+  ipcMain.handle('koda:startSideChat', guarded((sent: unknown) => sideChats.start(sideDeps, sent)));
+  ipcMain.handle('koda:closeSideChat', guarded((sent: unknown) => sideChats.close(sideDeps, sent)));
+  // Quitting deletes the side chats still open, as the TUI deletes its
+  // side conversation when it quits; a server that doesn't answer within
+  // two seconds keeps them, unlisted, and the app quits anyway.
+  let sideChatsClosed = false;
+  app.on('before-quit', (event) => {
+    if (sideChatsClosed || sideChats.size === 0) return;
+    event.preventDefault();
+    sideChatsClosed = true;
+    const late = new Promise((resolve) => setTimeout(resolve, 2000));
+    void Promise.race([sideChats.closeAll(sideDeps), late]).finally(() => app.quit());
+  });
   ipcMain.handle('koda:openTerminal', guarded((sent: unknown) => openTerminalIn(folderDeps, sent)));
   ipcMain.handle(
     'koda:retry',

@@ -51,6 +51,10 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.invoke('koda:startSession', options),
   /** Delete a session once the user confirms; resolves with whether it was deleted. */
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
+  /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
+  startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
+  /** Delete a side chat this window opened. */
+  closeSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:closeSideChat', target),
   /** Put a session in Auto (after the user confirms) or Plan; resolves with whether it changed. */
   setMode: (id: string, mode: 'auto' | 'plan') => ipcRenderer.invoke('koda:setMode', id, mode),
   /** The notes vault config.toml names, or null. */
