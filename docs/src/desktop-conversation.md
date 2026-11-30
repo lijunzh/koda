@@ -108,8 +108,11 @@ What you type is saved as you go (**Auto save**); with it off, Cmd+S saves.
 **Filter, or ? to search** narrows the tree by name, and `?` followed by text
 searches the whole folder. The **⋯** menu has **Go to file or search**
 (Cmd+P), **Show file tree** (Shift+Cmd+Y), **Collapse all folders**, **Word
-wrap**, **Auto save** and **Tab size**. Files open as plain text, without
-colours; a file that isn't text, or is over 2 MB, says so instead. Only
+wrap**, **Auto save** and **Tab size**. The editor is CodeMirror, as
+Claude's is: code is in colour, with line numbers, and blocks fold from the
+arrow beside their first line; Tab indents, Cmd+Z undoes. The language comes
+from the file's name, among the 143 that CodeMirror knows; other files open
+as plain text. A file that isn't text, or is over 2 MB, says so instead. Only
 files in the session's folder open here, links included only when they lead
 inside it.
 

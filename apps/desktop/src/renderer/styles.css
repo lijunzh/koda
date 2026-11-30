@@ -2115,20 +2115,10 @@ button.link {
   font-size: 12px;
 }
 .files-text {
+  /* Holds the editor, which draws itself (CodeEditor.tsx). */
   flex: 1;
   min-height: 0;
-  resize: none;
-  border: none;
-  outline: none;
-  padding: 10px 12px;
-  font: 12px/1.55 var(--mono);
-  background: var(--bg);
-  color: var(--text);
-  white-space: pre-wrap;
-}
-.files-text.no-wrap {
-  white-space: pre;
-  overflow-x: auto;
+  overflow: hidden;
 }
 .files-empty {
   flex: 1;

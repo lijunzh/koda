@@ -5,7 +5,8 @@
 // file or search (Cmd+P), Show file tree (Shift+Cmd+Y), Collapse all
 // folders, Word wrap, Auto save and Tab size.
 //
-// The editor is a plain text box: no syntax colours yet. Saving goes
+// The editor is CodeMirror, as Claude's is, with code in colour
+// (`CodeEditor`). Saving goes
 // through the main process, inside the session's folder only, to Koda's
 // server (`fs/writeFile`, as Codex's). The folders shown and the file open
 // are watched (`fs/watch`, as Codex's), so what the model or a command
@@ -13,6 +14,7 @@
 // unless it has edits not saved, when the pane says it changed on disk.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { FoundFile } from './bridge';
+import { CodeEditor } from './CodeEditor';
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
@@ -375,26 +377,7 @@ export function FilesPane({ sessionId, onActions }: Props) {
               </span>
             </div>
             {!file.readOnly && (
-              <textarea
-                className={prefs.wrap ? 'files-text' : 'files-text no-wrap'}
-                aria-label="File text"
-                spellCheck={false}
-                style={{ tabSize: prefs.tabSize }}
-                value={file.text}
-                onChange={(e) => edit(e.target.value)}
-                onKeyDown={(e) => {
-                  // Tab indents, as an editor's does.
-                  if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-                    e.preventDefault();
-                    const box = e.currentTarget;
-                    const at = box.selectionStart;
-                    const spaces = ' '.repeat(prefs.tabSize);
-                    const text = box.value.slice(0, at) + spaces + box.value.slice(box.selectionEnd);
-                    edit(text);
-                    requestAnimationFrame(() => box.setSelectionRange(at + spaces.length, at + spaces.length));
-                  }
-                }}
-              />
+              <CodeEditor path={file.path} text={file.text} wrap={prefs.wrap} tabSize={prefs.tabSize} onChange={edit} />
             )}
           </>
         ) : (
