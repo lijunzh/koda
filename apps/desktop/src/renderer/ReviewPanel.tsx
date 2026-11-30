@@ -10,6 +10,7 @@ import { call } from './bridge';
 import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessage, type TurnDiffs, turnDiff } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
+import { ChevronDownIcon, ChevronRightIcon } from './Icons';
 
 interface Props {
   sessionId: string;
@@ -96,7 +97,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs }: Props) {
           <MenuButton label="Turn" entries={turns}>
             Turn {shown.index}
             <span className="caret" aria-hidden>
-              ⌄
+              <ChevronDownIcon size={14} />
             </span>
           </MenuButton>
         </header>
@@ -168,7 +169,7 @@ function FileDiff({ file, comments, draft, onLine, onDraft, onCancel, onAdd, onR
     <section className="review-file" data-testid="review-file">
       <button className="review-path" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="chevron" aria-hidden>
-          {open ? '⌄' : '›'}
+          {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </span>
         <span className="review-name">
           {file.path.slice(slash + 1)}

@@ -3,6 +3,7 @@
 // number key, some opening a further list, as Claude Code's desktop app has
 // for the model, the effort, the mode and a session's actions.
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
+import { ChevronRightIcon } from './Icons';
 
 export type Entry =
   | {
@@ -67,8 +68,8 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
               <button role="menuitem" aria-haspopup="menu" aria-expanded={open} onClick={() => openSub(entry)}>
                 <span className="menu-label">{entry.label}</span>
                 {entry.detail && <span className="meta">{entry.detail}</span>}
-                <span className="meta" aria-hidden>
-                  ›
+                <span className="meta submenu-chevron" aria-hidden>
+                  <ChevronRightIcon size={14} />
                 </span>
               </button>
               {open &&

@@ -267,8 +267,12 @@ textarea {
   background: var(--hover);
 }
 .caret {
+  display: inline-flex;
   color: var(--muted);
-  margin-left: 4px;
+  margin-left: 2px;
+}
+.menu-button .caret .icon {
+  margin-right: 0;
 }
 
 /* Before the server answers */
@@ -939,8 +943,9 @@ textarea {
   background: var(--surface);
 }
 .review-path .chevron {
+  display: inline-flex;
   color: var(--muted);
-  width: 10px;
+  width: 14px;
 }
 .review-name {
   flex: 1;
@@ -1397,8 +1402,13 @@ textarea {
   right: 4px;
 }
 .row-menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
   background: none;
-  padding: 1px 6px;
+  padding: 0;
   color: var(--muted);
   opacity: 0;
 }
@@ -2023,8 +2033,8 @@ kbd {
   color: var(--text);
 }
 .chip-remove .icon {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .row.user {
   flex-direction: column;
@@ -2041,8 +2051,7 @@ kbd {
   border-color: transparent;
 }
 .attach-button .icon {
-  width: 16px;
-  height: 16px;
+  margin-right: 0;
 }
 .mention-list {
   position: absolute;
@@ -2085,4 +2094,10 @@ kbd {
   white-space: nowrap;
   font-family: var(--mono);
   font-size: 12px;
+}
+
+/* A submenu's chevron, at the right of its entry */
+.submenu-chevron {
+  display: inline-flex;
+  margin-left: auto;
 }

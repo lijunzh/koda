@@ -10,7 +10,7 @@ import { type Entry, MenuButton } from './Menu';
 import { PlanPanel } from './Plan';
 import { Requests } from './RequestCards';
 import type { Pending } from './requests';
-import { ListIcon, PanelIcon } from './Icons';
+import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { SessionDetails } from './SessionDetails';
@@ -182,7 +182,7 @@ export function SessionView({
               />
             )}
             <MenuButton label="Session menu" entries={menu} className="icon-button">
-              <span aria-hidden>⌄</span>
+              <ChevronDownIcon />
             </MenuButton>
           </div>
           <p className="subtitle">
@@ -210,8 +210,8 @@ export function SessionView({
           <PanelIcon />
         </button>
         {onClose && (
-          <button className="close-pane" aria-label="Close pane" onClick={onClose}>
-            ✕
+          <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
+            <CloseIcon />
           </button>
         )}
       </header>

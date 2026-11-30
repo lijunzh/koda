@@ -9,7 +9,7 @@ import type { Session, UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { call } from './bridge';
-import { FolderIcon } from './Icons';
+import { ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { type Mode, ModeMenu, ModelMenu } from './SessionControls';
 import { byFolder, folderName, type SessionsState } from './sessions';
@@ -128,8 +128,8 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
           <h1>New session</h1>
         </div>
         {onClose && (
-          <button className="close-pane" aria-label="Close pane" onClick={onClose}>
-            ✕
+          <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
+            <CloseIcon />
           </button>
         )}
       </header>
@@ -189,7 +189,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                 <FolderIcon />
                 <span data-testid="new-session-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>
                 <span className="caret" aria-hidden>
-                  ⌄
+                  <ChevronDownIcon size={14} />
                 </span>
               </MenuButton>
             </div>

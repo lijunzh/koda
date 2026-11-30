@@ -7,6 +7,7 @@
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
+import { CloseIcon } from './Icons';
 
 interface Props {
   prefs: Prefs;
@@ -162,7 +163,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props
         <header>
           <strong>Settings</strong>
           <button className="icon-button" aria-label="Close settings" onClick={onClose}>
-            ✕
+            <CloseIcon />
           </button>
         </header>
         <div className="settings-body">
