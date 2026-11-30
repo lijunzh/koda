@@ -31,8 +31,9 @@ app in `~/Applications/Koda.app` (your own Applications folder, not the
 system's `/Applications`) the first time, says so, and opens it. After that
 you can open it from Launchpad, Spotlight or the Dock like any app.
 
-After each `brew upgrade koda`, run `koda app` once more: it replaces the app
-with the new version, so the app and `koda` are always one version.
+After each `brew upgrade koda`, the open app offers to restart into the new
+version, and `koda app` installs it too, so the app and `koda` are always one
+version ([Updates and the server](#updates-and-the-server)).
 
 The app is signed ad hoc, not with an Apple Developer ID. macOS opens it
 because `koda app` installs it; a copy downloaded with a browser would be
@@ -45,12 +46,26 @@ reads your API keys or config: set those with `koda` (`/key`, `/provider`).
 
 ## Updates and the server
 
-The app and the server must be one version. After `brew upgrade koda`:
+The app and the server must be one version. After `brew upgrade koda`, the
+app that is open says so: a banner reads "Koda 0.8.5 is installed; this
+window is 0.8.4", with **Restart now** and **Later**. You can go on working
+in the meantime; Later puts the banner away until a newer Koda still is
+installed. The app looks when it starts, when its window comes to the front
+(at most every ten seconds) and every hour, by asking the `koda` on your shell's
+`PATH` for its version.
 
-- Run `koda app` again. It installs the new app and opens it.
-- The old app, still open, says Koda was updated and offers to restart.
-- If turns are running in the old server, the new app asks whether to wait
-  for them or stop them before it replaces the server.
+**Restart now** quits the app and runs `koda app`, which puts the new app in
+`~/Applications` and opens it. The new app then replaces the older server:
+
+- With no turn running, at once. Other windows open on the old server, the
+  TUI's included, say Koda was updated and ask to be started again.
+- With turns running, it asks whether to wait for them or stop them, and
+  says in how many sessions they run.
+
+Running `koda app` yourself does the same, except for quitting: the open app
+comes to the front with its banner, and Restart now opens the new one. If a
+newer `koda` replaces the server first (you started the TUI, say), the app
+can't go on with it: it says Koda was updated, and offers Restart now.
 
 If the server goes away, the app reconnects on its own and starts a new
 server if none answers. Closing the app stops nothing: a running turn goes
@@ -59,7 +74,5 @@ on in the server, and you can open it again in the app or the TUI. See
 
 ## What it doesn't do yet
 
-- Attach files or images to a prompt.
-- Show what a command or a sub-agent changed in Changes.
 - Archive from the TUI: use the app or `koda archive`.
 - Run on Intel Macs, Linux or Windows.

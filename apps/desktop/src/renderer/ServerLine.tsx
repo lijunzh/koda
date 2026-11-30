@@ -78,3 +78,25 @@ export function ServerLine({ status }: { status: ServerStatus | null }) {
       );
   }
 }
+
+/**
+ * A newer Koda is installed (`brew upgrade koda`) while this window runs an
+ * older one: it keeps working, and offers to restart into the new version,
+ * which then replaces the server, asking first if turns are running.
+ */
+export function UpdateBanner({ version, appVersion, onLater }: { version: string; appVersion: string; onLater(): void }) {
+  return (
+    <div className="banner" data-testid="update">
+      <p>
+        Koda {version} is installed; this window is {appVersion}. Restart to use it. If turns are running, the new
+        version asks before it restarts Koda's server.
+      </p>
+      <div className="actions">
+        <button className="primary" onClick={() => void window.koda.relaunch()}>
+          Restart now
+        </button>
+        <button onClick={onLater}>Later</button>
+      </div>
+    </div>
+  );
+}

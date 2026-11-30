@@ -39,6 +39,8 @@ interface KodaBridge {
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;
   retry(): Promise<void>;
   relaunch(): Promise<void>;
+  update(): Promise<string | null>;
+  onUpdate(listener: (version: string) => void): () => void;
 }
 
 declare global {

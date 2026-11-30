@@ -4,7 +4,7 @@ import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
-import { ServerLine } from './ServerLine';
+import { ServerLine, UpdateBanner } from './ServerLine';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewSession } from './NewSession';
 import { EMPTY, type SessionsState, withMessages, withPage, withSession } from './sessions';
@@ -53,6 +53,9 @@ let nextPlace = 1;
 
 export function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
+  // A newer Koda installed since the app started, and the one put off with Later.
+  const [update, setUpdate] = useState<string | null>(null);
+  const [later, setLater] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionsState>(EMPTY);
   const [panes, setPanes] = useState<PaneState[]>([{ key: 0, id: null }]);
   const [focused, setFocused] = useState(0);
@@ -119,6 +122,12 @@ export function App() {
   useEffect(() => {
     const stop = window.koda.onStatus(setStatus);
     void window.koda.status().then(setStatus);
+    return stop;
+  }, []);
+
+  useEffect(() => {
+    const stop = window.koda.onUpdate(setUpdate);
+    void window.koda.update().then((version) => version && setUpdate(version));
     return stop;
   }, []);
 
@@ -363,6 +372,9 @@ export function App() {
       )}
       <div className="main-column">
         {reconnecting && <ServerLine status={status} />}
+        {connected && update && update !== later && (
+          <UpdateBanner version={update} appVersion={status.appVersion} onLater={() => setLater(update)} />
+        )}
         <div
           className="panes"
           // A session dragged from the list opens beside the pane it's dropped on.

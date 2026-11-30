@@ -96,9 +96,9 @@ brew upgrade koda                   # Homebrew
 cargo install koda-cli --locked     # Cargo: installs the newest version over the old
 ```
 
-After `brew upgrade koda`, run `koda app` once: it replaces the desktop app
-with the new version, so the app and `koda` stay one version ([Updates and
-the server](./desktop-app.md#updates-and-the-server)).
+After `brew upgrade koda`, an open desktop app offers to restart into the new
+version; otherwise `koda app` installs and opens it. Either way the app and
+`koda` stay one version ([Updates and the server](./desktop-app.md#updates-and-the-server)).
 
 The TUI tells you when a newer version is out (it asks crates.io). Coming
 from 0.6? Read [Upgrading to 0.7](./upgrading-0.7.md).
