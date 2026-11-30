@@ -337,6 +337,26 @@ client_requests! {
         params: crate::git::GitDiffToRemoteParams,
         response: crate::git::GitDiffToRemoteResponse,
     },
+    /// Read a file on the host, as the user. Codex's `fs/readFile`.
+    FsReadFile => "fs/readFile" {
+        params: crate::fs::FsReadFileParams,
+        response: crate::fs::FsReadFileResponse,
+    },
+    /// Write a file on the host, as the user. Codex's `fs/writeFile`.
+    FsWriteFile => "fs/writeFile" {
+        params: crate::fs::FsWriteFileParams,
+        response: crate::fs::FsWriteFileResponse,
+    },
+    /// A folder's entries. Codex's `fs/readDirectory`.
+    FsReadDirectory => "fs/readDirectory" {
+        params: crate::fs::FsReadDirectoryParams,
+        response: crate::fs::FsReadDirectoryResponse,
+    },
+    /// What a path is. Codex's `fs/getMetadata`.
+    FsGetMetadata => "fs/getMetadata" {
+        params: crate::fs::FsGetMetadataParams,
+        response: crate::fs::FsGetMetadataResponse,
+    },
     /// Run a command for the client, in the sandbox unless it asks
     /// otherwise; in a terminal with `tty`. Answered when it exits.
     /// Codex's `command/exec`.

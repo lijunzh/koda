@@ -53,6 +53,12 @@ contextBridge.exposeInMainWorld('koda', {
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
   /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
   startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
+  /** A folder's entries in the session's folder (`dir` relative to it). */
+  filesList: (target: { sessionId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
+  /** A file in the session's folder, as text when it is. */
+  fileRead: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
+  /** Save a file in the session's folder. */
+  fileWrite: (target: { sessionId: string; path: string; text: string }) => ipcRenderer.invoke('koda:fileWrite', target),
   /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */
   terminalStart: (target: { sessionId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
     ipcRenderer.invoke('koda:terminalStart', target),

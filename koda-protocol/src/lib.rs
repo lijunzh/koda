@@ -36,6 +36,7 @@ pub mod command_exec;
 pub mod config;
 pub mod context;
 pub mod feedback;
+pub mod fs;
 pub mod git;
 pub mod goal;
 pub mod initialize;

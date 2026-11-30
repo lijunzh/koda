@@ -1,0 +1,89 @@
+// The Files pane's reads and writes, as Claude Code's desktop app has a
+// file tree and editor beside the session. Koda's server does them with
+// Codex's `fs/*`, as the user; the main process lets the page name only a
+// session and a path inside its folder, which it checks after following
+// links, so the page can't reach a file outside the folder the session
+// works in.
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { folderFor, type FolderDeps } from './folders';
+
+/** Files larger than this open read-only as "too large". */
+export const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+
+export interface FileEntry {
+  name: string;
+  /** Its path in the folder, with `/`. */
+  path: string;
+  kind: 'dir' | 'file';
+}
+
+export interface OpenedFile {
+  path: string;
+  text: string;
+  /** Not text (it has a NUL byte), or larger than [`MAX_EDIT_BYTES`]: shown, not edited. */
+  readOnly: 'binary' | 'tooLarge' | null;
+}
+
+export interface FilesDeps extends FolderDeps {
+  /** The real path of `p`, links followed (rejects if it doesn't exist). */
+  realpath?(p: string): Promise<string>;
+}
+
+/** `rel` as a relative path with `/`, refused when it climbs out or is absolute. */
+export function relative(rel: unknown): string {
+  if (typeof rel !== 'string') throw new Error('refused: a path is text');
+  if (path.isAbsolute(rel) || rel.includes('\0')) throw new Error('refused: a path in the folder, relative to it');
+  const normal = path.posix.normalize(rel.replaceAll('\\', '/'));
+  if (normal === '..' || normal.startsWith('../')) throw new Error('refused: the path leaves the folder');
+  return normal === '.' ? '' : normal;
+}
+
+/** The absolute path of `rel` in the session's folder, after following links; refused outside it. */
+async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
+  const s = sent as Record<string, unknown> | null;
+  const folder = await folderFor(deps, { sessionId: s?.sessionId, folder: 'project' });
+  const real = deps.realpath ?? realpath;
+  const root = await real(folder);
+  const rel = relative(s?.[field] ?? '');
+  const full = path.join(root, rel);
+  // A file being made: its folder must be inside.
+  const resolved = await real(full).catch(async (e) => {
+    if (mustExist) throw e;
+    return path.join(await real(path.dirname(full)), path.basename(full));
+  });
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('refused: the path leads out of the folder');
+  return { folder: root, full: resolved, rel };
+}
+
+/** A folder's entries in the session's folder: folders first, then files, each by name. */
+export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEntry[]> {
+  const { full, rel } = await inside(deps, sent, 'dir', true);
+  const answer = (await deps.request('fs/readDirectory', { path: full })) as {
+    entries: Array<{ fileName: string; isDirectory: boolean; isFile: boolean }>;
+  };
+  return answer.entries
+    .filter((e) => e.isDirectory || e.isFile)
+    .map((e): FileEntry => ({ name: e.fileName, path: rel ? `${rel}/${e.fileName}` : e.fileName, kind: e.isDirectory ? 'dir' : 'file' }))
+    .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
+}
+
+/** A file in the session's folder, as text when it is. */
+export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
+  const { full, rel } = await inside(deps, sent, 'path', true);
+  const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number };
+  if (!meta.isFile) throw new Error('refused: not a file');
+  if ((meta.sizeBytes ?? 0) > MAX_EDIT_BYTES) return { path: rel, text: '', readOnly: 'tooLarge' };
+  const answer = (await deps.request('fs/readFile', { path: full })) as { dataBase64: string };
+  const bytes = Buffer.from(answer.dataBase64, 'base64');
+  if (bytes.subarray(0, 8192).includes(0)) return { path: rel, text: '', readOnly: 'binary' };
+  return { path: rel, text: bytes.toString('utf8'), readOnly: null };
+}
+
+/** Save a file in the session's folder. */
+export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<void> {
+  const text = (sent as { text?: unknown } | null)?.text;
+  if (typeof text !== 'string') throw new Error('refused: a file is saved as text');
+  const { full } = await inside(deps, sent, 'path', false);
+  await deps.request('fs/writeFile', { path: full, dataBase64: Buffer.from(text, 'utf8').toString('base64') });
+}

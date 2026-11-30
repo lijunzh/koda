@@ -33,6 +33,7 @@ import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
+import { listFolder, readFileIn, writeFileIn } from './files';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -355,6 +356,10 @@ async function main() {
       return answer.response === 0;
     },
   };
+  // The Files pane: the session's folder only (`files.ts`).
+  ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
+  ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
+  ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
   ipcMain.handle('koda:terminalStart', guarded((sent: unknown) => terminals.start(terminalDeps, sent)));
   ipcMain.handle('koda:terminalWrite', guarded((sent: unknown) => terminals.write(terminalDeps, sent)));
   ipcMain.handle('koda:terminalResize', guarded((sent: unknown) => terminals.resize(terminalDeps, sent)));

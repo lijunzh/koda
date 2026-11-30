@@ -1,0 +1,71 @@
+// The Files pane, as Claude Code's desktop app has one: Shift+Cmd+F opens
+// the session's folder as a tree; a file picked opens beside it, and what
+// is typed is saved to it; "?" searches the folder.
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { scratch } from '../helpers';
+import { koda, type OpenApp, openApp, shutDown } from './app';
+import { type Model, scriptedModel, useModel } from './model';
+
+let open: OpenApp | undefined;
+let model: Model | undefined;
+const homes: string[] = [];
+
+afterEach(async () => {
+  await shutDown(open, homes.splice(0));
+  open = undefined;
+  model?.close();
+  model = undefined;
+});
+
+describe.skipIf(!koda)('the files pane', () => {
+  it('opens a file from the tree and saves what is typed', async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(path.join(project, 'src'), { recursive: true });
+    writeFileSync(path.join(project, 'notes.md'), 'first line\n');
+    writeFileSync(path.join(project, 'src', 'deep.ts'), 'export const x = 1;\n');
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    await page.keyboard.press('Meta+Shift+f');
+    const pane = page.getByTestId('files-pane');
+    await pane.getByText('Open files appear here').waitFor({ timeout: 15_000 });
+    const tree = pane.getByRole('navigation', { name: 'Files' });
+    // Folders first.
+    await tree.getByRole('button', { name: 'notes.md' }).waitFor();
+    expect(await tree.locator('.tree-name').allTextContents()).toEqual(['src', 'notes.md']);
+
+    // A file opens; typing saves it.
+    await tree.getByRole('button', { name: 'notes.md' }).click();
+    const text = pane.getByRole('textbox', { name: 'File text' });
+    await expect.poll(() => text.inputValue()).toBe('first line\n');
+    await text.click();
+    await page.keyboard.press('Meta+ArrowDown');
+    await page.keyboard.type('second line\n');
+    await expect.poll(() => pane.getByTestId('file-status').textContent(), { timeout: 10_000 }).toBe('Saved');
+    expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('first line\nsecond line\n');
+
+    // A folder opens to its files; "?" searches the whole folder.
+    await tree.getByRole('button', { name: 'src' }).click();
+    await tree.getByRole('button', { name: 'deep.ts' }).waitFor();
+    const filter = tree.getByRole('textbox', { name: 'Filter files' });
+    await filter.fill('?deep');
+    await tree.getByRole('button', { name: 'src/deep.ts' }).waitFor({ timeout: 10_000 });
+    await tree.getByRole('button', { name: 'src/deep.ts' }).click();
+    await expect.poll(() => text.inputValue()).toBe('export const x = 1;\n');
+  });
+});

@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Click a change in the desktop app's conversation to see it, as in Claude Code.** A row of work that changed one file names it ("Read 1 file, edited greeting.txt +1 −1"); its counts, and each edit's counts when the row is open, open the file in Changes in the side panel, unfolded and at the top. See [The conversation](docs/src/desktop-conversation.md).
 
+- **A Files pane in the desktop app, as Claude Code's.** Shift+Cmd+F (or **Files** in the side panel) shows the session's folder as a tree, with **Filter, or ? to search**; a file picked opens beside it and saves as you type (Cmd+S with Auto save off). Its **⋯** has Go to file or search (Cmd+P), Show file tree, Collapse all folders, Word wrap, Auto save and Tab size. Only files inside the session's folder open, links followed. See [Files](docs/src/desktop-conversation.md#files).
+  - **For clients:** Codex's `fs/readDirectory`, `fs/readFile`, `fs/writeFile` and `fs/getMetadata`, as the user, on absolute paths. See [Files](docs/src/serve.md#files).
+
 ### Changed
 
 - **The desktop app's side panel is laid out as Claude Code's.** The tab in front is outlined; **+** lists every pane with its icon and shortcut, in Claude's groups, an open one included; at the tabs' right are the pane's own buttons, then **Expand** (the panel takes the session's width) and **Hide**. **Background tasks** groups the session's work as **Running** and **Finished** with counts, one row a task with how long it ran or **Failed** in red, opening to show the command, its folder and Stop; the trash clears what finished. See [The side panel](docs/src/desktop-conversation.md#the-side-panel-and-the-activity-panel).

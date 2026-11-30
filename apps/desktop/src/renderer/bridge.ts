@@ -31,6 +31,12 @@ interface KodaBridge {
   deleteSession(id: string): Promise<boolean>;
   startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
   closeSideChat(target: { sessionId: string }): Promise<void>;
+  filesList(target: { sessionId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
+  fileRead(target: {
+    sessionId: string;
+    path: string;
+  }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
+  fileWrite(target: { sessionId: string; path: string; text: string }): Promise<void>;
   terminalStart(target: {
     sessionId: string;
     unsandboxed?: boolean;

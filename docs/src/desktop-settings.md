@@ -32,6 +32,7 @@ everything else about Koda itself are still set with `koda` (`/key`,
 | Ctrl+T | Hide or show the plan |
 | Cmd+. | Hide or show the side panel |
 | Shift+Cmd+D | Open Changes in the side panel |
+| Shift+Cmd+F | Open Files |
 | Cmd+J | Open the Terminal |
 | Cmd+; | Open a side chat |
 | Cmd+F | Find in changes, in the Changes pane |
