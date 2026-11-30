@@ -32,6 +32,7 @@
 
 pub mod agent;
 pub mod background;
+pub mod command_exec;
 pub mod config;
 pub mod context;
 pub mod feedback;

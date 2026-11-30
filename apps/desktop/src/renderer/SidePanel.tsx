@@ -5,16 +5,18 @@
 // separator before the side chat; and at the right, what the pane in front
 // offers (Background tasks clears what finished), then Expand, which gives
 // the panel the session's width, and Hide. With none open it lists what can
-// be opened. Koda's panes are Changes, the side chat and Background tasks,
-// in Claude's order; it has no Browser, Files or Terminal.
+// be opened. Every open pane stays drawn, the ones behind hidden, so a
+// shell or a side chat goes on while another tab is in front. Koda's
+// panes, in Claude's order: Changes, Terminal; Side chat, Background tasks.
 import type { ReactNode } from 'react';
-import { ChangesIcon, ChatIcon, CloseIcon, CollapseIcon, ExpandIcon, PanelIcon, PlusIcon, TasksIcon } from './Icons';
+import { ChangesIcon, ChatIcon, CloseIcon, CollapseIcon, ExpandIcon, PanelIcon, PlusIcon, TasksIcon, TerminalIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
-export type PaneKind = 'changes' | 'side' | 'background';
+export type PaneKind = 'changes' | 'terminal' | 'side' | 'background';
 
 export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: ReactNode; group: number }> = [
   { kind: 'changes', label: 'Changes', keys: '⇧⌘D', icon: <ChangesIcon />, group: 0 },
+  { kind: 'terminal', label: 'Terminal', keys: '⌘J', icon: <TerminalIcon />, group: 0 },
   { kind: 'side', label: 'Side chat', keys: '⌘;', icon: <ChatIcon />, group: 1 },
   { kind: 'background', label: 'Background tasks', keys: '', icon: <TasksIcon />, group: 1 },
 ];
@@ -104,9 +106,11 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
         </div>
       </div>
       {state.active ? (
-        <div className="side-body" role="tabpanel">
-          {render(state.active)}
-        </div>
+        state.tabs.map((kind) => (
+          <div key={kind} className="side-body" role="tabpanel" hidden={kind !== state.active}>
+            {render(kind)}
+          </div>
+        ))
       ) : (
         // Nothing open: what can be, as Claude Code lists its panes.
         <div className="side-empty">

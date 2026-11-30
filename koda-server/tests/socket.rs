@@ -3039,3 +3039,133 @@ async fn every_connection_is_warned_about_the_config_file() {
     assert_eq!(warnings(&second.seen()), [warning]);
     koda.stop().await;
 }
+
+/// The bytes of every `command/exec/outputDelta` for `process` in `lines`.
+fn exec_output(lines: &[Value], process: &str) -> String {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = lines
+        .iter()
+        .filter(|l| {
+            l["method"] == "command/exec/outputDelta" && l["params"]["processId"] == process
+        })
+        .flat_map(|l| {
+            base64::engine::general_purpose::STANDARD
+                .decode(l["params"]["deltaBase64"].as_str().unwrap())
+                .unwrap()
+        })
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// `command/exec` in a terminal, as Codex's: output streamed to the
+/// connection that started it, typing taken with `command/exec/write`, the
+/// answer once it exits; nothing to another connection.
+#[tokio::test]
+async fn a_client_runs_a_command_in_a_terminal() {
+    use base64::Engine as _;
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut client = Client::ready(&koda).await;
+    let mut other = Client::ready(&koda).await;
+    let id = client
+        .send_request(
+            "command/exec",
+            json!({
+                "command": ["sh", "-c", "read x; echo got:$x"],
+                "processId": "term-1",
+                "tty": true,
+                "disableTimeout": true,
+                "size": {"rows": 24, "cols": 80},
+                "cwd": folder.path().canonicalize().unwrap().display().to_string(),
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+            }),
+        )
+        .await;
+    let typed = base64::engine::general_purpose::STANDARD.encode("hello\n");
+    let wrote = client
+        .request(
+            "command/exec/write",
+            json!({"processId": "term-1", "deltaBase64": typed}),
+        )
+        .await;
+    assert_eq!(wrote, Ok(json!({})));
+    let answer = client.response(id).await.unwrap();
+    assert_eq!(answer["exitCode"], 0, "{answer}");
+    let lines = client.seen();
+    assert!(
+        exec_output(&lines, "term-1").contains("got:hello"),
+        "{lines:?}"
+    );
+    // The other connection heard none of it, and can't type into it.
+    let refused = other
+        .request("command/exec/terminate", json!({"processId": "term-1"}))
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(exec_output(&other.seen(), "term-1").is_empty());
+}
+
+/// Without `dangerFullAccess`, the command runs in Koda's sandbox, as
+/// Codex's `command/exec` runs in the user's: it writes in its folder, not
+/// outside it.
+#[tokio::test]
+async fn a_command_runs_in_the_sandbox_unless_asked_otherwise() {
+    if !koda_sandbox::is_available() {
+        koda_sandbox::skip_test("no sandbox on this machine");
+        return;
+    }
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let cwd = folder.path().canonicalize().unwrap();
+    let away = outside.path().canonicalize().unwrap().join("escaped.txt");
+    let mut client = Client::ready(&koda).await;
+    let answer = client
+        .request(
+            "command/exec",
+            json!({
+                "command": ["sh", "-c", format!("echo in > inside.txt; echo out > '{}'", away.display())],
+                "cwd": cwd.display().to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(cwd.join("inside.txt").exists(), "{answer}");
+    assert!(
+        !away.exists(),
+        "the sandbox let it write outside its folder: {answer}"
+    );
+    assert_ne!(answer["exitCode"], 0, "{answer}");
+}
+
+/// A connection's processes stop when it closes, as Codex's are the
+/// connection's.
+#[tokio::test]
+async fn a_connections_commands_stop_when_it_closes() {
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let folder = tempfile::tempdir().unwrap();
+    let cwd = folder.path().canonicalize().unwrap();
+    let mut client = Client::ready(&koda).await;
+    client
+        .send_request(
+            "command/exec",
+            json!({
+                "command": ["sh", "-c", "sleep 2; touch late.txt"],
+                "processId": "p",
+                "tty": true,
+                "disableTimeout": true,
+                "cwd": cwd.display().to_string(),
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+            }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !cwd.join("late.txt").exists(),
+        "it went on after the connection closed"
+    );
+}

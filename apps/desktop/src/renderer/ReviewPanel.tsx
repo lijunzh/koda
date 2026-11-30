@@ -138,7 +138,9 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working }: Prop
       const find = key === 'f' && !e.shiftKey && hasFiles;
       const list = key === 'y' && e.shiftKey;
       if (!find && !list) return;
-      const pane = root.current?.closest('.pane');
+      // Behind another tab of the side panel: not this pane's keys.
+      if (!root.current || root.current.offsetParent === null) return;
+      const pane = root.current.closest('.pane');
       if (pane && !pane.classList.contains('focused') && document.querySelectorAll('.pane').length > 1) return;
       e.preventDefault();
       if (find) openSearch();

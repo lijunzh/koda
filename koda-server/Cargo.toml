@@ -19,6 +19,7 @@ koda-git = { workspace = true }
 koda-config = { workspace = true }
 koda-state = { workspace = true }
 koda-core = { workspace = true }
+base64 = { workspace = true }
 koda-sandbox = { workspace = true }
 koda-protocol = { workspace = true }
 async-trait = { workspace = true }

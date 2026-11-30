@@ -32,6 +32,7 @@ import { deleteSession, pickFolder, type PickedFolders, startSession, type Sessi
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
+import { type TerminalDeps, Terminals } from './terminal';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -335,6 +336,29 @@ async function main() {
     const late = new Promise((resolve) => setTimeout(resolve, 2000));
     void Promise.race([sideChats.closeAll(sideDeps), late]).finally(() => app.quit());
   });
+  // The Terminal pane's shells (`terminal.ts`), run by the server.
+  const terminals = new Terminals();
+  const terminalDeps: TerminalDeps = {
+    ...folderDeps,
+    shell: process.env.SHELL || '/bin/zsh',
+    exited: (processId, exitCode) => win?.webContents.send('koda:terminalExited', { processId, exitCode }),
+    confirmUnsandboxed: async (folder) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: 'Open a terminal outside Koda\'s sandbox?',
+        detail: `The shell runs as you in ${folder}: it can change any file you can and reach the network. Terminals otherwise run in Koda's sandbox, which lets them write only in the session's folder.`,
+        buttons: ['Open outside the sandbox', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+  };
+  ipcMain.handle('koda:terminalStart', guarded((sent: unknown) => terminals.start(terminalDeps, sent)));
+  ipcMain.handle('koda:terminalWrite', guarded((sent: unknown) => terminals.write(terminalDeps, sent)));
+  ipcMain.handle('koda:terminalResize', guarded((sent: unknown) => terminals.resize(terminalDeps, sent)));
+  ipcMain.handle('koda:terminalClose', guarded((sent: unknown) => terminals.close(terminalDeps, sent)));
   ipcMain.handle('koda:openTerminal', guarded((sent: unknown) => openTerminalIn(folderDeps, sent)));
   ipcMain.handle(
     'koda:retry',

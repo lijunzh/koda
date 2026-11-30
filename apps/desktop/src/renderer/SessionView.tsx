@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
@@ -17,6 +17,7 @@ import { SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
+import { TerminalPane } from './TerminalPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
@@ -86,6 +87,9 @@ export function SessionView({
   const [sideShown, setSideShown] = useState(false);
   // The side panel with the session's width, the conversation set aside (Expand).
   const [expanded, setExpanded] = useState(false);
+  // What a pane puts at the tab row's right (the Terminal's "⋯").
+  const [paneActions, setPaneActions] = useState<Partial<Record<PaneKind, ReactNode>>>({});
+  const terminalActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, terminal: actions })), []);
   const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
   // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
   const setSide = (next: SideState | ((state: SideState) => SideState)) =>
@@ -118,6 +122,12 @@ export function SessionView({
       if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         setSideState((state) => withPane(state, 'changes'));
+        setSideShown(true);
+      }
+      // Cmd+J opens the Terminal, as in Claude Code's desktop app.
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setSideState((state) => withPane(state, 'terminal'));
         setSideShown(true);
       }
       // Cmd+; opens the side chat, as in Claude Code's desktop app.
@@ -306,9 +316,11 @@ export function SessionView({
             expanded={expanded}
             onExpand={setExpanded}
             onHide={() => setSideShown(false)}
-            actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : null)}
+            actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : (paneActions[kind] ?? null))}
             render={(kind) =>
-              kind === 'side' ? (
+              kind === 'terminal' ? (
+                <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />
+              ) : kind === 'side' ? (
                 <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} />
               ) : kind === 'changes' ? (
                 <ReviewPanel

@@ -82,6 +82,17 @@ Click the session's title to rename it. The caret beside it opens the
 session's menu: **Rename**, **Fork** (a copy to go on in, leaving this one
 as it is), **Transcript view**, **Compact**, **Archive** and **Delete** (after asking).
 
+## Terminal
+
+**Terminal** (Cmd+J) is a shell in the session's folder, as in Claude Code's
+desktop app. Koda's server runs it, **in Koda's sandbox**: it writes only in
+the session's folder and the temporary folders, and has no network, as the
+first line says. Its **⋯** menu has **Find in terminal** (Cmd+F),
+**Cursor style**, **Blink cursor**, **Copy on select** and **Scrollback**,
+then **Restart** and **Open outside the sandbox…**, a shell that runs as
+you, which a system dialog asks you to confirm each time. Closing the tab
+ends the shell and what it started.
+
 ## Side chat
 
 A side chat asks Koda a question about the session without adding to it, as
@@ -110,8 +121,10 @@ Two buttons at the top right open what sits beside the conversation. The
 **side panel** (Cmd+.) holds panes as tabs, laid out as Claude Code's: the
 tab in front is outlined, and each closes from the ✕ that shows when you
 point at it. **+** lists every pane with its shortcut: **Changes**
-(Shift+Cmd+D), then **Side chat** (Cmd+;) and **Background tasks**; with
-none open, the panel lists them. At the tabs' right are the pane's own
+(Shift+Cmd+D) and **Terminal** (Cmd+J), then **Side chat** (Cmd+;) and
+**Background tasks**; with none open, the panel lists them. A pane behind
+another tab keeps going: a shell keeps running, a side chat keeps
+answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
 you collapse it, and **Hide**.
 

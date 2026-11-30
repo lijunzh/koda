@@ -1,0 +1,637 @@
+//! `command/exec` and its follow-ups, as Codex's app-server serves them
+//! (`app-server/src/request_processors/command_exec_processor.rs` and
+//! `app-server/src/command_exec.rs`, read at `86581fdabe`), for the desktop
+//! app's Terminal pane: a shell in a terminal, its output streamed to the
+//! connection that started it, typed into with `command/exec/write`.
+//!
+//! - **In the sandbox unless asked otherwise,** as Codex's: Koda's sandbox
+//!   for the command's folder, as an Auto session's commands get it (writes
+//!   in that folder and the temporary ones; no network, since no session's
+//!   proxy serves it), without the model's two-minute limit.
+//!   `sandboxPolicy: {"type": "dangerFullAccess"}` runs it as the user.
+//! - **Codex's defaults:** ten seconds unless `timeoutMs` or
+//!   `disableTimeout` (exit code 124 when the limit stops it), and 1 MiB of
+//!   each stream.
+//! - **One connection's:** a `processId` names a process on the connection
+//!   that started it, and [`CommandExecs::stop_all`] stops them all when it
+//!   closes.
+
+use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use base64::Engine as _;
+use koda_protocol::command_exec::{
+    CommandExecEmptyResponse, CommandExecOutputDeltaNotification, CommandExecOutputStream,
+    CommandExecParams, CommandExecResizeParams, CommandExecResponse, CommandExecTerminateParams,
+    CommandExecWriteParams,
+};
+use koda_protocol::rpc::{ErrorObject, codes};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+/// Codex's default time limit (`DEFAULT_EXEC_COMMAND_TIMEOUT_MS`).
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Codex's default cap per stream (`DEFAULT_OUTPUT_BYTES_CAP`).
+const DEFAULT_CAP: usize = 1024 * 1024;
+/// Codex's exit code for a command its time limit stopped.
+const TIMED_OUT: i32 = 124;
+/// How long the output may still come after the command has exited.
+const DRAIN: Duration = Duration::from_millis(300);
+
+/// Sends one JSON line (a notification) to the connection.
+pub(crate) type Send = Arc<dyn Fn(String) + std::marker::Send + Sync>;
+
+/// Where a process's typing goes.
+enum Input {
+    /// The terminal's near end.
+    Terminal(std::fs::File),
+    /// Its stdin, while it is open.
+    Pipe(Option<tokio::process::ChildStdin>),
+}
+
+struct Process {
+    input: tokio::sync::Mutex<Input>,
+    /// The terminal's near end, for resizing.
+    terminal: Option<OwnedFd>,
+    /// The group leader, for stopping it and what it started.
+    pid: u32,
+}
+
+/// One connection's processes.
+#[derive(Default)]
+pub(crate) struct CommandExecs {
+    processes: Mutex<HashMap<String, Arc<Process>>>,
+}
+
+fn invalid(message: impl Into<String>) -> ErrorObject {
+    ErrorObject::new(codes::INVALID_PARAMS, message.into())
+}
+
+fn failed(message: impl Into<String>) -> ErrorObject {
+    ErrorObject::new(codes::INTERNAL_ERROR, message.into())
+}
+
+/// `argv` as one shell command line, each word quoted.
+fn shell_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether the client asked to run outside the sandbox: Codex's
+/// `dangerFullAccess`, the one policy Koda takes.
+fn outside_sandbox(policy: Option<&serde_json::Value>) -> Result<bool, ErrorObject> {
+    match policy {
+        None => Ok(false),
+        Some(value) if value["type"] == "dangerFullAccess" => Ok(true),
+        Some(_) => Err(invalid(
+            "command/exec takes only sandboxPolicy {\"type\": \"dangerFullAccess\"}; \
+             without it the command runs in Koda's sandbox",
+        )),
+    }
+}
+
+impl CommandExecs {
+    fn get(&self, id: &str) -> Result<Arc<Process>, ErrorObject> {
+        self.processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| invalid(format!("no process {id} on this connection")))
+    }
+
+    /// Run `params`; answered once it has exited. Output it streams goes
+    /// out through `send` before the answer.
+    pub(crate) async fn exec(
+        self: &Arc<Self>,
+        params: CommandExecParams,
+        send: Send,
+    ) -> Result<CommandExecResponse, ErrorObject> {
+        if params.command.is_empty() {
+            return Err(invalid("command/exec needs a command"));
+        }
+        let streaming = params.tty || params.stream_stdin || params.stream_stdout_stderr;
+        let id = match (&params.process_id, streaming) {
+            (Some(id), _) => Some(id.clone()),
+            (None, true) => {
+                return Err(invalid(
+                    "tty, streamStdin and streamStdoutStderr need a processId",
+                ));
+            }
+            (None, false) => None,
+        };
+        if params.size.is_some() && !params.tty {
+            return Err(invalid("size needs tty"));
+        }
+        if params.disable_timeout && params.timeout_ms.is_some() {
+            return Err(invalid("disableTimeout and timeoutMs can't go together"));
+        }
+        if params.disable_output_cap && params.output_bytes_cap.is_some() {
+            return Err(invalid(
+                "disableOutputCap and outputBytesCap can't go together",
+            ));
+        }
+        let limit = match (params.disable_timeout, params.timeout_ms) {
+            (true, _) => None,
+            (false, Some(ms)) if ms < 0 => return Err(invalid("timeoutMs must not be negative")),
+            (false, Some(ms)) => Some(Duration::from_millis(ms as u64)),
+            (false, None) => Some(DEFAULT_TIMEOUT),
+        };
+        let cap = if params.disable_output_cap {
+            usize::MAX
+        } else {
+            params.output_bytes_cap.unwrap_or(DEFAULT_CAP)
+        };
+        let cwd = match &params.cwd {
+            Some(cwd) if std::path::Path::new(cwd).is_absolute() => PathBuf::from(cwd),
+            Some(_) => return Err(invalid("cwd must be absolute")),
+            None => std::env::current_dir().map_err(|e| failed(e.to_string()))?,
+        };
+        let unsandboxed = outside_sandbox(params.sandbox_policy.as_ref())?;
+        if let Some(id) = &id
+            && self
+                .processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(id)
+        {
+            return Err(invalid(format!("process {id} is already running")));
+        }
+
+        // A terminal is opened before the sandbox is entered, as for Bash.
+        let pty = if params.tty {
+            let pty = koda_sandbox::pty::open().map_err(|e| failed(format!("no terminal: {e}")))?;
+            if let Some(size) = params.size {
+                koda_sandbox::pty::resize(&pty.controller, size.cols, size.rows)
+                    .map_err(|e| failed(format!("no terminal size: {e}")))?;
+            }
+            let device = koda_sandbox::pty::device_path(&pty.terminal)
+                .map_err(|e| failed(format!("no terminal: {e}")))?;
+            Some((pty, device))
+        } else {
+            None
+        };
+        let mut cmd = if unsandboxed {
+            let mut cmd = tokio::process::Command::new(&params.command[0]);
+            cmd.args(&params.command[1..]).current_dir(&cwd);
+            cmd
+        } else {
+            let trust = koda_core::trust::TrustMode::Auto;
+            let mut policy = koda_core::sandbox::policy_for_agent(trust, &cwd);
+            // A person types here: no time limit of the model's.
+            policy.limits.wall_time_secs = None;
+            if let Some((_, device)) = &pty {
+                policy.fs.terminal = Some(device.clone());
+            }
+            koda_core::sandbox::build_with_loopback(
+                &shell_line(&params.command),
+                &cwd,
+                &trust,
+                &policy,
+                None,
+                None,
+                &koda_sandbox::Loopback::default(),
+            )
+            .map_err(|e| failed(format!("couldn't sandbox the command: {e}")))?
+        };
+        for (name, value) in params.env.iter().flatten() {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+        cmd.kill_on_drop(true);
+
+        let (controller, input) = match pty {
+            Some((pty, _)) => {
+                koda_sandbox::pty::attach(&mut cmd, &pty.terminal)
+                    .map_err(|e| failed(format!("no terminal: {e}")))?;
+                let writer = pty
+                    .controller
+                    .try_clone()
+                    .map_err(|e| failed(e.to_string()))?;
+                (
+                    Some((pty.controller, pty.terminal)),
+                    Input::Terminal(writer.into()),
+                )
+            }
+            None => {
+                cmd.stdin(if params.stream_stdin {
+                    std::process::Stdio::piped()
+                } else {
+                    std::process::Stdio::null()
+                })
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+                koda_sandbox::process_group::isolate(&mut cmd);
+                (None, Input::Pipe(None))
+            }
+        };
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| failed(format!("couldn't start it: {e}")))?;
+        let pid = child.id().unwrap_or_default();
+        let input = match input {
+            Input::Pipe(_) => Input::Pipe(child.stdin.take()),
+            terminal => terminal,
+        };
+        // The command has its end of the terminal now; ours closes, so the
+        // output ends when the command's last holder of it does.
+        let (resize_fd, reader) = match controller {
+            Some((controller, terminal)) => {
+                drop(terminal);
+                let resize_fd = controller.try_clone().ok();
+                (resize_fd, Some(std::fs::File::from(controller)))
+            }
+            None => (None, None),
+        };
+        let process = Arc::new(Process {
+            input: tokio::sync::Mutex::new(input),
+            terminal: resize_fd,
+            pid,
+        });
+        if let Some(id) = &id {
+            self.processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id.clone(), Arc::clone(&process));
+        }
+
+        // The output: a terminal's as stdout, else each pipe on its own.
+        let stream = params.tty || params.stream_stdout_stderr;
+        let mut readers = Vec::new();
+        if let Some(reader) = reader {
+            let (id, send) = (id.clone().unwrap_or_default(), Arc::clone(&send));
+            readers.push(tokio::task::spawn_blocking(move || {
+                read_terminal(reader, &id, &send, cap)
+            }));
+        } else {
+            for (pipe, which) in [
+                (
+                    child.stdout.take().map(Pipe::Out),
+                    CommandExecOutputStream::Stdout,
+                ),
+                (
+                    child.stderr.take().map(Pipe::Err),
+                    CommandExecOutputStream::Stderr,
+                ),
+            ] {
+                let Some(pipe) = pipe else { continue };
+                let target = stream.then(|| (id.clone().unwrap_or_default(), Arc::clone(&send)));
+                readers.push(tokio::spawn(read_pipe(pipe, which, target, cap)));
+            }
+        }
+
+        let status = match limit {
+            Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    koda_sandbox::process_group::kill_group(pid);
+                    let _ = child.kill().await;
+                    None
+                }
+            },
+            None => child.wait().await.ok(),
+        };
+        let timed_out = status.is_none();
+        // Output still on its way, briefly: something it started may hold
+        // the terminal or a pipe open after it has gone.
+        let mut outputs = Vec::new();
+        for reader in readers {
+            match tokio::time::timeout(DRAIN, reader).await {
+                Ok(Ok(output)) => outputs.push(output),
+                _ => outputs.push(String::new()),
+            }
+        }
+        if let Some(id) = &id {
+            self.processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
+        let exit_code = if timed_out {
+            TIMED_OUT
+        } else {
+            status.and_then(|s| s.code()).unwrap_or(-1)
+        };
+        let (stdout, stderr) = if stream || process.terminal.is_some() {
+            (String::new(), String::new())
+        } else {
+            let mut outputs = outputs.into_iter();
+            (
+                outputs.next().unwrap_or_default(),
+                outputs.next().unwrap_or_default(),
+            )
+        };
+        Ok(CommandExecResponse {
+            exit_code,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// `command/exec/write`.
+    pub(crate) async fn write(
+        &self,
+        params: CommandExecWriteParams,
+    ) -> Result<CommandExecEmptyResponse, ErrorObject> {
+        let process = self.get(&params.process_id)?;
+        let bytes = match &params.delta_base64 {
+            Some(text) => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(|e| invalid(format!("deltaBase64: {e}")))?,
+            None => Vec::new(),
+        };
+        let mut input = process.input.lock().await;
+        match &mut *input {
+            Input::Terminal(terminal) => {
+                if params.close_stdin {
+                    return Err(invalid(
+                        "a terminal's input closes with Ctrl+D, not closeStdin",
+                    ));
+                }
+                terminal
+                    .write_all(&bytes)
+                    .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
+            }
+            Input::Pipe(pipe) => {
+                let Some(stdin) = pipe.as_mut() else {
+                    return Err(invalid("its input is closed, or wasn't streamed"));
+                };
+                stdin
+                    .write_all(&bytes)
+                    .await
+                    .map_err(|e| failed(format!("couldn't type into it: {e}")))?;
+                if params.close_stdin {
+                    *pipe = None;
+                }
+            }
+        }
+        Ok(CommandExecEmptyResponse {})
+    }
+
+    /// `command/exec/resize`.
+    pub(crate) fn resize(
+        &self,
+        params: CommandExecResizeParams,
+    ) -> Result<CommandExecEmptyResponse, ErrorObject> {
+        let process = self.get(&params.process_id)?;
+        let Some(terminal) = &process.terminal else {
+            return Err(invalid("only a command in a terminal (tty) has a size"));
+        };
+        koda_sandbox::pty::resize(terminal, params.size.cols, params.size.rows)
+            .map_err(|e| failed(format!("couldn't resize it: {e}")))?;
+        Ok(CommandExecEmptyResponse {})
+    }
+
+    /// `command/exec/terminate`: it and what it started.
+    pub(crate) fn terminate(
+        &self,
+        params: CommandExecTerminateParams,
+    ) -> Result<CommandExecEmptyResponse, ErrorObject> {
+        let process = self.get(&params.process_id)?;
+        koda_sandbox::process_group::kill_group(process.pid);
+        Ok(CommandExecEmptyResponse {})
+    }
+
+    /// The connection closed: its processes stop.
+    pub(crate) fn stop_all(&self) {
+        let processes: Vec<_> = self
+            .processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .collect();
+        for (_, process) in processes {
+            koda_sandbox::process_group::kill_group(process.pid);
+        }
+    }
+}
+
+enum Pipe {
+    Out(tokio::process::ChildStdout),
+    Err(tokio::process::ChildStderr),
+}
+
+/// The notification for `bytes` of process `id`.
+fn delta(id: &str, stream: CommandExecOutputStream, bytes: &[u8], cap_reached: bool) -> String {
+    let notification = koda_protocol::ServerNotification::CommandExecOutputDelta(
+        CommandExecOutputDeltaNotification {
+            process_id: id.to_string(),
+            stream,
+            delta_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            cap_reached,
+        },
+    );
+    crate::events::Outgoing::Notification(notification)
+        .to_json()
+        .unwrap_or_default()
+}
+
+/// Stream a terminal's output until it closes (the read fails with `EIO`
+/// once nothing holds the command's end).
+fn read_terminal(mut reader: std::fs::File, id: &str, send: &Send, cap: usize) -> String {
+    let mut buffer = [0u8; 8192];
+    let mut sent = 0usize;
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => return String::new(),
+            Ok(n) => n,
+        };
+        if sent >= cap {
+            continue;
+        }
+        let room = cap - sent;
+        let piece = &buffer[..n.min(room)];
+        sent += piece.len();
+        send(delta(id, CommandExecOutputStream::Stdout, piece, n > room));
+    }
+}
+
+/// Read a pipe: streamed to `target` when given, else kept for the answer.
+async fn read_pipe(
+    pipe: Pipe,
+    which: CommandExecOutputStream,
+    target: Option<(String, Send)>,
+    cap: usize,
+) -> String {
+    let mut reader: Box<dyn tokio::io::AsyncRead + Unpin + std::marker::Send> = match pipe {
+        Pipe::Out(out) => Box::new(out),
+        Pipe::Err(err) => Box::new(err),
+    };
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let mut seen = 0usize;
+    loop {
+        let n = match reader.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if seen >= cap {
+            continue;
+        }
+        let room = cap - seen;
+        let piece = &buffer[..n.min(room)];
+        seen += piece.len();
+        match &target {
+            Some((id, send)) => send(delta(id, which, piece, n > room)),
+            None => kept.extend_from_slice(piece),
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn collect() -> (Send, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let send: Send = Arc::new(move |line: String| {
+            into.lock()
+                .unwrap()
+                .push(serde_json::from_str(&line).unwrap());
+        });
+        (send, seen)
+    }
+
+    fn output(seen: &Mutex<Vec<serde_json::Value>>) -> String {
+        let bytes: Vec<u8> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|n| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(n["params"]["deltaBase64"].as_str().unwrap())
+                    .unwrap()
+            })
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn params(command: &[&str]) -> CommandExecParams {
+        CommandExecParams {
+            command: command.iter().map(|s| s.to_string()).collect(),
+            cwd: Some(std::env::temp_dir().display().to_string()),
+            sandbox_policy: Some(serde_json::json!({"type": "dangerFullAccess"})),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn words_are_quoted_for_the_shell() {
+        let line = shell_line(&["printf".into(), "it's %s".into(), "a b".into()]);
+        assert_eq!(line, "'printf' 'it'\\''s %s' 'a b'");
+    }
+
+    #[test]
+    fn only_codexs_full_access_is_taken() {
+        assert!(!outside_sandbox(None).unwrap());
+        assert!(outside_sandbox(Some(&serde_json::json!({"type": "dangerFullAccess"}))).unwrap());
+        assert!(outside_sandbox(Some(&serde_json::json!({"type": "readOnly"}))).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_buffered_command_answers_with_its_output_and_code() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, _) = collect();
+        let answer = execs
+            .exec(
+                params(&["sh", "-c", "printf out; printf err >&2; exit 3"]),
+                send,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                answer.exit_code,
+                answer.stdout.as_str(),
+                answer.stderr.as_str()
+            ),
+            (3, "out", "err")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_stops_it_with_codexs_code() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, _) = collect();
+        let mut p = params(&["sleep", "5"]);
+        p.timeout_ms = Some(100);
+        assert_eq!(execs.exec(p, send).await.unwrap().exit_code, TIMED_OUT);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_streams_takes_typing_resizes_and_stops() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, seen) = collect();
+        let mut p = params(&["sh", "-c", "stty size; read line; echo got:$line; sleep 30"]);
+        p.process_id = Some("t1".into());
+        p.tty = true;
+        p.disable_timeout = true;
+        p.size = Some(koda_protocol::command_exec::CommandExecTerminalSize {
+            rows: 33,
+            cols: 101,
+        });
+        let running = {
+            let execs = Arc::clone(&execs);
+            tokio::spawn(async move { execs.exec(p, send).await })
+        };
+        let wait_for = |text: &'static str| {
+            let seen = Arc::clone(&seen);
+            async move {
+                for _ in 0..200 {
+                    if output(&seen).contains(text) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("never saw {text:?} in {:?}", output(&seen));
+            }
+        };
+        wait_for("33 101").await;
+        execs
+            .resize(CommandExecResizeParams {
+                process_id: "t1".into(),
+                size: koda_protocol::command_exec::CommandExecTerminalSize { rows: 10, cols: 40 },
+            })
+            .unwrap();
+        execs
+            .write(CommandExecWriteParams {
+                process_id: "t1".into(),
+                delta_base64: Some(base64::engine::general_purpose::STANDARD.encode("hello\n")),
+                close_stdin: false,
+            })
+            .await
+            .unwrap();
+        wait_for("got:hello").await;
+        execs
+            .terminate(CommandExecTerminateParams {
+                process_id: "t1".into(),
+            })
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .expect("it stopped")
+            .unwrap()
+            .unwrap();
+        assert_ne!(answer.exit_code, 0);
+        assert!(execs.get("t1").is_err(), "it was forgotten");
+    }
+
+    #[tokio::test]
+    async fn streaming_needs_a_process_id_and_one_id_runs_once() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, _) = collect();
+        let mut p = params(&["true"]);
+        p.tty = true;
+        assert!(execs.exec(p, Arc::clone(&send)).await.is_err());
+        assert!(execs.exec(params(&[]), send).await.is_err());
+    }
+}

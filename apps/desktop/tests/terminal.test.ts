@@ -1,0 +1,82 @@
+// The Terminal's shells from the main process: in the sandbox by default,
+// outside it only once the user confirms; typing only into terminals this
+// window opened.
+import { describe, expect, it } from 'vitest';
+import { type TerminalDeps, Terminals } from '../src/main/terminal';
+import { loadTerminalPrefs, outputFor } from '../src/renderer/TerminalPane';
+
+function deps(confirm: boolean) {
+  const asked: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const exits: Array<[string, number | null]> = [];
+  let finish!: (answer: unknown) => void;
+  const d: TerminalDeps = {
+    request: (method, params) => {
+      asked.push({ method, params: params as Record<string, unknown> });
+      if (method === 'session/read') return Promise.resolve({ session: { cwd: '/work/project' } });
+      if (method === 'command/exec') return new Promise((resolve) => (finish = resolve));
+      return Promise.resolve({});
+    },
+    isFolder: async () => true,
+    reveal: () => {},
+    openTerminal: async () => {},
+    confirmUnsandboxed: async () => confirm,
+    shell: '/bin/zsh',
+    exited: (id, code) => exits.push([id, code]),
+  };
+  return { d, asked, exits, finish: (a: unknown) => finish(a) };
+}
+
+describe('terminals', () => {
+  it('runs a login shell in the session folder, in the sandbox, with no time limit', async () => {
+    const { d, asked, exits, finish } = deps(false);
+    const terminals = new Terminals();
+    const opened = await terminals.start(d, { sessionId: 's', size: { rows: 30, cols: 100 } });
+    expect(opened).toEqual({ processId: 'terminal-1', folder: '/work/project', sandboxed: true });
+    const exec = asked.find((a) => a.method === 'command/exec')!.params;
+    expect(exec).toMatchObject({
+      command: ['/bin/zsh', '-l'],
+      processId: 'terminal-1',
+      tty: true,
+      disableTimeout: true,
+      cwd: '/work/project',
+      size: { rows: 30, cols: 100 },
+    });
+    expect(exec.sandboxPolicy).toBeUndefined();
+    await terminals.write(d, { processId: 'terminal-1', data: 'ls\r' });
+    expect(asked.at(-1)).toEqual({ method: 'command/exec/write', params: { processId: 'terminal-1', deltaBase64: 'bHMN' } });
+    finish({ exitCode: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(exits).toEqual([['terminal-1', 0]]);
+    // Gone: no more typing into it.
+    await expect(terminals.write(d, { processId: 'terminal-1', data: 'x' })).rejects.toThrow(/refused/);
+  });
+
+  it('opens one outside the sandbox only when the user confirms', async () => {
+    const declined = deps(false);
+    expect(await new Terminals().start(declined.d, { sessionId: 's', unsandboxed: true })).toBeNull();
+    expect(declined.asked.some((a) => a.method === 'command/exec')).toBe(false);
+    const confirmed = deps(true);
+    const opened = await new Terminals().start(confirmed.d, { sessionId: 's', unsandboxed: true });
+    expect(opened?.sandboxed).toBe(false);
+    expect(confirmed.asked.find((a) => a.method === 'command/exec')!.params.sandboxPolicy).toEqual({ type: 'dangerFullAccess' });
+  });
+
+  it("refuses a terminal this window didn't open", async () => {
+    const { d } = deps(false);
+    const terminals = new Terminals();
+    await expect(terminals.write(d, { processId: 'terminal-9', data: 'x' })).rejects.toThrow(/refused/);
+    await expect(terminals.resize(d, { processId: 'terminal-9', size: { rows: 1, cols: 1 } })).rejects.toThrow(/refused/);
+  });
+});
+
+describe("the terminal's page side", () => {
+  it('takes its own output only', () => {
+    const delta = (processId: string) => ({ jsonrpc: '2.0' as const, method: 'command/exec/outputDelta', params: { processId, deltaBase64: btoa('hi') } });
+    expect(new TextDecoder().decode(outputFor(delta('a'), 'a')!)).toBe('hi');
+    expect(outputFor(delta('b'), 'a')).toBeNull();
+  });
+
+  it("starts with Claude's settings", () => {
+    expect(loadTerminalPrefs({ getItem: () => null })).toEqual({ cursor: 'block', blink: true, copyOnSelect: false, scrollback: 10_000 });
+  });
+});
