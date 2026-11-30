@@ -279,6 +279,16 @@ pub(crate) async fn list_sessions(
     client: &koda_client::InProcessClient,
     limit: u32,
 ) -> Result<Vec<koda_client::protocol::session::Session>, String> {
+    list_project_sessions(client, limit, false).await
+}
+
+/// The project's sessions, the latest first: those in use, or with
+/// `archived` those put away.
+pub(crate) async fn list_project_sessions(
+    client: &koda_client::InProcessClient,
+    limit: u32,
+    archived: bool,
+) -> Result<Vec<koda_client::protocol::session::Session>, String> {
     use koda_client::protocol::{methods, session::SessionListParams};
     client
         .request::<methods::SessionList>(SessionListParams {
@@ -286,6 +296,7 @@ pub(crate) async fn list_sessions(
                 client.project_root().display().to_string(),
             )),
             limit: Some(limit),
+            archived: archived.then_some(true),
             ..Default::default()
         })
         .await

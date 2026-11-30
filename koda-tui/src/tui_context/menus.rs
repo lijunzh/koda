@@ -429,6 +429,78 @@ impl TuiContext {
         }
     }
 
+    /// Tab in the `/resume` picker: the archived sessions, or back to those
+    /// in use.
+    async fn switch_session_list(&mut self) {
+        let MenuContent::Session(picker) = &self.menu else {
+            return;
+        };
+        if picker.is_archived() {
+            self.open_session_picker().await;
+            return;
+        }
+        match crate::tui_commands::list_project_sessions(&self.client, 50, true).await {
+            Ok(sessions) => {
+                let items = sessions
+                    .iter()
+                    .map(|s| self.session_item(s, None))
+                    .collect();
+                self.session_search.clear();
+                self.menu = MenuContent::Session(
+                    crate::widgets::session_menu::SessionPicker::archived(items),
+                );
+            }
+            Err(e) => crate::tui_output::err_msg(
+                &mut self.scroll_buffer,
+                format!("Couldn't list the archived sessions: {e}"),
+            ),
+        }
+    }
+
+    /// Ctrl+A in the `/resume` picker: archive the session selected, as
+    /// Codex's picker does; the one the TUI is in takes `/archive`.
+    async fn archive_picked_session(&mut self) {
+        use koda_client::protocol::session::SessionArchiveParams;
+        let MenuContent::Session(picker) = &self.menu else {
+            return;
+        };
+        if picker.is_archived() {
+            return;
+        }
+        let Some(item) = picker.dropdown.selected_item() else {
+            return;
+        };
+        if item.is_current {
+            crate::tui_output::dim_msg(
+                &mut self.scroll_buffer,
+                "Use /archive to archive the current session and quit.".into(),
+            );
+            return;
+        }
+        let (id, short) = (item.id.clone(), item.short_id.clone());
+        let archived = self
+            .client
+            .request::<koda_client::protocol::methods::SessionArchive>(SessionArchiveParams {
+                session_id: id.clone(),
+            })
+            .await;
+        match archived {
+            Ok(_) => {
+                if let MenuContent::Session(picker) = &mut self.menu {
+                    picker.remove(&id);
+                }
+                crate::tui_output::ok_msg(
+                    &mut self.scroll_buffer,
+                    format!("Archived session {short}"),
+                );
+            }
+            Err(e) => crate::tui_output::err_msg(
+                &mut self.scroll_buffer,
+                format!("Failed to archive session: {e}"),
+            ),
+        }
+    }
+
     /// A key typed in the `/resume` picker changes what it searches for:
     /// its own sessions are narrowed now, and the host is asked which
     /// sessions mention the text. Whether the key was the search's.
@@ -580,6 +652,19 @@ impl TuiContext {
             || key.code == KeyCode::Tab
             || (key.code == KeyCode::Char('j') && key.modifiers.contains(KeyModifiers::CONTROL));
 
+        // The `/resume` picker: Tab shows the archived sessions or those in
+        // use, and Ctrl+A archives the one selected, as in Codex's picker.
+        if matches!(self.menu, MenuContent::Session(_)) && !self.fork_on_pick {
+            if key.code == KeyCode::Tab && key.modifiers.is_empty() {
+                self.switch_session_list().await;
+                return Some(true);
+            }
+            if key.code == KeyCode::Char('a') && key.modifiers == KeyModifiers::CONTROL {
+                self.archive_picked_session().await;
+                return Some(true);
+            }
+        }
+
         if is_up {
             self.menu_navigate(-1);
             return Some(true);
@@ -650,6 +735,7 @@ impl TuiContext {
             MenuContent::Key(dd) => nav!(dd),
             MenuContent::Feedback { dropdown, .. } => nav!(dropdown),
             MenuContent::PlanImplement(dd) => nav!(dd),
+            MenuContent::ArchiveConfirm(dd) => nav!(dd),
             MenuContent::Session(picker) => nav!(picker.dropdown),
             MenuContent::File { dropdown: dd, .. } => nav!(dd),
             MenuContent::Approval { .. }
@@ -755,6 +841,14 @@ impl TuiContext {
                 }
                 return;
             }
+            MenuContent::ArchiveConfirm(dd) => {
+                let archive = dd.selected_item().is_some_and(|choice| choice.archive);
+                self.menu = MenuContent::None;
+                if archive {
+                    self.archive_current().await;
+                }
+                return;
+            }
             MenuContent::PlanImplement(dd) => {
                 let mode = dd.selected_item().and_then(|choice| choice.mode);
                 self.menu = MenuContent::None;
@@ -773,7 +867,29 @@ impl TuiContext {
                 return;
             }
             MenuContent::Session(picker) => {
+                let archived = picker.is_archived();
                 if let Some(item) = picker.dropdown.selected_item() {
+                    // An archived session comes back first, as Enter on one
+                    // in Codex's picker restores it and opens it.
+                    if archived {
+                        use koda_client::protocol::session::SessionUnarchiveParams;
+                        let restored = self
+                            .client
+                            .request::<koda_client::protocol::methods::SessionUnarchive>(
+                                SessionUnarchiveParams {
+                                    session_id: item.id.clone(),
+                                },
+                            )
+                            .await;
+                        if let Err(e) = restored {
+                            crate::tui_output::err_msg(
+                                &mut self.scroll_buffer,
+                                format!("Failed to restore archived session: {e}"),
+                            );
+                            self.menu = MenuContent::None;
+                            return;
+                        }
+                    }
                     if item.is_current {
                         self.scroll_buffer.push(Line::styled(
                             "  Already in this session.",

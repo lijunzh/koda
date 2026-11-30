@@ -4,6 +4,7 @@
 //! logic (`build_*_lines` functions). The generic [`dropdown::DropdownState`]
 //! provides shared navigation (up/down/scroll/filter) so menus stay DRY.
 
+pub mod archive_menu;
 pub mod child_activity_overlay;
 pub mod dropdown;
 pub mod feedback_menu;

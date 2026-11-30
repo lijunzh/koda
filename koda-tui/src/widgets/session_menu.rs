@@ -8,6 +8,9 @@
 
 use super::dropdown::{DropdownItem, DropdownState};
 
+/// The picker's title while it lists the archived sessions.
+pub const ARCHIVED_TITLE: &str = "Archived sessions";
+
 /// A query shorter than this only narrows the sessions the picker has.
 pub const MIN_SEARCH: usize = 2;
 
@@ -134,9 +137,13 @@ pub fn row_snippet(snippet: &str, term: &str) -> String {
 }
 
 /// The `/resume` picker: the project's sessions it opened with, what has
-/// been typed, and the sessions the server found for that.
+/// been typed, and the sessions the server found for that. Tab shows the
+/// archived sessions instead, as Codex's picker switches its status
+/// between Active and Archived.
 pub struct SessionPicker {
     pub dropdown: DropdownState<SessionItem>,
+    /// It lists the archived sessions: Enter brings one back and opens it.
+    archived: bool,
     /// What has been typed.
     query: String,
     /// The dropdown's title before anything is typed.
@@ -163,6 +170,7 @@ impl SessionPicker {
     pub fn new(loaded: Vec<SessionItem>, title: &'static str) -> Self {
         let mut picker = Self {
             dropdown: DropdownState::new(Vec::new(), title),
+            archived: false,
             query: String::new(),
             title,
             loaded,
@@ -176,9 +184,33 @@ impl SessionPicker {
         picker
     }
 
+    /// A picker over the archived sessions `loaded`.
+    pub fn archived(loaded: Vec<SessionItem>) -> Self {
+        let mut picker = Self::new(loaded, ARCHIVED_TITLE);
+        picker.archived = true;
+        picker.rebuild();
+        picker
+    }
+
+    /// Whether it lists the archived sessions.
+    pub fn is_archived(&self) -> bool {
+        self.archived
+    }
+
     /// What has been typed.
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    /// Take the session `id` out of the list, once it has been archived;
+    /// the row below it is selected, or the last.
+    pub fn remove(&mut self, id: &str) {
+        let at = self.dropdown.selected;
+        self.loaded.retain(|item| item.id != id);
+        self.found.retain(|item| item.id != id);
+        self.rebuild();
+        let last = self.dropdown.filtered.len().saturating_sub(1);
+        self.dropdown.select(at.min(last));
     }
 
     /// The query is now `query`: the sessions the picker has are narrowed
@@ -187,7 +219,9 @@ impl SessionPicker {
     pub fn set_query(&mut self, query: String) -> Option<String> {
         self.query = query;
         self.found.clear();
-        let term = search_term(&self.query);
+        // The server's search is over the sessions in use: the archived
+        // list is narrowed by what it has.
+        let term = search_term(&self.query).filter(|_| !self.archived);
         self.search = match term {
             Some(_) => Search::Waiting,
             None => Search::None,
@@ -249,8 +283,17 @@ impl SessionPicker {
             };
             format!("{} matching \"{}\"{state}", self.title, self.query)
         };
-        self.dropdown = DropdownState::new(items, title)
-            .with_select_hint("enter select \u{00b7} type to search");
+        let hint = if self.archived {
+            "enter unarchive and open \u{00b7} tab active \u{00b7} type to search"
+        } else {
+            "enter select \u{00b7} tab archived \u{00b7} ctrl+a archive \u{00b7} type to search"
+        };
+        let title = if self.archived && items.is_empty() && self.query.is_empty() {
+            format!("{title}: none")
+        } else {
+            title
+        };
+        self.dropdown = DropdownState::new(items, title).with_select_hint(hint);
     }
 }
 

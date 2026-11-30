@@ -1,6 +1,6 @@
 //! Session commands the TUI answers itself: `/new` (and `/clear`),
-//! `/fork`, `/status`, `/rename` and `/init`, as Codex's TUI and Claude
-//! Code have them.
+//! `/fork`, `/archive`, `/status`, `/rename` and `/init`, as Codex's TUI
+//! and Claude Code have them.
 
 use super::{CommandOutcome, TuiContext, TurnInput, settings};
 use crate::tui_output;
@@ -20,6 +20,48 @@ this project, and leave out general advice. Create only that file.";
 const INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 
 impl TuiContext {
+    /// `/archive`: "Archive this session?", as Codex's TUI asks. Not in a
+    /// side conversation, which goes when the TUI does, as Codex refuses it.
+    pub(crate) fn ask_archive(&mut self) {
+        if self.side.is_some() {
+            tui_output::warn_msg(
+                &mut self.scroll_buffer,
+                "/archive is unavailable in side conversations. Press Ctrl+C on an empty \
+                 prompt to return to the main session first."
+                    .into(),
+            );
+            return;
+        }
+        let dd = crate::widgets::dropdown::DropdownState::new(
+            crate::widgets::archive_menu::choices(),
+            crate::widgets::archive_menu::TITLE,
+        );
+        self.menu = super::MenuContent::ArchiveConfirm(dd);
+    }
+
+    /// Archive the session the TUI is in (`session/archive`) and quit, as
+    /// Codex's TUI does: the terminal then says it was archived, and how to
+    /// bring it back. If the host refuses, the TUI stays in it.
+    pub(crate) async fn archive_current(&mut self) {
+        use koda_client::protocol::session::SessionArchiveParams;
+        let archived = self
+            .client
+            .request::<methods::SessionArchive>(SessionArchiveParams {
+                session_id: self.session.id.clone(),
+            })
+            .await;
+        match archived {
+            Ok(_) => {
+                self.archived = true;
+                self.should_quit = true;
+            }
+            Err(e) => tui_output::err_msg(
+                &mut self.scroll_buffer,
+                format!("Failed to archive this session: {e}"),
+            ),
+        }
+    }
+
     /// `/new` and `/clear`: a new session on the same model, as Codex's
     /// `/new` and Claude Code's `/clear` start one. The one left stays
     /// stored, for `/resume`.

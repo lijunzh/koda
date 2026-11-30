@@ -74,5 +74,4 @@ on in the server, and you can open it again in the app or the TUI. See
 
 ## What it doesn't do yet
 
-- Archive from the TUI: use the app or `koda archive`.
 - Run on Intel Macs, Linux or Windows.
