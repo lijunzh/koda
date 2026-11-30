@@ -4,7 +4,7 @@
 // result shows the item that matched. A file a row of work changed shows
 // its counts, which open it in the side panel's Changes, as Claude Code's
 // "created side-chat.ts +61" does.
-import { createContext, memo, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
@@ -48,9 +48,11 @@ interface Props {
   view: View;
   /** The item to show, when a search result opened the session. */
   at?: Place;
+  /** What goes under the last turn: the next-step box. */
+  after?: ReactNode;
 }
 
-export function Conversation({ transcript, view, at }: Props) {
+export function Conversation({ transcript, view, at, after }: Props) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
     setOpen((before) => {
@@ -106,6 +108,7 @@ export function Conversation({ transcript, view, at }: Props) {
           ))}
         </section>
       ))}
+      {after && <div className="after-turns">{after}</div>}
     </div>
   );
 }

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **A next-step box at the end of a turn, as Claude Code's desktop app has.** When a turn that changed files or ran commands is done, Koda can leave a short recap and, when the next move is yours, one question with one or two answers, the recommended one first. In the desktop app it is a box under the answer: a button, or Cmd+Enter from an empty prompt box, sends that answer as your next prompt. The TUI prints the same under the turn. The model fills it with the new `WrapUp` tool, offered in sessions a person is in. See [The next step](docs/src/desktop-conversation.md#the-next-step).
 - **The desktop app's Files pane follows the disk.** What Koda or a command makes or changes shows at once in the folders open in the tree, and the open file reloads; with edits not saved, they stay and the pane says **Changed on disk**, with **Reload**. See [Files](docs/src/desktop-conversation.md#files).
   - **For clients:** Codex's `fs/watch` and `fs/unwatch`, and the `fs/changed` notification, on the shared server's connections. See [Files](docs/src/serve.md#files).
 

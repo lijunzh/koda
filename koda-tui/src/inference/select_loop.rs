@@ -628,6 +628,8 @@ impl TuiContext {
         {
             self.renderer
                 .fold_turn(turn.duration_ms, &mut self.scroll_buffer);
+            // Its next step goes under it, as Claude Code's desktop app's box.
+            self.renderer.next_step(&mut self.scroll_buffer);
         }
 
         // Tell a user who looked away that Koda is waiting again, as Codex

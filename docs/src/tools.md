@@ -45,6 +45,7 @@ is in `config.toml`. See [Searching through the shell](#searching-through-the-sh
 | `ListAgents` | Read-only | List the available sub-agents (`detail=true` adds their system prompts) |
 | `List` | Read-only | *With `shell_search = false`.* List directory contents |
 | `AskUser` | Interactive | Ask the user a clarifying question |
+| `WrapUp` | Read-only | Fill the [next-step box](desktop-conversation.md#the-next-step) at the end of a turn: a recap and, when the user has a decision to make, one question with one or two answers. Offered in sessions a person is in, not to headless runs or sub-agents |
 | `ListMcpResources` | Read-only | List the resources the session's MCP servers offer (offered with any MCP server, as Codex's `list_mcp_resources`) |
 | `ListMcpResourceTemplates` | Read-only | List the servers' resource templates, URIs that take parameters |
 | `ReadMcpResource` | Read-only | Read one resource by server and URI; its text comes back marked as external content, an image as an image |
@@ -304,7 +305,7 @@ prompts and the sandbox ([Approval](approval.md), [Sandbox](sandbox.md)).
 
 | Category | Tools | Plan | Auto |
 |----------|-------|------|------|
-| Read-only | Read, Grep, Glob, List, ListAgents, WebSearch, RecallContext, SearchSessions, ReadSession, TodoWrite, GetGoal, CreateGoal, UpdateGoal, WebFetch on a documentation site | ✅ Auto | ✅ Auto |
+| Read-only | Read, Grep, Glob, List, ListAgents, WebSearch, RecallContext, SearchSessions, ReadSession, TodoWrite, WrapUp, GetGoal, CreateGoal, UpdateGoal, WebFetch on a documentation site | ✅ Auto | ✅ Auto |
 | Fetching a page | WebFetch on any other site | ⏸ Prompt | ✅ Auto |
 | Internal | ActivateSkill | ✅ Auto | ✅ Auto |
 | Mutations | Write, Edit, MemoryWrite, Cargo | ❌ Deny | ✅ Auto |

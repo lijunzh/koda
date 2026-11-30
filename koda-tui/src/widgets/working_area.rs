@@ -242,6 +242,7 @@ pub(crate) fn call_label(tool: &str, arguments: &serde_json::Value) -> String {
         ("WebSearch", _) => "Searching the web".to_string(),
         ("TodoWrite", _) => "Updating the plan".to_string(),
         ("AskUser", _) => "Waiting for your answer".to_string(),
+        ("WrapUp", _) => "Wrapping up".to_string(),
         ("InvokeAgent", _) => format!(
             "Waiting on {}",
             arguments["agent_name"].as_str().unwrap_or("an agent")

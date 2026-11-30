@@ -7,6 +7,7 @@ import type { ControlsState } from './controls';
 import { Conversation, ShowChange } from './Conversation';
 import type { TurnDiffs } from './diffs';
 import { type Entry, MenuButton } from './Menu';
+import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
 import { Requests } from './RequestCards';
 import type { Pending } from './requests';
@@ -22,7 +23,7 @@ import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
-import { runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
+import { nextStep, runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
 import { useWorkingTree } from './workingTree';
 
 /** Claude Code's names for its desktop views. */
@@ -183,6 +184,10 @@ export function SessionView({
   useBackgroundTracking(selected.id, Boolean(session) && !archived);
   const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
+  // The next-step box under the last turn, until another starts or it is closed.
+  const [closedStep, setClosedStep] = useState<string | null>(null);
+  const step = transcript && !archived && !running ? nextStep(transcript.turns) : null;
+  const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
   const unarchive = () => void call('session/unarchive', { sessionId: selected.id }).catch(failed);
 
@@ -291,7 +296,14 @@ export function SessionView({
         <div className="conversation-column">
           {transcript && (
             <ShowChange.Provider value={showChange}>
-              <Conversation transcript={transcript} view={view} at={at} />
+              <Conversation
+                transcript={transcript}
+                view={view}
+                at={at}
+                after={
+                  shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
+                }
+              />
             </ShowChange.Provider>
           )}
           {archived ? (

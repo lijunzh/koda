@@ -117,6 +117,8 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("SearchSessions", ToolEffect::ReadOnly),
         ("ReadSession", ToolEffect::ReadOnly),
         ("AskUser", ToolEffect::ReadOnly),
+        // The next-step box changes nothing: the front ends draw it.
+        ("WrapUp", ToolEffect::ReadOnly),
         // WebFetch without a preapproved documentation URL reaches out.
         ("WebFetch", ToolEffect::RemoteAction),
         ("WebSearch", ToolEffect::ReadOnly),

@@ -285,6 +285,38 @@ export function workedFor(ms: number): string {
   return s === 0 ? '<1s' : `${s}s`;
 }
 
+/** The tool that fills the next-step box (`koda-core/src/tools/wrap_up.rs`). */
+export const WRAP_UP = 'WrapUp';
+
+/** The next-step box: a recap, and the one question with its answers, the recommended one first. */
+export interface NextStep {
+  turnId: string;
+  recap: string;
+  ask: string;
+  answers: string[];
+}
+
+const words = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * The box under the session's last turn, as Claude Code's desktop app draws
+ * it: from the turn's last `WrapUp` call, once the turn has completed, and
+ * only when it asks something (a recap alone draws no box, as in Claude's).
+ */
+export function nextStep(turns: readonly TurnView[]): NextStep | null {
+  const turn = turns.at(-1);
+  if (!turn || turn.status !== 'completed') return null;
+  const call = turn.items.findLast(
+    (item): item is ToolCall => item.type === 'toolCall' && item.tool === WRAP_UP && !item.parentItemId && item.status === 'completed',
+  );
+  if (!call) return null;
+  const recap = words(call.arguments.recap);
+  const ask = words(call.arguments.ask);
+  const answers = (Array.isArray(call.arguments.answers) ? call.arguments.answers : []).map(words).filter(Boolean).slice(0, 2);
+  if (!ask || !answers.length) return null;
+  return { turnId: turn.id, recap, ask, answers };
+}
+
 export type Row =
   | { kind: 'user'; key: string; text: string; attached: SentAttachment[] }
   | { kind: 'thought'; key: string; ms: number | null; text: string; running: boolean }
@@ -383,6 +415,8 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         }
         continue;
       }
+      // The next-step box is drawn under the turn, not as work done.
+      if (item.type === 'toolCall' && item.tool === WRAP_UP) continue;
       if (item.type === 'toolCall') {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
@@ -547,5 +581,6 @@ export function statusLine(turn: TurnView): string {
   if ((live.tool === 'Edit' || live.tool === 'Write') && base(args.file_path)) return `Editing ${base(args.file_path)}`;
   if (live.tool === 'InvokeAgent' && typeof args.agent_name === 'string') return `Waiting on ${args.agent_name}`;
   if (live.tool === 'Bash') return 'Running a command';
+  if (live.tool === WRAP_UP) return 'Wrapping up';
   return `Running ${live.tool}`;
 }

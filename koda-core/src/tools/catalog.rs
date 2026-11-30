@@ -62,7 +62,7 @@ use std::sync::{Arc, RwLock};
 use super::{
     DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, cargo, file_tools, glob_tool,
     goal, grep, memory, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo,
-    web_fetch, web_search, write_stdin,
+    web_fetch, web_search, wrap_up, write_stdin,
 };
 
 /// The read-only metadata side of [`crate::tools::ToolRegistry`].
@@ -174,6 +174,9 @@ impl ToolCatalog {
         for def in web_search::definitions() {
             definitions.insert(def.name.clone(), def);
         }
+        for def in wrap_up::definitions() {
+            definitions.insert(def.name.clone(), def);
+        }
         for def in todo::definitions() {
             definitions.insert(def.name.clone(), def);
         }
@@ -257,6 +260,7 @@ impl ToolCatalog {
             boxed(skill_tools::ListSkillsTool),
             boxed(skill_tools::ActivateSkillTool),
             boxed(ask_user::AskUserTool),
+            boxed(wrap_up::WrapUpTool),
             // Pre-#1325 Phase 5b also registered the bg-task trio
             // (ListBackgroundTasks/CancelTask/WaitTask) as placeholder
             // trait impls — dispatch went through a special branch in
@@ -521,6 +525,7 @@ mod tests {
             "Cargo",
             "InvokeAgent",
             "AskUser",
+            "WrapUp",
             "WebFetch",
             "WebSearch",
             "TodoWrite",
