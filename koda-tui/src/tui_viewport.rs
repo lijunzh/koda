@@ -915,10 +915,25 @@ fn install_signal_handler_with(restore: fn()) {
             // iterator yields one signal per occurrence; we only need to
             // restore + exit once, so we take the first.
             if let Some(sig) = signals.forever().next() {
-                restore();
+                // Putting the terminal back writes to it, which blocks for
+                // good when nothing reads it (a stalled SSH session, a hung
+                // terminal, a test run killed before it stopped the TUI):
+                // it is tried for a moment, not waited on.
+                let (done, restored) = std::sync::mpsc::channel();
+                let tried = std::thread::Builder::new()
+                    .name("koda-signal-restore".into())
+                    .spawn(move || {
+                        restore();
+                        let _ = done.send(());
+                    })
+                    .is_ok();
+                let restored = tried && restored.recv_timeout(RESTORE_WAIT).is_ok();
                 // A `koda --oss` server is left before the exit below, which
                 // runs no destructors (it would otherwise keep running).
                 crate::run_signal_exit_hook();
+                if !restored {
+                    leave_a_stuck_terminal(128 + sig);
+                }
                 // Exit with the conventional 128 + signal number so that
                 // shell scripts can detect signal-induced termination.
                 // We deliberately do NOT re-raise the signal with default
@@ -931,6 +946,26 @@ fn install_signal_handler_with(restore: fn()) {
             }
         })
         .ok();
+}
+
+/// How long a signal waits for the terminal to be put back before koda
+/// leaves without it.
+const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Leave with `code` when the terminal takes no output. `_exit` skips the
+/// at-exit restore and the flush of stdout, which would block on it as the
+/// restore did; the half-drawn screen still queued for it is dropped. The
+/// terminal's blocking is left alone: the shell that started koda shares it.
+fn leave_a_stuck_terminal(code: i32) -> ! {
+    // SAFETY: `tcflush` on the standard descriptors only discards queued
+    // output (an error, when one isn't a terminal, is ignored); `_exit` ends
+    // the process.
+    unsafe {
+        for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            libc::tcflush(fd, libc::TCOFLUSH);
+        }
+        libc::_exit(code)
+    }
 }
 
 /// Register an `atexit` hook as defense-in-depth: any `std::process::exit`
