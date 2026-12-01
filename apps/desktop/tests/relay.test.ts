@@ -97,9 +97,12 @@ describe('relay', () => {
     expect(start(text, { type: 'mention', name: 'id', path: '/Users/me/.ssh/id_ed25519' })).toMatch(/only files the app/);
     expect(start(text, { type: 'localImage', path: '/w/koda/src/../../../etc/hosts' })).toMatch(/only files the app/);
     expect(start(text, { type: 'mention', name: 'm', path: 'src/main.rs' })).toMatch(/only files the app/);
-    // Parts the page doesn't send at all: an inline image, a skill, extra fields.
-    expect(start({ type: 'image', url: 'data:image/png;base64,AA' })).toMatch(/text and attached files/);
-    expect(start({ type: 'skill', name: 's', path: '/w/SKILL.md' })).toMatch(/text and attached files/);
+    // A skill picked with `/` or `$`: the server loads it by name and never reads the path.
+    expect(start(text, { type: 'skill', name: 'pdf', path: '/w/SKILL.md' })).toBeNull();
+    expect(start({ type: 'skill', name: 'pdf' })).toMatch(/a skill part is name and path/);
+    expect(start({ type: 'skill', name: 'pdf', path: '', extra: 1 })).toMatch(/a skill part is name and path/);
+    // Parts the page doesn't send at all: an inline image, extra fields.
+    expect(start({ type: 'image', url: 'data:image/png;base64,AA' })).toMatch(/text, attached files and skills/);
     expect(start({ type: 'text', text: 'x', text_elements: [] })).toMatch(/a text part is its text/);
     expect(start({ type: 'mention', path: '/w/koda/src/main.rs' })).toMatch(/name and path/);
     expect(start({ type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png', detail: 'high' })).toMatch(/path/);

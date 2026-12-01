@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session, UserInput } from '../protocol/types.gen';
+import { onAppAction } from './appActions';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
@@ -273,6 +274,9 @@ export function App() {
     [open, start],
   );
   const toggleSidebar = useCallback(() => setPrefs((p) => ({ ...p, sidebar: !p.sidebar })), []);
+
+  // `/new` and `/key` in a prompt box, as Cmd+N and Cmd+, below.
+  useEffect(() => onAppAction((action) => (action === 'new' ? start() : setSettingsOpen(true))), [start]);
 
   // Cmd+N starts a session and Cmd+Ctrl+W takes the focused one out of
   // split view, as in Claude Code's desktop app; so do Cmd+B for the

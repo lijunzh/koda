@@ -30,6 +30,51 @@ still opening, the line above the box says so, and the message is sent once
 the session is open. Esc, or changing the text, takes it back. If the session
 can't be opened, the text stays in the box and the reason shows.
 
+### Commands and skills: `/` and `$`
+
+As in Claude Code's desktop app, **`/`** at the start of the box (or after a
+space) opens a menu above it:
+
+- **Skills** first: three of the session's skills, the ones you pick most
+  leading, then **All skills**.
+- **Commands**: **/model**, **/plan** and **/compact**, then **All commands**.
+- Typing filters both: an exact name first, then an alias, a name that starts
+  with what you typed, one that contains it, then a description's words. Up to
+  four of each show, then a row for the rest.
+- Arrow keys move, Enter or Tab picks, Esc closes it, and the space after a
+  name closes it too. A path such as `/usr/bin` opens nothing.
+
+A picked command goes into the box as `/name`; Enter runs it, with whatever
+you typed after it. The app runs these itself, the way the TUI does:
+
+| Command | What it does in the app |
+|---|---|
+| `/btw`, `/side` `[question]` | Opens the side chat, and asks the question there |
+| `/model`, `/provider` | Opens the model menu (other providers are under **More models**) |
+| `/plan` `[prompt]` | Switches to Plan, and sends the prompt if there is one |
+| `/compact` | Compacts the conversation |
+| `/rename` `[name]` | Renames the session, or starts editing its title |
+| `/fork`, `/archive` | Forks or archives the session |
+| `/diff` | Opens Changes |
+| `/status`, `/context`, `/mcp` | Shows the Activity panel |
+| `/goal` `[objective \| pause \| resume \| clear]` | Sets or changes the goal; alone, shows the Activity panel |
+| `/copy` | Copies Koda's last reply |
+| `/stop` | Stops the background commands |
+| `/verbose` | Switches between the Normal and Verbose views |
+| `/new`, `/key` | Starts a session, or opens Settings |
+| `/skills`, `/help` | Lists every skill, or every command |
+
+A command typed with nothing else runs; a word that isn't a command, or a
+command in the middle of a message, goes to Koda as text. TUI commands about
+the terminal (`/vim`, `/expand`, `/focus`, `/exit`) say they only work in Koda
+in a terminal, and `/init`, `/review`, `/rewind`, `/resume`, `/memory`,
+`/agents` and `/feedback` say they aren't in the app yet.
+
+**`$`** lists the skills alone, as in the TUI and Codex. A picked skill goes
+into the box as `$name`, and Koda sends the model its instructions with your
+message. A new session's box offers the folder's skills the same way; its
+commands wait for the session.
+
 ### Attaching files and images
 
 As in Claude Code's desktop app, a file can go with a prompt four ways:

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`/` and `$` in the desktop app's prompt box, as Claude Code's desktop app offers them.** `/` opens a menu of the session's skills and the app's commands, most-used skills first; a command typed at the start of a prompt runs in the app (`/model`, `/plan`, `/compact`, `/rename`, `/fork`, `/archive`, `/diff`, `/goal`, `/copy`, `/btw` and more), and one that only works in the TUI says so instead of going to the model. `$` lists the skills, as in the TUI; a picked skill is sent with its instructions. See [Commands and skills](docs/src/desktop-conversation.md#commands-and-skills--and-).
+
 ### Fixed
 
 - **The desktop app's Activity panel no longer comes back when the window is widened.** With the side panel open, it is now a card over the conversation that only its button shows, as in Claude Code; it used to be hidden for lack of room and reappear once the window grew. With the side panel closed it sits beside the conversation as before. See [The side panel and the Activity panel](docs/src/desktop-conversation.md#the-side-panel-and-the-activity-panel).

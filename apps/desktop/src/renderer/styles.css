@@ -2647,6 +2647,46 @@ button.link {
   font-size: 12px;
 }
 
+/* The `/` and `$` menu: Claude's sections of skills and commands */
+.command-list {
+  max-height: 320px;
+}
+.command-section {
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.command-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: default;
+  min-width: 0;
+}
+.command-row.selected {
+  background: var(--selected);
+}
+.command-name {
+  flex: none;
+  font-weight: 500;
+}
+.command-hint {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.command-description {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
 /* A submenu's chevron, at the right of its entry */
 .submenu-chevron {
   display: inline-flex;

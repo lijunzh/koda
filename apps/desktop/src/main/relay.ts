@@ -61,7 +61,8 @@ interface Attachable {
 }
 
 /**
- * Why a prompt's `input` may not go, or `null`. Text goes as typed. An
+ * Why a prompt's `input` may not go, or `null`. Text goes as typed, and a
+ * skill picked with `/` or `$` by its name. An
  * attached file goes as a `localImage` (an image) or a `mention` (anything
  * else), and only for a path the main process handed the page: the server
  * reads it on this computer and sends it to the model, so a made-up path
@@ -89,8 +90,14 @@ function promptRefusal(
         return `${method}: a ${p.type} part is ${want.replace(',type', '').replace(',', ' and ')}`;
       }
       if (!attachable.has(p.path)) return `${method} attaches only files the app picked, saw dropped or found`;
+    } else if (p.type === 'skill') {
+      // The server loads a skill by its name, from its own list of the ones
+      // a person may pick; the path is never read.
+      if (fields !== 'name,path,type' || typeof p.name !== 'string' || typeof p.path !== 'string') {
+        return `${method}: a skill part is name and path`;
+      }
     } else {
-      return `${method} takes text and attached files from the page`;
+      return `${method} takes text, attached files and skills from the page`;
     }
   }
   return null;
