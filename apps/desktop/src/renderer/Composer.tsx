@@ -3,12 +3,16 @@
 // while the session is still opening sends once it is open. Text added to a
 // turn that was stopped or failed before the model took it comes back here.
 // Files go with the prompt as Claude Code's desktop app attaches them: the
-// "+" button, a drop, a paste, or `@` (`Attachments.tsx`).
+// "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
+// Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
+// typed at the start runs in the app.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { call } from './bridge';
+import { CommandList, usePromptMenu } from './CommandMenu';
+import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type SentSteer, settle, steerId, withDropped } from './steers';
 import { statusLine, type TurnView, workedFor } from './transcript';
 
@@ -31,12 +35,18 @@ interface Props {
   placeholder?: string;
   /** What a new turn's prompt becomes before it goes (the side chat's boundary). */
   prepare?(input: UserInput[]): UserInput[];
+  /** The session's folder, whose skills `/` and `$` offer. */
+  folder?: string | null;
+  /** The commands `/` offers, run by `onCommand`; none, none offered. */
+  commands?: readonly Command[];
   /**
-   * A typed command the box's owner handles itself (`/btw`, `/side`): the
-   * prompt, before it would be sent; whether it was handled.
+   * Run a command typed at the start of the prompt, with what followed its
+   * name; returns why it couldn't, or null.
    */
-  onCommand?(prompt: string): boolean;
+  onCommand?(command: Command, args: string): string | null;
 }
+
+const NO_COMMANDS: readonly Command[] = [];
 
 /** The status line while Koda waits on you, in the TUI's words. */
 function waitingLabel(method: string): string {
@@ -52,7 +62,21 @@ function waitingLabel(method: string): string {
   }
 }
 
-export function Composer({ sessionId, running, turns, ready, failed, waiting, foot, label, placeholder, prepare, onCommand }: Props) {
+export function Composer({
+  sessionId,
+  running,
+  turns,
+  ready,
+  failed,
+  waiting,
+  foot,
+  label,
+  placeholder,
+  prepare,
+  folder,
+  commands = NO_COMMANDS,
+  onCommand,
+}: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   // Enter came while the session was opening: the prompt goes once it is open.
@@ -62,6 +86,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   const box = useRef<HTMLTextAreaElement>(null);
   const now = useClock(running !== undefined);
   const attach = useAttachments({ sessionId }, box);
+  const menu = usePromptMenu(folder, commands, box);
   // Where the cursor goes once the text `@` changed is drawn.
   const [cursorAt, setCursorAt] = useState<number | null>(null);
   useEffect(() => {
@@ -77,7 +102,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   };
 
   const deliver = async (prompt: string) => {
-    const input = attach.input(prompt);
+    const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
     if (!input.length) return;
     setText('');
     setError(null);
@@ -114,8 +139,20 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   const send = () => {
     const prompt = text.trim();
     if (!prompt && !attach.any) return;
-    if (!attach.any && onCommand?.(prompt)) {
-      setText('');
+    const typed = attach.any ? null : commandOf(prompt, commands);
+    if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
+      // The menu itself: every command, or every skill.
+      const sign = typed.command.name === 'help' ? '/' : '$';
+      setText(sign);
+      setCursorAt(1);
+      menu.show(sign, typed.command.name === 'help' ? 'commands' : 'skills');
+      setError(null);
+      return;
+    }
+    if (typed) {
+      const problem = notHere(typed.command) ?? onCommand?.(typed.command, typed.args) ?? null;
+      setError(problem);
+      if (!problem) setText('');
       return;
     }
     if (!ready) {
@@ -142,6 +179,13 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
   // Shown above the box until the model takes them, as Codex's TUI previews
   // pending steers above its composer (`pending_input_preview.rs`).
   const waitingSteers = running ? steers.filter((steer) => steer.turnId === running.id) : [];
+
+  const pickItem = (item: MenuItem) => {
+    const next = menu.choose(text, item);
+    if (!next) return;
+    setText(next.text);
+    setCursorAt(next.cursor);
+  };
 
   const pickMention = (file: FoundFile) => {
     const next = attach.choose(text, file);
@@ -178,6 +222,7 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
       )}
       {error && <p className="problem">{error}</p>}
       <MentionList attach={attach} onPick={pickMention} />
+      <CommandList menu={menu} onPick={pickItem} />
       <AttachmentChips attach={attach} />
       <div className="composer-row">
         <textarea
@@ -190,13 +235,20 @@ export function Composer({ sessionId, running, turns, ready, failed, waiting, fo
           onChange={(e) => {
             setText(e.target.value);
             attach.typed(e.target.value, e.target.selectionStart);
+            menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.
             setPending(false);
           }}
-          onClick={(e) => attach.typed(text, e.currentTarget.selectionStart)}
-          onBlur={attach.closeSearch}
+          onClick={(e) => {
+            attach.typed(text, e.currentTarget.selectionStart);
+            menu.typed(text, e.currentTarget.selectionStart);
+          }}
+          onBlur={() => {
+            attach.closeSearch();
+            menu.close();
+          }}
           onKeyDown={(e) => {
-            const listed = attach.listKey(e, text);
+            const listed = menu.listKey(e, text) || attach.listKey(e, text);
             if (listed !== false) {
               e.preventDefault();
               if (listed !== true) {

@@ -3,12 +3,15 @@
 // opens "New session". The session starts with the first prompt. The folder
 // is one that already has a session or one picked in the system's dialog;
 // the main process checks that, so the page never sends a path of its own.
+// `/` and `$` list the folder's skills; commands wait for the session.
 import { Logo } from './Logo';
 import { useEffect, useRef, useState } from 'react';
 import type { Session, UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { call } from './bridge';
+import { CommandList, usePromptMenu } from './CommandMenu';
+import { type Command, type MenuItem, skillParts } from './commands';
 import { ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { type Mode, ModeMenu, ModelMenu } from './SessionControls';
@@ -30,6 +33,8 @@ interface Choice {
   mode: Mode;
 }
 
+const NO_COMMANDS: readonly Command[] = [];
+
 export function NewSession({ sessions, onStarted, onClose }: Props) {
   const folders = byFolder(sessions)
     .map((group) => group.folder)
@@ -45,6 +50,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
   const box = useRef<HTMLTextAreaElement>(null);
   // `@` looks in the folder the session will start in.
   const attach = useAttachments({ folder }, box);
+  const menu = usePromptMenu(folder, NO_COMMANDS, box);
   const [cursorAt, setCursorAt] = useState<number | null>(null);
   useEffect(() => {
     if (cursorAt === null) return;
@@ -113,7 +119,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       if (choice?.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
       const mode = session.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (choice && choice.mode !== mode) await window.koda.setMode(session.id, choice.mode);
-      onStarted(session, attach.input(prompt));
+      onStarted(session, [...attach.input(prompt), ...skillParts(prompt, menu.skills)]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -141,6 +147,15 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
         {error && <p className="problem">{error}</p>}
         <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
           <MentionList attach={attach} onPick={pickMention} />
+          <CommandList
+            menu={menu}
+            onPick={(item: MenuItem) => {
+              const next = menu.choose(text, item);
+              if (!next) return;
+              setText(next.text);
+              setCursorAt(next.cursor);
+            }}
+          />
           <AttachmentChips attach={attach} />
           <div className="composer-row">
             <textarea
@@ -153,11 +168,18 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
               onChange={(e) => {
                 setText(e.target.value);
                 attach.typed(e.target.value, e.target.selectionStart);
+                menu.typed(e.target.value, e.target.selectionStart);
               }}
-              onClick={(e) => attach.typed(text, e.currentTarget.selectionStart)}
-              onBlur={attach.closeSearch}
+              onClick={(e) => {
+                attach.typed(text, e.currentTarget.selectionStart);
+                menu.typed(text, e.currentTarget.selectionStart);
+              }}
+              onBlur={() => {
+                attach.closeSearch();
+                menu.close();
+              }}
               onKeyDown={(e) => {
-                const listed = attach.listKey(e, text);
+                const listed = menu.listKey(e, text) || attach.listKey(e, text);
                 if (listed !== false) {
                   e.preventDefault();
                   if (listed !== true) {

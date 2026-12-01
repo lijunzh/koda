@@ -2,6 +2,8 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
+import { appAction } from './appActions';
+import { type Command, COMMANDS } from './commands';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
 import { Conversation, ShowChange } from './Conversation';
@@ -240,6 +242,7 @@ export function SessionView({
   const floatingDetails = sideShown && Boolean(transcript);
   const detailsPressed = floatingDetails ? floatOpen : detailsShown;
   const toggleDetails = () => (floatingDetails ? setFloatOpen((open) => !open) : onDetails(!detailsShown));
+  const showDetails = () => (floatingDetails ? setFloatOpen(true) : onDetails(true));
   const details = (floating: boolean) =>
     (floating ? floatOpen : detailsShown) &&
     controls && (
@@ -256,6 +259,92 @@ export function SessionView({
         floating={floating}
       />
     );
+
+  /**
+   * A command typed at the start of the prompt, as the TUI's does it, or by
+   * opening the control the app has for it, as Claude's app runs its own.
+   * Returns why it couldn't run, or null.
+   */
+  const runCommand = (command: Command, args: string): string | null => {
+    const id = selected.id;
+    const shown = (p: Promise<unknown>) => void p.catch(failed);
+    switch (command.name) {
+      case 'btw':
+      case 'side':
+        // As Claude Code's `/btw` and Codex's `/side`: with a question, it is asked there.
+        openSideChat(args || undefined);
+        return null;
+      case 'model':
+      case 'provider': {
+        // The model menu, whose "More models" lists the other providers'.
+        const button = view$.current?.querySelector<HTMLButtonElement>('.composer-foot button[aria-label="Model"]');
+        if (!button) return 'The model menu shows once the session is open.';
+        button.click();
+        return null;
+      }
+      case 'plan':
+        shown(
+          window.koda.setMode(id, 'plan').then(() => {
+            if (args) return call('turn/start', { sessionId: id, input: [{ type: 'text', text: args }] });
+          }),
+        );
+        return null;
+      case 'compact':
+        shown(call('session/compact/start', { sessionId: id }));
+        return null;
+      case 'rename':
+        if (args) shown(call('session/name/set', { sessionId: id, name: args }));
+        else setRenaming(listed?.name ?? session?.name ?? '');
+        return null;
+      case 'fork':
+        shown(call('session/fork', { sessionId: id }).then((answer) => onOpen(answer.session)));
+        return null;
+      case 'archive':
+        shown(call('session/archive', { sessionId: id }));
+        return null;
+      case 'diff':
+        showChanges();
+        return null;
+      case 'status':
+      case 'context':
+      case 'mcp':
+        showDetails();
+        return null;
+      case 'goal': {
+        const [word, ...rest] = args.split(/\s+/);
+        if (!args) showDetails();
+        else if (word === 'pause' && !rest.length) shown(call('session/goal/set', { sessionId: id, status: 'paused' }));
+        else if (word === 'resume' && !rest.length) shown(call('session/goal/set', { sessionId: id, status: 'active' }));
+        else if (word === 'clear' && !rest.length) shown(call('session/goal/clear', { sessionId: id }));
+        else if (word === 'budget') return "Set the goal's budget in the Activity panel's Goal card.";
+        else shown(call('session/goal/set', { sessionId: id, objective: args }));
+        return null;
+      }
+      case 'copy': {
+        const last = transcript?.turns
+          .flatMap((turn) => turn.items)
+          .filter((item) => item.type === 'agentMessage')
+          .at(-1);
+        if (last?.type !== 'agentMessage' || !last.text) return 'Koda has no reply to copy yet.';
+        shown(navigator.clipboard.writeText(last.text));
+        return null;
+      }
+      case 'stop':
+        shown(call('session/backgroundTerminals/clean', { sessionId: id }));
+        return null;
+      case 'verbose':
+        onView(view === 'verbose' ? 'normal' : 'verbose');
+        return null;
+      case 'new':
+        appAction('new');
+        return null;
+      case 'key':
+        appAction('settings');
+        return null;
+      default:
+        return `/${command.name} isn't available in the app yet.`;
+    }
+  };
 
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
@@ -354,14 +443,9 @@ export function SessionView({
               ready={Boolean(session)}
               failed={Boolean(selected.error) && !session}
               waiting={requests[0]?.method ?? null}
-              onCommand={(prompt) => {
-                // `/btw` and `/side` open the side chat, as Claude Code's `/btw`
-                // and Codex's `/side` do; with a question, it is asked there.
-                const command = /^\/(btw|side)(?:\s+([\s\S]*))?$/.exec(prompt);
-                if (!command) return false;
-                openSideChat(command[2]);
-                return true;
-              }}
+              folder={folder}
+              commands={COMMANDS}
+              onCommand={runCommand}
               foot={
                 controls && (
                   <SessionControls
