@@ -230,6 +230,33 @@ export function SessionView({
     { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteSession(selected.id) },
   ];
 
+  // The Activity panel, as Claude Code's: with the side panel closed, a
+  // column beside the conversation whenever its setting is on; with the side
+  // panel open, a card over the conversation's top right that only its button
+  // shows, closed again each time the side panel opens or closes. The
+  // window's width never brings either back.
+  const [floatOpen, setFloatOpen] = useState(false);
+  useEffect(() => setFloatOpen(false), [sideShown]);
+  const floatingDetails = sideShown && Boolean(transcript);
+  const detailsPressed = floatingDetails ? floatOpen : detailsShown;
+  const toggleDetails = () => (floatingDetails ? setFloatOpen((open) => !open) : onDetails(!detailsShown));
+  const details = (floating: boolean) =>
+    (floating ? floatOpen : detailsShown) &&
+    controls && (
+      <SessionDetails
+        sessionId={selected.id}
+        folder={folder}
+        gitInfo={session?.gitInfo ?? null}
+        controls={controls}
+        transcript={transcript}
+        diffs={diffs}
+        working={working}
+        onChanges={showChanges}
+        archived={archived}
+        floating={floating}
+      />
+    );
+
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
       <header>
@@ -269,8 +296,8 @@ export function SessionView({
           className="icon-button"
           aria-label="Activity panel"
           title="Activity panel"
-          aria-pressed={detailsShown}
-          onClick={() => onDetails(!detailsShown)}
+          aria-pressed={detailsPressed}
+          onClick={toggleDetails}
         >
           <ListIcon />
         </button>
@@ -294,18 +321,21 @@ export function SessionView({
       {!session && !selected.error && <p className="detail">Opening…</p>}
       <div className={sideShown && expanded && transcript ? 'session-split side-expanded' : 'session-split'}>
         <div className="conversation-column">
-          {transcript && (
-            <ShowChange.Provider value={showChange}>
-              <Conversation
-                transcript={transcript}
-                view={view}
-                at={at}
-                after={
-                  shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
-                }
-              />
-            </ShowChange.Provider>
-          )}
+          <div className="transcript-area">
+            {floatingDetails && details(true)}
+            {transcript && (
+              <ShowChange.Provider value={showChange}>
+                <Conversation
+                  transcript={transcript}
+                  view={view}
+                  at={at}
+                  after={
+                    shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
+                  }
+                />
+              </ShowChange.Provider>
+            )}
+          </div>
           {archived ? (
             <div className="bottom">
               <div className="archived-bar" data-testid="archived-bar">
@@ -381,19 +411,7 @@ export function SessionView({
             }
           />
         )}
-        {detailsShown && controls && (
-          <SessionDetails
-            sessionId={selected.id}
-            folder={folder}
-            gitInfo={session?.gitInfo ?? null}
-            controls={controls}
-            transcript={transcript}
-            diffs={diffs}
-            working={working}
-            onChanges={showChanges}
-            archived={archived}
-          />
-        )}
+        {!floatingDetails && details(false)}
       </div>
     </main>
   );

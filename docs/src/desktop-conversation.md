@@ -191,8 +191,11 @@ clears them. Koda's server lists only what still runs, so the app keeps what
 finished while it is open.
 
 The
-**Activity panel** is the session's details; a narrow pane leaves it out,
-and it steps aside while the side panel is open unless the window is wide:
+**Activity panel** is the session's details, as Claude Code's is. With the
+side panel closed it sits beside the conversation while its button (at the
+top right) is on; a narrow pane leaves it out. With the side panel open, the
+button shows it as a card over the conversation, closed again whenever the
+side panel opens or closes. Widening the window doesn't bring it back:
 
 | Card | What it shows |
 |---|---|

@@ -1315,9 +1315,33 @@ textarea {
   padding: 4px 16px 16px;
   font-size: 13px;
 }
+/* With the side panel open, the details panel is a card over the
+   conversation's top right, as Claude Code's is, shown by its button. */
+/* The conversation above the prompt box, which the card stays within. */
+.transcript-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.details.floating {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 5;
+  width: 280px;
+  max-height: calc(100% - 16px);
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  padding: 4px 14px 12px;
+}
 /* A narrow pane keeps its room for the conversation. */
 @container (max-width: 820px) {
-  .details {
+  .details:not(.floating) {
     display: none;
   }
 }
@@ -1717,19 +1741,14 @@ textarea {
   padding: 2px 0;
 }
 
-/* Room for the conversation: with Changes open, the details panel waits
-   unless the pane is wide; and the conversation never shrinks to a sliver. */
+/* Room for the conversation: it never shrinks to a sliver. With the side
+   panel open, the details panel floats over it (.details.floating). */
 .session-split > .conversation-column {
   min-width: 300px;
 }
 .review {
   flex: 0 1 52%;
   width: auto;
-}
-@container (max-width: 1250px) {
-  .session-split:has(.review) .details {
-    display: none;
-  }
 }
 .radio {
   display: inline-block;
@@ -2440,11 +2459,6 @@ button.link {
   border: none;
   background: none;
   padding: 0;
-}
-@container (max-width: 1250px) {
-  .session-split:has(.side-panel) .details {
-    display: none;
-  }
 }
 
 /* Archive: the sidebar's list of sessions put away, and one opened to read */
