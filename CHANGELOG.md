@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The desktop app's Activity panel no longer comes back when the window is widened.** With the side panel open, it is now a card over the conversation that only its button shows, as in Claude Code; it used to be hidden for lack of room and reappear once the window grew. With the side panel closed it sits beside the conversation as before. See [The side panel and the Activity panel](docs/src/desktop-conversation.md#the-side-panel-and-the-activity-panel).
+
 ## [0.8.6] - 2026-11-30
 
 The desktop app closer to Claude Code's: a next-step box under a turn, with a recap and the one decision left to you; the recommended answer first in Koda's questions; code in colour in the Files pane, which now follows the disk; Claude's window size; and an icon macOS draws full size.

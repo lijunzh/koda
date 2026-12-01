@@ -30,9 +30,11 @@ interface Props {
   onChanges(): void;
   /** An archived session isn't open: nothing here acts on it. */
   archived?: boolean;
+  /** Over the conversation, as Claude's panel is while the side panel is open. */
+  floating?: boolean;
 }
 
-export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, working, onChanges, archived }: Props) {
+export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, working, onChanges, archived, floating }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   useEffect(() => {
@@ -75,7 +77,7 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
 
   const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
   return (
-    <aside className="details" data-testid="details" aria-label="Activity panel">
+    <aside className={floating ? 'details floating' : 'details'} data-testid="details" aria-label="Activity panel">
       <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo} />
 
       <section className="card">
