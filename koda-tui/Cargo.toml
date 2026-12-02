@@ -81,7 +81,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # ANSI escape code parsing for tool output
-ansi-to-tui = "8"
+ansi-to-tui = "9"
 
 # Regex — used to highlight Grep match substrings (mirrors koda-core's
 # Grep tool, so the same pattern compiles in both places).
