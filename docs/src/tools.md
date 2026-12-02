@@ -164,8 +164,10 @@ separate model call reads it and answers, so the page itself doesn't fill
 the conversation.
 
 - **Who reads it:** Haiku on a Claude model, as Claude Code uses its small
-  model; on any other model, the session's own model. Its tokens count in the
-  session's usage. A short Markdown page from a documentation site comes back
+  model; on any other model, the session's own model. The reader doesn't
+  think, as Claude Code's doesn't: on LM Studio, llama.cpp and Ollama it asks
+  for `reasoning_effort: "none"`, whatever the session's effort. Its tokens
+  count in the session's usage. A short Markdown page from a documentation site comes back
   as it is.
 - **How much:** one call reads up to 100,000 characters of the page (less
   for a model with a small window). On a longer page the result says where
