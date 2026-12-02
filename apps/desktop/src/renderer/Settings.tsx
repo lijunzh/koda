@@ -1,13 +1,15 @@
 // Settings, as a window over the app, as Claude Code's desktop app has
 // them, with the sections Koda has something behind: Appearance (the theme,
 // the conversation's width), Conversation (the view the app opens in), Notes
-// (the notes vault, kept in Koda's config.toml), the desktop app itself
+// (the notes vault, kept in Koda's config.toml), Browser (Keep cookies, kept
+// by the main process), the desktop app itself
 // (notifications, keeping the computer awake, versions) and the keyboard
 // shortcuts.
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
 import { CloseIcon } from './Icons';
+import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
 
 interface Props {
   prefs: Prefs;
@@ -18,12 +20,13 @@ interface Props {
   onClose(): void;
 }
 
-type Section = 'appearance' | 'conversation' | 'notes' | 'app' | 'shortcuts';
+type Section = 'appearance' | 'conversation' | 'notes' | 'browser' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
   { id: 'notes', label: 'Notes' },
+  { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
 ];
@@ -78,6 +81,19 @@ function Setting({ label, description, children }: { label: string; description?
       </span>
       {children}
     </div>
+  );
+}
+
+/** Keep cookies, as Claude's Settings › Browser has it, with its description. */
+function BrowserSettings() {
+  const [keep, setKeep] = useKeepCookies();
+  return (
+    <Setting
+      label="Keep cookies"
+      description="Save cookies, local storage, and login sessions for Browser tabs across app restarts. Shared uses the same data for every session in a project. Per session gives each session its own copy, so sessions never see each other’s logins. Changing it deletes what the earlier setting saved."
+    >
+      {keep && <Choice label="Keep cookies" value={keep} choices={[...KEEP_COOKIES]} onPick={setKeep} />}
+    </Setting>
   );
 }
 
@@ -209,6 +225,12 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props
             <section>
               <h2>Notes</h2>
               <NotesVault />
+            </section>
+          )}
+          {section === 'browser' && (
+            <section>
+              <h2>Browser</h2>
+              <BrowserSettings />
             </section>
           )}
           {section === 'app' && (

@@ -363,8 +363,15 @@ async function main() {
   const browsers = new BrowserViews(
     () => win,
     (state) => win?.webContents.send('koda:browserState', state),
+    {
+      stored: path.join(app.getPath('userData'), 'browser-storage.json'),
+      partitions: path.join(app.getPath('sessionData'), 'Partitions'),
+    },
+    (keep) => win?.webContents.send('koda:browserKeepCookies', keep),
   );
-  ipcMain.handle('koda:browserOpen', guarded((id: unknown) => browsers.open(id)));
+  ipcMain.handle('koda:browserOpen', guarded((id: unknown, owner: unknown) => browsers.open(id, owner)));
+  ipcMain.handle('koda:browserKeepCookies', guarded(() => browsers.keepCookies()));
+  ipcMain.handle('koda:setBrowserKeepCookies', guarded((keep: unknown) => browsers.setKeepCookies(keep)));
   ipcMain.handle('koda:browserPlace', guarded((id: unknown, rect: unknown) => browsers.place(id, rect)));
   ipcMain.handle('koda:browserGo', guarded((id: unknown, url: unknown) => browsers.go(id, url)));
   ipcMain.handle('koda:browserAct', guarded((id: unknown, action: unknown) => browsers.act(id, action)));
