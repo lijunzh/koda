@@ -378,6 +378,14 @@ async function main() {
   ipcMain.handle('koda:browserMenu', guarded((id: unknown, action: unknown, value: unknown) => browsers.menu(id, action, value)));
   ipcMain.handle('koda:browserClose', guarded((id: unknown) => browsers.close(id)));
   ipcMain.handle('koda:browserDetect', guarded(() => BrowserViews.detect()));
+  ipcMain.handle('koda:browserImportProfiles', guarded(() => browsers.importProfiles()));
+  ipcMain.handle('koda:browserImportSites', guarded((id: unknown, profile: unknown) => browsers.importSites(id, profile)));
+  ipcMain.handle(
+    'koda:browserImportRun',
+    guarded((id: unknown, ticket: unknown, sites: unknown, keepSignedIn: unknown) => browsers.importRun(id, ticket, sites, keepSignedIn)),
+  );
+  ipcMain.handle('koda:browserImported', guarded((id: unknown) => browsers.imported(id)));
+  ipcMain.handle('koda:browserRemoveImported', guarded((id: unknown, site: unknown) => browsers.removeImported(id, site)));
   // The Files pane: the session's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));

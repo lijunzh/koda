@@ -1,7 +1,8 @@
 // The Browser pane, as Claude Code's desktop app has one (Lijun's
 // screenshots, 2026-11-29): Back, Forward, Reload and "Type a URL" over
 // the page, and a "⋯" of Open in your browser, Copy link, Save screenshot,
-// Open HTML file, Viewport, Keep cookies and Clear browsing data; empty, it
+// Open HTML file, Viewport, Keep cookies, Import cookies…, Manage imported
+// cookies and Clear browsing data; empty, it
 // offers to find a dev server to preview. Keep cookies is Claude's: Until
 // quit, Shared (every session in the project) or Per session
 // (`main/browser-storage.ts`). The page is the main process's
@@ -11,6 +12,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
 import { BackIcon, ForwardIcon, GlobeIcon, MoreIcon } from './Icons';
+import { ImportCookies, ManageImported } from './ImportCookies';
 import { type Entry, MenuButton } from './Menu';
 
 let next = 1;
@@ -62,6 +64,7 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
   const [viewport, setViewport] = useState<'responsive' | 'mobile' | 'tablet'>('responsive');
   const [servers, setServers] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'manage' | null>(null);
   const place = useRef<HTMLDivElement>(null);
   const shown = Boolean(state?.url);
 
@@ -154,6 +157,8 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
         }),
       ),
     },
+    { type: 'item', id: 'import', label: 'Import cookies…', onPick: () => setDialog('import') },
+    { type: 'item', id: 'manage', label: 'Manage imported cookies', onPick: () => setDialog('manage') },
     { type: 'item', id: 'clear', label: 'Clear browsing data', danger: true, onPick: () => menuAct('clear') },
   ];
 
@@ -224,6 +229,8 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
           </div>
         )}
       </div>
+      {dialog === 'import' && <ImportCookies browser={id} keep={keep} onClose={() => setDialog(null)} />}
+      {dialog === 'manage' && <ManageImported browser={id} onImport={() => setDialog('import')} onClose={() => setDialog(null)} />}
     </div>
   );
 }

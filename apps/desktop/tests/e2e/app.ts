@@ -14,8 +14,8 @@ export interface OpenApp {
   page: Page;
 }
 
-/** Open the built app with `XDG_CONFIG_HOME` at `home`, unseen, starting servers with `KODA_BIN`. */
-export async function openApp(home: string): Promise<OpenApp> {
+/** Open the built app with `XDG_CONFIG_HOME` at `home`, unseen, starting servers with `KODA_BIN`; `env` adds to its environment. */
+export async function openApp(home: string, env: Record<string, string> = {}): Promise<OpenApp> {
   // Its own settings and caches: without this the tests share the real
   // app's folder (~/Library/Application Support/Koda), and a test that
   // picked Verbose in Settings left it picked for the user (2026-11-27).
@@ -26,7 +26,7 @@ export async function openApp(home: string): Promise<OpenApp> {
   const app = await _electron.launch({
     executablePath: electronPath,
     args,
-    env: { ...process.env, XDG_CONFIG_HOME: home, KODA_DESKTOP_TEST: '1', KODA_BIN: koda! },
+    env: { ...process.env, ...env, XDG_CONFIG_HOME: home, KODA_DESKTOP_TEST: '1', KODA_BIN: koda! },
   });
   const page = await app.firstWindow();
   return { app, page };

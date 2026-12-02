@@ -70,6 +70,13 @@ contextBridge.exposeInMainWorld('koda', {
   browserMenu: (id: string, action: string, value?: string) => ipcRenderer.invoke('koda:browserMenu', id, action, value),
   browserClose: (id: string) => ipcRenderer.invoke('koda:browserClose', id),
   browserDetect: () => ipcRenderer.invoke('koda:browserDetect'),
+  /** Import cookies from the user's own browser into pane `id`'s browser, as Claude's "Import cookies…". */
+  browserImportProfiles: () => ipcRenderer.invoke('koda:browserImportProfiles'),
+  browserImportSites: (id: string, profile: string) => ipcRenderer.invoke('koda:browserImportSites', id, profile),
+  browserImportRun: (id: string, ticket: string, sites: string[], keepSignedIn: boolean) =>
+    ipcRenderer.invoke('koda:browserImportRun', id, ticket, sites, keepSignedIn),
+  browserImported: (id: string) => ipcRenderer.invoke('koda:browserImported', id),
+  browserRemoveImported: (id: string, site: string) => ipcRenderer.invoke('koda:browserRemoveImported', id, site),
   onBrowserState: (listener: (state: unknown) => void) => {
     const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
     ipcRenderer.on('koda:browserState', handler);

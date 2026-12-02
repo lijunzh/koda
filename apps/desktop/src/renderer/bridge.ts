@@ -5,6 +5,7 @@ import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
+import type { ImportProfile, ImportResult, ImportSites } from '../main/browser-views';
 
 export type { Attachment, FoundFile, ServerStatus };
 
@@ -43,6 +44,11 @@ interface KodaBridge {
   browserMenu(id: string, action: string, value?: string): Promise<void>;
   browserClose(id: string): Promise<void>;
   browserDetect(): Promise<string[]>;
+  browserImportProfiles(): Promise<ImportProfile[]>;
+  browserImportSites(id: string, profile: string): Promise<ImportSites>;
+  browserImportRun(id: string, ticket: string, sites: string[], keepSignedIn: boolean): Promise<ImportResult>;
+  browserImported(id: string): Promise<Array<{ site: string; at: string }>>;
+  browserRemoveImported(id: string, site: string): Promise<Array<{ site: string; at: string }>>;
   onBrowserState(listener: (state: BrowserState) => void): () => void;
   filesList(target: { sessionId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
   fileRead(target: {

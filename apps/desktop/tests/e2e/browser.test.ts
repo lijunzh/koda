@@ -2,12 +2,14 @@
 // address bar over a page the main process draws, Back and Forward; no
 // file: address typed; the page steps aside while a menu is open over it.
 // Keep cookies, as Claude's: Per session survives a restart, and Until quit
-// deletes what was saved.
+// deletes what was saved. Import cookies, as Claude's, from a stand-in
+// Chrome profile: cookies and local storage come in, and Manage removes them.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { chromeProfile, chromeStorage } from '../browser-fixtures';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
@@ -162,5 +164,104 @@ describe.skipIf(!koda)('the browser pane', () => {
     await keep('Until quit');
     await expect.poll(title, { timeout: 15_000 }).toBe('cookie none');
     await expect.poll(saved, { timeout: 15_000 }).toEqual([]);
+  });
+  it('imports a site’s cookies and local storage from Chrome, and removes them', async () => {
+    site = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(
+        req.url === '/storage'
+          ? "<title>storage</title><script>document.title = 'storage ' + localStorage.getItem('token')</script>"
+          : `<title>cookie ${req.headers.cookie ?? 'none'}</title>`,
+      );
+    });
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+    const port = (site.address() as AddressInfo).port;
+    const base = `127.0.0.1:${port}`;
+
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    // A stand-in Chrome, its cookie key from a stand-in Keychain password.
+    const support = path.join(home, 'browsers');
+    const profile = chromeProfile(support, 'stand-in', [
+      { host: '127.0.0.1', name: 'sid', value: 'secret-1', httpOnly: true, expires: Date.now() / 1000 + 86_400 },
+      { host: '.other.example', name: 'x', value: 'y', expires: Date.now() / 1000 + 86_400 },
+    ]);
+    chromeStorage(profile, { [`http://${base}`]: { token: 'abc' } });
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home, { KODA_TEST_BROWSER_DATA: support, KODA_TEST_SAFE_STORAGE: 'stand-in' });
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    let asked = 0;
+    await app.evaluate(({ dialog, systemPreferences }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+      // The agreement Claude asks for: Continue, and no Touch ID here.
+      systemPreferences.canPromptTouchID = () => false;
+      (globalThis as { asked?: number }).asked = 0;
+      dialog.showMessageBox = (async () => {
+        (globalThis as { asked?: number }).asked!++;
+        return { response: 0, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Import work');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    const title = () =>
+      app.evaluate(({ BrowserWindow }) => {
+        const views = BrowserWindow.getAllWindows()[0].contentView.children;
+        return (views[0] as unknown as { webContents?: { getTitle(): string } } | undefined)?.webContents?.getTitle() ?? '';
+      });
+    const browse = async (to: string) => {
+      const address = page.getByTestId('browser-pane').getByRole('textbox', { name: 'Address' });
+      await address.fill(to);
+      await address.press('Enter');
+    };
+    const menu = async (item: string) => {
+      await page.getByRole('button', { name: 'Browser settings' }).click();
+      await page.getByRole('menuitem', { name: item }).click();
+    };
+
+    await page.keyboard.press('Meta+Shift+b');
+    await page.getByTestId('browser-pane').getByText('Type a URL to open a site.').waitFor({ timeout: 15_000 });
+    await browse(base);
+    await expect.poll(title, { timeout: 15_000 }).toBe('cookie none');
+
+    // Choose Chrome's profile, agree, choose the site, import.
+    await menu('Import cookies…');
+    const dialog = page.getByRole('dialog', { name: 'Import cookies from your browser' });
+    await expect.poll(() => dialog.getByRole('combobox', { name: 'Choose a browser' }).inputValue()).toBe('chrome:Default');
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await dialog.getByText('Choose sites to import').waitFor({ timeout: 15_000 });
+    asked = await app.evaluate(() => (globalThis as { asked?: number }).asked ?? 0);
+    expect(asked).toBe(1);
+    const sites = dialog.getByRole('list', { name: 'Sites' });
+    await expect.poll(() => sites.getByRole('checkbox').count()).toBe(2);
+    await sites.getByRole('checkbox', { name: /127\.0\.0\.1/ }).check();
+    await dialog.getByRole('button', { name: 'Import' }).click();
+    await dialog.getByText('Imported cookies and site data for 1 site.').waitFor({ timeout: 30_000 });
+    await dialog.getByText('Imported cookies will be cleared when you quit Koda.').waitFor();
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    // The page reloaded signed in; local storage came too; the other site didn't.
+    await expect.poll(title, { timeout: 15_000 }).toBe('cookie sid=secret-1');
+    await browse(`${base}/storage`);
+    await expect.poll(title, { timeout: 15_000 }).toBe('storage abc');
+    const other = await app.evaluate(async ({ session }) => (await session.fromPartition('koda-browser').cookies.get({ domain: 'other.example' })).length);
+    expect(other).toBe(0);
+
+    // Manage imported cookies removes the site: its cookies and its storage.
+    await menu('Manage imported cookies');
+    const manage = page.getByRole('dialog', { name: 'Manage imported cookies' });
+    await manage.getByRole('button', { name: 'Remove 127.0.0.1' }).click();
+    await manage.getByText('No imported sites.').waitFor({ timeout: 15_000 });
+    await manage.getByRole('button', { name: 'Done' }).click();
+    await expect.poll(title, { timeout: 15_000 }).toBe('storage null');
+    await browse(base);
+    await expect.poll(title, { timeout: 15_000 }).toBe('cookie none');
   });
 });

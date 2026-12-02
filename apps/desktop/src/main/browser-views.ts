@@ -1,22 +1,88 @@
 // The Browser pane's pages: Electron views over the window, one per pane
 // that opened one (`browser.ts` has the rules they follow).
-import { type BrowserWindow, clipboard, dialog, type Session, session, shell, WebContentsView } from 'electron';
+import { type BrowserWindow, clipboard, dialog, type Session, session, shell, systemPreferences, WebContentsView } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type BrowserState, mayVisit, placed, type Rect, urlFor, type Viewport } from './browser';
 import {
+  BROWSERS,
+  type BrowserId,
+  Blocked,
+  cookieRows,
+  chromiumVersion,
+  decrypt,
+  hostRows,
+  importMessages,
+  KeychainError,
+  keychainKey,
+  listProfiles,
+  type Profile,
+  profileStorage,
+  type Sensitive,
+  sitesOf,
+  toCookie,
+  under,
+  withCopy,
+} from './browser-import';
+import {
+  expired,
   type KeepCookies,
   keepCookies,
+  MEMORY_PARTITION,
   type Owner,
   owner,
   parseStored,
   partitionFor,
   savedFolder,
+  recorded,
   type Stored,
   unused,
   used,
 } from './browser-storage';
+import type { StorageItem } from './leveldb';
+
+/** A browser profile, as the import dialog lists it. */
+export interface ImportProfile {
+  id: string;
+  name: string;
+  browser: BrowserId;
+  browserName: string;
+  lastUsed: boolean;
+  /** macOS refused to let Koda read this browser's folder. */
+  blocked?: boolean;
+}
+
+/** A site the import dialog offers. */
+export interface ImportSite {
+  site: string;
+  cookieCount: number;
+  lastAccess: number;
+  sensitive: Sensitive;
+}
+
+/** The sites a profile has cookies for, and the ticket that imports them; or why not. */
+export type ImportSites =
+  | { ok: true; ticket: string; profile: { name: string; browserName: string }; sites: ImportSite[] }
+  | { ok: false; error: string | null };
+
+/** What an import did, in Claude's words; or why it didn't. */
+export type ImportResult = { ok: true; messages: string[] } | { ok: false; error: string };
+
+/** A listed profile's sites, kept five minutes for the import that follows, as Claude's ticket. */
+interface Ticket {
+  id: string;
+  page: string;
+  profile: Profile;
+  hostKeys: Map<string, string[]>;
+  expires: number;
+}
+
+const TICKET_MS = 5 * 60_000;
+/** How long local storage may take: per origin, and in all, as Claude's 15 and 30 seconds. */
+const SEED_MS = 15_000;
+const SEED_BUDGET_MS = 30_000;
 
 interface Page {
   view: WebContentsView;
@@ -48,9 +114,20 @@ export class BrowserViews {
     private readonly changed: (keep: KeepCookies) => void = () => {},
   ) {
     this.stored = readFile(paths.stored, 'utf8').then(parseStored, () => parseStored(null));
-    // What an earlier setting saved and a quit cut short goes now.
-    void this.stored.then((s) => this.sweep(s.keepCookies)).catch(() => {});
+    // What an earlier setting saved and a quit cut short goes now, and so
+    // does the record of imports into the browser that the quit emptied.
+    void this.stored
+      .then(async (s) => {
+        await this.sweep(s.keepCookies);
+        const { [MEMORY_PARTITION]: _gone, ...kept } = (await this.stored).imported;
+        if (_gone) await this.save({ ...(await this.stored), imported: kept });
+        await this.expire();
+      })
+      .catch(() => {});
   }
+
+  private readonly tickets = new Map<string, Ticket>();
+  private importing = false;
 
   private session(partition: string) {
     const s = session.fromPartition(partition);
@@ -75,6 +152,32 @@ export class BrowserViews {
     await s.clearData().catch(() => {});
     await s.clearAuthCache().catch(() => {});
     await rm(path.join(this.paths.partitions, folder), { recursive: true, force: true }).catch(() => {});
+    await this.forget(partition);
+  }
+
+  /** Drop the record of what was imported into `partition`. */
+  private async forget(partition: string) {
+    const now = await this.stored;
+    if (!now.imported[partition]) return;
+    const { [partition]: _gone, ...imported } = now.imported;
+    await this.save({ ...now, imported });
+  }
+
+  /** Imports older than 30 days lose their local storage and their record; their cookies have expired. */
+  private async expire() {
+    const now = await this.stored;
+    const date = new Date();
+    let imported = now.imported;
+    for (const [partition, list] of Object.entries(now.imported)) {
+      const old = list.filter((i) => expired(i, date));
+      if (old.length === 0) continue;
+      const origins = old.flatMap((i) => i.origins);
+      if (origins.length > 0) await this.session(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
+      const left = list.filter((i) => !expired(i, date));
+      const { [partition]: _list, ...rest } = imported;
+      imported = left.length > 0 ? { ...rest, [partition]: left } : rest;
+    }
+    if (imported !== now.imported) await this.save({ ...now, imported });
   }
 
   /** Delete the saved partitions `keep` doesn't use. */
@@ -96,7 +199,7 @@ export class BrowserViews {
     const keep = keepCookies(sent);
     const now = await this.stored;
     if (now.keepCookies === keep) return;
-    await this.save({ keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] });
+    await this.save({ ...now, keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] });
     for (const [id, page] of this.pages) await this.move(id, page, partitionFor(keep, page.owner));
     await this.sweep(keep);
     this.changed(keep);
@@ -274,12 +377,235 @@ export class BrowserViews {
           const s = this.session(page.partition);
           await s.clearData();
           await s.clearAuthCache();
+          await this.forget(page.partition);
         }
         return;
       }
       default:
         throw new Error('refused: not a browser action');
     }
+  }
+
+  /** The user's browser profiles with cookies, for "Import cookies…". */
+  async importProfiles(): Promise<ImportProfile[]> {
+    return (await listProfiles()).map((p) =>
+      'blocked' in p
+        ? { id: `${p.browser}:blocked`, name: 'Last used', browser: p.browser, browserName: p.browserName, lastUsed: true, blocked: true }
+        : { id: p.id, name: p.name, browser: p.browser, browserName: p.browserName, lastUsed: p.lastUsed },
+    );
+  }
+
+  /** Ask the user, as Claude does, before reading which sites they're signed in to. */
+  private async allowed(browserName: string, firefox: boolean): Promise<boolean> {
+    const reason = `list the sites you’re signed into in ${browserName}`;
+    if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+      try {
+        await systemPreferences.promptTouchID(reason);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const options = {
+      type: 'question' as const,
+      message: `Let Koda read your ${browserName} logins?`,
+      detail: firefox
+        ? `Koda will ${reason}.`
+        : `Koda will ${reason}. macOS may also ask for your login password to unlock that browser’s saved data.`,
+      buttons: ['Continue', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    };
+    const win = this.window();
+    const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return response === 0;
+  }
+
+  /**
+   * The sites profile `profileId` has cookies for, after the user agrees,
+   * and a ticket to import some of them into pane `id`'s browser.
+   */
+  async importSites(id: unknown, profileId: unknown): Promise<ImportSites> {
+    const page = this.page(id);
+    if (typeof profileId !== 'string') throw new Error('refused: a browser profile');
+    if (this.importing) return { ok: false, error: 'Finish the import or pop-up that’s already open first.' };
+    this.importing = true;
+    try {
+      const found = (await listProfiles()).find((p) => ('blocked' in p ? `${p.browser}:blocked` : p.id) === profileId);
+      const name = BROWSERS.find((b) => profileId.startsWith(`${b.id}:`))?.name ?? 'the browser';
+      if (!found) return { ok: false, error: `Couldn’t find ${name}’s saved cookies on this computer.` };
+      if ('blocked' in found) return { ok: false, error: blockedText(found.browserName) };
+      if (!(await this.allowed(found.browserName, found.browser === 'firefox'))) return { ok: false, error: null };
+      let rows;
+      try {
+        rows = await withCopy(found.cookies, (db) => hostRows(db, found.browser));
+      } catch (e) {
+        return { ok: false, error: e instanceof Blocked || isBlocked(e) ? blockedText(found.browserName) : `Couldn’t read ${found.browserName}’s data. Quit ${found.browserName} and try again.` };
+      }
+      const current = hostOf(page.view.webContents.getURL());
+      const sites = sitesOf(rows, current);
+      if (sites.length === 0) return { ok: false, error: `${found.browserName} has no saved cookies to import.` };
+      const ticket: Ticket = {
+        id: randomUUID(),
+        page: id as string,
+        profile: found,
+        hostKeys: new Map(sites.map((s) => [s.site, s.hostKeys])),
+        expires: Date.now() + TICKET_MS,
+      };
+      this.tickets.clear();
+      this.tickets.set(ticket.id, ticket);
+      return {
+        ok: true,
+        ticket: ticket.id,
+        profile: { name: found.name, browserName: found.browserName },
+        sites: sites.map(({ hostKeys: _keys, ...s }) => s),
+      };
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  /**
+   * Import the chosen sites of a ticket into pane `id`'s browser: cookies,
+   * then a Chromium profile's local storage. With `keepSignedIn` while
+   * Keep cookies is Until quit, Keep cookies becomes Shared first, as
+   * Claude's "Keep me signed in between sessions".
+   */
+  async importRun(id: unknown, ticketId: unknown, chosen: unknown, keepSignedIn: unknown): Promise<ImportResult> {
+    const page = this.page(id);
+    const ticket = typeof ticketId === 'string' ? this.tickets.get(ticketId) : undefined;
+    if (typeof ticketId === 'string') this.tickets.delete(ticketId);
+    const sites = Array.isArray(chosen) ? [...new Set(chosen.filter((s): s is string => typeof s === 'string'))] : [];
+    if (!ticket || ticket.page !== id || ticket.expires < Date.now() || sites.length === 0 || !sites.every((s) => ticket.hostKeys.has(s))) {
+      return { ok: false, error: 'Couldn’t import those sites. Try again.' };
+    }
+    if (this.importing) return { ok: false, error: 'Finish the import or pop-up that’s already open first.' };
+    this.importing = true;
+    const { profile } = ticket;
+    let key: Buffer | null = null;
+    try {
+      if (keepSignedIn === true && (await this.keepCookies()) === 'none') await this.setKeepCookies('shared');
+      const s = this.session(page.partition);
+      if (profile.browser !== 'firefox') {
+        try {
+          key = await keychainKey(profile.browser);
+        } catch (e) {
+          const reason = e instanceof KeychainError ? e.reason : 'error';
+          return {
+            ok: false,
+            error:
+              reason === 'denied'
+                ? `Nothing was imported because macOS didn’t unlock ${profile.browserName}’s cookies. Try again and enter your Mac login password.`
+                : reason === 'item_missing'
+                  ? `${profile.browserName}’s saved cookies couldn’t be read. Sign in to ${profile.browserName} once and try again.`
+                  : `Couldn’t import your ${profile.browserName} cookies. Try again.`,
+          };
+        }
+      }
+      const now = Date.now() / 1000;
+      const results: Array<{ site: string; imported: number; failed: number }> = [];
+      let cookies: Array<{ site: string; set: ReturnType<typeof toCookie>[]; failed: number }>;
+      try {
+        cookies = await withCopy(profile.cookies, (db) => {
+          const version = profile.browser === 'firefox' ? 0 : chromiumVersion(db);
+          return sites.map((site) => {
+            let failed = 0;
+            const set = [];
+            for (const row of cookieRows(db, profile.browser, ticket.hostKeys.get(site) ?? [])) {
+              if (row.has_expires && row.expires_unix <= now) continue;
+              const value = decrypt(row, key, version);
+              if (value === null) failed++;
+              else set.push(toCookie(row, value, now));
+            }
+            return { site, set, failed };
+          });
+        });
+      } catch (e) {
+        return { ok: false, error: isBlocked(e) ? blockedText(profile.browserName) : `Couldn’t read ${profile.browserName}’s data. Quit ${profile.browserName} and try again.` };
+      }
+      for (const { site, set, failed } of cookies) {
+        let imported = 0;
+        let lost = failed;
+        for (const c of set) {
+          try {
+            await s.cookies.set(c);
+            imported++;
+          } catch {
+            lost++;
+          }
+        }
+        results.push({ site, imported, failed: lost });
+      }
+      const done = results.filter((r) => r.imported > 0).map((r) => r.site);
+      // Local storage for the sites whose cookies came; what doesn't fit the time is left.
+      let storage = new Map<string, StorageItem[]>();
+      try {
+        storage = await profileStorage(profile, done);
+      } catch {
+        // Cookies are what sign a user in; storage that can't be read is left out.
+      }
+      const seeded = await this.seedAll(s, storage);
+      if (s.isPersistent()) {
+        await s.cookies.flushStore().catch(() => {});
+        s.flushStorageData();
+      }
+      const stored = await this.stored;
+      const record = done.map((site) => ({ site, origins: seeded.filter((o) => under(new URL(o).hostname, site)) }));
+      await this.save({ ...stored, imported: { ...stored.imported, [page.partition]: recorded(stored.imported[page.partition] ?? [], record, new Date()) } });
+      // The page reloads when its own site came in, so it opens signed in.
+      const here = hostOf(page.view.webContents.getURL());
+      if (here && done.some((site) => under(here, site))) page.view.webContents.reload();
+      return { ok: true, messages: importMessages(results, profile.browserName, seeded.length > 0, savedFolder(page.partition) !== null) };
+    } finally {
+      key?.fill(0);
+      this.importing = false;
+    }
+  }
+
+  /** Write each origin's local storage into `s`, within the time budget; the origins written. */
+  private async seedAll(s: Session, storage: Map<string, StorageItem[]>): Promise<string[]> {
+    const done: string[] = [];
+    const end = Date.now() + SEED_BUDGET_MS;
+    for (const [origin, items] of storage) {
+      if (Date.now() >= end || items.length === 0) continue;
+      try {
+        const left = Math.min(SEED_MS, end - Date.now());
+        if ((await seed(s, origin, items, left)) > 0) done.push(origin);
+      } catch {
+        // An origin that won't take its storage is left without it.
+      }
+    }
+    return done;
+  }
+
+  /** The sites imported into pane `id`'s browser, for "Manage imported cookies". */
+  async imported(id: unknown): Promise<Array<{ site: string; at: string }>> {
+    const page = this.page(id);
+    await this.expire();
+    return ((await this.stored).imported[page.partition] ?? []).map(({ site, at }) => ({ site, at }));
+  }
+
+  /** Remove an imported site from pane `id`'s browser: its cookies and the local storage that came with it. */
+  async removeImported(id: unknown, site: unknown): Promise<Array<{ site: string; at: string }>> {
+    const page = this.page(id);
+    const stored = await this.stored;
+    const list = stored.imported[page.partition] ?? [];
+    const entry = list.find((i) => i.site === site);
+    if (!entry) throw new Error('refused: not an imported site');
+    const s = this.session(page.partition);
+    for (const c of await s.cookies.get({})) {
+      if (!c.domain || !under(c.domain, entry.site)) continue;
+      const host = c.domain.replace(/^\./, '');
+      await s.cookies.remove(`${c.secure ? 'https' : 'http'}://${host}${c.path ?? '/'}`, c.name).catch(() => {});
+    }
+    if (entry.origins.length > 0) await s.clearData({ dataTypes: ['localStorage'], origins: entry.origins }).catch(() => {});
+    if (s.isPersistent()) await s.cookies.flushStore().catch(() => {});
+    const left = list.filter((i) => i !== entry);
+    const { [page.partition]: _list, ...rest } = stored.imported;
+    await this.save({ ...stored, imported: left.length > 0 ? { ...rest, [page.partition]: left } : rest });
+    const here = hostOf(page.view.webContents.getURL());
+    if (here && under(here, entry.site)) page.view.webContents.reload();
+    return left.map(({ site: x, at }) => ({ site: x, at }));
   }
 
   /** Local dev servers that answer, as Claude's "Detect dev server" finds one. */
@@ -304,5 +630,86 @@ export class BrowserViews {
     this.pages.delete(id as string);
     this.window()?.contentView.removeChildView(page.view);
     page.view.webContents.close();
+  }
+}
+
+/** A web page's host, or null. */
+function hostOf(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
+const isBlocked = (e: unknown) => ['EPERM', 'EACCES'].includes((e as NodeJS.ErrnoException)?.code ?? '');
+
+/** Claude's words for a browser macOS won't let the app read. */
+const blockedText = (browser: string) =>
+  `macOS blocked Koda from reading ${browser}’s data. In System Settings, open Privacy & Security, then Files & Folders, and turn on ${browser} under Koda. Then try again.`;
+
+/**
+ * Write `items` into `origin`'s local storage in session `s`, as Claude
+ * does: a hidden page, JavaScript off, opens a blank document of that origin
+ * that the app itself serves, so nothing reaches the network, and DevTools'
+ * DOMStorage writes each item. The number written.
+ */
+async function seed(s: Session, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
+  const view = new WebContentsView({
+    webPreferences: { session: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
+  });
+  const c = view.webContents;
+  const doc = `${origin}/__koda-import__`;
+  let timer: NodeJS.Timeout | undefined;
+  const work = (async () => {
+    // DevTools has nothing to attach to until the page has loaded something.
+    await c.loadURL('about:blank');
+    c.debugger.attach('1.3');
+    c.debugger.on('message', (_e, method, params: { requestId: string; resourceType: string; request: { url: string } }) => {
+      if (method !== 'Fetch.requestPaused') return;
+      const answer =
+        params.resourceType === 'Document' && params.request.url === doc
+          ? c.debugger.sendCommand('Fetch.fulfillRequest', {
+              requestId: params.requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }],
+              body: '',
+            })
+          : c.debugger.sendCommand('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' });
+      answer.catch(() => {});
+    });
+    await c.debugger.sendCommand('Network.enable');
+    await c.debugger.sendCommand('Network.setBypassServiceWorker', { bypass: true });
+    await c.debugger.sendCommand('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await c.loadURL(doc);
+    if (c.getURL() !== doc) throw new Error('storage page not at its origin');
+    await c.debugger.sendCommand('DOMStorage.enable');
+    let written = 0;
+    for (const { key, value } of items) {
+      try {
+        await c.debugger.sendCommand('DOMStorage.setDOMStorageItem', { storageId: { securityOrigin: origin, isLocalStorage: true }, key, value });
+        written++;
+      } catch {
+        // An item the page won't take is left out.
+      }
+    }
+    return written;
+  })();
+  try {
+    return await Promise.race([
+      work,
+      new Promise<number>((_r, reject) => {
+        timer = setTimeout(() => reject(new Error('storage timed out')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    try {
+      c.debugger.detach();
+    } catch {
+      // Already detached.
+    }
+    c.close();
   }
 }
