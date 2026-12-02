@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`WebFetch` on a local model no longer thinks for minutes and comes back empty.** The separate call that reads the page now asks LM Studio, llama.cpp and Ollama for no thinking (`reasoning_effort: "none"`), as Claude Code's reader doesn't think. A thinking model such as Qwen3.8-Flash-Next used to spend all 4,096 of the reader's tokens thinking, 2–3 minutes a page, and half the time left no answer; a short page now takes a few seconds, and a long one as long as the model takes to read it. See [WebFetch](docs/src/tools.md).
 - **The desktop app's Activity panel no longer comes back when the window is widened.** With the side panel open, it is now a card over the conversation that only its button shows, as in Claude Code; it used to be hidden for lack of room and reappear once the window grew. With the side panel closed it sits beside the conversation as before. See [The side panel and the Activity panel](docs/src/desktop-conversation.md#the-side-panel-and-the-activity-panel).
 
 ## [0.8.6] - 2026-11-30

@@ -752,7 +752,13 @@ impl ModelPageReader {
         }
         model.max_tokens = Some(4096);
         model.thinking_budget = None;
-        model.reasoning_effort = None;
+        // Thinking off, as Claude Code reads a page with Haiku and no
+        // thinking. A local server leaves a thinking model thinking unless
+        // told otherwise, and Qwen spent the whole 4,096 tokens on it (2-3
+        // minutes, then an empty answer). LM Studio, llama.cpp and Ollama
+        // turn it off for `none`, Codex's lowest effort; elsewhere nothing
+        // is sent, since a server may reject the field.
+        model.reasoning_effort = reader_thinks_off(config.provider_type).then(|| "none".into());
         model.task_budget = None;
         model.deferred_tools = Vec::new();
         model.no_tool_calls = true;
@@ -761,6 +767,19 @@ impl ModelPageReader {
             model,
         }
     }
+}
+
+/// Whether the page reader on `provider` asks for thinking off with
+/// `reasoning_effort: "none"`: the local servers known to take it (LM
+/// Studio's `allowed_options` off, llama-server's "none disables
+/// reasoning", Ollama's "`none` requests `false`"). vLLM isn't among them:
+/// it takes `chat_template_kwargs` instead, per model.
+fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
+    use koda_providers::ProviderType;
+    matches!(
+        provider,
+        ProviderType::LMStudio | ProviderType::LlamaCpp | ProviderType::Ollama
+    )
 }
 
 #[async_trait::async_trait]
@@ -1103,6 +1122,31 @@ mod tests {
         assert!(md.contains("& more"), "{md}");
         assert!(!md.contains("alert"), "{md}");
         assert!(!md.contains("menu"), "{md}");
+    }
+
+    #[test]
+    fn the_reader_turns_thinking_off_on_local_servers() {
+        use koda_providers::ProviderType;
+        let effort = |provider| {
+            let mut config = crate::config::KodaConfig::default_for_testing(provider);
+            config.model_settings.reasoning_effort = Some("xhigh".into());
+            ModelPageReader::new(&config).model.reasoning_effort
+        };
+        for local in [
+            ProviderType::LMStudio,
+            ProviderType::LlamaCpp,
+            ProviderType::Ollama,
+        ] {
+            assert_eq!(effort(local).as_deref(), Some("none"), "{local}");
+        }
+        // Elsewhere the session's effort isn't passed on, and nothing replaces it.
+        for other in [
+            ProviderType::Anthropic,
+            ProviderType::OpenAI,
+            ProviderType::Vllm,
+        ] {
+            assert_eq!(effort(other), None, "{other}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
