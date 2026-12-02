@@ -97,6 +97,17 @@ function BrowserSettings() {
   );
 }
 
+function ImportSetting() {
+  return (
+    <Setting
+      label="Import cookies from other browsers"
+      description="Import cookies from your browser so your sites open signed in. In the Browser, open ⋯ and choose Import cookies… or Manage imported cookies."
+    >
+      {null}
+    </Setting>
+  );
+}
+
 function Choice<T extends string>({
   label,
   value,
@@ -231,6 +242,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props
             <section>
               <h2>Browser</h2>
               <BrowserSettings />
+              <ImportSetting />
             </section>
           )}
           {section === 'app' && (

@@ -1,8 +1,8 @@
 // The Browser pane, as Claude Code's desktop app has one beside the
 // session (Lijun's screenshots, 2026-11-29): a page the person browses,
 // with Back, Forward and Reload, an address bar, and a "⋯" of Open in your
-// browser, Copy link, Save screenshot, Open HTML file, Viewport and Clear
-// browsing data. Claude's can be driven by Claude; Koda's model has no
+// browser, Copy link, Save screenshot, Open HTML file, Viewport, Keep
+// cookies, Import cookies (`browser-import.ts`) and Clear browsing data. Claude's can be driven by Claude; Koda's model has no
 // browser tools, so this one is the person's.
 //
 // The main process owns each page, an Electron view laid over the pane's

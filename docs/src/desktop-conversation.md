@@ -150,7 +150,8 @@ Code's desktop app: Back, Forward and Reload, and an address bar
 **Detect dev server**, which looks for one on the usual local ports. Its
 **⋯** has **Open in your browser**, **Copy link**, **Save screenshot**,
 **Open HTML file…**, **Viewport** (Responsive, Mobile, Tablet), **Keep
-cookies** and **Clear browsing data**. The pane is yours: unlike Claude's,
+cookies**, **Import cookies…**, **Manage imported cookies** and **Clear
+browsing data**. The pane is yours: unlike Claude's,
 Koda's model doesn't browse it.
 
 **Keep cookies** is Claude's setting, also in Settings › Browser:
@@ -165,6 +166,30 @@ A saved browser also keeps the browser's cache on disk, as Claude's does.
 Changing the setting moves open pages over and deletes what the earlier
 setting saved; **Clear browsing data** deletes this page's browser's
 cookies, sign-ins and site data after asking.
+
+**Import cookies…** brings sign-ins over from your own browser, as Claude's
+does, so your sites open signed in:
+
+1. Choose a browser profile: Google Chrome, Microsoft Edge, Brave, Chromium
+   or Firefox (not Safari or Arc). **Keep me signed in between sessions**
+   sets Keep cookies to Shared first; under Until quit, imported cookies go
+   when Koda quits.
+2. Koda asks (with Touch ID where the Mac has it) before it lists the sites
+   that profile has cookies for. Sites that hold money or sign-ins are
+   marked **Bank or payments** or **Sign-in provider**; nothing is chosen
+   for you.
+3. Choose sites and **Import**. Chrome, Edge, Brave and Chromium encrypt
+   cookies with a key in the macOS Keychain, so macOS asks for your Mac
+   login password. Choose **Allow**, not **Always Allow**: Koda reads the
+   key with macOS's `security` tool, and Always Allow would let any program
+   that runs that tool read the key without asking.
+
+Koda copies the chosen sites' cookies and, from a Chromium browser, their
+local storage, never passwords. An imported cookie lasts at most 30 days,
+and the local storage that came with it goes after 30 days too.
+**Manage imported cookies** lists the sites imported into this page's
+browser and removes one, cookies and local storage. Koda only reads your
+browser's files, from a copy, so the browser may stay open.
 
 Its pages are kept apart from the app: they can't reach Koda, they get no
 permission they ask for (camera, location, notifications), and they go only

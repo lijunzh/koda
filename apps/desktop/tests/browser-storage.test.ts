@@ -3,11 +3,13 @@
 // what a change deletes.
 import { describe, expect, it } from 'vitest';
 import {
+  expired,
   keepCookies,
   MEMORY_PARTITION,
   owner,
   parseStored,
   partitionFor,
+  recorded,
   savedFolder,
   SESSION_BROWSERS_KEPT,
   unused,
@@ -69,9 +71,36 @@ describe('used', () => {
 
 describe('what is stored and sent', () => {
   it('reads the file, and the default for anything it can’t', () => {
-    expect(parseStored('{"keepCookies":"session","sessions":["a","../b",3]}')).toEqual({ keepCookies: 'session', sessions: ['a'] });
-    expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', sessions: [] });
-    expect(parseStored(null)).toEqual({ keepCookies: 'none', sessions: [] });
+    expect(parseStored('{"keepCookies":"session","sessions":["a","../b",3]}')).toEqual({ keepCookies: 'session', sessions: ['a'], imported: {} });
+    expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', sessions: [], imported: {} });
+    expect(parseStored(null)).toEqual({ keepCookies: 'none', sessions: [], imported: {} });
+  });
+
+  it('keeps the record of imported sites only for Koda’s browsers', () => {
+    const site = { site: 'example.com', at: '2026-12-02T00:00:00.000Z', origins: ['https://example.com'] };
+    const text = JSON.stringify({
+      keepCookies: 'shared',
+      sessions: [],
+      imported: { 'persist:koda-browser-project-abc': [site, { site: 3 }], 'persist:other': [site], 'koda-browser': [site] },
+    });
+    expect(parseStored(text).imported).toEqual({ 'persist:koda-browser-project-abc': [site], 'koda-browser': [site] });
+  });
+});
+
+describe('imported sites', () => {
+  const at = new Date('2026-12-02T00:00:00Z');
+  it('records an import, replacing an earlier one of the same site', () => {
+    const before = [{ site: 'a.com', at: '2026-11-01T00:00:00.000Z', origins: ['https://a.com'] }, { site: 'b.com', at: '2026-11-01T00:00:00.000Z', origins: [] }];
+    expect(recorded(before, [{ site: 'a.com', origins: [] }], at)).toEqual([
+      { site: 'a.com', at: at.toISOString(), origins: [] },
+      before[1],
+    ]);
+  });
+
+  it('expires an import after 30 days', () => {
+    expect(expired({ site: 'a.com', at: '2026-11-03T00:00:00.000Z', origins: [] }, at)).toBe(false);
+    expect(expired({ site: 'a.com', at: '2026-11-01T00:00:00.000Z', origins: [] }, at)).toBe(true);
+    expect(expired({ site: 'a.com', at: 'garbled', origins: [] }, at)).toBe(true);
   });
 
   it('refuses a setting or an owner it doesn’t know', () => {

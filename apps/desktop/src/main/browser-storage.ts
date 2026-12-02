@@ -35,14 +35,28 @@ export interface Owner {
   folder: string | null;
 }
 
+/** A site imported from the user's own browser, into one partition. */
+export interface Imported {
+  site: string;
+  /** When, as ISO time. */
+  at: string;
+  /** The origins whose local storage came with it. */
+  origins: string[];
+}
+
 /** What `browser-storage.json` keeps. */
 export interface Stored {
   keepCookies: KeepCookies;
   /** Sessions with a saved browser, the least recently used first. */
   sessions: string[];
+  /** Imported sites, by partition. */
+  imported: Record<string, Imported[]>;
 }
 
-export const DEFAULT_STORED: Stored = { keepCookies: 'none', sessions: [] };
+export const DEFAULT_STORED: Stored = { keepCookies: 'none', sessions: [], imported: {} };
+
+/** How long an import lasts, as Claude's: 30 days, then its local storage goes too. */
+export const IMPORT_DAYS = 30;
 
 /** The owner a page sends, checked; anything else is refused. */
 export function owner(sent: unknown): Owner {
@@ -64,10 +78,35 @@ export function parseStored(text: string | null): Stored {
     const o = JSON.parse(text ?? '') as Record<string, unknown>;
     const keep = KEEP_COOKIES.includes(o.keepCookies as KeepCookies) ? (o.keepCookies as KeepCookies) : 'none';
     const sessions = Array.isArray(o.sessions) ? o.sessions.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
-    return { keepCookies: keep, sessions };
+    const imported: Record<string, Imported[]> = {};
+    for (const [partition, list] of Object.entries((o.imported ?? {}) as Record<string, unknown>)) {
+      if (partition !== MEMORY_PARTITION && !/^persist:koda-browser-(project|session)-[\w-]{1,128}$/.test(partition)) continue;
+      if (!Array.isArray(list)) continue;
+      const ok = list.filter(
+        (i): i is Imported =>
+          typeof i?.site === 'string' &&
+          typeof i?.at === 'string' &&
+          Array.isArray(i?.origins) &&
+          (i.origins as unknown[]).every((x) => typeof x === 'string'),
+      );
+      if (ok.length > 0) imported[partition] = ok.map(({ site, at, origins }) => ({ site, at, origins }));
+    }
+    return { keepCookies: keep, sessions, imported };
   } catch {
-    return { ...DEFAULT_STORED };
+    return { ...DEFAULT_STORED, imported: {} };
   }
+}
+
+/** `list` with `sites` recorded as imported now, an earlier record of each replaced. */
+export function recorded(list: readonly Imported[], sites: ReadonlyArray<{ site: string; origins: string[] }>, now: Date): Imported[] {
+  const fresh = sites.map(({ site, origins }) => ({ site, at: now.toISOString(), origins }));
+  return [...list.filter((i) => !sites.some((s) => s.site === i.site)), ...fresh].sort((a, b) => a.site.localeCompare(b.site));
+}
+
+/** Whether an import is older than 30 days. */
+export function expired(i: Imported, now: Date): boolean {
+  const at = Date.parse(i.at);
+  return !(at >= now.getTime() - IMPORT_DAYS * 86_400_000);
 }
 
 /** The partition `owner`'s pages use under `keep`. */
