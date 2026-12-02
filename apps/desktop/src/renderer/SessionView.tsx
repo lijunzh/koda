@@ -472,7 +472,7 @@ export function SessionView({
             actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : (paneActions[kind] ?? null))}
             render={(kind) =>
               kind === 'browser' ? (
-                <BrowserPane onActions={browserActions} />
+                <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} onActions={browserActions} />
               ) : kind === 'files' ? (
                 <FilesPane key={selected.id} sessionId={selected.id} onActions={filesActions} />
               ) : kind === 'terminal' ? (

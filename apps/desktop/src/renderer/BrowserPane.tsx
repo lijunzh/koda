@@ -1,12 +1,15 @@
 // The Browser pane, as Claude Code's desktop app has one (Lijun's
 // screenshots, 2026-11-29): Back, Forward, Reload and "Type a URL" over
 // the page, and a "⋯" of Open in your browser, Copy link, Save screenshot,
-// Open HTML file, Viewport and Clear browsing data; empty, it offers to
-// find a dev server to preview. The page is the main process's
+// Open HTML file, Viewport, Keep cookies and Clear browsing data; empty, it
+// offers to find a dev server to preview. Keep cookies is Claude's: Until
+// quit, Shared (every session in the project) or Per session
+// (`main/browser-storage.ts`). The page is the main process's
 // (`browser-views.ts`), laid over this pane's place; it steps aside while
 // a menu or a dialog of the app's is open, since it is drawn above them.
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
+import type { KeepCookies } from '../main/browser-storage';
 import { BackIcon, ForwardIcon, GlobeIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
@@ -17,12 +20,43 @@ function covered(): boolean {
   return Boolean(document.querySelector('[role="menu"], [role="dialog"], .overlay'));
 }
 
+/** Claude's labels and hints for Keep cookies, in its order. */
+export const KEEP_COOKIES: ReadonlyArray<{ value: KeepCookies; label: string; hint: string }> = [
+  { value: 'none', label: 'Until quit', hint: 'Cookies are cleared when the app quits' },
+  { value: 'shared', label: 'Shared', hint: 'Every session in a project shares cookies' },
+  { value: 'session', label: 'Per session', hint: 'Each session keeps its own cookies' },
+];
+
+/** Where the Browser keeps cookies, kept current. */
+export function useKeepCookies(): [KeepCookies | null, (keep: KeepCookies) => void] {
+  const [keep, setKeep] = useState<KeepCookies | null>(null);
+  useEffect(() => {
+    let live = true;
+    void window.koda.browserKeepCookies().then((k) => live && setKeep(k), () => {});
+    const stop = window.koda.onBrowserKeepCookies((k) => setKeep(k));
+    return () => {
+      live = false;
+      stop();
+    };
+  }, []);
+  const set = (k: KeepCookies) => {
+    setKeep(k);
+    void window.koda.setBrowserKeepCookies(k).catch(() => void window.koda.browserKeepCookies().then(setKeep, () => {}));
+  };
+  return [keep, set];
+}
+
 interface Props {
+  /** The session the page belongs to, and its project folder. */
+  sessionId: string;
+  folder: string | null;
   onActions(actions: ReactNode): void;
 }
 
-export function BrowserPane({ onActions }: Props) {
+export function BrowserPane({ sessionId, folder, onActions }: Props) {
   const [id] = useState(() => `browser-${next++}`);
+  const [ready, setReady] = useState(false);
+  const [keep, setKeep] = useKeepCookies();
   const [state, setState] = useState<BrowserState | null>(null);
   const [typed, setTyped] = useState('');
   const [viewport, setViewport] = useState<'responsive' | 'mobile' | 'tablet'>('responsive');
@@ -32,7 +66,7 @@ export function BrowserPane({ onActions }: Props) {
   const shown = Boolean(state?.url);
 
   useEffect(() => {
-    void window.koda.browserOpen(id);
+    void window.koda.browserOpen(id, { sessionId, folder }).then(() => setReady(true), () => {});
     const stop = window.koda.onBrowserState((s) => {
       if (s.id !== id) return;
       setState(s);
@@ -42,12 +76,14 @@ export function BrowserPane({ onActions }: Props) {
       stop();
       void window.koda.browserClose(id).catch(() => {});
     };
+    // A pane belongs to one session: the side panel keys it by session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   // The page goes where the pane is, and nowhere while it is hidden or covered.
   useEffect(() => {
     const el = place.current;
-    if (!el) return;
+    if (!el || !ready) return;
     let last = '';
     const report = () => {
       const r = el.getBoundingClientRect();
@@ -70,7 +106,7 @@ export function BrowserPane({ onActions }: Props) {
       window.removeEventListener('resize', report);
       void window.koda.browserPlace(id, null).catch(() => {});
     };
-  }, [id, shown]);
+  }, [id, shown, ready]);
 
   const go = (text: string) => {
     setError(null);
@@ -102,7 +138,22 @@ export function BrowserPane({ onActions }: Props) {
         }),
       ),
     },
-    { type: 'item', id: 'cookies', label: 'Keep cookies', detail: 'Until quit', disabled: true, onPick: () => {} },
+    {
+      type: 'submenu',
+      id: 'cookies',
+      label: 'Keep cookies',
+      detail: KEEP_COOKIES.find((k) => k.value === keep)?.label,
+      entries: KEEP_COOKIES.map(
+        (k): Entry => ({
+          type: 'item',
+          id: k.value,
+          label: k.label,
+          description: k.hint,
+          checked: keep === k.value,
+          onPick: () => setKeep(k.value),
+        }),
+      ),
+    },
     { type: 'item', id: 'clear', label: 'Clear browsing data', danger: true, onPick: () => menuAct('clear') },
   ];
 
@@ -115,7 +166,7 @@ export function BrowserPane({ onActions }: Props) {
     return () => onActions(null);
     // `menu` follows what the page shows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, viewport]);
+  }, [shown, viewport, keep]);
 
   return (
     <div className="browser-pane" data-testid="browser-pane">

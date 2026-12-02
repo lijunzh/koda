@@ -54,7 +54,15 @@ contextBridge.exposeInMainWorld('koda', {
   /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
   startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
   /** The Browser pane: a page per pane, laid over `rect` in the window (null hides it). */
-  browserOpen: (id: string) => ipcRenderer.invoke('koda:browserOpen', id),
+  browserOpen: (id: string, owner: { sessionId: string; folder: string | null }) => ipcRenderer.invoke('koda:browserOpen', id, owner),
+  /** Where the Browser keeps cookies: none (until quit), shared (per project) or session. */
+  browserKeepCookies: () => ipcRenderer.invoke('koda:browserKeepCookies'),
+  setBrowserKeepCookies: (keep: string) => ipcRenderer.invoke('koda:setBrowserKeepCookies', keep),
+  onBrowserKeepCookies: (listener: (keep: unknown) => void) => {
+    const handler = (_event: IpcRendererEvent, keep: unknown) => listener(keep);
+    ipcRenderer.on('koda:browserKeepCookies', handler);
+    return () => ipcRenderer.removeListener('koda:browserKeepCookies', handler);
+  },
   browserPlace: (id: string, rect: { x: number; y: number; width: number; height: number } | null) =>
     ipcRenderer.invoke('koda:browserPlace', id, rect),
   browserGo: (id: string, url: string) => ipcRenderer.invoke('koda:browserGo', id, url),

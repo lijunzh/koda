@@ -6,11 +6,11 @@
 // browser tools, so this one is the person's.
 //
 // The main process owns each page, an Electron view laid over the pane's
-// place in the window, which the app's page reports. The pages share a
-// session of their own, kept in memory (cookies until the app quits, as
-// Claude's "Keep cookies: Until quit"), apart from the app's: no preload,
-// no Node, sandboxed, every permission refused, and only http and https
-// pages, or a file the person picked.
+// place in the window, which the app's page reports. The pages have
+// sessions of their own, apart from the app's (in memory, or saved as
+// Claude's "Keep cookies" says: `browser-storage.ts`): no preload, no Node,
+// sandboxed, every permission refused, and only http and https pages, or a
+// file the person picked.
 
 export interface Rect {
   x: number;

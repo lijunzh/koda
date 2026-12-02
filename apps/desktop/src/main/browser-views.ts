@@ -1,38 +1,144 @@
 // The Browser pane's pages: Electron views over the window, one per pane
 // that opened one (`browser.ts` has the rules they follow).
-import { BrowserWindow, clipboard, dialog, session, shell, WebContentsView } from 'electron';
-import { writeFile } from 'node:fs/promises';
+import { type BrowserWindow, clipboard, dialog, type Session, session, shell, WebContentsView } from 'electron';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type BrowserState, mayVisit, placed, type Rect, urlFor, type Viewport } from './browser';
-
-/** The pages' session: in memory, so cookies last until the app quits. */
-const PARTITION = 'koda-browser';
+import {
+  type KeepCookies,
+  keepCookies,
+  type Owner,
+  owner,
+  parseStored,
+  partitionFor,
+  savedFolder,
+  type Stored,
+  unused,
+  used,
+} from './browser-storage';
 
 interface Page {
   view: WebContentsView;
+  owner: Owner;
+  partition: string;
   /** A file the person opened, the one file: URL it may show. */
   file: string | null;
   rect: Rect | null;
   viewport: Viewport;
 }
 
+/** Where the main process keeps the Browser's setting, and where Electron keeps saved partitions. */
+export interface BrowserPaths {
+  /** `browser-storage.json`. */
+  stored: string;
+  /** Electron's `Partitions` folder. */
+  partitions: string;
+}
+
 export class BrowserViews {
   private readonly pages = new Map<string, Page>();
-  private configured = false;
+  private readonly configured = new WeakSet<Session>();
+  private stored: Promise<Stored>;
 
   constructor(
     private readonly window: () => BrowserWindow | null,
     private readonly tell: (state: BrowserState) => void,
-  ) {}
+    private readonly paths: BrowserPaths,
+    private readonly changed: (keep: KeepCookies) => void = () => {},
+  ) {
+    this.stored = readFile(paths.stored, 'utf8').then(parseStored, () => parseStored(null));
+    // What an earlier setting saved and a quit cut short goes now.
+    void this.stored.then((s) => this.sweep(s.keepCookies)).catch(() => {});
+  }
 
-  private session() {
-    const s = session.fromPartition(PARTITION);
-    if (!this.configured) {
-      this.configured = true;
+  private session(partition: string) {
+    const s = session.fromPartition(partition);
+    if (!this.configured.has(s)) {
+      this.configured.add(s);
       s.setPermissionRequestHandler((_c, _p, callback) => callback(false));
       s.setPermissionCheckHandler(() => false);
     }
     return s;
+  }
+
+  private async save(next: Stored) {
+    this.stored = Promise.resolve(next);
+    await writeFile(this.paths.stored, JSON.stringify(next, null, 2));
+  }
+
+  /** Delete a saved partition: its data, then its folder. */
+  private async delete(partition: string) {
+    const folder = savedFolder(partition);
+    if (!folder || [...this.pages.values()].some((p) => p.partition === partition)) return;
+    const s = session.fromPartition(partition);
+    await s.clearData().catch(() => {});
+    await s.clearAuthCache().catch(() => {});
+    await rm(path.join(this.paths.partitions, folder), { recursive: true, force: true }).catch(() => {});
+  }
+
+  /** Delete the saved partitions `keep` doesn't use. */
+  private async sweep(keep: KeepCookies) {
+    const names = await readdir(this.paths.partitions).catch(() => [] as string[]);
+    for (const name of names) if (unused(name, keep)) await this.delete(`persist:${name}`);
+  }
+
+  /** Where cookies are kept: Until quit, Shared or Per session. */
+  async keepCookies(): Promise<KeepCookies> {
+    return (await this.stored).keepCookies;
+  }
+
+  /**
+   * Keep cookies another way: the open pages move to the new place, at the
+   * same address, and what the earlier setting saved is deleted.
+   */
+  async setKeepCookies(sent: unknown): Promise<void> {
+    const keep = keepCookies(sent);
+    const now = await this.stored;
+    if (now.keepCookies === keep) return;
+    await this.save({ keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] });
+    for (const [id, page] of this.pages) await this.move(id, page, partitionFor(keep, page.owner));
+    await this.sweep(keep);
+    this.changed(keep);
+  }
+
+  /** The page's view, made again in `partition`, at the address it had. */
+  private async move(id: string, page: Page, partition: string) {
+    if (page.partition === partition) return;
+    const win = this.window();
+    const url = page.view.webContents.getURL();
+    win?.contentView.removeChildView(page.view);
+    page.view.webContents.close();
+    page.partition = partition;
+    page.view = this.view(id, page);
+    if (page.rect) this.place(id, page.rect);
+    if (url && mayVisit(url, page.file)) await page.view.webContents.loadURL(url).catch(() => {});
+  }
+
+  /** A view for `page` in its partition, over the window, hidden until placed. */
+  private view(id: string, page: Page): WebContentsView {
+    const view = new WebContentsView({
+      webPreferences: { session: this.session(page.partition), sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    const c = view.webContents;
+    // Only the web, or the file opened: anything else stays where it is.
+    c.on('will-navigate', (event, url) => {
+      if (!mayVisit(url, page.file)) event.preventDefault();
+    });
+    c.on('will-redirect', (event, url) => {
+      if (!mayVisit(url, page.file)) event.preventDefault();
+    });
+    // A new window opens in this page, as a pane has one page.
+    c.setWindowOpenHandler(({ url }) => {
+      if (mayVisit(url, page.file)) void c.loadURL(url);
+      return { action: 'deny' };
+    });
+    for (const event of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'] as const) {
+      c.on(event as 'did-navigate', () => this.state(id, page));
+    }
+    view.setVisible(false);
+    this.window()?.contentView.addChildView(view);
+    return view;
   }
 
   private page(id: unknown): Page {
@@ -54,35 +160,23 @@ export class BrowserViews {
     });
   }
 
-  /** A page for pane `id`, empty until something is opened. */
-  open(id: unknown): void {
+  /** A page for pane `id` of a session, empty until something is opened. */
+  async open(id: unknown, sent: unknown): Promise<void> {
     if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) throw new Error('refused: a browser id');
+    const who = owner(sent);
     if (this.pages.has(id)) return;
-    const win = this.window();
-    if (!win) throw new Error('refused: no window');
-    const view = new WebContentsView({
-      webPreferences: { session: this.session(), sandbox: true, contextIsolation: true, nodeIntegration: false },
-    });
-    const page: Page = { view, file: null, rect: null, viewport: 'responsive' };
+    if (!this.window()) throw new Error('refused: no window');
+    const stored = await this.stored;
+    if (this.pages.has(id)) return;
+    const page = { owner: who, partition: partitionFor(stored.keepCookies, who), file: null, rect: null, viewport: 'responsive' } as Page;
+    page.view = this.view(id, page);
     this.pages.set(id, page);
-    const c = view.webContents;
-    // Only the web, or the file opened: anything else stays where it is.
-    c.on('will-navigate', (event, url) => {
-      if (!mayVisit(url, page.file)) event.preventDefault();
-    });
-    c.on('will-redirect', (event, url) => {
-      if (!mayVisit(url, page.file)) event.preventDefault();
-    });
-    // A new window opens in this page, as a pane has one page.
-    c.setWindowOpenHandler(({ url }) => {
-      if (mayVisit(url, page.file)) void c.loadURL(url);
-      return { action: 'deny' };
-    });
-    for (const event of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'] as const) {
-      c.on(event as 'did-navigate', () => this.state(id, page));
+    if (stored.keepCookies === 'session') {
+      // Claude keeps 32 sessions' browsers; the least recently used go.
+      const next = used(stored.sessions, who.sessionId);
+      await this.save({ ...stored, sessions: next.sessions });
+      for (const gone of next.dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
     }
-    view.setVisible(false);
-    win.contentView.addChildView(view);
   }
 
   /** Where the pane is in the window, or null while it isn't shown. */
@@ -161,17 +255,25 @@ export class BrowserViews {
       case 'clear': {
         const win = this.window();
         if (!win) return;
+        const keep = await this.keepCookies();
+        // Claude's words, for what this page's browser keeps.
         const answer = await dialog.showMessageBox(win, {
           type: 'warning',
           message: 'Clear browsing data?',
-          detail: 'Cookies, storage and the cache of the Browser pane go, for every pane.',
-          buttons: ['Clear', 'Cancel'],
+          detail:
+            keep === 'shared' && savedFolder(page.partition)
+              ? 'This deletes the cookies, sign-ins, and site data the browser saves for every session in this project. You’ll need to sign in to sites again.'
+              : keep === 'session'
+                ? 'This deletes the cookies, sign-ins, and site data saved for this session’s browser. You’ll need to sign in to sites again.'
+                : 'This deletes the cookies, sign-ins, and site data the browser keeps until the app quits, for every session. You’ll need to sign in to sites again.',
+          buttons: ['Clear data', 'Cancel'],
           defaultId: 1,
           cancelId: 1,
         });
         if (answer.response === 0) {
-          await this.session().clearStorageData();
-          await this.session().clearCache();
+          const s = this.session(page.partition);
+          await s.clearData();
+          await s.clearAuthCache();
         }
         return;
       }

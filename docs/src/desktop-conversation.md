@@ -149,9 +149,22 @@ Code's desktop app: Back, Forward and Reload, and an address bar
 (`localhost:5173` opens over http, a bare name over https). Empty, it offers
 **Detect dev server**, which looks for one on the usual local ports. Its
 **⋯** has **Open in your browser**, **Copy link**, **Save screenshot**,
-**Open HTML file…**, **Viewport** (Responsive, Mobile, Tablet) and **Clear
-browsing data**. Cookies last until Koda quits. The pane is yours: unlike
-Claude's, Koda's model doesn't browse it.
+**Open HTML file…**, **Viewport** (Responsive, Mobile, Tablet), **Keep
+cookies** and **Clear browsing data**. The pane is yours: unlike Claude's,
+Koda's model doesn't browse it.
+
+**Keep cookies** is Claude's setting, also in Settings › Browser:
+
+| Setting | What the Browser keeps |
+|---|---|
+| **Until quit** (the default) | Nothing on disk: cookies, storage and the cache go when Koda quits |
+| **Shared** | One saved browser for every session in a project: cookies, local storage and sign-ins survive a restart |
+| **Per session** | Each session its own saved browser, so sessions never see each other's sign-ins. The 32 most recently used are kept |
+
+A saved browser also keeps the browser's cache on disk, as Claude's does.
+Changing the setting moves open pages over and deletes what the earlier
+setting saved; **Clear browsing data** deletes this page's browser's
+cookies, sign-ins and site data after asking.
 
 Its pages are kept apart from the app: they can't reach Koda, they get no
 permission they ask for (camera, location, notifications), and they go only

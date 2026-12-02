@@ -1,9 +1,11 @@
 // The Browser pane, as Claude Code's desktop app has one: Shift+Cmd+B, an
 // address bar over a page the main process draws, Back and Forward; no
 // file: address typed; the page steps aside while a menu is open over it.
+// Keep cookies, as Claude's: Per session survives a restart, and Until quit
+// deletes what was saved.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -89,5 +91,76 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(async () => (await views())[0]?.visible).toBe(false);
     await page.keyboard.press('Escape');
     await expect.poll(async () => (await views())[0]?.visible).toBe(true);
+  });
+
+  it('keeps a session’s cookies across a restart, and deletes them for Until quit', async () => {
+    site = http.createServer((req, res) => {
+      const headers: Record<string, string> = { 'content-type': 'text/html' };
+      if (req.url === '/set') headers['set-cookie'] = 'seen=yes; Max-Age=3600; Path=/';
+      res.writeHead(200, headers);
+      res.end(`<title>${req.url === '/set' ? 'set' : `cookie ${req.headers.cookie ?? 'none'}`}</title>`);
+    });
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+    const base = `127.0.0.1:${(site.address() as AddressInfo).port}`;
+
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    await open.page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await open.app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await open.page.getByRole('button', { name: 'New session' }).click();
+    const prompt = open.page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Cookie work');
+    await prompt.press('Enter');
+    await open.page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    const title = () =>
+      open!.app.evaluate(({ BrowserWindow }) => {
+        const views = BrowserWindow.getAllWindows()[0].contentView.children;
+        return (views[0] as unknown as { webContents?: { getTitle(): string } } | undefined)?.webContents?.getTitle() ?? '';
+      });
+    const browse = async (to: string) => {
+      const address = open!.page.getByTestId('browser-pane').getByRole('textbox', { name: 'Address' });
+      await address.fill(to);
+      await address.press('Enter');
+    };
+    const keep = async (choice: string) => {
+      await open!.page.getByRole('button', { name: 'Browser settings' }).click();
+      await open!.page.getByRole('menuitem', { name: /Keep cookies/ }).click();
+      await open!.page.getByRole('menuitemradio', { name: new RegExp(choice) }).click();
+    };
+    const saved = () => {
+      const folder = path.join(home, 'app-data', 'Partitions');
+      return existsSync(folder) ? readdirSync(folder).filter((n) => n.startsWith('koda-browser-')) : [];
+    };
+
+    // Per session: the page moves to the session's saved browser and sets a cookie there.
+    await open.page.keyboard.press('Meta+Shift+b');
+    await open.page.getByTestId('browser-pane').getByText('Type a URL to open a site.').waitFor({ timeout: 15_000 });
+    await keep('Per session');
+    await expect.poll(() => open!.page.getByRole('menu').count()).toBe(0);
+    await browse(`${base}/set`);
+    await expect.poll(title, { timeout: 15_000 }).toBe('set');
+    await expect.poll(saved, { timeout: 15_000 }).toEqual([expect.stringMatching(/^koda-browser-session-/)]);
+
+    // After a restart, the session's browser still has it.
+    await shutDown(open, [home]);
+    open = await openApp(home);
+    await open.page.getByRole('navigation').getByRole('button', { name: /Cookie work/ }).click({ timeout: 30_000 });
+    await open.page.keyboard.press('Meta+Shift+b');
+    await open.page.getByTestId('browser-pane').getByText('Type a URL to open a site.').waitFor({ timeout: 15_000 });
+    await browse(base);
+    await expect.poll(title, { timeout: 15_000 }).toBe('cookie seen=yes');
+
+    // Until quit: the page moves to memory, without the cookie, and the saved browser is deleted.
+    await keep('Until quit');
+    await expect.poll(title, { timeout: 15_000 }).toBe('cookie none');
+    await expect.poll(saved, { timeout: 15_000 }).toEqual([]);
   });
 });
