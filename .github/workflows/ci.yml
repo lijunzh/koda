@@ -244,7 +244,7 @@ jobs:
           if sudo sysctl -a 2>/dev/null | grep -q '^kernel.apparmor_restrict_unprivileged_userns'; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-nextest
@@ -468,7 +468,7 @@ jobs:
       # A prebuilt cargo-audit: `cargo install` compiled it from source each
       # time a cache missed. It reads Cargo.lock and builds nothing, so the
       # job needs no Rust cache.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         if: steps.scope.outputs.run == 'true'
         with:
           tool: cargo-audit

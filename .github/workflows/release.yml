@@ -74,7 +74,7 @@ jobs:
         with:
           toolchain: 1.100.0 # = rust-toolchain.toml (pin guarded in ci.yml)
       # A prebuilt cargo-audit; it reads Cargo.lock and builds nothing.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-audit
       - name: Run cargo audit
@@ -125,7 +125,7 @@ jobs:
           if sudo sysctl -a 2>/dev/null | grep -q '^kernel.apparmor_restrict_unprivileged_userns'; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-nextest
       # As CI tests: nextest runs tests from all binaries at once, where
