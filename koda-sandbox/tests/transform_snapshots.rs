@@ -66,7 +66,7 @@ fn seatbelt_runtime_command_snapshot() {
     let arg_count = args.len();
     let tail: Vec<String> = args.iter().rev().take(3).rev().cloned().collect();
 
-    assert_eq!(program, "sandbox-exec");
+    assert_eq!(program, "/usr/bin/sandbox-exec", "never looked up on PATH");
     assert_eq!(arg_count, 5, "seatbelt arg count");
     assert_eq!(tail, vec!["sh", "-c", "true"]);
 }

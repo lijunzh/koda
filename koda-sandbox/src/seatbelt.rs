@@ -34,6 +34,11 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+/// Only the `sandbox-exec` in `/usr/bin`, never one found on `PATH`, which a
+/// project or an earlier command could have put a fake first in: Codex's
+/// `MACOS_PATH_TO_SEATBELT_EXECUTABLE`. Changing `/usr/bin` takes root.
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
 /// Build a `sandbox-exec` Command for the given command + project root.
 ///
 /// The profile is composed in three layers, last-match-wins:
@@ -213,7 +218,7 @@ fn build_command_inner(
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
 
-    let mut cmd = Command::new("sandbox-exec");
+    let mut cmd = Command::new(SANDBOX_EXEC);
     cmd.arg("-p")
         .arg(profile)
         .arg("sh")

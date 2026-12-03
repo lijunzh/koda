@@ -179,10 +179,14 @@ the conversation.
 - **Redirects:** on the same site they're followed, each checked against the
   rules below; a redirect to another site returns its URL, and the model
   decides whether to fetch it.
-- **Where it can't go:** `localhost`, private addresses and cloud metadata
-  endpoints, on the first request and on every redirect.
-- **Asking:** a fetch from a site can carry data out in its URL, so Plan
-  asks first and Auto doesn't, as in Claude Code. About 90 documentation
+- **Where it can't go:** `localhost`, cloud metadata endpoints and any
+  address that isn't public, on the first request and on every redirect.
+  Which addresses those are is Codex's list: loopback, private, link-local
+  (IPv4 and IPv6), the shared range Tailscale uses (`100.64.0.0/10`),
+  multicast, and the reserved and documentation ranges. A host name is
+  checked by each address it resolves to.
+- **Asking:** a fetch from a site can carry data out in its URL, so it asks
+  first, in Auto too, as Claude Code's WebFetch does. About 90 documentation
   sites (Claude Code's list: docs.python.org, doc.rust-lang.org, MDN, React,
   Django, the AWS docs and others) never ask. "Allow for session" covers the
   site.
