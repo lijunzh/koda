@@ -1528,6 +1528,12 @@ user-facing mental-model doc).
   `git push --force`. Destructive ops by definition can't be
   undone by the sandbox alone (deleting a tracked file is "legal" inside
   the project root), so Auto keeps the prompt as a deliberate speed-bump.
+- **`WebFetch` off the documentation list asks in Auto too (2026-12).**
+  It runs in Koda's process, outside the sandbox and its proxy, and the URL
+  alone can carry what the model read (`https://host/?d=<secret>`). The
+  proxy asks before `curl` reaches a host off its list, and Claude Code's
+  WebFetch asks for a new site, so Koda's asks as well; "this session"
+  covers the site.
 - **What counts as Destructive follows Codex, plus four kinds of command
   it leaves out** (`bash_safety.rs`, 2026-11). Codex treats a forced `rm`
   as its one dangerous command and lets its sandbox handle everything

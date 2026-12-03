@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **`WebFetch` asks before fetching a page from a site off its documentation list, in Auto too.** It used to run without asking in Auto, so a prompt injection could send what the model had read to any host in the URL (`https://host/?d=…`), without a click, while the sandbox's proxy asked before `curl` reached the same host. It now asks as it does in Plan and as Claude Code's WebFetch asks for a new site; "this session" covers the site, and documentation sites still run without asking. A sub-agent's fetch asks in the main session; `koda exec`, which has no one to ask, refuses it, as it refuses a host off the proxy's list. See [What asks in Auto](docs/src/approval.md#what-asks-in-auto).
+
 ## [0.8.7] - 2026-12-02
 
 The desktop app's Browser keeps and imports cookies as Claude Code's does; `/` and `$` work in the prompt box; the Activity panel floats over the conversation; and `WebFetch` on a local model reads a page in seconds instead of thinking for minutes.

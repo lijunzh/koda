@@ -364,6 +364,12 @@ fn check_tool_inner(
             ToolEffect::RemoteAction if crate::mcp::is_mcp_tool_name(tool_name) => {
                 ToolApproval::NeedsConfirmation
             }
+            // A page off the documentation list asks, as Claude Code's
+            // WebFetch asks for a new site: the URL itself can carry data
+            // out, and WebFetch runs in Koda's process, outside the sandbox
+            // and its proxy, which asks for the same host from `curl`.
+            // "This session" covers the site.
+            ToolEffect::RemoteAction if tool_name == "WebFetch" => ToolApproval::NeedsConfirmation,
             ToolEffect::RemoteAction | ToolEffect::LocalMutation => {
                 // Safety net: if the kernel sandbox is unavailable, Auto mode
                 // loses its perimeter. Downgrade mutating ops to
@@ -1017,21 +1023,24 @@ mod tests {
     }
 
     /// `WebFetch` asks, as Claude Code's does, except for a preapproved
-    /// documentation site: Plan asks, Auto doesn't, and "allow for
+    /// documentation site, in Plan and in Auto alike, and "allow for
     /// session" covers the site.
     #[test]
     fn web_fetch_asks_except_for_documentation_sites() {
-        let site = serde_json::json!({"url": "https://example.com/a", "prompt": "q"});
         let docs = serde_json::json!({"url": "https://doc.rust-lang.org/std/", "prompt": "q"});
-        assert_eq!(
-            check_tool("WebFetch", &site, TrustMode::Plan, None),
-            ToolApproval::NeedsConfirmation
-        );
-        if crate::sandbox::is_available() {
-            assert_eq!(
-                check_tool("WebFetch", &site, TrustMode::Auto, None),
-                ToolApproval::AutoApprove
-            );
+        for url in [
+            "https://example.com/a",
+            "https://attacker.example/?d=c2VjcmV0",
+            "https://doc.rust-lang.org.example.com/",
+        ] {
+            let site = serde_json::json!({"url": url, "prompt": "q"});
+            for mode in [TrustMode::Plan, TrustMode::Auto] {
+                assert_eq!(
+                    check_tool("WebFetch", &site, mode, None),
+                    ToolApproval::NeedsConfirmation,
+                    "{url} in {mode:?}"
+                );
+            }
         }
         for mode in [TrustMode::Plan, TrustMode::Auto] {
             assert_eq!(
@@ -1241,11 +1250,11 @@ mod tests {
             ToolApproval::Blocked,
         );
         // A page off the documentation list is a remote action too, and
-        // still runs in Auto.
+        // asks in Auto.
         let fetch = serde_json::json!({ "url": "https://example.com/" });
         assert_eq!(
             check_tool("WebFetch", &fetch, TrustMode::Auto, Some(root)),
-            ToolApproval::AutoApprove,
+            ToolApproval::NeedsConfirmation,
         );
     }
 

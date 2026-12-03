@@ -55,6 +55,7 @@ reopens in Plan, and one switched to Auto writes as an Auto session does.
 | Edit or Write in `.git`, `.koda/agents` or `.koda/skills` | ⏸ asks | ❌ refused |
 | Edit or Write in your [notes vault](#the-notes-vault) | ⏸ asks; "this session" covers the vault | ❌ refused |
 | Edit or Write in the notes vault's `.git` | ⏸ asks | ❌ refused |
+| `WebFetch` of a page off the documentation list ([Fetching pages](./tools.md#fetching-pages)) | ⏸ asks; "this session" covers the site | ⏸ asks |
 | An MCP tool its server doesn't mark read-only, or non-destructive and closed-world ([MCP](./mcp.md#which-tools-ask)) | ⏸ asks | ❌ refused |
 | Edit or Write anywhere else outside the project | ❌ refused | ❌ refused |
 

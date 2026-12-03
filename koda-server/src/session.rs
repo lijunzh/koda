@@ -2818,8 +2818,8 @@ fn engine_command(kind: RequestKind, id: String, result: Answer) -> EngineComman
 /// Koda's own answer to a request when nobody is there to ask
 /// ([`ApprovalPolicy::Never`]), with the engine's id for it: approve what the
 /// mode let through to an approval, refuse destructive actions, anything
-/// outside the sandbox, and any command or edit on a machine with no
-/// sandbox; answer a question with nothing, go on at the loop cap.
+/// outside the sandbox, a page off WebFetch's documentation list, and any
+/// command or edit on a machine with no sandbox; answer a question with nothing, go on at the loop cap.
 fn policy_answer(event: &EngineEvent) -> Option<(String, EngineCommand)> {
     let command = match event {
         EngineEvent::ApprovalRequest {
@@ -2860,6 +2860,16 @@ fn policy_answer(event: &EngineEvent) -> Option<(String, EngineCommand)> {
                          mode has none. Do without it, or tell the operator to run \
                          interactively."
                     ),
+                }
+            } else if tool_name == "WebFetch" {
+                // A page off the documentation list asks: the URL can carry
+                // what the model read to any host. The proxy refuses a host
+                // off its list here, and WebFetch is refused the same way.
+                ApprovalDecision::RejectAuto {
+                    reason: "WebFetch auto-rejected: a page from a site off the documentation \
+                             list needs a person's yes, and headless mode has none. Do \
+                             without it, or tell the operator which page to read."
+                        .to_string(),
                 }
             } else if matches!(tool_name.as_str(), "Write" | "Edit") {
                 // An edit asks only for what nobody should change unwatched:
@@ -3237,7 +3247,8 @@ mod tests {
     /// With nobody to ask (`koda exec`), Koda answers a sub-agent as it does
     /// the main agent: commands go ahead where the sandbox holds them, and
     /// are refused on a machine with none; an edit that asks (Koda's
-    /// settings, `.git`) and destructive actions are refused.
+    /// settings, `.git`), a page off WebFetch's documentation list and
+    /// destructive actions are refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_nobody_to_ask_a_sub_agent_gets_the_policy_answer() {
         use koda_core::approval_flow::Approver;
@@ -3273,6 +3284,14 @@ mod tests {
             matches!(&mcp, Some(ApprovalDecision::RejectAuto { reason })
                 if reason.contains("MCP tool")),
             "{mcp:?}"
+        );
+        let mut fetch = agent_request(None, ToolEffect::RemoteAction);
+        fetch.tool_name = "WebFetch".into();
+        let fetch = approver.approve(fetch).await;
+        assert!(
+            matches!(&fetch, Some(ApprovalDecision::RejectAuto { reason })
+                if reason.contains("WebFetch")),
+            "{fetch:?}"
         );
         assert!(matches!(
             approver

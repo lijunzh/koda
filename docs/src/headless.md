@@ -133,7 +133,8 @@ There is no human to approve tool calls. Koda answers them itself with a
 - **Approves** the rest of what would ask in a session, such as a command
   naming a path outside the project, which the sandbox still holds.
 - **Refuses** a host off the proxy's allow-list, as before: nobody is there
-  to approve it.
+  to approve it. A `WebFetch` of a page off its documentation list is
+  refused the same way; documentation sites still run.
 - **Skips** AskUser questions (prints to stderr, continues with empty answer)
 
 The sandbox enforces credential protection and write restrictions
