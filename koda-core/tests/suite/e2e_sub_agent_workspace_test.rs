@@ -319,3 +319,57 @@ async fn a_sub_agents_allow_for_session_is_the_sessions() {
     // The second agent's command wasn't asked about.
     assert_eq!(approver.asked().len(), 1);
 }
+
+/// "No, and stop" to a sub-agent's request stops that sub-agent, not the
+/// turn waiting for it: Codex's `cancel` ends the asking thread's turn, and
+/// a sub-agent is its own. The main agent hears it was stopped and goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_sub_agent_leaves_the_main_turn_running() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
+    let server = FakeLlmServer::spawn().await;
+    init_repo(&env.root);
+    write_agent(&mut env, &server, None);
+    Answering::on(&env, ApprovalDecision::Cancel);
+    let sub_responses = serde_json::json!([escalated_write(), { "text": "Done writing." }]);
+    server.mount_script_json(&sub_responses.to_string()).await;
+    env.insert_user_message("delegate a write").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            serde_json::json!({ "agent_name": "writer", "prompt": "write the file" }),
+        ),
+        MockResponse::Text("All done.".into()),
+    ]);
+    let turn = tokio_util::sync::CancellationToken::new();
+
+    let (result, events) = env.run_inference_cancellable(&provider, turn.clone()).await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!turn.is_cancelled(), "the main turn's token was cancelled");
+    assert!(!env.root.join(WRITTEN).exists());
+    assert_eq!(
+        provider.recorded_calls().len(),
+        2,
+        "the main agent goes on after the sub-agent stops"
+    );
+    let told = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ToolCallResult { name, output, .. } if name == "InvokeAgent" => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .expect("InvokeAgent must produce a result");
+    assert!(told.contains("stopped"), "{told}");
+    let ended = events.iter().rev().find_map(|e| match e {
+        EngineEvent::ChildTaskUpdate { status, .. } => Some(status.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        ended,
+        Some(koda_core::child_agent::AgentStatus::Cancelled),
+        "its row ends as cancelled"
+    );
+}
