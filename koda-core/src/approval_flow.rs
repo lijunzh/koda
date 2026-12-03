@@ -56,6 +56,76 @@ pub trait Approver: Send + Sync {
     }
 }
 
+/// The sub-agent a session's turns run for. Its approvals go to the
+/// session's [`Approver`], naming it, as Claude Code and Codex ask in the main
+/// session for a sub-agent, rather than to the turn's own client.
+#[derive(Debug, Clone)]
+pub struct AskingAgent {
+    /// Which agent asks (`explore`, `task`, ...).
+    pub name: String,
+    /// A background agent's id; `None` for one its caller's turn is waiting on.
+    pub id: Option<String>,
+    /// Set while it waits for an answer, for the background list.
+    pub waiting: Option<crate::tools::bg_agents::Waiting>,
+}
+
+/// How a sub-agent's approval request ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AgentAnswer {
+    /// The person answered; never [`ApprovalDecision::Cancel`], which is
+    /// [`AgentAnswer::Stopped`].
+    Decided(ApprovalDecision),
+    /// Nobody could be asked: no client, or it went away.
+    Nobody,
+    /// The sub-agent was stopped: "No, and stop", or its token fired while
+    /// it waited.
+    Stopped,
+}
+
+/// Ask `approver` about `request` for `agent`. "No, and stop" cancels
+/// `cancel`, the sub-agent's own token, as Codex's `cancel` ends the asking
+/// thread's turn.
+pub(crate) async fn ask_for_agent(
+    approver: Option<&std::sync::Arc<dyn Approver>>,
+    agent: &AskingAgent,
+    request: AgentApproval,
+    cancel: &CancellationToken,
+) -> AgentAnswer {
+    let Some(approver) = approver else {
+        return AgentAnswer::Nobody;
+    };
+    let set_waiting = |on: bool| {
+        if let Some(flag) = &agent.waiting {
+            flag.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    set_waiting(true);
+    let answer = tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        decision = approver.approve(request) => Some(decision),
+    };
+    set_waiting(false);
+    match answer {
+        None => AgentAnswer::Stopped,
+        Some(None) => AgentAnswer::Nobody,
+        Some(Some(ApprovalDecision::Cancel)) => {
+            cancel.cancel();
+            AgentAnswer::Stopped
+        }
+        Some(Some(decision)) => AgentAnswer::Decided(decision),
+    }
+}
+
+/// What a sub-agent is told when its call needed a yes and nobody could be
+/// asked.
+pub(crate) fn nobody_to_ask(tool: &str) -> String {
+    format!(
+        "[auto-rejected: '{tool}' needs the user's approval, and nobody could be asked. \
+         Do without it, or leave it to the agent that started you.]"
+    )
+}
+
 /// The engine's end of the command channel for one turn.
 ///
 /// Steering text can arrive at any moment, but it can only join the

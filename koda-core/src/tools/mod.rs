@@ -291,6 +291,9 @@ pub struct ToolRegistry {
     page_reader: std::sync::RwLock<Option<Arc<dyn web_fetch::PageReader>>>,
     /// Where sub-agents' approvals go ([`Self::set_approver`]).
     approver: std::sync::RwLock<Option<Arc<dyn crate::approval_flow::Approver>>>,
+    /// The sub-agent this registry's session runs for, whose turns ask the
+    /// approver instead of their client ([`Self::set_asking_agent`]).
+    asking_agent: std::sync::RwLock<Option<crate::approval_flow::AskingAgent>>,
     /// The commands running now and the answers about hosts off the
     /// proxy's allow-list ([`Self::network_approvals`]).
     network: Arc<crate::network_approval::NetworkApprovals>,
@@ -424,6 +427,7 @@ impl ToolRegistry {
             web_searcher: std::sync::RwLock::new(None),
             page_reader: std::sync::RwLock::new(None),
             approver: std::sync::RwLock::new(None),
+            asking_agent: std::sync::RwLock::new(None),
             network: Default::default(),
             session_sink: std::sync::RwLock::new(None),
             web_search_budget: Default::default(),
@@ -592,6 +596,20 @@ impl ToolRegistry {
     /// Where sub-agents' approvals go, if anywhere.
     pub fn approver(&self) -> Option<Arc<dyn crate::approval_flow::Approver>> {
         self.approver.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Mark this registry's session as `agent`'s, a sub-agent: a call that
+    /// needs a yes asks the [`Self::approver`] in the main session, naming
+    /// it, and with no approver it is refused.
+    pub fn set_asking_agent(&self, agent: crate::approval_flow::AskingAgent) {
+        if let Ok(mut guard) = self.asking_agent.write() {
+            *guard = Some(agent);
+        }
+    }
+
+    /// The sub-agent this registry's session runs for, if it is one.
+    pub fn asking_agent(&self) -> Option<crate::approval_flow::AskingAgent> {
+        self.asking_agent.read().ok().and_then(|g| g.clone())
     }
 
     /// Attach an MCP connection manager and register its tools (#662).

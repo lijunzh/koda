@@ -1548,63 +1548,56 @@ fn run_sub_agent<'a>(
                                             notes_vault.as_deref(),
                                         ),
                                     };
-                                    let waiting = background.map(|b| &b.waiting);
-                                    let set_waiting = |on: bool| {
-                                        if let Some(flag) = waiting {
-                                            flag.store(on, std::sync::atomic::Ordering::Relaxed);
+                                    let asking = crate::approval_flow::AskingAgent {
+                                        name: agent_name.to_string(),
+                                        id: background.map(|b| b.id.clone()),
+                                        waiting: background.map(|b| b.waiting.clone()),
+                                    };
+                                    use crate::approval_flow::AgentAnswer;
+                                    match crate::approval_flow::ask_for_agent(
+                                        approver.as_ref(),
+                                        &asking,
+                                        request,
+                                        &cancel,
+                                    )
+                                    .await
+                                    {
+                                        AgentAnswer::Stopped => {
+                                            ("[cancelled]".to_string(), ToolOutcome::Cancelled)
                                         }
-                                    };
-                                    set_waiting(true);
-                                    let answer = match &approver {
-                                        Some(approver) => tokio::select! {
-                                            biased;
-                                            () = cancel.cancelled() => Err(()),
-                                            decision = approver.approve(request) => Ok(decision),
-                                        },
-                                        None => Ok(None),
-                                    };
-                                    set_waiting(false);
-                                    match answer {
-                                        Err(()) => ("[cancelled]".to_string(), ToolOutcome::Cancelled),
-                                        Ok(Some(ApprovalDecision::Approve)) => {
+                                        AgentAnswer::Nobody => (
+                                            crate::approval_flow::nobody_to_ask(&tc.function_name),
+                                            ToolOutcome::Declined,
+                                        ),
+                                        AgentAnswer::Decided(ApprovalDecision::Approve) => {
                                             let tx = sub_tx.confirmed();
                                             tool_output(tc, tx, &cancel, &mut images, &mut ran).await
                                         }
-                                        Ok(Some(ApprovalDecision::ApproveForSession)) => {
+                                        AgentAnswer::Decided(ApprovalDecision::ApproveForSession) => {
                                             if let Some(key) = session_key {
                                                 session_allows.insert(key);
                                             }
                                             let tx = sub_tx.confirmed();
                                             tool_output(tc, tx, &cancel, &mut images, &mut ran).await
                                         }
-                                        Ok(Some(ApprovalDecision::Reject)) => (
+                                        AgentAnswer::Decided(
+                                            ApprovalDecision::Reject | ApprovalDecision::Cancel,
+                                        ) => (
                                             "User rejected this action.".to_string(),
                                             ToolOutcome::Declined,
                                         ),
-                                        // No, and stop this sub-agent, as
-                                        // Codex's `cancel` ends the asking
-                                        // thread's turn.
-                                        Ok(Some(ApprovalDecision::Cancel)) => {
-                                            cancel.cancel();
-                                            ("[cancelled]".to_string(), ToolOutcome::Cancelled)
-                                        }
-                                        Ok(Some(ApprovalDecision::RejectWithFeedback { feedback })) => (
+                                        AgentAnswer::Decided(ApprovalDecision::RejectWithFeedback {
+                                            feedback,
+                                        }) => (
                                             format!(
                                                 "User rejected this action with feedback: {feedback}"
                                             ),
                                             ToolOutcome::Declined,
                                         ),
-                                        Ok(Some(ApprovalDecision::RejectAuto { reason })) => (
+                                        AgentAnswer::Decided(ApprovalDecision::RejectAuto {
+                                            reason,
+                                        }) => (
                                             format!("[auto-rejected: {reason}]"),
-                                            ToolOutcome::Declined,
-                                        ),
-                                        Ok(None) => (
-                                            format!(
-                                                "[auto-rejected: '{tool}' needs the user's approval, \
-                                                 and nobody could be asked. Do without it, or leave \
-                                                 it to the agent that started you.]",
-                                                tool = tc.function_name,
-                                            ),
                                             ToolOutcome::Declined,
                                         ),
                                     }

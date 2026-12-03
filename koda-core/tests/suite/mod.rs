@@ -6,6 +6,7 @@
 //! runs every test in its own process.
 
 mod agent_memory_cache_test;
+mod agent_session_approval_test;
 mod builtin_agent_configs_test;
 mod builtin_proxy_e2e_test;
 mod cancel_test;

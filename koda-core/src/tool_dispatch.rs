@@ -918,27 +918,66 @@ pub(crate) async fn execute_tools_sequential(
             ToolApproval::NeedsConfirmation => {
                 let detail = tools::describe_action(&tc.function_name, &parsed_args);
                 let effect = effect.expect("computed for every NeedsConfirmation");
-
-                match request_approval(
-                    sink,
-                    cmd_rx,
-                    cancel,
-                    &tc.id,
+                let command =
+                    tools::approval_command(&tc.function_name, &parsed_args, project_root);
+                let grant_root = trust::grant_root(
                     &tc.function_name,
-                    &detail,
-                    tools::approval_command(&tc.function_name, &parsed_args, project_root),
-                    diff_preview,
-                    effect,
-                    session_key.is_some(),
-                    trust::grant_root(
+                    &parsed_args,
+                    project_root,
+                    vault.as_deref(),
+                );
+
+                // A sub-agent's session asks in the main session, naming the
+                // agent, as Claude Code and Codex do; any other asks its
+                // client.
+                let decision = if let Some(agent) = tools.asking_agent() {
+                    use crate::approval_flow::AgentAnswer;
+                    let request = crate::approval_flow::AgentApproval {
+                        agent_name: agent.name.clone(),
+                        agent_id: agent.id.clone(),
+                        tool_call_id: tc.id.clone(),
+                        tool_name: tc.function_name.clone(),
+                        detail,
+                        command,
+                        preview: diff_preview,
+                        effect,
+                        allow_for_session: session_key.is_some(),
+                        grant_root,
+                    };
+                    let approver = tools.approver();
+                    match crate::approval_flow::ask_for_agent(
+                        approver.as_ref(),
+                        &agent,
+                        request,
+                        cancel,
+                    )
+                    .await
+                    {
+                        AgentAnswer::Decided(decision) => Some(decision),
+                        AgentAnswer::Stopped => None,
+                        AgentAnswer::Nobody => {
+                            let result = crate::approval_flow::nobody_to_ask(&tc.function_name);
+                            record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
+                            continue;
+                        }
+                    }
+                } else {
+                    request_approval(
+                        sink,
+                        cmd_rx,
+                        cancel,
+                        &tc.id,
                         &tc.function_name,
-                        &parsed_args,
-                        project_root,
-                        vault.as_deref(),
-                    ),
-                )
-                .await
-                {
+                        &detail,
+                        command,
+                        diff_preview,
+                        effect,
+                        session_key.is_some(),
+                        grant_root,
+                    )
+                    .await
+                };
+                match decision {
                     Some(ApprovalDecision::Approve) => {}
                     Some(ApprovalDecision::ApproveForSession) => {
                         if let Some(key) = session_key {
@@ -969,7 +1008,8 @@ pub(crate) async fn execute_tools_sequential(
                         record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
                         continue;
                     }
-                    // `request_approval` stops the turn for it and says `None`.
+                    // Asking stopped the turn (a sub-agent's: only its own)
+                    // and said `None`.
                     Some(ApprovalDecision::Cancel) | None => {
                         return record_stopped_after_start(&tool_calls[i..], ctx).await;
                     }
