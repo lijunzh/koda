@@ -335,15 +335,42 @@ pub async fn compact_session_with_provider(
     let mut context_tokens = 0;
     let (summary, reply) = loop {
         attempts += 1;
+        // The conversation goes with the session's settings but the cap, as
+        // Codex's does: a sampling setting the loop doesn't send could be
+        // refused (current Claude models take no temperature). The text
+        // keeps the lower temperature it always had.
         let compact_settings = ModelSettings {
             max_tokens: Some(cap as u32),
-            temperature: Some(0.3),
+            temperature: if shape == "conversation" {
+                model_settings.temperature
+            } else {
+                Some(0.3)
+            },
             ..model_settings.clone()
         };
         let call_started = std::time::Instant::now();
-        let response = provider
-            .chat(&messages, tool_defs, &compact_settings)
-            .await?;
+        // The conversation goes through the call the main loop makes, so
+        // the request is built the same way: on Anthropic `chat` leaves out
+        // the earlier thinking blocks that `chat_stream` replays, and the
+        // request would part from the cached one at the first of them.
+        let response = if shape == "conversation" {
+            let reply = crate::inference_helpers::read_whole_reply(
+                provider.chat_stream(&messages, tool_defs, &compact_settings),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await?
+            .unwrap_or_default();
+            crate::providers::LlmResponse {
+                content: Some(reply.text),
+                tool_calls: Vec::new(),
+                reasoning: None,
+                usage: reply.usage,
+            }
+        } else {
+            provider
+                .chat(&messages, tool_defs, &compact_settings)
+                .await?
+        };
         usage.prompt_tokens += response.usage.prompt_tokens;
         usage.completion_tokens += response.usage.completion_tokens;
         usage.cache_read_tokens += response.usage.cache_read_tokens;

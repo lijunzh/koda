@@ -22,14 +22,35 @@ struct Sent {
     messages: Vec<ChatMessage>,
     tools: Vec<String>,
     effort: Option<String>,
+    /// Sent through `chat_stream`, the main loop's call, not `chat`.
+    streamed: bool,
 }
 
-/// A provider that answers every call with a summary and keeps what it was
-/// sent.
+/// A provider that answers every call, streamed or not, with a summary and
+/// keeps what it was sent.
 #[derive(Default)]
 struct Recording {
     sent: Mutex<Vec<Sent>>,
 }
+
+impl Recording {
+    fn record(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        settings: &ModelSettings,
+        streamed: bool,
+    ) {
+        self.sent.lock().unwrap().push(Sent {
+            messages: messages.to_vec(),
+            tools: tools.iter().map(|t| t.name.clone()).collect(),
+            effort: settings.reasoning_effort.clone(),
+            streamed,
+        });
+    }
+}
+
+const SUMMARY: &str = "<summary>The user asked ten questions.</summary>";
 
 #[async_trait::async_trait]
 impl LlmProvider for Recording {
@@ -39,13 +60,9 @@ impl LlmProvider for Recording {
         tools: &[ToolDefinition],
         settings: &ModelSettings,
     ) -> anyhow::Result<LlmResponse> {
-        self.sent.lock().unwrap().push(Sent {
-            messages: messages.to_vec(),
-            tools: tools.iter().map(|t| t.name.clone()).collect(),
-            effort: settings.reasoning_effort.clone(),
-        });
+        self.record(messages, tools, settings, false);
         Ok(LlmResponse {
-            content: Some("<summary>The user asked ten questions.</summary>".into()),
+            content: Some(SUMMARY.into()),
             tool_calls: vec![],
             reasoning: None,
             usage: TokenUsage::default(),
@@ -54,11 +71,19 @@ impl LlmProvider for Recording {
 
     async fn chat_stream(
         &self,
-        _messages: &[ChatMessage],
-        _tools: &[ToolDefinition],
-        _settings: &ModelSettings,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        settings: &ModelSettings,
     ) -> anyhow::Result<koda_core::providers::stream_collector::SseCollector> {
-        anyhow::bail!("compaction doesn't stream")
+        use koda_core::providers::StreamChunk;
+        self.record(messages, tools, settings, true);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(StreamChunk::TextDelta(SUMMARY.into())).await?;
+        tx.send(StreamChunk::Done(TokenUsage::default())).await?;
+        Ok(koda_core::providers::stream_collector::SseCollector {
+            rx,
+            handle: tokio::spawn(async {}),
+        })
     }
 
     async fn list_models(&self) -> anyhow::Result<Vec<ModelInfo>> {
@@ -139,9 +164,11 @@ async fn the_summary_is_asked_after_the_conversations_own_request() {
             .contains("Do NOT call any tools"),
         "{last:?}"
     );
-    // Its tools, and the session's effort.
+    // Its tools, the session's effort, and the main loop's call, which
+    // builds the request as the loop's own are built.
     assert_eq!(call.tools, ["Read", "Bash"]);
     assert_eq!(call.effort.as_deref(), Some("xhigh"));
+    assert!(call.streamed);
 }
 
 #[tokio::test]
@@ -170,6 +197,7 @@ async fn without_the_request_the_older_history_goes_as_text() {
         "{text}"
     );
     assert!(call.tools.is_empty());
+    assert!(!call.streamed);
     assert_eq!(
         call.effort.as_deref(),
         Some("xhigh"),
