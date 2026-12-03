@@ -41,6 +41,7 @@ mod session_allow_test;
 mod session_test;
 mod snapshot_test;
 mod steering_test;
+mod sub_agent_mcp_test;
 mod tool_call_lifecycle_test;
 mod tool_normalize_test;
 mod tool_wiring_test;

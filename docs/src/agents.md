@@ -33,7 +33,7 @@ needs its own provider goes in your own folder.
 | `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
 | `model` | | Model alias or ID (defaults to current saved model) |
 | `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
-| `allowed_tools` | | Subset of tools the agent can call (defaults to all) |
+| `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included) |
 | `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
 | `max_iterations` | | Turn cap (default: **30** for sub-agents, 200 for top-level). See [Sub-agent budget](#sub-agent-budget). |
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
@@ -162,7 +162,10 @@ koda --agent testgen     ← run the session as a named agent
 ```
 
 The main model dispatches to sub-agents via the `InvokeAgent` tool. Each
-sub-agent gets its own model, tools, and session. Write-capable sub-agents
+sub-agent gets its own model, tools, and session. Its tools include the
+session's MCP servers' tools, with each server's instructions, as Codex's and
+Claude Code's sub-agents have them; `allowed_tools` and `disallowed_tools`
+apply to them too. Write-capable sub-agents
 write in the project unless they ask for a worktree: see [Where sub-agents write](./sandbox.md#where-sub-agents-write).
 
 ## Built-in agents

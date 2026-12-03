@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Sub-agents have the session's MCP tools, as Codex's and Claude Code's do.** A sub-agent was offered only Koda's own tools, so one asked to use, say, a docs server couldn't. Each server's instructions come with its tools; `allowed_tools` and `disallowed_tools` in the agent file apply to them. See [Custom agents](docs/src/agents.md#using-agents).
 - **`session_unload_delay_secs` keeps an idle session open longer, as Codex's `thread_unload_delay_secs`.** A session on the shared server with no client and no running turn closes after a minute, and its background commands, background agents and goal stop with it, so work left running in the background died a minute after the last window closed. The setting in `~/.config/koda/config.toml` says how long instead (60 when unset, as in Codex); an always-on machine sets it to a day or more and runs `koda serve` itself, since the server `koda` starts still stops after ten minutes with no window and no turn. See [The background server](docs/src/background-server.md).
 
 ### Security

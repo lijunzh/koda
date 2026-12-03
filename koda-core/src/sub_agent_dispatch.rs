@@ -204,6 +204,8 @@ pub(crate) struct Parent<'a> {
     /// The session's notes vault: a sub-agent's edits there ask as the
     /// main agent's do.
     pub notes_vault: Option<std::path::PathBuf>,
+    /// The session's MCP servers, which a sub-agent's tools include.
+    pub mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
 
 /// The session's egress proxies and the questions they ask.
@@ -251,6 +253,7 @@ impl<'a> Parent<'a> {
             approver: turn.tools.approver(),
             network: Network::of(turn.tools),
             notes_vault: turn.tools.notes_vault(),
+            mcp: turn.tools.mcp_manager(),
         }
     }
 }
@@ -339,6 +342,499 @@ type EndedSlot = std::sync::Arc<parking_lot::Mutex<Option<crate::child_agent::Ch
 /// How much of a sub-agent's output its final `ChildTaskUpdate` carries.
 const ENDED_SUMMARY_CHARS: usize = 200;
 
+/// What a sub-agent runs with: its config, its own session, provider,
+/// workspace, tools and prompt. Built once per run by [`prepare`].
+pub(crate) struct Prepared {
+    pub sub_config: crate::config::KodaConfig,
+    pub max_turns: u32,
+    pub sub_session: String,
+    pub memory_context: Option<String>,
+    pub provider: Box<dyn crate::providers::LlmProvider + Send + Sync>,
+    pub workspace: Box<dyn WorkspaceProvider + Send + Sync>,
+    pub effective_root: std::path::PathBuf,
+    pub tools: ToolRegistry,
+    pub tool_defs: Vec<crate::providers::ToolDefinition>,
+    pub system_prompt: String,
+}
+
+/// How a sub-agent's setup ended.
+pub(crate) enum Setup {
+    /// Ready to run.
+    Ready(Box<Prepared>),
+    /// It can't start: the marker the caller returns as the result.
+    Failed(String),
+}
+
+/// Set up a sub-agent's run: its config (forked from the parent's or
+/// loaded from its agent file, trust clamped to the parent's runtime mode),
+/// its session (new, or a background agent's own to continue), its
+/// workspace, its tool registry and tools, and its system prompt. One place,
+/// so the run that uses it can move to the main loop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare(
+    is_fork: bool,
+    agent_name: &str,
+    prompt: &str,
+    parent_config: &crate::config::KodaConfig,
+    mode: TrustMode,
+    project_root: &std::path::Path,
+    db: &koda_state::db::Database,
+    parent_session_id: &str,
+    resume_session: Option<String>,
+    background: Option<&Background>,
+    notes_vault: Option<std::path::PathBuf>,
+    sink: &dyn crate::engine::EngineSink,
+    sub_agent_cache: &crate::sub_agent_cache::SubAgentCache,
+    parent_sandbox_policy: &koda_sandbox::SandboxPolicy,
+    web_search_budget: std::sync::Arc<crate::tools::web_search::WebSearchBudget>,
+    network: Network,
+    parent_cache: Option<crate::tools::FileReadCache>,
+    mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+) -> Result<Setup> {
+    // Fork inherits parent config; named agents load their own persona
+    // but fall back to the parent's provider and model for anything not
+    // explicitly set in the agent JSON.
+    //
+    // Inheritance rules (applied only when the agent JSON leaves a field None):
+    //
+    // provider + base_url — inherited from parent when the agent JSON sets
+    //   neither. If the agent sets its own provider or base_url (e.g. a
+    //   test-only "mock" agent or a specialist routed to a different endpoint)
+    //   we respect that and leave it alone.
+    //
+    // model — inherited from parent only when (a) the agent JSON left it
+    //   unset AND (b) we are also inheriting the provider. Cross-provider
+    //   model names are not portable ("gemini-2.0-flash" means nothing on
+    //   Anthropic), so if the agent has its own provider we leave the model
+    //   resolved from that provider's defaults.
+    // #1135: per-agent turn cap. Computed alongside `sub_config`
+    // because for non-fork agents we need the **raw** JSON to
+    // distinguish "explicit max_iterations" from "defaulted to 200
+    // in `KodaConfig::for_agent_invocation`". A tuple return keeps
+    // both values in scope without a redundant disk read.
+    let (sub_config, max_turns, isolation) = if is_fork {
+        // Fork inherits the parent config verbatim, *except* for
+        // trust — which must come from the **runtime** mode
+        // (see `derive_child_trust` doc).
+        //
+        // **#1022 B17**: was `debug_assert!`, which is *compiled
+        // out* in release builds. The fork-trust invariant is a
+        // security-relevant property (a future change that
+        // accidentally narrowed/widened trust between the clone
+        // and use would silently ship). Promoted to `assert!`
+        // — the runtime cost is a single enum equality check, so
+        // there's no reason to weaken the guarantee for release.
+        //
+        // **#1022 B19**: pre-fix asserted `cfg.trust ==
+        // parent_config.trust` after a clone, which checked the
+        // wrong thing — `parent_config.trust` is the *startup*
+        // value of the trust mode and ignores `/safe`/`/auto`
+        // toggles. The actual invariant is "fork runs at the
+        // parent's *runtime* trust", and the runtime mode is
+        // `mode`. Now we explicitly write `cfg.trust` from
+        // `derive_child_trust(mode, mode)` (= `mode`) and
+        // assert against `mode`. The clone-then-overwrite
+        // pattern is intentional: keeps the rest of
+        // `parent_config` (model, base_url, system prompt
+        // overrides, ...) verbatim while making the trust
+        // derivation explicit and uniform with the named path.
+        let mut cfg = parent_config.clone();
+        cfg.trust = derive_child_trust(mode, mode);
+        assert!(
+            cfg.trust == mode,
+            "fork must inherit parent's runtime trust mode exactly"
+        );
+        // Forks inherit the parent's cap (parent could be top-level
+        // koda at 200 or another sub-agent at 30). We don't impose
+        // the sub-agent default on a fork because the model is
+        // continuing the parent's work, not starting a fresh task.
+        let max_turns = cfg.max_iterations;
+        (cfg, max_turns, AgentIsolation::None)
+    } else {
+        // Load the raw JSON first to see what the agent explicitly set.
+        let raw = crate::config::KodaConfig::load_agent_json(project_root, agent_name)
+            .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
+
+        let mut cfg = crate::config::KodaConfig::load(project_root, agent_name)
+            .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
+
+        let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
+
+        if !agent_has_own_provider {
+            // Inherit parent's provider, base_url, and (if unset) model.
+            // All three travel together: model names are provider-scoped.
+            let model_override = raw.model.is_none().then(|| parent_config.model.clone());
+            cfg = cfg.with_overrides(
+                Some(parent_config.base_url.clone()),
+                model_override,
+                Some(parent_config.provider_type.to_string()),
+            );
+        }
+        // else: agent opted into its own provider — use its resolved config
+        // as-is. The agent JSON is responsible for any model it needs.
+
+        // Inherit trust: child can never exceed parent's *runtime*
+        // trust (#845, #1022 B19). Same pattern as Codex's
+        // `apply_spawn_agent_runtime_overrides()` which copies the
+        // parent's runtime sandbox_policy onto the child.
+        //
+        // **#1022 B19**: pre-fix used `parent_config.trust` as the
+        // ceiling. That field is the *startup* trust value;
+        // `cycle_trust`/`set_trust` mutate the SharedTrustMode
+        // atomic but never the config field. So a user who
+        // started in Auto and hit `/safe` would get sub-agents
+        // clamped against the stale Auto, allowing the child to
+        // run with broader privileges than the parent's *current*
+        // mode. Real escalation. The runtime mode is `mode`,
+        // threaded through `execute_one_tool` from the inference
+        // loop — that's the only authoritative value. The helper
+        // `derive_child_trust` exists to make this antipattern
+        // greppable (see its doc).
+        //
+        // **#1246**: `cfg.trust` here is the agent's **declared**
+        // mode, sourced from the optional `"trust"` field in agent
+        // JSON (defaults to `Safe` for back-compat with pre-#1246
+        // agent files). The built-in `explore` agent
+        // declares `"trust": "plan"` so it gets kernel-enforced
+        // read-only via the sandbox — strictly stronger than the
+        // soft `disallowed_tools` gate (which a creative model
+        // could try to bash around via `cat > foo`).
+        //
+        // **The parallel-fan-out invariant** (the architectural
+        // payoff of #1246): two or more sub-agents that BOTH end
+        // up with `effective == Plan` cannot mutate any file by
+        // construction. So a parent can fan out N read-only
+        // sub-agents simultaneously WITHOUT git worktrees, WITHOUT
+        // copy-on-write filesystems, and WITHOUT any conflict-
+        // resolution machinery — the absence of writes IS the
+        // conflict-prevention. This property is load-bearing for
+        // any future bg-dispatch scheduler that wants to widen
+        // fan-out aggressively for `explore`/`plan`-style agents.
+        // The pinning test for this invariant lives in
+        // `config.rs::agent_json_trust_interacts_with_derive_child_trust_correctly`.
+        let child_trust = cfg.trust;
+        cfg.trust = derive_child_trust(mode, cfg.trust);
+        if cfg.trust != child_trust {
+            tracing::info!(
+                agent = agent_name,
+                parent = %mode,
+                child = %child_trust,
+                effective = %cfg.trust,
+                "sub-agent trust clamped to match parent",
+            );
+        }
+
+        // #1135: read from the **raw** JSON so we can tell
+        // "explicit `max_iterations: N`" apart from "defaulted
+        // to 200 by `KodaConfig::for_agent_invocation`". Without
+        // this distinction every sub-agent would inherit the
+        // 200 default and the gemini-pattern fix would do
+        // nothing for the agents that triggered #1135 (which
+        // don't set the field).
+        let max_turns = raw.max_iterations.unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
+        (cfg, max_turns, raw.isolation)
+    };
+
+    let sub_session = if let Some(sid) = resume_session {
+        sid
+    } else {
+        let sid = db
+            .create_session_from(
+                &sub_config.agent_name,
+                project_root,
+                &koda_state::session_store::SessionOrigin {
+                    source: Some(koda_state::session_store::source::SUB_AGENT.to_string()),
+                    parent_session_id: Some(parent_session_id.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        db.set_metadata(
+            &sid,
+            koda_state::session_store::PARENT_SESSION_KEY,
+            parent_session_id,
+        )
+        .await?;
+        // From here the sub-agent's lines are its own session's.
+        tracing::Span::current().record("session_id", sid.as_str());
+        // Fork: copy parent conversation history into the new session.
+        //
+        // **#1022 B20**: was a per-row loop — N×(`insert_message`
+        // + `mark_message_complete` for assistant rows), each
+        // call its own fsync, on the synchronous fork hot path.
+        // For a 200-message parent that's ~600 round-trips and
+        // hundreds of ms of disk wait. Now a single transaction
+        // via `copy_messages_into_session` (one fsync at COMMIT,
+        // `completed_at` written inline for assistant rows).
+        if is_fork {
+            let parent_history = db.load_context(parent_session_id).await?;
+            db.copy_messages_into_session(&sid, &parent_history).await?
+        }
+        if let Some(background) = background {
+            *background.session.lock() = Some(sid.clone());
+        }
+        sid
+    };
+
+    db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
+        .await?;
+
+    // The same two blocks the main agent's request opens with, the
+    // instruction files' and the notes', unless the agent skips memory.
+    let memory_context = if sub_config.skip_memory {
+        None
+    } else {
+        crate::prompt::memory_context_with_vault(
+            &memory::load(project_root)?,
+            notes_vault.as_deref(),
+        )
+    };
+
+    let provider = crate::providers::create_provider(&sub_config.provider_settings());
+    // A sub-agent writes in the project, like the main agent and like
+    // Claude Code's and Codex's sub-agents, so its edits land where the user
+    // expects; what would ask for the main agent asks for it too. An
+    // agent that asks for a worktree (`isolation`) gets one instead. Where a
+    // worktree is needed and can't be had, the sub-agent doesn't start: the
+    // project is no substitute.
+    let needs_isolation = needs_worktree(sub_config.trust, isolation);
+    // Phase 1 of #1022: explicit `+ Send + Sync` on the trait object.
+    // The supertrait bound `WorkspaceProvider: Send + Sync` constrains
+    // *implementors*, but Rust trait objects don't auto-inherit those
+    // bounds — `Box<dyn WorkspaceProvider>` is `!Send` without the
+    // explicit annotation, which makes the whole `execute_sub_agent`
+    // future `!Send` and unspawnable.
+    let workspace: Box<dyn WorkspaceProvider + Send + Sync> = if needs_isolation {
+        // Koda's worktrees folder, outside the project, as Codex keeps
+        // its worktrees; a missing config folder fails provisioning.
+        let worktrees_root = koda_config::config_dir()
+            .map(|dir| dir.join("worktrees"))
+            .unwrap_or_default();
+        Box::new(GitWorktreeProvider::new(
+            project_root,
+            worktrees_root,
+            agent_name,
+        ))
+    } else {
+        Box::new(CwdProvider::new(project_root))
+    };
+    let effective_root = match workspace.provision(&sub_session).await {
+        Ok(path) => {
+            if path != project_root {
+                sink.emit(EngineEvent::Info {
+                    message: format!("  \u{1f333} {agent_name}: isolated in {}", path.display()),
+                });
+            }
+            path
+        }
+        Err(e) if needs_isolation => {
+            // **#1022 B21**: pre-fix this branch silently fell
+            // back to `project_root.to_path_buf()`. With write
+            // tools requested, that drops the sub-agent into
+            // the parent's unisolated working tree — two
+            // parallel sub-agents would race on the same
+            // files, exactly the corruption mode the workspace
+            // provider exists to prevent. Worse, the only
+            // signal was a `tracing::warn!` invisible to most
+            // headless / TUI runs.
+            //
+            // Now: short-circuit with a structural-failure
+            // marker (same `[ERROR:` shape as the iteration-cap
+            // marker from B18) so the parent agent sees the
+            // failure as a sub-agent result and can adapt
+            // (retry without write tools, do the work itself,
+            // surface to the user). Also cache it so a
+            // verbatim re-dispatch with the same prompt
+            // doesn't pay the failed-provision cost twice —
+            // mirrors the iteration-cap caching policy.
+            let reason = e.to_string();
+            tracing::warn!("Workspace provision failed for sub-agent '{agent_name}': {reason}");
+            sink.emit(EngineEvent::Info {
+                message: format!(
+                    "  \u{26a0}\u{fe0f}  {agent_name}: workspace isolation failed, not dispatching ({reason})"
+                ),
+            });
+            let marker = workspace_provision_failure_marker(agent_name, &reason);
+            sub_agent_cache.put(agent_name, prompt, &marker);
+            return Ok(Setup::Failed(marker));
+        }
+        Err(e) => {
+            // Read-only sub-agent (no write tools): isolation
+            // wasn't requested, so falling back to project_root
+            // is the *intended* behavior — there's no
+            // race-on-files corruption mode without write
+            // tools. Today this branch is unreachable because
+            // `CwdProvider::provision` is infallible, but the
+            // explicit arm documents intent and survives a
+            // future read-only provider that *can* fail.
+            tracing::warn!("Workspace provision failed (read-only sub-agent '{agent_name}'): {e}");
+            project_root.to_path_buf()
+        }
+    };
+    let effective_root_ref = effective_root.as_path();
+
+    let tools = {
+        let registry = ToolRegistry::with_trust(
+            effective_root.clone(),
+            sub_config.max_context_tokens,
+            sub_config.trust,
+        );
+        // Phase 5 PR-4 of #934: compose the parent's effective policy
+        // with the child's. Per-field rules in [`SandboxPolicy::compose`]
+        // (denies union, allows parent-wins, limits min, trust strictest)
+        // ensure the child can never widen the parent's surface — only
+        // narrow it. PR-2 installed the child policy verbatim; PR-4
+        // makes the install additive over the parent so chains of
+        // sub-agents accumulate restrictions monotonically.
+        let composed_policy = crate::sandbox::compose_child_policy(
+            parent_sandbox_policy,
+            sub_config.trust,
+            effective_root_ref,
+        );
+        let registry = registry
+            .with_sandbox_policy(composed_policy)
+            .with_web_search_budget(web_search_budget);
+        // Through the session's proxies, as the parent's commands go:
+        // no unfiltered network, and an unlisted host asks in the main
+        // session.
+        let registry = network.attach(registry);
+        let registry = match parent_cache {
+            Some(cache) => registry.with_shared_cache(cache),
+            None => registry,
+        };
+        // `WebSearch` on a Claude model searches with Anthropic's tool.
+        registry.set_web_searcher(provider.web_searcher(&sub_config.model_settings.model));
+        registry.set_page_reader(Some(std::sync::Arc::new(
+            crate::tools::web_fetch::ModelPageReader::new(&sub_config),
+        )));
+        registry.set_notes_vault(notes_vault.clone());
+        // The session's MCP servers, as Codex's and Claude Code's
+        // sub-agents have them: their tools, with each server's
+        // instructions in its tools' descriptions.
+        if let Some(mcp) = mcp {
+            registry.set_mcp_manager(mcp);
+        }
+        registry
+    };
+    let tool_defs = {
+        let mut denied = sub_config.disallowed_tools.clone();
+        // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
+        // Period. Originally only `is_fork` blocked `InvokeAgent`,
+        // but that left a sharp edge: named sub-agents could call
+        // it, the call fell through to a registry stub returning
+        // `"InvokeAgent is handled by the inference loop."` with
+        // `success=false`, and the model would hallucinate around
+        // the bogus error.
+        //
+        // Allowing real recursion was the alternative considered,
+        // but it requires a depth cap (~hundreds of KB of `async
+        // fn` state per level), `Box::pin` on a mutually-recursive
+        // future, threading `depth: u32` through five functions,
+        // and the resulting design has no use case worth the
+        // surface area. Codex matches this stance — their
+        // sub-agents can't spawn sub-agents either. The master
+        // agent at depth 0 can fire as many parallel/background
+        // workers as it wants; workers complete their task and
+        // report back. Flat by design.
+        //
+        // Filtering at the tool-def level keeps the model from
+        // ever seeing the tool. The sub-agent dispatch loop also
+        // contains a defense-in-depth refusal in case a rogue or
+        // scripted model emits `InvokeAgent` or `SpawnAgent`
+        // regardless.
+        if !denied.contains(&"InvokeAgent".to_string()) {
+            denied.push("InvokeAgent".to_string());
+        }
+        // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at dispatch
+        // time, so it must be denied here too. Without this a sub-agent
+        // could call SpawnAgent → tool_dispatch re-maps → execute_sub_agent
+        // → unbounded mutual recursion, silently bypassing the flat-design
+        // invariant above. Deny both names so the model never sees either.
+        if !denied.contains(&"SpawnAgent".to_string()) {
+            denied.push("SpawnAgent".to_string());
+        }
+        // #1022 B8: AskUser requires a live `cmd_rx` connected to the
+        // user. Sub-agents have a detached channel (foreground sub-agents
+        // get `&mut mpsc::channel(1).1` from the parent dispatch path,
+        // bg agents get an even more detached one). Filter the tool out
+        // entirely so the model never tries to call it. Without this
+        // filter the call falls through to the registry stub and the
+        // sub-agent gets `"AskUser is handled by the inference loop."`
+        // back as a tool result — which the model then dutifully
+        // hallucinates around.
+        if !denied.contains(&"AskUser".to_string()) {
+            denied.push("AskUser".to_string());
+        }
+        // Background agents are the main agent's: a sub-agent has none
+        // to message.
+        if !denied.contains(&"SendMessage".to_string()) {
+            denied.push("SendMessage".to_string());
+        }
+        // The next-step box is the turn's, drawn for the user: a
+        // sub-agent's work ends in its report to the main agent.
+        if !denied.contains(&"WrapUp".to_string()) {
+            denied.push("WrapUp".to_string());
+        }
+        // A goal is the session's, kept by its main agent; a sub-agent
+        // works on the task it was given.
+        for name in crate::goal::GOAL_TOOL_NAMES {
+            if !denied.iter().any(|d| d == name) {
+                denied.push(name.to_string());
+            }
+        }
+        // Other sessions are reached through the main agent, whose
+        // registry the host gave the way to them; a sub-agent's has none.
+        for name in ["SearchSessions", "ReadSession"] {
+            if !denied.iter().any(|d| d == name) {
+                denied.push(name.to_string());
+            }
+        }
+        // Phase E of #996 wired `caller_spawner` through the
+        // dispatch layer, so the bg-task tools (ListBackgroundTasks /
+        // CancelTask / WaitTask) now correctly scope to the calling
+        // sub-agent's own invocation id — a sub-agent only sees
+        // bg work *it* spawned. The earlier blanket denylist that
+        // hid these tools from sub-agents has been removed.
+        tools.set_shell_search(sub_config.shell_search);
+        let takes = sub_config.input_modalities();
+        tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
+        tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
+        let mut defs = tools.get_definitions(&sub_config.allowed_tools, &denied);
+        if sub_config.shell_search {
+            crate::shell_search::adapt_tool_defs(&mut defs);
+        }
+        defs
+    };
+    let env = crate::prompt::EnvironmentInfo {
+        project_root: effective_root_ref,
+        model: &sub_config.model,
+        platform: std::env::consts::OS,
+    };
+    let mut system_prompt = build_system_prompt(
+        &instructions_for(&sub_config.system_prompt, effective_root != project_root),
+        &env,
+        false, // no person answers a sub-agent
+        // but its requests to leave the sandbox ask in the main session
+        sink.can_ask(),
+        &tools.skill_registry,
+    );
+    if sub_config.shell_search {
+        system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
+    }
+    Ok(Setup::Ready(Box::new(Prepared {
+        sub_config,
+        max_turns,
+        sub_session,
+        memory_context,
+        provider,
+        workspace,
+        effective_root,
+        tools,
+        tool_defs,
+        system_prompt,
+    })))
+}
+
 #[tracing::instrument(skip_all, fields(agent_name, cached = false, session_id = tracing::field::Empty))]
 #[allow(clippy::too_many_arguments)]
 fn run_sub_agent<'a>(
@@ -381,6 +877,7 @@ fn run_sub_agent<'a>(
             approver,
             network,
             notes_vault,
+            mcp,
         } = parent;
         // A background agent being continued works in its own session again.
         let resume_session = background.and_then(|b| b.session.lock().clone());
@@ -488,435 +985,43 @@ fn run_sub_agent<'a>(
         // returns, by whichever of its exits; `_fg_guard`'s `Drop` removes
         // the registry entry.
 
-        // Fork inherits parent config; named agents load their own persona
-        // but fall back to the parent's provider and model for anything not
-        // explicitly set in the agent JSON.
-        //
-        // Inheritance rules (applied only when the agent JSON leaves a field None):
-        //
-        // provider + base_url — inherited from parent when the agent JSON sets
-        //   neither. If the agent sets its own provider or base_url (e.g. a
-        //   test-only "mock" agent or a specialist routed to a different endpoint)
-        //   we respect that and leave it alone.
-        //
-        // model — inherited from parent only when (a) the agent JSON left it
-        //   unset AND (b) we are also inheriting the provider. Cross-provider
-        //   model names are not portable ("gemini-2.0-flash" means nothing on
-        //   Anthropic), so if the agent has its own provider we leave the model
-        //   resolved from that provider's defaults.
-        // #1135: per-agent turn cap. Computed alongside `sub_config`
-        // because for non-fork agents we need the **raw** JSON to
-        // distinguish "explicit max_iterations" from "defaulted to 200
-        // in `KodaConfig::for_agent_invocation`". A tuple return keeps
-        // both values in scope without a redundant disk read.
-        let (sub_config, max_turns, isolation) = if is_fork {
-            // Fork inherits the parent config verbatim, *except* for
-            // trust — which must come from the **runtime** mode
-            // (see `derive_child_trust` doc).
-            //
-            // **#1022 B17**: was `debug_assert!`, which is *compiled
-            // out* in release builds. The fork-trust invariant is a
-            // security-relevant property (a future change that
-            // accidentally narrowed/widened trust between the clone
-            // and use would silently ship). Promoted to `assert!`
-            // — the runtime cost is a single enum equality check, so
-            // there's no reason to weaken the guarantee for release.
-            //
-            // **#1022 B19**: pre-fix asserted `cfg.trust ==
-            // parent_config.trust` after a clone, which checked the
-            // wrong thing — `parent_config.trust` is the *startup*
-            // value of the trust mode and ignores `/safe`/`/auto`
-            // toggles. The actual invariant is "fork runs at the
-            // parent's *runtime* trust", and the runtime mode is
-            // `mode`. Now we explicitly write `cfg.trust` from
-            // `derive_child_trust(mode, mode)` (= `mode`) and
-            // assert against `mode`. The clone-then-overwrite
-            // pattern is intentional: keeps the rest of
-            // `parent_config` (model, base_url, system prompt
-            // overrides, ...) verbatim while making the trust
-            // derivation explicit and uniform with the named path.
-            let mut cfg = parent_config.clone();
-            cfg.trust = derive_child_trust(mode, mode);
-            assert!(
-                cfg.trust == mode,
-                "fork must inherit parent's runtime trust mode exactly"
-            );
-            // Forks inherit the parent's cap (parent could be top-level
-            // koda at 200 or another sub-agent at 30). We don't impose
-            // the sub-agent default on a fork because the model is
-            // continuing the parent's work, not starting a fresh task.
-            let max_turns = cfg.max_iterations;
-            (cfg, max_turns, AgentIsolation::None)
-        } else {
-            // Load the raw JSON first to see what the agent explicitly set.
-            let raw = crate::config::KodaConfig::load_agent_json(project_root, agent_name)
-                .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
-
-            let mut cfg = crate::config::KodaConfig::load(project_root, agent_name)
-                .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
-
-            let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
-
-            if !agent_has_own_provider {
-                // Inherit parent's provider, base_url, and (if unset) model.
-                // All three travel together: model names are provider-scoped.
-                let model_override = raw.model.is_none().then(|| parent_config.model.clone());
-                cfg = cfg.with_overrides(
-                    Some(parent_config.base_url.clone()),
-                    model_override,
-                    Some(parent_config.provider_type.to_string()),
-                );
-            }
-            // else: agent opted into its own provider — use its resolved config
-            // as-is. The agent JSON is responsible for any model it needs.
-
-            // Inherit trust: child can never exceed parent's *runtime*
-            // trust (#845, #1022 B19). Same pattern as Codex's
-            // `apply_spawn_agent_runtime_overrides()` which copies the
-            // parent's runtime sandbox_policy onto the child.
-            //
-            // **#1022 B19**: pre-fix used `parent_config.trust` as the
-            // ceiling. That field is the *startup* trust value;
-            // `cycle_trust`/`set_trust` mutate the SharedTrustMode
-            // atomic but never the config field. So a user who
-            // started in Auto and hit `/safe` would get sub-agents
-            // clamped against the stale Auto, allowing the child to
-            // run with broader privileges than the parent's *current*
-            // mode. Real escalation. The runtime mode is `mode`,
-            // threaded through `execute_one_tool` from the inference
-            // loop — that's the only authoritative value. The helper
-            // `derive_child_trust` exists to make this antipattern
-            // greppable (see its doc).
-            //
-            // **#1246**: `cfg.trust` here is the agent's **declared**
-            // mode, sourced from the optional `"trust"` field in agent
-            // JSON (defaults to `Safe` for back-compat with pre-#1246
-            // agent files). The built-in `explore` agent
-            // declares `"trust": "plan"` so it gets kernel-enforced
-            // read-only via the sandbox — strictly stronger than the
-            // soft `disallowed_tools` gate (which a creative model
-            // could try to bash around via `cat > foo`).
-            //
-            // **The parallel-fan-out invariant** (the architectural
-            // payoff of #1246): two or more sub-agents that BOTH end
-            // up with `effective == Plan` cannot mutate any file by
-            // construction. So a parent can fan out N read-only
-            // sub-agents simultaneously WITHOUT git worktrees, WITHOUT
-            // copy-on-write filesystems, and WITHOUT any conflict-
-            // resolution machinery — the absence of writes IS the
-            // conflict-prevention. This property is load-bearing for
-            // any future bg-dispatch scheduler that wants to widen
-            // fan-out aggressively for `explore`/`plan`-style agents.
-            // The pinning test for this invariant lives in
-            // `config.rs::agent_json_trust_interacts_with_derive_child_trust_correctly`.
-            let child_trust = cfg.trust;
-            cfg.trust = derive_child_trust(mode, cfg.trust);
-            if cfg.trust != child_trust {
-                tracing::info!(
-                    agent = agent_name,
-                    parent = %mode,
-                    child = %child_trust,
-                    effective = %cfg.trust,
-                    "sub-agent trust clamped to match parent",
-                );
-            }
-
-            // #1135: read from the **raw** JSON so we can tell
-            // "explicit `max_iterations: N`" apart from "defaulted
-            // to 200 by `KodaConfig::for_agent_invocation`". Without
-            // this distinction every sub-agent would inherit the
-            // 200 default and the gemini-pattern fix would do
-            // nothing for the agents that triggered #1135 (which
-            // don't set the field).
-            let max_turns = raw.max_iterations.unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
-            (cfg, max_turns, raw.isolation)
-        };
-
-        let sub_session = if let Some(sid) = resume_session {
-            sid
-        } else {
-            let sid = db
-                .create_session_from(
-                    &sub_config.agent_name,
-                    project_root,
-                    &koda_state::session_store::SessionOrigin {
-                        source: Some(koda_state::session_store::source::SUB_AGENT.to_string()),
-                        parent_session_id: Some(parent_session_id.to_string()),
-                        ..Default::default()
-                    },
-                )
-                .await?;
-            db.set_metadata(
-                &sid,
-                koda_state::session_store::PARENT_SESSION_KEY,
-                parent_session_id,
-            )
-            .await?;
-            // From here the sub-agent's lines are its own session's.
-            tracing::Span::current().record("session_id", sid.as_str());
-            // Fork: copy parent conversation history into the new session.
-            //
-            // **#1022 B20**: was a per-row loop — N×(`insert_message`
-            // + `mark_message_complete` for assistant rows), each
-            // call its own fsync, on the synchronous fork hot path.
-            // For a 200-message parent that's ~600 round-trips and
-            // hundreds of ms of disk wait. Now a single transaction
-            // via `copy_messages_into_session` (one fsync at COMMIT,
-            // `completed_at` written inline for assistant rows).
-            if is_fork {
-                let parent_history = db.load_context(parent_session_id).await?;
-                db.copy_messages_into_session(&sid, &parent_history).await?
-            }
-            if let Some(background) = background {
-                *background.session.lock() = Some(sid.clone());
-            }
-            sid
-        };
-
-        db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
-            .await?;
-
-        // The same two blocks the main agent's request opens with, the
-        // instruction files' and the notes', unless the agent skips memory.
-        let memory_context = if sub_config.skip_memory {
-            None
-        } else {
-            crate::prompt::memory_context_with_vault(
-                &memory::load(project_root)?,
-                notes_vault.as_deref(),
-            )
-        };
-
-        let provider = crate::providers::create_provider(&sub_config.provider_settings());
-        // A sub-agent writes in the project, like the main agent and like
-        // Claude Code's and Codex's sub-agents, so its edits land where the user
-        // expects; what would ask for the main agent asks for it too. An
-        // agent that asks for a worktree (`isolation`) gets one instead. Where a
-        // worktree is needed and can't be had, the sub-agent doesn't start: the
-        // project is no substitute.
-        let needs_isolation = needs_worktree(sub_config.trust, isolation);
-        // Phase 1 of #1022: explicit `+ Send + Sync` on the trait object.
-        // The supertrait bound `WorkspaceProvider: Send + Sync` constrains
-        // *implementors*, but Rust trait objects don't auto-inherit those
-        // bounds — `Box<dyn WorkspaceProvider>` is `!Send` without the
-        // explicit annotation, which makes the whole `execute_sub_agent`
-        // future `!Send` and unspawnable.
-        let workspace: Box<dyn WorkspaceProvider + Send + Sync> = if needs_isolation {
-            // Koda's worktrees folder, outside the project, as Codex keeps
-            // its worktrees; a missing config folder fails provisioning.
-            let worktrees_root = koda_config::config_dir()
-                .map(|dir| dir.join("worktrees"))
-                .unwrap_or_default();
-            Box::new(GitWorktreeProvider::new(
-                project_root,
-                worktrees_root,
-                agent_name,
-            ))
-        } else {
-            Box::new(CwdProvider::new(project_root))
-        };
-        let effective_root = match workspace.provision(&sub_session).await {
-            Ok(path) => {
-                if path != project_root {
-                    sink.emit(EngineEvent::Info {
-                        message: format!(
-                            "  \u{1f333} {agent_name}: isolated in {}",
-                            path.display()
-                        ),
-                    });
-                }
-                path
-            }
-            Err(e) if needs_isolation => {
-                // **#1022 B21**: pre-fix this branch silently fell
-                // back to `project_root.to_path_buf()`. With write
-                // tools requested, that drops the sub-agent into
-                // the parent's unisolated working tree — two
-                // parallel sub-agents would race on the same
-                // files, exactly the corruption mode the workspace
-                // provider exists to prevent. Worse, the only
-                // signal was a `tracing::warn!` invisible to most
-                // headless / TUI runs.
-                //
-                // Now: short-circuit with a structural-failure
-                // marker (same `[ERROR:` shape as the iteration-cap
-                // marker from B18) so the parent agent sees the
-                // failure as a sub-agent result and can adapt
-                // (retry without write tools, do the work itself,
-                // surface to the user). Also cache it so a
-                // verbatim re-dispatch with the same prompt
-                // doesn't pay the failed-provision cost twice —
-                // mirrors the iteration-cap caching policy.
-                let reason = e.to_string();
-                tracing::warn!("Workspace provision failed for sub-agent '{agent_name}': {reason}");
-                sink.emit(EngineEvent::Info {
-                    message: format!(
-                        "  \u{26a0}\u{fe0f}  {agent_name}: workspace isolation failed, not dispatching ({reason})"
-                    ),
-                });
-                let marker = workspace_provision_failure_marker(agent_name, &reason);
-                sub_agent_cache.put(agent_name, prompt, &marker);
-                return Ok(marker);
-            }
-            Err(e) => {
-                // Read-only sub-agent (no write tools): isolation
-                // wasn't requested, so falling back to project_root
-                // is the *intended* behavior — there's no
-                // race-on-files corruption mode without write
-                // tools. Today this branch is unreachable because
-                // `CwdProvider::provision` is infallible, but the
-                // explicit arm documents intent and survives a
-                // future read-only provider that *can* fail.
-                tracing::warn!(
-                    "Workspace provision failed (read-only sub-agent '{agent_name}'): {e}"
-                );
-                project_root.to_path_buf()
-            }
+        let setup = prepare(
+            is_fork,
+            agent_name,
+            prompt,
+            parent_config,
+            mode,
+            project_root,
+            db,
+            parent_session_id,
+            resume_session,
+            background,
+            notes_vault.clone(),
+            sink,
+            sub_agent_cache,
+            parent_sandbox_policy,
+            web_search_budget,
+            network,
+            parent_cache,
+            mcp,
+        )
+        .await?;
+        let Prepared {
+            sub_config,
+            max_turns,
+            sub_session,
+            memory_context,
+            provider,
+            workspace,
+            effective_root,
+            tools,
+            tool_defs,
+            system_prompt,
+        } = match setup {
+            Setup::Ready(prepared) => *prepared,
+            Setup::Failed(marker) => return Ok(marker),
         };
         let effective_root_ref = effective_root.as_path();
-
-        let tools = {
-            let registry = ToolRegistry::with_trust(
-                effective_root.clone(),
-                sub_config.max_context_tokens,
-                sub_config.trust,
-            );
-            // Phase 5 PR-4 of #934: compose the parent's effective policy
-            // with the child's. Per-field rules in [`SandboxPolicy::compose`]
-            // (denies union, allows parent-wins, limits min, trust strictest)
-            // ensure the child can never widen the parent's surface — only
-            // narrow it. PR-2 installed the child policy verbatim; PR-4
-            // makes the install additive over the parent so chains of
-            // sub-agents accumulate restrictions monotonically.
-            let composed_policy = crate::sandbox::compose_child_policy(
-                parent_sandbox_policy,
-                sub_config.trust,
-                effective_root_ref,
-            );
-            let registry = registry
-                .with_sandbox_policy(composed_policy)
-                .with_web_search_budget(web_search_budget);
-            // Through the session's proxies, as the parent's commands go:
-            // no unfiltered network, and an unlisted host asks in the main
-            // session.
-            let registry = network.attach(registry);
-            let registry = match parent_cache {
-                Some(cache) => registry.with_shared_cache(cache),
-                None => registry,
-            };
-            // `WebSearch` on a Claude model searches with Anthropic's tool.
-            registry.set_web_searcher(provider.web_searcher(&sub_config.model_settings.model));
-            registry.set_page_reader(Some(std::sync::Arc::new(
-                crate::tools::web_fetch::ModelPageReader::new(&sub_config),
-            )));
-            registry.set_notes_vault(notes_vault.clone());
-            registry
-        };
-        let tool_defs = {
-            let mut denied = sub_config.disallowed_tools.clone();
-            // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
-            // Period. Originally only `is_fork` blocked `InvokeAgent`,
-            // but that left a sharp edge: named sub-agents could call
-            // it, the call fell through to a registry stub returning
-            // `"InvokeAgent is handled by the inference loop."` with
-            // `success=false`, and the model would hallucinate around
-            // the bogus error.
-            //
-            // Allowing real recursion was the alternative considered,
-            // but it requires a depth cap (~hundreds of KB of `async
-            // fn` state per level), `Box::pin` on a mutually-recursive
-            // future, threading `depth: u32` through five functions,
-            // and the resulting design has no use case worth the
-            // surface area. Codex matches this stance — their
-            // sub-agents can't spawn sub-agents either. The master
-            // agent at depth 0 can fire as many parallel/background
-            // workers as it wants; workers complete their task and
-            // report back. Flat by design.
-            //
-            // Filtering at the tool-def level keeps the model from
-            // ever seeing the tool. The sub-agent dispatch loop also
-            // contains a defense-in-depth refusal in case a rogue or
-            // scripted model emits `InvokeAgent` or `SpawnAgent`
-            // regardless.
-            if !denied.contains(&"InvokeAgent".to_string()) {
-                denied.push("InvokeAgent".to_string());
-            }
-            // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at dispatch
-            // time, so it must be denied here too. Without this a sub-agent
-            // could call SpawnAgent → tool_dispatch re-maps → execute_sub_agent
-            // → unbounded mutual recursion, silently bypassing the flat-design
-            // invariant above. Deny both names so the model never sees either.
-            if !denied.contains(&"SpawnAgent".to_string()) {
-                denied.push("SpawnAgent".to_string());
-            }
-            // #1022 B8: AskUser requires a live `cmd_rx` connected to the
-            // user. Sub-agents have a detached channel (foreground sub-agents
-            // get `&mut mpsc::channel(1).1` from the parent dispatch path,
-            // bg agents get an even more detached one). Filter the tool out
-            // entirely so the model never tries to call it. Without this
-            // filter the call falls through to the registry stub and the
-            // sub-agent gets `"AskUser is handled by the inference loop."`
-            // back as a tool result — which the model then dutifully
-            // hallucinates around.
-            if !denied.contains(&"AskUser".to_string()) {
-                denied.push("AskUser".to_string());
-            }
-            // Background agents are the main agent's: a sub-agent has none
-            // to message.
-            if !denied.contains(&"SendMessage".to_string()) {
-                denied.push("SendMessage".to_string());
-            }
-            // The next-step box is the turn's, drawn for the user: a
-            // sub-agent's work ends in its report to the main agent.
-            if !denied.contains(&"WrapUp".to_string()) {
-                denied.push("WrapUp".to_string());
-            }
-            // A goal is the session's, kept by its main agent; a sub-agent
-            // works on the task it was given.
-            for name in crate::goal::GOAL_TOOL_NAMES {
-                if !denied.iter().any(|d| d == name) {
-                    denied.push(name.to_string());
-                }
-            }
-            // Other sessions are reached through the main agent, whose
-            // registry the host gave the way to them; a sub-agent's has none.
-            for name in ["SearchSessions", "ReadSession"] {
-                if !denied.iter().any(|d| d == name) {
-                    denied.push(name.to_string());
-                }
-            }
-            // Phase E of #996 wired `caller_spawner` through the
-            // dispatch layer, so the bg-task tools (ListBackgroundTasks /
-            // CancelTask / WaitTask) now correctly scope to the calling
-            // sub-agent's own invocation id — a sub-agent only sees
-            // bg work *it* spawned. The earlier blanket denylist that
-            // hid these tools from sub-agents has been removed.
-            tools.set_shell_search(sub_config.shell_search);
-            let takes = sub_config.input_modalities();
-            tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
-            tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
-            let mut defs = tools.get_definitions(&sub_config.allowed_tools, &denied);
-            if sub_config.shell_search {
-                crate::shell_search::adapt_tool_defs(&mut defs);
-            }
-            defs
-        };
-        let env = crate::prompt::EnvironmentInfo {
-            project_root: effective_root_ref,
-            model: &sub_config.model,
-            platform: std::env::consts::OS,
-        };
-        let mut system_prompt = build_system_prompt(
-            &instructions_for(&sub_config.system_prompt, effective_root != project_root),
-            &env,
-            false, // no person answers a sub-agent
-            // but its requests to leave the sandbox ask in the main session
-            sink.can_ask(),
-            &tools.skill_registry,
-        );
-        if sub_config.shell_search {
-            system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
-        }
         // What this run uses, stored in the sub-agent's own session, as a
         // Codex sub-agent's thread records its own context: its model,
         // provider and tools can differ from the parent's, and its trust
@@ -1957,6 +2062,7 @@ fn spawn_run(
     let approver = turn.tools.approver();
     let network = Network::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
+    let mcp = turn.tools.mcp_manager();
     let session_sink = turn.tools.session_sink();
     // The session's "allow for session" set, shared.
     let allows = turn.session_allows.clone();
@@ -1993,6 +2099,7 @@ fn spawn_run(
             approver,
             network,
             notes_vault,
+            mcp: mcp.clone(),
         };
         let result = execute_sub_agent(
             parent,
