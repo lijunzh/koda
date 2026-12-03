@@ -8,7 +8,7 @@ prints the reply and exits.
 
 | Flag | Description |
 |------|-------------|
-| `-m`, `--model <NAME>` | Model to use: an ID (such as `claude-sonnet-5-5`) or an alias (such as `claude-sonnet`), which also picks its provider |
+| `-m`, `--model <NAME>` | Model to use: an alias (such as `claude-sonnet`), which also picks its provider, or a model ID (such as `claude-sonnet-5-5`), which goes to the provider in use as given, as Codex's `-m` does; name the provider with `--provider` (`-m claude-sonnet-5-5 --provider anthropic`). See [Model aliases](./providers.md#model-aliases) |
 | `--provider <NAME>` | Provider, by ID or by the name `/provider` lists (`anthropic`, `lm-studio` or `LM Studio`, `ollama`, …). One Koda doesn't offer is refused, with the list |
 | `--base-url <URL>` | The provider's endpoint, for a local server or a gateway |
 | `--oss` | Run on a local model that Koda starts with llama.cpp's `llama-server`: Qwen3.8-Flash-Next on a Mac with 128 GB of memory, else (Linux included) LFM3-1.7B, a 1 GB download for a quick try. Koda stops the server when it exits; on macOS it first checks the GPU isn't busy. `oss_model` in the config file picks another model. Can't be combined with `--provider` or `--base-url`. See [Local models](./local-models.md#one-command-koda---oss) |
