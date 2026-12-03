@@ -1038,6 +1038,22 @@ Bash description saying not to didn't change that. Claude Code tolerates
 refuses `&` inside a background call. Gemini CLI records `jobs -p` in an
 exit trap.
 
+**A background command's output is kept in memory** (2026-12, following
+Codex's unified exec; Lijun: "Yes, follow codex here"). Its stdout and
+stderr share one pipe whose other end Koda reads into a `BgOutput`
+(`tools/bg_output.rs`): two of Codex's 1 MiB head-and-tail buffers, one for
+what the model hasn't read and one for the whole run. `WriteStdin` with no
+`chars` reads the first, as Codex's `write_stdin` polls; the exit notice
+quotes the end of the second. A `tty` command's terminal drains into the
+same type, and `Monitor` keeps its stdout and stderr in two. Without a
+terminal, as in Codex, only Ctrl+C goes through (SIGINT to the group) and
+other typing is refused. Before, the output went to a log in
+`<temp dir>/koda-bg/`, as Claude Code's does, which Koda reopened by path
+for the exit notice and `Monitor`: a sandboxed command could swap it for a
+link to Koda's OAuth tokens and have them read back to the model. What is
+lost is grepping the middle of a huge log; a command that needs that can
+write its own file.
+
 **Every local port opens only on the user's word** (2026-11, following Codex
 and Claude Code's sandbox-runtime). `[sandbox] allow_local_binding = true` in
 the user's config file (it was `KODA_ALLOW_LOCAL_BINDING=1` until CF-3b) sets

@@ -543,13 +543,13 @@ async fn a_later_command_reaches_only_koda_s_own_background_server() {
             break;
         }
         if std::time::Instant::now() >= deadline {
-            // What the server logged, and which ports Koda saw it on.
+            // What the server printed, and which ports Koda saw it on.
             let log = started
                 .output
                 .lines()
-                .find_map(|l| l.trim().strip_prefix("Output:"))
-                .and_then(|rest| rest.split(" (").next())
-                .map(|path| std::fs::read_to_string(path.trim()).unwrap_or_default())
+                .find_map(|l| l.trim().strip_prefix("PID:"))
+                .and_then(|pid| pid.trim().parse().ok())
+                .and_then(|pid| tools.bg_registry.transcript(pid))
                 .unwrap_or_default();
             panic!(
                 "never reached Koda's own server on {port}: {}\nports Koda sees: {:?}\n\

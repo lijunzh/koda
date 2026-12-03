@@ -19,8 +19,8 @@ is in `config.toml`. See [Searching through the shell](#searching-through-the-sh
 | `Read` | Read-only | Read a file (with optional line range). An image (PNG, JPEG, GIF, WebP) comes back as an image the model sees, if the model takes images ([which do](./attachments.md#images)), scaled to 1,568 pixels on its long edge if larger; an image file over 128 MB is refused. A Jupyter notebook (`.ipynb`) comes back as its cells with their outputs, output images as images where the model takes them ([details](./attachments.md#notebooks)); with `start_line` or `num_lines`, as its JSON. A PDF comes back as the model takes it: whole (up to 10 pages), as page images, or as its text; a longer one is read with `pages` ("1-5", at most 20) ([details](./attachments.md#pdfs)). Another binary file (an archive, a program) is refused with what it is |
 | `Write` | Mutating | Create or overwrite a file |
 | `Edit` | Mutating | Targeted text replacement within a file |
-| `Bash` | Varies | Run a shell command in the sandbox; with `outside_sandbox` and a `reason`, run one command outside it once you approve. With `background`, it runs on and its output goes to a log, and the model is told when it exits (an idle session wakes for it; in [`koda exec`](./headless.md#background-commands) it has a time limit, 10 minutes or its `timeout`, up to 2 hours); with `tty`, it runs in the background with a terminal of its own, for a program that waits for typed input |
-| `WriteStdin` | Mutating (Read-only with no `chars`) | Type into a command started with `tty` and read what it printed since the last read: answer a prompt, drive a REPL or a debugger, send Ctrl+C (`\u0003`). With no `chars`, it only waits for output. See [Typing into a command](#typing-into-a-command) |
+| `Bash` | Varies | Run a shell command in the sandbox; with `outside_sandbox` and a `reason`, run one command outside it once you approve. With `background`, it runs on, its output is kept for `WriteStdin` to read, and the model is told when it exits (an idle session wakes for it; in [`koda exec`](./headless.md#background-commands) it has a time limit, 10 minutes or its `timeout`, up to 2 hours); with `tty`, it runs in the background with a terminal of its own, for a program that waits for typed input |
+| `WriteStdin` | Mutating (Read-only with no `chars`) | Read what a background command printed since the last read, and type into one started with `tty`: answer a prompt, drive a REPL or a debugger, send Ctrl+C (`\u0003`). With no `chars`, it only waits for output. A command started without `tty` takes only Ctrl+C. See [Background output](#background-output) and [Typing into a command](#typing-into-a-command) |
 | `Monitor` | As `Bash` judges its command | Run a command in the background and receive each line it prints to stdout as an event while the conversation goes on ([Watching a command](#watching-a-command)) |
 | `TaskStop` | Mutating | Stop a background command, a monitor or a background agent by its ID |
 | `Cargo` | Mutating | `cargo check`, `clippy`, `test` or `build` from the project root, with one line per compiler diagnostic and, for `test`, the failing tests with panic locations |
@@ -74,6 +74,25 @@ doesn't ask, in Plan as in Auto.
 `shell_search = false` in `config.toml` brings back `Grep`, `Glob` and
 `List` and runs `grep` and `find` as the system has them.
 
+### Background output
+
+A command started with `background` or `tty` keeps running while the
+conversation goes on. What it prints, stdout and stderr together, is kept in
+memory, as Codex keeps it, and never written to a file:
+
+- **Reading it:** the model calls `WriteStdin` with the command's PID and
+  no `chars`, and gets what it printed since the last read, as Codex's
+  `write_stdin` polls a command. It waits 5 seconds by default, up to 5
+  minutes, and less if the command exits.
+- **When it exits,** the model is told, with its exit code and its last 20
+  lines.
+- **How much is kept:** 1 MiB of what wasn't read yet, and 1 MiB of the
+  whole run for the exit notice. Past that, the first and last half are
+  kept, with a marker saying how many bytes were left out between them.
+- **Why no file:** a log in the temp folder could be swapped by a sandboxed
+  command for a link to one of Koda's own files, such as its OAuth tokens,
+  which Koda would then read back to the model.
+
 ### Typing into a command
 
 Some programs wait for someone to type: a REPL (`python3`, `node`), a
@@ -90,8 +109,7 @@ the program printed:
   seconds when asked. **With nothing to type,** it waits 5 seconds by
   default, up to 5 minutes. The wait ends early when the program exits.
 - **The output is plain text:** colours and cursor movements are removed.
-  The full output, as the program wrote it, is also in the log the start
-  names. Up to 1 MiB of output not yet read is kept.
+  It is kept as any [background output](#background-output) is.
 - **Approval:** typing counts as a change, so Plan mode refuses it; Auto
   types without asking, since the program runs in the sandbox. Reading
   never asks.
@@ -112,11 +130,12 @@ finished deploy without polling.
 
 - **Events:** lines arriving within 200 ms come together, at the start of the
   model's next step. A session waiting for you starts a turn for them, as it
-  does when a background command exits. Stderr goes to a file, not to events.
+  does when a background command exits. Stderr isn't an event.
 - **The end:** the watch ends at its deadline (5 minutes by default, at most
   30, and at most 10 in `koda exec`), when its command exits, or after 1,000
   events, and the model gets one last notice. A watch that ends silent but
-  wrote to stderr names that file.
+  wrote to stderr quotes its last lines (Claude Code names a file; Koda
+  keeps none).
 - **Limits Claude Code doesn't document, taken from qwen-code:** a line is cut
   at 4,096 bytes; past a burst of 5 lines, a monitor gets 1 a second, and the
   rest are dropped and counted; at most 16 run at once.

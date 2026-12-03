@@ -395,18 +395,14 @@ pub(crate) fn checkin_message(
     );
     for process in running {
         text.push_str(&format!(
-            "- PID {}: {} (running for {}",
+            "- PID {}: {} (running for {})\n",
             process.pid,
             process.command,
             minutes(process.age)
         ));
-        if let Some(log) = &process.log {
-            text.push_str(&format!("; output: {}", log.display()));
-        }
-        text.push_str(")\n");
     }
     text.push_str(
-        "Read their output. If they're making progress, keep waiting: you'll be told when they \
+        "Read their output with WriteStdin{pid} and no chars. If they're making progress, keep waiting: you'll be told when they \
          exit. If one is stuck or no longer needed, fix or stop it, then go on with the goal.",
     );
     if last {

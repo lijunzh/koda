@@ -79,6 +79,20 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// Send SIGINT to the group `leader` leads, as Ctrl+C would: Codex's
+/// `interrupt_process_group`, which its `write_stdin` uses for Ctrl+C to a
+/// command with no terminal. Harmless when the group is gone.
+#[cfg(unix)]
+pub fn interrupt_group(leader: u32) -> bool {
+    // SAFETY: `killpg` takes plain integers and touches no memory.
+    unsafe { libc::killpg(leader as libc::pid_t, libc::SIGINT) == 0 }
+}
+
+#[cfg(not(unix))]
+pub fn interrupt_group(_leader: u32) -> bool {
+    false
+}
+
 /// Whether any process is left in the group `leader` led, the leader itself
 /// included. A leader that has exited but not been reaped still counts, so
 /// reap it first.

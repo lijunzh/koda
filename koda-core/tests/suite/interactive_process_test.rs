@@ -1,5 +1,7 @@
-//! Typing into a background command: `Bash` with `tty: true` gives it a
-//! terminal in the sandbox, and `WriteStdin` types into it and reads back.
+//! Reading and typing into a background command, as Codex's `write_stdin`
+//! does: `WriteStdin` reads what any background command printed, kept in
+//! memory; `Bash` with `tty: true` gives one a terminal in the sandbox, which
+//! `WriteStdin` types into.
 
 use serde_json::json;
 
@@ -132,30 +134,59 @@ async fn ctrl_c_stops_the_command() {
     assert!(reply.output.contains("[exited"), "{}", reply.output);
 }
 
-/// A background command started without a terminal can't be typed into,
-/// and the error says how to start one that can.
+/// A background command started without a terminal is read as one with a
+/// terminal is, but can't be typed into: as in Codex, the error says how to
+/// start one that can, and only Ctrl+C goes through, as SIGINT.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_without_a_terminal_says_how_to_get_one() {
+async fn a_command_without_a_terminal_is_read_but_only_interrupted() {
     let tmp = tempfile::tempdir().unwrap();
     let registry = registry(tmp.path());
     let start = registry
         .execute(
             "Bash",
-            &json!({"command": "sleep 60", "background": true}).to_string(),
+            &json!({"command": "echo READY; echo ALSO >&2; sleep 60", "background": true})
+                .to_string(),
             None,
             None,
         )
         .await;
-    let reply = registry
+    assert!(start.success, "{}", start.output);
+    assert!(
+        !start.output.contains("tail -50"),
+        "no file: {}",
+        start.output
+    );
+    let pid = pid_of(&start.output);
+    let shown = shown_with(&registry, &start.output, pid, "ALSO").await;
+    assert!(shown.contains("READY"), "stdout and stderr both: {shown}");
+
+    let typed = registry
         .execute(
             "WriteStdin",
-            &json!({"pid": pid_of(&start.output), "chars": "x"}).to_string(),
+            &json!({"pid": pid, "chars": "x"}).to_string(),
             None,
             None,
         )
         .await;
-    assert!(!reply.success);
-    assert!(reply.output.contains("Bash{tty: true}"), "{}", reply.output);
+    assert!(!typed.success);
+    assert!(typed.output.contains("stdin is closed"), "{}", typed.output);
+    assert!(typed.output.contains("Bash{tty: true}"), "{}", typed.output);
+
+    let interrupted = registry
+        .execute(
+            "WriteStdin",
+            &json!({"pid": pid, "chars": "\u{3}", "yield_time_ms": 10_000}).to_string(),
+            None,
+            None,
+        )
+        .await;
+    assert!(interrupted.success, "{}", interrupted.output);
+    assert!(
+        interrupted.output.contains("[exited"),
+        "{}",
+        interrupted.output
+    );
+
     let unknown = registry
         .execute("WriteStdin", &json!({"pid": 1}).to_string(), None, None)
         .await;

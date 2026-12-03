@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Koda runs the macOS sandbox from `/usr/bin/sandbox-exec`, never a `sandbox-exec` found on `PATH`.** A fake one earlier on `PATH` (a folder a project or an earlier command could write) would have run every command with no sandbox. Codex uses the same fixed path.
 - **`WebFetch`, and an MCP server's URL, refuse every address that isn't public: Codex's list.** Koda's own list missed the range Tailscale and carrier NAT use (`100.64.0.0/10`), IPv6 private and link-local addresses, multicast, broadcast and the reserved ranges, so a page or a redirect could send a fetch to a machine on your tailnet. The check is now Codex's `is_non_public_ip`, copied as it is. See [Fetching pages](docs/src/tools.md#fetching-pages).
 
+- **A background command's output no longer goes to a file a command could swap.** `Bash{background: true}` and `Monitor` wrote output to a log in the temp folder, which sandboxed commands can write to, and Koda reopened that log by path, outside the sandbox, for the exit notice and `Monitor`'s events. A command could replace its log with a link to one of Koda's own files, such as its MCP OAuth tokens, and their end reached the model. The output is now kept in memory, as Codex keeps it: 1 MiB, the first and last half when there's more. See [Background output](docs/src/tools.md#background-output).
+
+### Changed
+
+- **Read a background command's output with `WriteStdin`, as with Codex's `write_stdin`.** `WriteStdin` with the command's PID and no `chars` returns what it printed since the last read, for any background command, not only one started with `tty`. A command without `tty` takes Ctrl+C (`\u0003`), sent as SIGINT; other typing is refused, as in Codex. The result of `Bash{background: true}` no longer names a log file, a goal's check-in says to read with `WriteStdin`, and a silent `Monitor` that wrote to stderr quotes it instead of naming a file.
+
 ### Removed
 
 - **Project agents in `agents/` at the project root are no longer read.** They moved to `.koda/agents/` in 0.7; the old folder was never write-protected. Move any agent files still there.

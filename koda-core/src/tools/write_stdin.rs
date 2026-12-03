@@ -1,9 +1,13 @@
-//! `WriteStdin`: type into a background command's terminal and read what it
-//! prints back, as Codex's `write_stdin` does for an `exec_command` session.
+//! `WriteStdin`: read what a background command printed, and type into one
+//! started with a terminal, as Codex's `write_stdin` does for an
+//! `exec_command` session.
 //!
-//! The command was started by `Bash` with `tty: true`, which gives it a
-//! terminal; `WriteStdin` finds that terminal by the command's PID. Empty
-//! `chars` types nothing and only waits for more output.
+//! Every background command's output is kept in memory
+//! ([`crate::tools::bg_output`]); `WriteStdin` finds it by the command's PID.
+//! Empty `chars` types nothing and only waits for more output. Typing needs
+//! the terminal `Bash` gives a command with `tty: true`; without one, as in
+//! Codex, only Ctrl+C goes through, as SIGINT to the command's group, and
+//! anything else is refused.
 //!
 //! Waiting follows Codex: after typing, 250 ms by default and at most 30 s;
 //! an empty poll, 5 s by default and from 5 s to 5 minutes. The wait ends
@@ -14,7 +18,7 @@
 //! default, since the command runs in the sandbox it started in.
 
 use crate::providers::ToolDefinition;
-use crate::tools::bg_process::TerminalLookup;
+use crate::tools::bg_process::OutputLookup;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -26,7 +30,12 @@ const TYPED_WAIT_MS: (u64, u64) = (250, 30_000);
 /// the default and least, and the most, an empty poll waits.
 const POLL_WAIT_MS: (u64, u64) = (5_000, 300_000);
 
-/// `WriteStdin` — type into a background command's terminal.
+/// Ctrl+C: the one thing a command without a terminal can be sent, as in
+/// Codex.
+const INTERRUPT: &str = "\u{3}";
+
+/// `WriteStdin` — read a background command's output, and type into its
+/// terminal.
 pub struct WriteStdinTool;
 
 fn chars(args: &Value) -> &str {
@@ -57,19 +66,20 @@ impl Tool for WriteStdinTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "WriteStdin".to_string(),
-            description: "Type into a background command started with Bash{tty: true}, \
-                and return what it printed since the last read. End a line with \"\\n\" \
-                to send it; \"\\u0003\" is Ctrl+C and \"\\u0004\" is Ctrl+D. With no chars, \
+            description: "Read what a background command started with Bash printed since \
+                the last read, and type into one started with Bash{tty: true}. With no chars, \
                 types nothing and waits for more output; for something slow, ask for a longer \
-                yield_time_ms rather than polling again and again. The result ends with \
-                whether the command is still running."
+                yield_time_ms rather than polling again and again. Typing needs tty: end a line \
+                with \"\\n\" to send it; \"\\u0003\" is Ctrl+C (it also interrupts a command \
+                without tty) and \"\\u0004\" is Ctrl+D. The result ends with whether the command \
+                is still running."
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "pid": {
                         "type": "integer",
-                        "description": "The PID that Bash{tty: true} returned."
+                        "description": "The PID that Bash returned for the background command."
                     },
                     "chars": {
                         "type": "string",
@@ -110,23 +120,27 @@ impl Tool for WriteStdinTool {
             .and_then(Value::as_u64)
             .and_then(|p| u32::try_from(p).ok())
         else {
-            return fail("Error: pid is required: the PID that Bash{tty: true} returned".into());
+            return fail("Error: pid is required: the PID that Bash returned".into());
         };
-        let terminal = match ctx.bg_registry.terminal_as_caller(pid, ctx.caller_spawner) {
-            Ok(terminal) => terminal,
-            Err(TerminalLookup::NotFound) => {
+        let (output, terminal) = match ctx.bg_registry.output_as_caller(pid, ctx.caller_spawner) {
+            Ok(found) => found,
+            Err(OutputLookup::NotFound) => {
                 return fail(format!("Error: no background process has PID {pid}"));
             }
-            Err(TerminalLookup::Forbidden) => {
+            Err(OutputLookup::Forbidden) => {
                 return fail(format!(
-                    "Error: PID {pid} was started by another agent; only it can type there"
+                    "Error: PID {pid} was started by another agent; only it can read or type there"
                 ));
             }
-            Err(TerminalLookup::NoTerminal) => {
+            Err(OutputLookup::NoOutput) => {
                 return fail(format!(
-                    "Error: PID {pid} was started without a terminal, so it can't be typed \
-                     into. Its output is in the log its start named. To type into a command, \
-                     start it with Bash{{tty: true}}."
+                    "Error: PID {pid} was left running by a foreground command, whose result \
+                     had its output; there is nothing more to read"
+                ));
+            }
+            Err(OutputLookup::Monitor) => {
+                return fail(format!(
+                    "Error: PID {pid} is a monitor: each line it prints reaches you as an event"
                 ));
             }
         };
@@ -134,17 +148,27 @@ impl Tool for WriteStdinTool {
         let mut out = String::new();
         if text.is_empty() {
             out.push_str(&format!("Waited for output from PID {pid}."));
-        } else if terminal.closed() {
+        } else if output.closed() {
             out.push_str(&format!("PID {pid} has exited, so nothing was typed."));
-        } else if let Err(e) = terminal.write(text.as_bytes()) {
-            return fail(format!("Error: couldn't type into PID {pid}: {e}"));
-        } else {
+        } else if let Some(terminal) = terminal {
+            if let Err(e) = terminal.write(text.as_bytes()) {
+                return fail(format!("Error: couldn't type into PID {pid}: {e}"));
+            }
             out.push_str(&format!(
                 "Typed {} characters into PID {pid}.",
                 text.chars().count()
             ));
+        } else if text == INTERRUPT {
+            koda_sandbox::process_group::interrupt_group(pid);
+            out.push_str(&format!("Interrupted PID {pid} (Ctrl+C)."));
+        } else {
+            // Codex's `StdinClosed`.
+            return fail(format!(
+                "Error: stdin is closed for PID {pid}; start the command again with \
+                 Bash{{tty: true}} to type into it"
+            ));
         }
-        let output = terminal.read(wait_for(args)).await;
+        let output = output.read(wait_for(args)).await;
         let status = crate::tools::shell::settled_status(ctx.bg_registry, pid, output.closed).await;
         out.push_str(&crate::tools::shell::terminal_report(&output, status));
         ToolResult {
