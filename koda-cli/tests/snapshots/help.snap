@@ -22,7 +22,8 @@ Arguments:
 
 Options:
   -m, --model <MODEL>
-          Model to use: an id, or an alias such as `claude-opus`
+          Model to use: an alias such as `claude-opus`, which also picks its provider, or an id,
+          which goes to the provider in use (add `--provider`)
 
       --provider <PROVIDER>
           Provider: anthropic, openai, gemini, groq, grok, ollama, lm-studio or llama-cpp
