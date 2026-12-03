@@ -821,7 +821,7 @@ impl KodaSession {
         // send, so it reuses the conversation's prompt cache, as the
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
-        let request = self.turn_request(config);
+        let request = self.turn_request(config).await;
         let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
