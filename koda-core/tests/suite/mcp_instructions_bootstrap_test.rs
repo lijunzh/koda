@@ -152,7 +152,7 @@ fn last_description(recorded: &Recorded, name: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn instructions_follow_the_servers_tool_descriptions() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
@@ -182,7 +182,7 @@ async fn instructions_follow_the_servers_tool_descriptions() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_without_instructions_keeps_its_own_description() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
@@ -200,7 +200,7 @@ async fn a_server_without_instructions_keeps_its_own_description() {
     assert!(description.ends_with("Look something up."), "{description}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_servers_means_no_mcp_tools() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
@@ -223,7 +223,7 @@ async fn no_servers_means_no_mcp_tools() {
 /// A server that connects after the agent is built, as `/mcp add` does,
 /// reaches the next turn (#922).
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_connected_mid_session_reaches_the_next_turn() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
