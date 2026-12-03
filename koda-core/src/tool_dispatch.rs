@@ -195,6 +195,18 @@ pub(crate) fn has_file_conflict(tool_calls: &[ToolCall]) -> bool {
     })
 }
 
+/// What a sub-agent is told when it calls `InvokeAgent`, `SpawnAgent` or
+/// `SendMessage`: sub-agents are flat, as in Codex.
+const SUB_AGENT_CANT_DELEGATE: &str = "InvokeAgent is not available inside a sub-agent. \
+     Sub-agents are autonomous workers and cannot spawn further sub-agents. Complete the \
+     task directly with the tools you have, or report back what additional dispatch the \
+     parent agent should perform.";
+
+/// What a sub-agent is told when it calls `AskUser`.
+const SUB_AGENT_CANT_ASK: &str = "AskUser is not available inside a sub-agent. Sub-agents \
+     have no channel to the user; the parent agent gathers any required input before \
+     delegating. Proceed with the information you already have or report what's missing.";
+
 /// Whether `name` is a tool this module runs itself, not the registry,
 /// whose entry for it is only a stub. Such a tool must never be run straight
 /// from the registry, as the inference loop runs read-only tools early.
@@ -260,7 +272,16 @@ pub(crate) async fn execute_one_tool(
     } = *tx.turn;
     let caller_spawner = tx.caller_spawner;
     let _session_id = session_id; // mirror the existing `_session_id` arg name
-    let (result, success, full_output, images) = if tc.function_name == "SendMessage" {
+    // A sub-agent's loop: it can't start or message agents. Its tool list
+    // leaves these out; this answers a model that calls one anyway.
+    let in_sub_agent = tools.asking_agent().is_some();
+    let (result, success, full_output, images) = if in_sub_agent
+        && matches!(
+            tc.function_name.as_str(),
+            "InvokeAgent" | "SpawnAgent" | "SendMessage"
+        ) {
+        (SUB_AGENT_CANT_DELEGATE.to_string(), false, None, Vec::new())
+    } else if tc.function_name == "SendMessage" {
         match sub_agent_dispatch::send_message(&tx, &tc.arguments) {
             Ok(output) => (output, true, None, Vec::new()),
             Err(e) => (format!("SendMessage: {e:#}"), false, None, Vec::new()),
@@ -797,6 +818,19 @@ pub(crate) async fn execute_tools_sequential(
 
         // AskUser: pause inference, show question in TUI, wait for typed answer.
         // Handled here (not in execute_one_tool) because it needs sink + cmd_rx.
+        if tc.function_name == "AskUser" && tools.asking_agent().is_some() {
+            record_tool_result(
+                tc,
+                SUB_AGENT_CANT_ASK,
+                false,
+                None,
+                &[],
+                Ran::default(),
+                ctx,
+            )
+            .await?;
+            continue;
+        }
         if tc.function_name == "AskUser" {
             let answer = handle_ask_user(sink, cmd_rx, cancel, &tc.id, &parsed_args).await;
             let result = match answer {

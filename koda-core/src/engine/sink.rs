@@ -288,6 +288,55 @@ impl EngineSink for ForwardingChildSink {
     }
 }
 
+/// What a sub-agent running on the main loop sends to its parent's sink:
+/// everything but what belongs to a session's own client. The child's
+/// context gauge (`ContextUsage`, `ContextBreakdown`) would overwrite the
+/// parent's, and its step limit (`LoopCapReached`) has nobody to answer it:
+/// the run ends there. Its tool calls are marked as a sub-agent's, as the
+/// old sub-agent loop marked them.
+pub struct SubAgentSink<'a> {
+    inner: &'a dyn EngineSink,
+}
+
+impl<'a> SubAgentSink<'a> {
+    /// Wrap `inner`, the sink that forwards to the parent.
+    pub fn new(inner: &'a dyn EngineSink) -> Self {
+        Self { inner }
+    }
+}
+
+impl EngineSink for SubAgentSink<'_> {
+    fn can_ask(&self) -> bool {
+        self.inner.can_ask()
+    }
+
+    fn turn_budget(&self) -> Option<&crate::budget::TurnBudget> {
+        self.inner.turn_budget()
+    }
+
+    fn emit(&self, event: EngineEvent) {
+        match event {
+            EngineEvent::ContextUsage { .. }
+            | EngineEvent::ContextBreakdown { .. }
+            | EngineEvent::LoopCapReached { .. } => {}
+            EngineEvent::ToolCallStart {
+                id,
+                name,
+                args,
+                preview,
+                ..
+            } => self.inner.emit(EngineEvent::ToolCallStart {
+                id,
+                name,
+                args,
+                is_sub_agent: true,
+                preview,
+            }),
+            event => self.inner.emit(event),
+        }
+    }
+}
+
 /// Live-activity tap for **foreground** sub-agents.
 ///
 /// **PR-A of #1232 §1**: foreground sub-agents share the parent's

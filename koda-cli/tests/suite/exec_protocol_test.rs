@@ -15,8 +15,18 @@ fn koda_bin() -> String {
     env!("CARGO_BIN_EXE_koda").to_string()
 }
 
-/// A non-streaming reply, which is how sub-agents call.
+thread_local! {
+    /// Whether the request [`stub`] is answering streams, for [`plain`].
+    static STREAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A reply with `reply` as its assistant message, streamed or not as the
+/// request [`stub`] is answering asks: a sub-agent's call streams on the
+/// main loop, a background one's doesn't yet.
 fn plain(reply: Value) -> ResponseTemplate {
+    if STREAMS.with(std::cell::Cell::get) {
+        return koda_test_utils::openai::sse_message(&reply, 30, 3);
+    }
     ResponseTemplate::new(200).set_body_json(json!({
         "choices": [{"message": reply, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 30, "completion_tokens": 3},
@@ -27,8 +37,8 @@ fn body(request: &Request) -> Value {
     serde_json::from_slice(&request.body).unwrap()
 }
 
-/// Answer streaming calls from `script`, in order, then with `Done.`.
-/// Non-streaming calls get `other`.
+/// Answer the main agent's calls from `script`, in order, then with
+/// `Done.`. Sub-agents' calls and calls that don't stream get `other`.
 async fn stub(
     script: Vec<ResponseTemplate>,
     other: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
@@ -38,7 +48,9 @@ async fn stub(
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let request = body(request);
-            if request["stream"] != json!(true) {
+            let streams = request["stream"] == json!(true);
+            if !streams || koda_test_utils::openai::is_sub_agent_request(&request) {
+                STREAMS.with(|s| s.set(streams));
                 return other(&request);
             }
             let next = script.lock().unwrap().pop_front();
@@ -1074,14 +1086,15 @@ async fn a_running_sub_agent_stops_when_the_budget_is_spent() {
     )];
     // The child's first call spends the budget on its own.
     let server = stub(script, |_| {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "choices": [{"message": {"role": "assistant", "content": "looking", "tool_calls": [{
+        koda_test_utils::openai::sse_message(
+            &json!({"role": "assistant", "content": "looking", "tool_calls": [{
                 "id": "read-alpha",
                 "type": "function",
                 "function": {"name": "Read", "arguments": json!({"file_path": "alpha.txt"}).to_string()},
-            }]}, "finish_reason": "tool_calls"}],
-            "usage": {"prompt_tokens": 25_000, "completion_tokens": 3},
-        }))
+            }]}),
+            25_000,
+            3,
+        )
     })
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -1091,8 +1104,9 @@ async fn a_running_sub_agent_stops_when_the_budget_is_spent() {
     // One parent call and one child call: neither called again.
     assert_eq!(chat_bodies(&server).await.len(), 2, "{}", run.stdout);
     let output = run.call("agent-1")["item"].to_string();
+    // The main loop's words: a sub-agent runs it.
     assert!(
-        output.contains("token budget (turn_token_budget) is spent"),
+        output.contains("token budget spent") && output.contains("turn_token_budget"),
         "{output}"
     );
     assert_eq!(run.turn()["error"]["code"], "tokenBudgetSpent");

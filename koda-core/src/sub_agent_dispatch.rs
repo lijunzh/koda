@@ -41,31 +41,6 @@ use tokio_util::sync::CancellationToken;
 /// ever change.
 static NEXT_INVOCATION_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Default per-sub-agent turn cap when the agent JSON does not set
-/// `max_iterations` explicitly (#1135).
-///
-/// Matches the `DEFAULT_MAX_TURNS = 30` used by `gemini-cli`'s agent
-/// runtime — see `packages/core/src/agents/types.ts:51`. Codex does
-/// not cap sub-agents at all ("trust the model"), which is what koda
-/// did between #1110 and this change. The bug from #1135 (read-only
-/// explorer agents spinning for 100+s on broad prompts) is exactly
-/// the failure mode the no-cap regime can't catch: non-identical but
-/// non-progressing tool calls slip past `LoopDetector` and only stop
-/// when the user gives up and hits Ctrl-C.
-///
-/// 30 turns is enough headroom for any reasonable read-only
-/// exploration on a moderate codebase (the offending session in
-/// #1135 used ~26 calls); long-running write agents that need more
-/// can opt up via `"max_iterations": N` in their JSON. Mirrors
-/// gemini's per-agent overrides (cli-help: 10, generalist: 20,
-/// browser: 50, codebase-investigator: 50).
-///
-/// **NOTE**: this only applies to sub-agents. The top-level koda
-/// agent's cap (currently `KodaConfig::max_iterations = 200` per
-/// `config.rs:247`) is unchanged — that path runs interactively and
-/// already has the `EngineEvent::LoopCapReached` extension UX.
-pub(crate) const DEFAULT_SUB_AGENT_MAX_TURNS: u32 = 30;
-
 /// Keeps the roles valid between a tool result and the grace-turn reminder.
 /// Nothing was interrupted here, so `INTERRUPTED_TURN_SENTINEL` would tell the
 /// model to carry on just before the reminder tells it to stop.
@@ -531,7 +506,10 @@ pub(crate) async fn prepare(
         // 200 default and the gemini-pattern fix would do
         // nothing for the agents that triggered #1135 (which
         // don't set the field).
-        let max_turns = raw.max_iterations.unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
+        // An agent file's `max_iterations`, as Claude Code's `maxTurns`;
+        // without one, the main loop's limit (no sub-agent default, as in
+        // both Claude Code and Codex).
+        let max_turns = raw.max_iterations.unwrap_or(cfg.max_iterations);
         (cfg, max_turns, raw.isolation)
     };
 
@@ -1134,6 +1112,84 @@ fn run_sub_agent<'a>(
                  or pick a model with a larger context window.",
                 summary = preflight.summary(),
             );
+        }
+
+        // A blocking sub-agent runs the main loop, as a Codex child runs
+        // `run_turn`: provider retries, thinking replayed through the
+        // streaming call, the loop guard, parallel tools, compaction and
+        // result truncation come with it.
+        if background.is_none() {
+            let mut sub_config = sub_config;
+            sub_config.max_iterations = max_turns;
+            if let Some(approver) = approver.clone() {
+                tools.set_approver(approver);
+            }
+            tools.set_asking_agent(crate::approval_flow::AskingAgent {
+                name: agent_name.to_string(),
+                id: None,
+                waiting: None,
+            });
+            let quiet = crate::engine::sink::SubAgentSink::new(sink);
+            // Nobody answers a sub-agent's loop, so its channel is closed:
+            // its step limit ends the run instead of asking to extend it.
+            let (_, mut cmd_rx) = tokio::sync::mpsc::channel(1);
+            let mut steers = Vec::new();
+            let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
+            // Boxed: the loop's state is large, and this one runs inside the
+            // parent's own loop, on the same task's stack.
+            let outcome = Box::pin(crate::inference::inference_loop_outcome(
+                crate::inference::InferenceContext {
+                    project_root: effective_root_ref,
+                    config: &sub_config,
+                    db,
+                    session_id: &sub_session,
+                    system_prompt: &system_prompt,
+                    memory_context: memory_context.as_deref(),
+                    git_snapshot: &git,
+                    provider: provider.as_ref(),
+                    tools: &tools,
+                    tool_defs: &tool_defs,
+                    deferred_tools: &[],
+                    prompt_parts: None,
+                    pending_images: None,
+                    mode,
+                    sink: &quiet,
+                    cancel: cancel.clone(),
+                    cmd_rx: &mut cmd_rx,
+                    queued_steers: &mut steers,
+                    session_allows,
+                    bg_agents,
+                    sub_agent_cache,
+                    output_schema: None,
+                    caller_spawner: Some(my_invocation_id),
+                },
+            ))
+            .await;
+            let hint = release_workspace(
+                workspace.as_ref(),
+                &sub_session,
+                &effective_root,
+                agent_name,
+                sink,
+            )
+            .await;
+            let outcome = outcome?;
+            if cancel.is_cancelled() || matches!(outcome, crate::inference::TurnOutcome::Abandoned)
+            {
+                return Ok(CANCELLED_BY_PARENT.to_string());
+            }
+            if let crate::inference::TurnOutcome::Aborted(message)
+            | crate::inference::TurnOutcome::BudgetSpent(message) = outcome
+            {
+                anyhow::bail!("{message}");
+            }
+            let history = db.load_context(&sub_session).await?;
+            let result = with_workspace_hint(
+                final_answer(&history, agent_name, sub_config.max_iterations),
+                hint,
+            );
+            sub_agent_cache.put(agent_name, prompt, &result);
+            return Ok(result);
         }
 
         // An async block so every `?` in the loop ends up below, where the
@@ -1871,6 +1927,41 @@ fn workspace_provision_failure_marker(agent_name: &str, reason: &str) -> String 
          resolve the workspace setup issue, retry without write tools, or attempt the work \
          directly without delegating.]"
     )
+}
+
+/// What a sub-agent run on the main loop returns: its last answer, marked
+/// partial when it stopped at its step limit with work left, as Claude Code
+/// returns a sub-agent cut off at its `maxTurns`.
+fn final_answer(history: &[koda_state::db::Message], agent_name: &str, limit: u32) -> String {
+    let replies = history.iter().filter(|m| m.role == Role::Assistant).count();
+    let finished = history
+        .last()
+        .is_some_and(|m| m.role == Role::Assistant && m.tool_calls.is_none());
+    let at_limit = !finished && replies >= limit as usize;
+    let text = history
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::Assistant)
+        .find_map(|m| {
+            m.content
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        });
+    let partial = format!(
+        "[partial: sub-agent '{agent_name}' stopped at its limit of {limit} steps before it \
+         finished]"
+    );
+    match (at_limit, text) {
+        (true, Some(text)) => format!("{text}\n\n{partial}"),
+        (true, None) => partial,
+        (false, Some(text)) => text,
+        (false, None) => format!(
+            "[sub-agent '{agent_name}' finished without producing any text response. Try \
+             rephrasing the prompt, simplifying the task, or switching models.]"
+        ),
+    }
 }
 
 /// Walk `messages` backward and return the most recent assistant

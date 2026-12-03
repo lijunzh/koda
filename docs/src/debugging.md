@@ -109,8 +109,10 @@ Read a run as a sequence: `context assembled`, then `model call`, once per
 iteration, with `compaction` lines between them when one fires, and one
 `turn end` at the end.
 
-Sub-agents run their own loop and don't write these lines. For their cost, use
-`usageByAgent` and `subAgentToolCalls` in `exec/summary`.
+A sub-agent the turn waits for runs the same loop and writes these lines too,
+under its own session's `session_id`; a background sub-agent still runs its own
+loop and doesn't. For their cost, use `usageByAgent` and `subAgentToolCalls` in
+`exec/summary`.
 
 ### `model call`
 

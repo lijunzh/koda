@@ -35,7 +35,7 @@ needs its own provider goes in your own folder.
 | `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
 | `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included) |
 | `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
-| `max_iterations` | | Turn cap (default: **30** for sub-agents, 200 for top-level). See [Sub-agent budget](#sub-agent-budget). |
+| `max_iterations` | | Step limit: the agent stops there, and as a sub-agent its answer comes back marked partial (default: the main agent's, 200). See [Sub-agent budget](#sub-agent-budget). |
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
 | ~~`write_access`~~ | | **Deprecated** — use `trust` instead. Pre-existing JSONs still work; a warning is logged at load. See [Migration from `write_access`](#migration-from-write_access). |
 
@@ -120,39 +120,31 @@ A deprecation warning is logged at load when both `trust` and
 
 ## Sub-agent budget
 
-Sub-agents are bounded by a per-invocation turn cap to prevent
-runaway exploration. The default is **30 turns** —
-empirically enough for any reasonable read-only investigation on a
-moderate codebase, and matching `gemini-cli`'s `DEFAULT_MAX_TURNS`.
-Long-running write agents that legitimately need more can opt up:
+A sub-agent the turn waits for runs the same loop as the main agent, as a
+Codex sub-agent runs its main turn loop, and stops at the same limit: 200
+steps unless its agent file sets `max_iterations`, as Claude Code's
+`maxTurns` does:
 
 ```json
 {
-  "name": "big-refactor",
-  "trust": "auto",
-  "max_iterations": 100,
+  "name": "quick-look",
+  "trust": "plan",
+  "max_iterations": 10,
   "...": "..."
 }
 ```
 
-When a sub-agent hits its budget without producing a final answer,
-Koda runs **one grace turn** with this reminder appended as a user
-message:
+At the limit it stops; nobody is asked to extend it. Its answer so far
+comes back to the main agent marked partial:
 
-> You have reached the maximum number of turns. You have ONE final
-> chance to complete the task. You MUST respond with your best
-> answer NOW as plain text. DO NOT call any more tools — any tool
-> calls in this response will be ignored.
+```text
+[partial: sub-agent 'quick-look' stopped at its limit of 10 steps before it finished]
+```
 
-If the model complies, its grace-turn text becomes the sub-agent's
-result. If the model defies the reminder and emits more tool calls,
-those calls are dropped and the sub-agent returns a `[max_turns
-reached: ...]` marker so the parent (and user) can see what
-happened.
-
-The top-level Koda agent still uses the larger 200-turn cap with
-an interactive extension prompt (`LoopCapReached`) — the budget
-pattern is sub-agent-only.
+Neither Claude Code nor Codex gives sub-agents a smaller default, so Koda
+doesn't either (it used 30 steps, with one extra "grace" step, until 0.8.8).
+A background sub-agent has the same limit but still runs its own loop, with
+one extra "grace" step at the limit, until it moves to the main loop as well.
 
 ## Using agents
 

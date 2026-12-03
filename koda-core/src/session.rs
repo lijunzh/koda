@@ -751,6 +751,7 @@ impl KodaSession {
             sub_agent_cache: &self.sub_agent_cache,
             session_allows: &self.session_allows,
             output_schema: self.output_schema.as_ref(),
+            caller_spawner: None,
         })
         .await;
 
