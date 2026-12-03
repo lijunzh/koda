@@ -510,16 +510,18 @@ impl ChildAgentRegistry {
     ///   `.send_activity(...)` to fan out tool/info events.
     /// * `guard` — a [`FgRegistrationGuard`] that removes the entry
     ///   when dropped. Hold it for the duration of the sub-agent call.
+    ///
+    /// `cancel` is the sub-agent's own token, the one its loop watches, so
+    /// [`Self::cancel`] stops it.
     pub fn register_fg_with_emitter(
         self: &Arc<Self>,
         agent_name: &str,
         prompt: &str,
-        parent_cancel: &CancellationToken,
+        cancel: &CancellationToken,
         spawner: Option<u32>,
     ) -> (ChildStatusEmitter, FgRegistrationGuard) {
         let (status_tx, status_rx) = watch::channel(AgentStatus::Pending);
-        let cancel = parent_cancel.child_token();
-        let task_id = self.insert(agent_name, prompt, cancel, status_rx, spawner);
+        let task_id = self.insert(agent_name, prompt, cancel.clone(), status_rx, spawner);
         let emitter = ChildStatusEmitter::new(task_id, spawner, false, status_tx, self.clone())
             .with_agent_name(agent_name);
         let guard = FgRegistrationGuard {
@@ -1068,6 +1070,22 @@ mod tests {
             "fg entries must be tagged is_background=false so the overlay \
              and any future is_background-aware filter agree"
         );
+    }
+
+    /// The registry holds the sub-agent's own token, so cancelling its entry
+    /// stops it, and only it: the caller's token is untouched.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_fg_entry_fires_the_sub_agents_token_only() {
+        let reg = Arc::new(ChildAgentRegistry::new());
+        let caller = CancellationToken::new();
+        let own = caller.child_token();
+
+        let (_emitter, _guard) = reg.register_fg_with_emitter("explore", "do thing", &own, None);
+        let task_id = reg.snapshot()[0].task_id;
+
+        assert!(reg.cancel(task_id));
+        assert!(own.is_cancelled());
+        assert!(!caller.is_cancelled());
     }
 
     /// Dropping the `FgRegistrationGuard` removes the entry.

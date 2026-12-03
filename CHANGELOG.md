@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Read a background command's output with `WriteStdin`, as with Codex's `write_stdin`.** `WriteStdin` with the command's PID and no `chars` returns what it printed since the last read, for any background command, not only one started with `tty`. A command without `tty` takes Ctrl+C (`\u0003`), sent as SIGINT; other typing is refused, as in Codex. The result of `Bash{background: true}` no longer names a log file, a goal's check-in says to read with `WriteStdin`, and a silent `Monitor` that wrote to stderr quotes it instead of naming a file.
 
+### Fixed
+
+- **"No, and stop" on a sub-agent's request stops only that sub-agent.** A foreground sub-agent ran on its caller's own stop signal, so stopping it at one of its approvals ended the whole turn, though the docs said it stops that sub-agent, as Codex's `cancel` ends only the asking thread's turn. Each sub-agent now has its own, which stopping the turn still reaches; the main agent is told the sub-agent was stopped and goes on.
+
 ### Removed
 
 - **Project agents in `agents/` at the project root are no longer read.** They moved to `.koda/agents/` in 0.7; the old folder was never write-protected. Move any agent files still there.

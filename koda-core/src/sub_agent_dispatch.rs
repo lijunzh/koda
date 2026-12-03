@@ -277,6 +277,13 @@ pub(crate) fn execute_sub_agent<'a>(
     parent_tool_call_id: Option<&'a str>,
     background: Option<&'a Background>,
 ) -> impl std::future::Future<Output = Result<String>> + Send + 'a {
+    // The sub-agent runs on a token of its own, a child of the caller's:
+    // stopping the caller's turn stops it, and stopping it ("No, and stop"
+    // at one of its approvals) leaves the caller's turn running, as Codex's
+    // `cancel` ends only the asking thread's turn.
+    let mut parent = parent;
+    let caller = parent.cancel.clone();
+    parent.cancel = caller.child_token();
     // The sub-agent's last `ChildTaskUpdate` says how it ended, as Codex's
     // collab item does, so a client can drop its row on that event. Sent
     // here, once the run has returned whichever way it did; a cache hit
@@ -293,7 +300,14 @@ pub(crate) fn execute_sub_agent<'a>(
         background,
     );
     async move {
-        let result = run.await;
+        let result = match run.await {
+            // Stopped on its own, not with the caller's turn: say so, as
+            // Codex reports the child's turn interrupted.
+            Ok(output) if output == CANCELLED_BY_PARENT && !caller.is_cancelled() => {
+                Ok(STOPPED.to_string())
+            }
+            result => result,
+        };
         if let Some(emitter) = ended.lock().take() {
             use crate::child_agent::AgentStatus;
             emitter.send(match &result {
@@ -311,6 +325,13 @@ pub(crate) fn execute_sub_agent<'a>(
         result
     }
 }
+
+/// What a sub-agent returns when it was stopped with the turn that called it.
+const CANCELLED_BY_PARENT: &str = "[cancelled by parent]";
+
+/// What it returns when it alone was stopped, at one of its approvals.
+const STOPPED: &str =
+    "[stopped: the user stopped this agent when it asked for approval; it did not finish]";
 
 /// Where [`run_sub_agent`] leaves its status emitter once it registers.
 type EndedSlot = std::sync::Arc<parking_lot::Mutex<Option<crate::child_agent::ChildStatusEmitter>>>;
@@ -1051,7 +1072,7 @@ fn run_sub_agent<'a>(
                         sink,
                     )
                     .await;
-                    return anyhow::Ok("[cancelled by parent]".to_string());
+                    return anyhow::Ok(CANCELLED_BY_PARENT.to_string());
                 }
                 let history = db.load_context(&sub_session).await?;
                 let mut messages = crate::inference_helpers::assemble_messages(
@@ -1142,7 +1163,7 @@ fn run_sub_agent<'a>(
                         sink,
                     )
                     .await;
-                    return Ok("[cancelled by parent]".to_string());
+                    return Ok(CANCELLED_BY_PARENT.to_string());
                 };
                 let response = response?;
                 sink.emit(EngineEvent::ModelUsage {
