@@ -228,6 +228,13 @@ pub struct ConfigToml {
     /// unset. `koda serve --stdio` and the TUI answer their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_wait_timeout_secs: Option<u64>,
+    /// How long a session on the shared server (`koda serve`) stays open
+    /// with no client and nothing running, as Codex's
+    /// `thread_unload_delay_secs`: closing it stops its background commands
+    /// and agents and its goal. 60 when unset, as in Codex; an always-on
+    /// machine whose work runs unwatched sets it far higher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_unload_delay_secs: Option<u64>,
     /// What the model takes besides text, replacing Koda's table for it:
     /// for a local vision model, say, `["text", "image"]`. Codex keeps the
     /// same on each model as `input_modalities`.

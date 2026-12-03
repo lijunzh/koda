@@ -14,7 +14,8 @@
 //! - **A session outlives its client:** a connection that ends, or sends
 //!   `session/unsubscribe`, leaves the session open, and a running turn goes
 //!   on. Once a session has had no subscriber and no running turn for a
-//!   minute (Codex's `thread_unload_delay`), Koda closes it.
+//!   minute (`session_unload_delay_secs`, Codex's `thread_unload_delay_secs`),
+//!   Koda closes it, and its background work stops with it.
 //! - **Answers:** each request is answered on the connection that sent it;
 //!   a client's answer to a server request (an approval, a question) is taken
 //!   from any connection, and the first wins.
@@ -60,9 +61,28 @@ use crate::stdio::{
 const SOCKET_FILE: &str = "koda.sock";
 /// The lock that keeps one server per folder.
 const LOCK_FILE: &str = "koda-serve.lock";
-/// How long a session with no subscriber and no running turn stays open,
-/// as Codex's `thread_unload_delay` defaults to.
+/// How long a session with no subscriber and no running turn stays open
+/// unless `session_unload_delay_secs` says otherwise, as Codex's
+/// `thread_unload_delay_secs` defaults to.
 const UNLOAD_DELAY: Duration = Duration::from_secs(60);
+/// The unload delay `session_unload_delay_secs` asks for: [`UNLOAD_DELAY`]
+/// when unset, and when too large to add to the clock, as Codex refuses
+/// one (`thread_unload_delay_secs is too large`).
+fn unload_delay(secs: Option<u64>) -> Duration {
+    let Some(secs) = secs else {
+        return UNLOAD_DELAY;
+    };
+    let delay = Duration::from_secs(secs);
+    if tokio::time::Instant::now().checked_add(delay).is_none() {
+        tracing::warn!(
+            "koda serve: session_unload_delay_secs = {secs} is too large; using {}",
+            UNLOAD_DELAY.as_secs()
+        );
+        return UNLOAD_DELAY;
+    }
+    delay
+}
+
 /// How long the server waits after failing to accept a connection.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 /// How long a request waits for a client unless `approval_wait_timeout_secs`
@@ -126,9 +146,11 @@ impl std::error::Error for ServeError {}
 
 /// What a test may change.
 #[doc(hidden)]
+#[derive(Default)]
 pub struct Options {
-    /// How long an idle session with no subscriber stays open.
-    pub unload_delay: Duration,
+    /// How long an idle session with no subscriber stays open; the config
+    /// file's when `None`.
+    pub unload_delay: Option<Duration>,
     /// Stop once the server has had no client and no work this long, as a
     /// server the TUI started does (`koda serve --idle-exit-secs`); `None`
     /// runs until stopped.
@@ -136,16 +158,6 @@ pub struct Options {
     /// How long a request waits for an answer; the config file's when
     /// `None`.
     pub approval_wait: Option<Duration>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            unload_delay: UNLOAD_DELAY,
-            idle_exit: None,
-            approval_wait: None,
-        }
-    }
 }
 
 /// Listen at `socket` until `stop` completes, then stop every session and
@@ -227,13 +239,15 @@ async fn serve_on(
     let (listener, _lock) = bind(&socket)?;
     // Its sessions' commands run as the user too, and must not be clients.
     koda_sandbox::protect_socket(&socket);
+    let file = args.config_file.load().ok().map(|loaded| loaded.config);
     let approval_wait = options.approval_wait.unwrap_or_else(|| {
-        args.config_file
-            .load()
-            .ok()
-            .and_then(|loaded| loaded.config.approval_wait_timeout_secs)
+        file.as_ref()
+            .and_then(|config| config.approval_wait_timeout_secs)
             .map_or(APPROVAL_WAIT, Duration::from_secs)
     });
+    let unload_delay = options
+        .unload_delay
+        .unwrap_or_else(|| unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs)));
     let launched = launch(
         HostStart {
             config_file: args.config_file,
@@ -262,7 +276,7 @@ async fn serve_on(
     let router = Arc::new(Router {
         state: Mutex::default(),
         handle: handle.clone(),
-        unload_delay: options.unload_delay,
+        unload_delay,
         approval_wait,
         stopping: tokio::sync::watch::Sender::new(false),
         stop_requested: tokio::sync::Notify::new(),
@@ -1630,6 +1644,16 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `session_unload_delay_secs`: Codex's default minute when unset, the
+    /// value when it fits the clock, the default again when it doesn't.
+    #[test]
+    fn the_unload_delay_comes_from_the_setting() {
+        assert_eq!(unload_delay(None), UNLOAD_DELAY);
+        assert_eq!(unload_delay(Some(0)), Duration::ZERO);
+        assert_eq!(unload_delay(Some(86_400)), Duration::from_secs(86_400));
+        assert_eq!(unload_delay(Some(u64::MAX)), UNLOAD_DELAY);
+    }
 
     #[test]
     fn the_open_file_target_is_codex_s() {
