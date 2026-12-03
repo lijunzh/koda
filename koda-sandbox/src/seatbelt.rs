@@ -442,7 +442,7 @@ pub fn network_offline_rules(allow_local_binding: bool) -> String {
 ///   `localhost`, so nothing else leaves except through the proxy. That lets
 ///   a test start a server and connect to it.
 ///
-/// - **The network's Mach services** ([`MACH_NETWORK_RULES`]): certificate
+/// - **The network's Mach services** (`MACH_NETWORK_RULES`): certificate
 ///   checks and network settings, as Codex's network list. The per-user
 ///   `trustd.agent` is among them, as in Codex, so `gh` and other Go
 ///   programs validate certificates.
