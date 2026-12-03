@@ -95,7 +95,7 @@ pub(crate) fn next_invocation_id() -> u32 {
 /// (discovered via `tools::agent::discover_all_agents`) so the model
 /// can self-correct on the next turn. Discovery is project-aware
 /// (built-in → user → project precedence), so a project that adds
-/// custom agents under `<root>/agents/` sees them in the hint too.
+/// custom agents under `<root>/.koda/agents/` sees them in the hint too.
 ///
 /// Accepts only non-empty strings. Missing, null, empty, wrong-type,
 /// and unknown-agent cases all bail with actionable text.

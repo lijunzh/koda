@@ -17,7 +17,10 @@ use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 
 /// Helper: write a sub-agent JSON declaring `trust: "auto"`,
 /// matching the post-#1250 built-in `task` agent shape.
-fn write_auto_trust_sub_agent(env: &Env, server: &FakeLlmServer, name: &str) {
+fn write_auto_trust_sub_agent(env: &mut Env, server: &FakeLlmServer, name: &str) {
+    // The sub-agent takes the session\'s provider; a project agent file
+    // can\'t name its own.
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -27,9 +30,7 @@ fn write_auto_trust_sub_agent(env: &Env, server: &FakeLlmServer, name: &str) {
             "system_prompt": "You are a write-capable sub-agent for testing.",
             "allowed_tools": [],
             "trust": "auto",
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -42,9 +43,9 @@ async fn auto_trust_sub_agent_can_write_files() {
     // whatever the agent declares (Claude Code applies an agent's own mode
     // only when the session is in its default mode).
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
-    write_auto_trust_sub_agent(&env, &server, "writer");
+    write_auto_trust_sub_agent(&mut env, &server, "writer");
 
     // Sub-agent script: emit a Write tool call, then a final text reply.
     // The sub-agent's requests go to `server`, which plays this script.
@@ -124,9 +125,9 @@ async fn auto_trust_sub_agent_destructive_bash_is_still_blocked() {
     // refused, and the file survives. Filesystem state is the proof: the
     // sub-agent's last reply says nothing about each call.
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
-    write_auto_trust_sub_agent(&env, &server, "destroyer");
+    write_auto_trust_sub_agent(&mut env, &server, "destroyer");
 
     // Pre-create the file the sub-agent will try to delete.
     let target = env.root.join("do_not_delete.txt");

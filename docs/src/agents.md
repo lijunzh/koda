@@ -3,10 +3,15 @@
 Place JSON files in `.koda/agents/` (project-local) or
 `~/.config/koda/agents/` (global; `$XDG_CONFIG_HOME/koda/agents/` when that's
 set). A project's agent overrides a global one of the same name, which
-overrides a built-in one. Earlier releases read project agents from
-`agents/` at the project root, despite these docs; that folder is still
-read for one more release, with a warning in the log, so move its files to
-`.koda/agents/`.
+overrides a built-in one. A name is letters, digits, `-` and `_`; the file
+is `<name>.json`. Koda no longer reads `agents/` at the project root.
+
+A project's agent file can't choose the provider: Koda ignores its
+`provider` and `base_url`, and its `model` along with them, and runs the
+agent on the session's provider, with a warning in the log. They decide
+where your API key is sent, and a repository you cloned shouldn't decide
+that; Codex's project config can't set its provider either. An agent that
+needs its own provider goes in your own folder.
 
 ```json
 {
@@ -27,6 +32,7 @@ read for one more release, with a warning in the log, so move its files to
 | `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
 | `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
 | `model` | | Model alias or ID (defaults to current saved model) |
+| `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
 | `allowed_tools` | | Subset of tools the agent can call (defaults to all) |
 | `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
 | `max_iterations` | | Turn cap (default: **30** for sub-agents, 200 for top-level). See [Sub-agent budget](#sub-agent-budget). |
