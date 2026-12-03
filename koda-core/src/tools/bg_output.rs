@@ -2,7 +2,7 @@
 //! keeps it (`core/src/unified_exec/process.rs`, `OutputBuffers`): no file.
 //!
 //! Two buffers, each Codex's head-and-tail buffer of
-//! [`MAX_OUTPUT_BYTES`](crate::tools::bg_output::MAX_OUTPUT_BYTES): what
+//! [`MAX_OUTPUT_BYTES`]: what
 //! hasn't been read yet, which `WriteStdin` hands to the model, and the whole
 //! run, whose end the exit notice quotes. Past the cap, each keeps its first
 //! and last half and counts the bytes left out between them.

@@ -210,7 +210,7 @@ pub struct BgExit {
     pub code: Option<i32>,
     /// How long it ran, about: until the exit was noticed.
     pub ran: Duration,
-    /// The end of what it printed ([`NOTICE_TAIL_LINES`] lines at most),
+    /// The end of what it printed (its last 20 lines at most),
     /// empty when it printed nothing; `None` when Koda kept no output.
     pub last_lines: Option<String>,
     /// The time limit that stopped it, if that's what ended it.
