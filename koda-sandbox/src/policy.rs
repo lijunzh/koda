@@ -168,7 +168,7 @@ pub struct NetPolicy {
     pub weaker_macos_isolation: bool,
 
     /// No network at all, not even through the proxy, as Codex's read-only
-    /// policy has (`network_access: false`). Local sockets still work.
+    /// policy has (`network_access: false`). Localhost ports still work.
     pub offline: bool,
 }
 

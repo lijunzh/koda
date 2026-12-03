@@ -158,8 +158,22 @@ beyond that.
   way. A socket given with `koda serve --listen` is closed to that server's own
   sessions.
 
-The three are closed under `$XDG_CONFIG_HOME/koda` too, when that is set. A
-command can still connect to other Unix sockets (`ssh-agent`, Docker).
+The three are closed under `$XDG_CONFIG_HOME/koda` too, when that is set.
+
+### Sockets and system services (macOS)
+
+On macOS a command can't connect to a Unix socket, as in Codex and
+Anthropic's sandbox-runtime unless they're configured to: Docker's or
+OrbStack's would run a container with your home folder mounted,
+`ssh-agent`'s would sign with your keys, and mDNSResponder's would look up
+any name. A command can ask the system only for the services Codex's
+sandbox lists: user and group lookups, preferences and, with network
+access, certificate checks and network settings. The clipboard, DNS
+lookups and every other service are refused. A command that needs a socket
+or service the list leaves out, such as `docker`, `orb` or `ssh`, asks to
+leave the sandbox (`outside_sandbox`).
+
+On Linux a command can still connect to a Unix socket it can see.
 
 > **Security note — accepted risk:** A sandboxed command can read
 > credential material and could exfiltrate it over the network (e.g.

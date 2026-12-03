@@ -65,11 +65,10 @@ pub fn build_command(
 ///
 /// `weaker_macos_isolation` (Phase 3e of #934) corresponds to
 /// `policy.net.weaker_macos_isolation`. When `true`, the proxied profile
-/// permits mach-lookups to Apple's `trustd` and `trustd.agent` daemons
-/// so Go-binary TLS handshakes (which validate certs out-of-process via
-/// trustd, bypassing the rustls/openssl in-process path) succeed. Off
-/// by default — leaks a small amount of metadata to Apple's daemons
-/// but doesn't widen the network egress surface.
+/// also permits mach-lookups to Apple's system `trustd` daemon; the
+/// per-user `trustd.agent` is in the default list, as in Codex. Off by
+/// default — leaks a small amount of metadata to Apple's daemons but
+/// doesn't widen the network egress surface.
 pub fn build_command_with_proxy(
     command: &str,
     project_root: &Path,
@@ -340,9 +339,52 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
          (allow process-fork)\n\
          (allow sysctl-read)\n\
          (allow ipc-posix*)\n\
-         (allow mach*)\n"
+         {MACH_BASE_RULES}\
+         {MACH_DENY_XPC_RULE}"
     )
 }
+
+/// The Mach services every command may look up: Codex's base list
+/// (`seatbelt_base_policy.sbpl`), and its preferences list
+/// (`seatbelt_preferences_policy.sbpl`), which Codex adds when reads are
+/// unrestricted, as Koda's are. Anything else, such as the pasteboard
+/// (`com.apple.pasteboard.1`) or the DNS resolver (`com.apple.dnssd.service`),
+/// is refused, where `(allow mach*)` let a command reach every service on
+/// the machine.
+const MACH_BASE_RULES: &str = "\
+; \u{2500}\u{2500} Mach services: a list, as Codex's \u{2500}\u{2500}
+(allow mach-lookup
+  (global-name \"com.apple.system.opendirectoryd.libinfo\")
+  (global-name \"com.apple.PowerManagement.control\"))
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix \"apple.cfprefs.\"))
+(allow mach-lookup
+  (global-name \"com.apple.cfprefsd.daemon\")
+  (global-name \"com.apple.cfprefsd.agent\")
+  (local-name \"com.apple.cfprefsd.agent\"))
+(allow user-preference-read)
+";
+
+/// Codex's last Mach rule: no XPC service by name, whatever an allow above
+/// says.
+const MACH_DENY_XPC_RULE: &str = "(deny mach-lookup (xpc-service-name-prefix \"\"))\n";
+
+/// The Mach services a command with network access may look up as well,
+/// for TLS certificates and network settings: Codex's network list
+/// (`seatbelt_network_policy.sbpl`) and its TLS trust service. Not in an
+/// offline profile, as Codex adds them only with network access. DNS lookups
+/// aren't among them: behind the proxy a command resolves nothing itself.
+const MACH_NETWORK_RULES: &str = "\
+(allow mach-lookup
+  (global-name \"com.apple.bsd.dirhelper\")
+  (global-name \"com.apple.system.opendirectoryd.membership\")
+  (global-name \"com.apple.SecurityServer\")
+  (global-name \"com.apple.networkd\")
+  (global-name \"com.apple.ocspd\")
+  (global-name \"com.apple.trustd.agent\")
+  (global-name \"com.apple.SystemConfiguration.DNSConfiguration\")
+  (global-name \"com.apple.SystemConfiguration.configd\")
+  (global-name \"com.apple.TrustEvaluationAgent\"))
+";
 
 /// Build the seatbelt profile for the project-mode baseline (open network).
 ///
@@ -359,14 +401,14 @@ pub(crate) fn build_profile_string(root: &str) -> String {
 /// Equivalent to pre-Phase-3a behavior: every connect / bind / inbound is
 /// allowed.
 pub(crate) fn network_open_rules() -> String {
-    "(allow network*)\n".to_string()
+    format!("(allow network*)\n{MACH_NETWORK_RULES}")
 }
 
 /// Network rules for a policy that's [offline](crate::NetPolicy::offline):
-/// the proxied rules with no proxy to reach, so no TCP leaves the machine.
+/// the proxied rules with no proxy to reach, so no TCP leaves the machine,
+/// and none of the network's Mach services.
 pub fn network_offline_rules(allow_local_binding: bool) -> String {
     let mut rules = String::new();
-    rules.push_str("(allow network-outbound (remote unix-socket))\n");
     rules.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
     rules.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
     if allow_local_binding {
@@ -384,9 +426,11 @@ pub fn network_offline_rules(allow_local_binding: bool) -> String {
 /// - **Outbound TCP to `127.0.0.1:{proxy_port}`** — the single egress hop.
 ///   Every well-behaved HTTP client routed via [`crate::proxy::proxy_env_vars`]
 ///   reaches the proxy through this rule.
-/// - **Outbound to Unix sockets** — git-over-ssh, ssh-agent, Docker socket
-///   (when bind-mounted), language servers. These never touch the network
-///   stack and the proxy can't intercept them anyway.
+/// - **No Unix sockets.** A socket can lead out of the sandbox: Docker's or
+///   OrbStack's runs a container with the home folder mounted, ssh-agent's
+///   signs with the user's keys, mDNSResponder's resolves any name. Codex
+///   and Anthropic's sandbox-runtime allow none unless configured; a
+///   command that needs one asks to leave the sandbox.
 /// - **Inbound on `localhost:*`** — debugger attach, Node `--inspect`, etc.
 ///   Localhost-only, no security implication.
 /// - **Bind on `localhost:*`** — always allowed for the same reason.
@@ -398,18 +442,19 @@ pub fn network_offline_rules(allow_local_binding: bool) -> String {
 ///   `localhost`, so nothing else leaves except through the proxy. That lets
 ///   a test start a server and connect to it.
 ///
-/// When `weaker_macos_isolation` is true (Phase 3e of #934) we additionally
-/// permit mach-lookups to Apple's `trustd` and `trustd.agent` daemons.
-/// Without this, Go's standard library TLS — which validates server certs
-/// by IPC to `trustd` rather than in-process — fails on every handshake
-/// inside the proxied sandbox. Same toggle Claude Code exposes as
-/// `enableWeakerNetworkIsolation`. The trade-off is intentional: trustd
-/// learns the hostnames you're validating against (a metadata leak), but
-/// it has no power to widen the network egress surface, which the kernel
-/// SBPL still enforces independently.
+/// - **The network's Mach services** ([`MACH_NETWORK_RULES`]): certificate
+///   checks and network settings, as Codex's network list. The per-user
+///   `trustd.agent` is among them, as in Codex, so `gh` and other Go
+///   programs validate certificates.
 ///
-/// Pattern mirrors Gemini CLI's `sandbox-macos-strict-proxied.sb` plus the
-/// Unix-socket carve-out from Codex's seatbelt rules.
+/// When `weaker_macos_isolation` is true (Phase 3e of #934) we additionally
+/// permit the system `trustd` daemon, as Claude Code's
+/// `enableWeakerNetworkIsolation` does. trustd learns the hostnames you're
+/// validating against (a metadata leak), but it has no power to widen the
+/// network egress surface, which the kernel SBPL still enforces
+/// independently.
+///
+/// Pattern mirrors Gemini CLI's `sandbox-macos-strict-proxied.sb`.
 pub fn network_proxied_rules(
     proxy_port: u16,
     allow_local_binding: bool,
@@ -429,7 +474,6 @@ pub fn network_proxied_rules(
     rules.push_str(&format!(
         "(allow network-outbound (remote tcp \"localhost:{proxy_port}\"))\n"
     ));
-    rules.push_str("(allow network-outbound (remote unix-socket))\n");
     rules.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
     rules.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
     if allow_local_binding {
@@ -437,6 +481,7 @@ pub fn network_proxied_rules(
         rules.push_str("(allow network-inbound (local ip \"*:*\"))\n");
         rules.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
     }
+    rules.push_str(MACH_NETWORK_RULES);
     if weaker_macos_isolation {
         rules.push_str(&trustd_mach_lookup_rules());
     }
@@ -1263,12 +1308,43 @@ mod tests {
     }
 
     #[test]
-    fn proxied_profile_always_allows_unix_socket_outbound() {
-        // git-over-ssh, ssh-agent, language servers, Docker.sock when
-        // bind-mounted — all need this. Codex's seatbelt has the same
-        // carve-out.
-        let p = build_proxied_profile_string("/work", 8877, false, false);
-        assert!(p.contains("(allow network-outbound (remote unix-socket))"));
+    fn proxied_and_offline_profiles_allow_no_unix_socket() {
+        // Docker's and OrbStack's sockets run a container with the home
+        // folder mounted, ssh-agent's signs with the user's keys. Codex and
+        // sandbox-runtime allow none unless configured.
+        for p in [
+            build_proxied_profile_string("/work", 8877, false, false),
+            build_proxied_profile_string("/work", 8877, true, true),
+            network_offline_rules(false),
+            network_offline_rules(true),
+        ] {
+            assert!(!p.contains("unix-socket"), "{p}");
+        }
+    }
+
+    #[test]
+    fn mach_services_are_a_list() {
+        // `(allow mach*)` reached every service: the pasteboard, the DNS
+        // resolver, the keychain's agents. Codex names the ones it allows.
+        for p in [
+            build_profile_string("/work"),
+            build_proxied_profile_string("/work", 8877, false, false),
+            build_profile_string_with_network("/work", &network_offline_rules(false)),
+        ] {
+            assert!(!p.contains("(allow mach*)"), "{p}");
+            assert!(!p.contains("pasteboard") && !p.contains("dnssd"), "{p}");
+            assert!(p.contains(MACH_BASE_RULES), "{p}");
+            assert!(p.ends_with(MACH_DENY_XPC_RULE), "{p}");
+        }
+        // The network's services only with network access, as in Codex.
+        assert!(build_profile_string("/work").contains(MACH_NETWORK_RULES));
+        assert!(
+            build_proxied_profile_string("/work", 8877, false, false).contains(MACH_NETWORK_RULES)
+        );
+        assert!(
+            !build_profile_string_with_network("/work", &network_offline_rules(false))
+                .contains("com.apple.SecurityServer")
+        );
     }
 
     #[test]
@@ -1329,10 +1405,12 @@ mod tests {
         let proxied = build_proxied_profile_string("/work", 8877, false, false);
 
         // Both must end the same way (process-exec onward is identical).
-        let tail = "(allow process-exec*)\n(allow process-fork)\n(allow sysctl-read)\n(allow ipc-posix*)\n(allow mach*)\n";
-        assert!(open.ends_with(tail), "open profile tail mismatch:\n{open}");
+        let tail = format!(
+            "(allow process-exec*)\n(allow process-fork)\n(allow sysctl-read)\n(allow ipc-posix*)\n{MACH_BASE_RULES}{MACH_DENY_XPC_RULE}"
+        );
+        assert!(open.ends_with(&tail), "open profile tail mismatch:\n{open}");
         assert!(
-            proxied.ends_with(tail),
+            proxied.ends_with(&tail),
             "proxied profile tail mismatch:\n{proxied}"
         );
     }
@@ -1405,18 +1483,17 @@ mod tests {
     // ── Phase 3e: weaker_macos_isolation toggle ────────────────────────────
 
     #[test]
-    fn proxied_profile_omits_trustd_by_default() {
-        // Strict default: no mach-lookup carve-outs. The trustd daemons
-        // are deliberately UNREACHABLE without the explicit opt-in,
-        // mirroring the deny-by-default network posture.
+    fn proxied_profile_omits_system_trustd_by_default() {
+        // The per-user `trustd.agent` is in Codex's network list; the
+        // system `trustd` needs the explicit opt-in.
         let p = build_proxied_profile_string("/work", 8877, false, false);
         assert!(
-            !p.contains("com.apple.trustd"),
-            "strict default must not permit trustd lookups; got:\n{p}"
+            !p.contains("(global-name \"com.apple.trustd\")"),
+            "strict default must not permit the system trustd; got:\n{p}"
         );
         assert!(
-            !p.contains("mach-lookup"),
-            "strict default must not contain any mach-lookup allow; got:\n{p}"
+            p.contains("(global-name \"com.apple.trustd.agent\")"),
+            "{p}"
         );
     }
 
@@ -1473,7 +1550,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert!(
-            profile.contains("com.apple.trustd"),
+            profile.contains("(global-name \"com.apple.trustd\")"),
             "weaker isolation flag must reach the profile; got:\n{profile}"
         );
     }
