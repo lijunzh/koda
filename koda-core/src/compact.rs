@@ -469,7 +469,12 @@ pub async fn compact_session_with_provider(
         shape,
         prompt_chars,
         truncated,
-        clipped_chars = clipped_chars(to_compact),
+        // The conversation goes whole; only the text is clipped.
+        clipped_chars = if truncated || shape == "text" {
+            clipped_chars(to_compact)
+        } else {
+            0
+        },
         attempts,
         reply_chars,
         stop_reason = %stop_reason,
