@@ -126,6 +126,8 @@ pub struct MockProvider {
     recorded_calls: Arc<Mutex<Vec<Vec<ChatMessage>>>>,
     /// The `max_tokens` setting of every `chat()` call, in order.
     recorded_max_tokens: Mutex<Vec<Option<u32>>>,
+    /// The tool definitions offered on every call, in order.
+    recorded_tools: Arc<Mutex<Vec<Vec<ToolDefinition>>>>,
 }
 
 impl MockProvider {
@@ -135,6 +137,7 @@ impl MockProvider {
             responses: Mutex::new(responses),
             recorded_calls: Arc::new(Mutex::new(Vec::new())),
             recorded_max_tokens: Mutex::new(Vec::new()),
+            recorded_tools: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -168,6 +171,11 @@ impl MockProvider {
     pub fn recorded_calls_handle(&self) -> Arc<Mutex<Vec<Vec<ChatMessage>>>> {
         Arc::clone(&self.recorded_calls)
     }
+
+    /// A handle to the tool definitions each call offered, in order.
+    pub fn recorded_tools_handle(&self) -> Arc<Mutex<Vec<Vec<ToolDefinition>>>> {
+        Arc::clone(&self.recorded_tools)
+    }
 }
 
 #[async_trait]
@@ -175,10 +183,11 @@ impl LlmProvider for MockProvider {
     async fn chat(
         &self,
         messages: &[ChatMessage],
-        _tools: &[ToolDefinition],
+        tools: &[ToolDefinition],
         settings: &ModelSettings,
     ) -> Result<LlmResponse> {
         self.recorded_calls.lock().unwrap().push(messages.to_vec());
+        self.recorded_tools.lock().unwrap().push(tools.to_vec());
         self.recorded_max_tokens
             .lock()
             .unwrap()
@@ -228,10 +237,11 @@ impl LlmProvider for MockProvider {
     async fn chat_stream(
         &self,
         messages: &[ChatMessage],
-        _tools: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _settings: &ModelSettings,
     ) -> Result<SseCollector> {
         self.recorded_calls.lock().unwrap().push(messages.to_vec());
+        self.recorded_tools.lock().unwrap().push(tools.to_vec());
         let response = self.next_response();
 
         // Error responses fail at the call site, not inside the stream.

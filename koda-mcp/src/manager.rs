@@ -307,11 +307,26 @@ impl McpManager {
     }
 
     /// Get all discovered tool definitions across all connected servers.
+    ///
+    /// A server's `instructions` follow each of its tools' descriptions, as
+    /// Codex makes them the description of the server's tool namespace and,
+    /// where a request has no namespaces, adds them to each tool's
+    /// description (`codex-rs/tools/src/code_mode.rs`). In the tool list
+    /// they stay with the tools rather than in the system prompt.
     pub fn all_tool_definitions(&self) -> Vec<ToolDefinition> {
         self.clients
             .values()
             .filter(|c| c.status() == McpClientStatus::Connected)
-            .flat_map(|c| c.tools().iter().map(|t| t.definition.clone()))
+            .flat_map(|c| {
+                let instructions = c.instructions().map(str::trim).filter(|i| !i.is_empty());
+                c.tools().iter().map(move |t| {
+                    let mut def = t.definition.clone();
+                    if let Some(instructions) = instructions {
+                        def.description = format!("{}\n\n{instructions}", def.description);
+                    }
+                    def
+                })
+            })
             .collect()
     }
 

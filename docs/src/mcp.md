@@ -315,49 +315,50 @@ example, *"Prefer locator-based queries over CSS selectors"* for a
 Playwright server, or *"Always use parameterized queries"* for a Postgres
 server.
 
-Koda surfaces these into the system prompt of every turn, in a dedicated
-block that comes after Koda's own behavioral mandates:
+Koda adds a server's instructions after the description of each of its
+tools, as Codex makes them the description of the server's tool namespace
+(and, where a request has no namespaces, adds them to each tool's
+description). A Playwright server's `click` tool reads:
 
 ```
-# MCP Server Instructions
+[MCP:playwright] Click an element on the page.
 
----[start of server instructions from playwright]---
 Prefer locator-based queries over CSS selectors.
----[end of server instructions from playwright]---
-
----[start of server instructions from postgres]---
-Always use parameterized queries.
----[end of server instructions from postgres]---
 ```
+
+They are not in the system prompt. Kept with the tools, they don't change
+the start of the request from turn to turn, which a model server's prompt
+cache depends on.
 
 ### What this means for users
 
-- **Zero token cost when no MCP servers are configured.** The block is
-  omitted entirely.
+- **Zero token cost when no MCP servers are configured.**
 - **No config required.** If you've added a server with `koda mcp add`, its
-  instructions surface automatically the next turn after it connects.
+  instructions reach the model the next turn after it connects.
 - **Hot-reload friendly.** A server added or removed mid-session, then
-  taken with `/mcp reconnect`, updates the block in the next turn — there's
-  no stale-prompt window.
+  taken with `/mcp reconnect`, updates its tools in the next turn. A turn
+  that starts while servers are connecting waits for them, as Codex waits
+  for its tool list.
+- **Context:** the Context card counts them under **MCP server
+  instructions**, apart from the tools they're attached to.
 
 ### What this means for MCP server authors
 
 - The `instructions` field in your `InitializeResult` reaches the model
-  verbatim. Treat it like a short README aimed at the LLM, not at humans.
-- Be concise — every byte costs tokens for every turn the user runs
-  against your server.
-- Don't try to override Koda's own behavioral mandates. The provenance
-  framing (`---[start of server instructions from <name>]---`) makes it
-  obvious to the model that your block comes from your server, not from
-  Koda itself, so impersonation attempts are visible.
+  verbatim, once per tool your server offers. Treat it like a short README
+  aimed at the LLM, and keep it short: a server with many tools repeats it
+  in each.
+- Each tool's description starts with `[MCP:<server>]`, so the model sees
+  which server the instructions came from.
 
 ### Security note
 
 Server-supplied `instructions` are untrusted content from the perspective
-of the user's session — they originate from whoever runs the MCP server.
-Koda passes them through verbatim (no sanitization) but wraps them in
-clearly-labelled provenance markers so a malicious or compromised server
-can't masquerade as Koda's own mandates.
+of the user's session — they originate from whoever runs the MCP server,
+like the tools' own descriptions. Koda passes them through verbatim, after
+the tool's `[MCP:<server>]` description, as Codex does. (Until 0.8.8 Koda
+put them in the system prompt inside `---[start of server instructions]---`
+markers; that block is gone with the move.)
 
 Tool results get the same treatment: what an MCP tool returns, error text
 included, reaches the model between external-content markers with a note
@@ -365,8 +366,7 @@ that it is data, not a message from you (see [Tools](tools.md#external-content))
 
 If you connect to MCP servers you don't fully trust, prefer the `stdio`
 transport (which still flows through the OS sandbox for tool calls) and
-review the `instructions` block via your model's tracing/debug output
-before granting `Auto` mode.
+read their tools' descriptions in `/mcp` before granting `Auto` mode.
 
 ## Troubleshooting
 

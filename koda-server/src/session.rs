@@ -405,6 +405,14 @@ pub(crate) async fn open(
         .unwrap_or_else(PoisonError::into_inner)
         .insert(id.clone(), koda_protocol::session::SessionStatus::Idle);
     let settings = crate::settings::report(&config, alias, mode);
+    let mcp_tools = match session.agent.tools.mcp_manager() {
+        Some(mgr) => koda_core::tools::catalog::mcp_definitions_from(
+            &*mgr.read().await,
+            &config.allowed_tools,
+            &config.disallowed_tools,
+        ),
+        None => Vec::new(),
+    };
     let described = Session {
         status: Some(koda_protocol::session::SessionStatus::Idle),
         settings: Some(Box::new(settings.clone())),
@@ -415,7 +423,7 @@ pub(crate) async fn open(
         tools: Some(
             session
                 .agent
-                .turn_tool_defs(&config)
+                .turn_tool_defs(&config, mcp_tools)
                 .iter()
                 .map(|tool| tool.name.clone())
                 .collect(),
