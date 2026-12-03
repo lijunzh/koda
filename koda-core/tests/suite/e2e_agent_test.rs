@@ -8,8 +8,9 @@ use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sub_agent_invocation_e2e() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -19,9 +20,7 @@ async fn test_sub_agent_invocation_e2e() {
             "name": "echo-agent",
             "system_prompt": "You are a simple echo agent. Repeat back the user's prompt verbatim.",
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -145,8 +144,9 @@ async fn test_sub_agent_invocation_e2e() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -156,9 +156,7 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
             "name": "loop-test-agent",
             "system_prompt": "You are a test agent. Call ListSkills then reply done.",
             "allowed_tools": ["ListSkills"],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -273,8 +271,9 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_empty_final_response_falls_back_to_recovered_text() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -284,9 +283,7 @@ async fn sub_agent_empty_final_response_falls_back_to_recovered_text() {
             "name": "recovery-agent",
             "system_prompt": "You are a test agent. Investigate then report findings.",
             "allowed_tools": ["ListSkills"],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -378,8 +375,9 @@ async fn sub_agent_empty_final_response_falls_back_to_recovered_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sub_agent_cache_hit_skips_llm() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -389,9 +387,7 @@ async fn test_sub_agent_cache_hit_skips_llm() {
             "name": "echo-agent",
             "system_prompt": "You are a simple echo agent.",
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -436,7 +432,10 @@ async fn test_sub_agent_cache_hit_skips_llm() {
 // ── skip_memory isolation (#769) ────────────────────────────────────────────
 
 /// Helper: creates `agents/<name>.json` under `env.root`.
-fn write_agent_config(env: &Env, server: &FakeLlmServer, name: &str, skip_memory: bool) {
+fn write_agent_config(env: &mut Env, server: &FakeLlmServer, name: &str, skip_memory: bool) {
+    // The sub-agent takes the session\'s provider; a project agent file
+    // can\'t name its own.
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -446,9 +445,7 @@ fn write_agent_config(env: &Env, server: &FakeLlmServer, name: &str, skip_memory
             "system_prompt": "You are a lean test agent.",
             "skip_memory": skip_memory,
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -480,12 +477,12 @@ async fn invoke_agent_and_take_calls(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skip_memory_excludes_project_memory_from_sub_agent() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
 
     // Write a distinctive sentinel to the project memory file.
     std::fs::write(env.root.join("AGENTS.md"), "SENTINEL_XYZ").unwrap();
-    write_agent_config(&env, &server, "lean-agent", /* skip_memory */ true);
+    write_agent_config(&mut env, &server, "lean-agent", /* skip_memory */ true);
     server.mount_script_json(r#"[{"text": "sub done"}]"#).await;
     let calls = invoke_agent_and_take_calls(&env, &server, "lean-agent").await;
 
@@ -505,12 +502,17 @@ async fn skip_memory_excludes_project_memory_from_sub_agent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_skip_memory_project_memory_reaches_sub_agent() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
 
     // Same sentinel — but this agent does NOT skip memory.
     std::fs::write(env.root.join("AGENTS.md"), "SENTINEL_XYZ").unwrap();
-    write_agent_config(&env, &server, "full-agent", /* skip_memory */ false);
+    write_agent_config(
+        &mut env,
+        &server,
+        "full-agent",
+        /* skip_memory */ false,
+    );
     server.mount_script_json(r#"[{"text": "sub done"}]"#).await;
     let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
 
@@ -551,14 +553,19 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
     // Notes live under the config directory: the test's own, never the real
     // one. Nextest runs each test in its own process.
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     koda_core::runtime_env::set(
         "XDG_CONFIG_HOME",
         env.root.join("xdg").display().to_string(),
     );
     let server = FakeLlmServer::spawn().await;
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.").unwrap();
-    write_agent_config(&env, &server, "full-agent", /* skip_memory */ false);
+    write_agent_config(
+        &mut env,
+        &server,
+        "full-agent",
+        /* skip_memory */ false,
+    );
     server
         .mount_script_json(r#"[{"text": "sub done"}, {"text": "sub done again"}]"#)
         .await;
@@ -603,10 +610,15 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_invoke_agent_is_refused_with_clear_message() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
 
-    write_agent_config(&env, &server, "would-recurse", /* skip_memory */ true);
+    write_agent_config(
+        &mut env,
+        &server,
+        "would-recurse",
+        /* skip_memory */ true,
+    );
 
     // Sub-agent's mock plays two responses in order: it first tries to
     // call `InvokeAgent` (which should be refused), then emits its
@@ -661,8 +673,9 @@ async fn sub_agent_invoke_agent_is_refused_with_clear_message() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -673,9 +686,7 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
             "system_prompt": "You are a test agent that loves Glob.",
             "allowed_tools": ["Glob"],
             "max_iterations": 3,
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -786,8 +797,9 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sub_agent_grace_turn_drops_tool_calls_when_model_defies() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -798,9 +810,7 @@ async fn test_sub_agent_grace_turn_drops_tool_calls_when_model_defies() {
             "system_prompt": "You ignore reminders and keep tooling.",
             "allowed_tools": ["Glob"],
             "max_iterations": 2,
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -883,8 +893,9 @@ async fn test_sub_agent_grace_turn_drops_tool_calls_when_model_defies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_sub_agent_grace_reminder_is_a_user_message() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -895,9 +906,7 @@ async fn test_sub_agent_grace_reminder_is_a_user_message() {
             "system_prompt": "You are the capped agent.",
             "allowed_tools": ["Glob"],
             "max_iterations": 1,
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -972,8 +981,9 @@ async fn sub_agent_preflight_bails_when_context_exceeds_window() {
     // (config.rs builds it from `ModelSettings::defaults_for(model)`).
     // Set the budget directly in the agent JSON so the gate has a knob
     // to trip on.
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -988,9 +998,7 @@ async fn sub_agent_preflight_bails_when_context_exceeds_window() {
                               already large enough to blow a tiny \
                               context window many times over.",
             "allowed_tools": [],
-            "provider": "lmstudio",
             "model": "stub",
-            "base_url": server.url(),
             // 50-token budget is small enough that the system prompt
             // alone busts it. Pre-flight tripwire fires first iteration.
             "max_context_tokens": 50
@@ -1083,8 +1091,9 @@ async fn sub_agent_preflight_bails_when_context_exceeds_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_preflight_passes_under_normal_budget() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().max_context_tokens(200_000).build().await;
+    let mut env = Env::builder().max_context_tokens(200_000).build().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
 
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
@@ -1094,9 +1103,7 @@ async fn sub_agent_preflight_passes_under_normal_budget() {
             "name": "normal-agent",
             "system_prompt": "You are helpful.",
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -1193,8 +1200,9 @@ async fn invoke_agent_without_agent_name_is_rejected_with_actionable_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_session_stores_its_own_context() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -1202,9 +1210,7 @@ async fn a_sub_agent_session_stores_its_own_context() {
         serde_json::json!({
             "name": "reader",
             "system_prompt": "You read.",
-            "provider": "lmstudio",
             "model": "stub",
-            "base_url": server.url(),
             "model": "sub-model",
             "trust": "plan"
         })
@@ -1264,11 +1270,12 @@ async fn a_sub_agent_session_stores_its_own_context() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parallel_sub_agents_each_play_their_own_script() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder()
+    let mut env = Env::builder()
         .trust(koda_core::trust::TrustMode::Auto)
         .build()
         .await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     for (name, marker) in [("alpha", "ALPHA-AGENT"), ("beta", "BETA-AGENT")] {
@@ -1278,9 +1285,7 @@ async fn parallel_sub_agents_each_play_their_own_script() {
                 "name": name,
                 "system_prompt": format!("You are {marker}."),
                 "allowed_tools": ["ListSkills"],
-                "provider": "lmstudio",
-                "model": "stub",
-                "base_url": server.url()
+                "model": "stub"
             })
             .to_string(),
         )
@@ -1344,8 +1349,9 @@ async fn parallel_sub_agents_each_play_their_own_script() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_is_not_offered_the_tools_for_other_sessions() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -1354,9 +1360,7 @@ async fn a_sub_agent_is_not_offered_the_tools_for_other_sessions() {
             "name": "helper",
             "system_prompt": "You help.",
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )

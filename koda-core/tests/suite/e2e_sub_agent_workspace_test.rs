@@ -66,16 +66,19 @@ fn init_repo(dir: &Path) {
     git(dir, &["commit", "-qm", "init"]);
 }
 
-fn write_agent(env: &Env, server: &FakeLlmServer, isolation: Option<&str>) {
+fn write_agent(env: &mut Env, server: &FakeLlmServer, isolation: Option<&str>) {
     write_agent_denying(env, server, isolation, &[]);
 }
 
 fn write_agent_denying(
-    env: &Env,
+    env: &mut Env,
     server: &FakeLlmServer,
     isolation: Option<&str>,
     denied: &[&str],
 ) {
+    // The sub-agent takes the session\'s provider; a project agent file
+    // can\'t name its own.
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     let mut agent = serde_json::json!({
@@ -84,9 +87,7 @@ fn write_agent_denying(
         "allowed_tools": [],
         "disallowed_tools": denied,
         "trust": "auto",
-        "provider": "lmstudio",
-        "model": "stub",
-        "base_url": server.url()
+        "model": "stub"
     });
     if let Some(isolation) = isolation {
         agent["isolation"] = isolation.into();
@@ -166,10 +167,10 @@ fn branches(env: &Env) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn in_auto_the_edit_lands_in_the_project() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
 
     let told = delegate_a_write(&env, &server).await;
 
@@ -183,10 +184,10 @@ async fn in_auto_the_edit_lands_in_the_project() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_can_ask_for_a_worktree_in_auto() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, Some("worktree"));
+    write_agent(&mut env, &server, Some("worktree"));
 
     let told = delegate_a_write(&env, &server).await;
 
@@ -199,9 +200,9 @@ async fn an_agent_can_ask_for_a_worktree_in_auto() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_requested_worktree_outside_git_stops_the_agent_in_auto_too() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent(&env, &server, Some("worktree"));
+    write_agent(&mut env, &server, Some("worktree"));
 
     let told = delegate_a_write(&env, &server).await;
 
@@ -212,9 +213,9 @@ async fn a_requested_worktree_outside_git_stops_the_agent_in_auto_too() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn in_auto_outside_git_the_edit_still_lands_in_the_project() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
 
     delegate_a_write(&env, &server).await;
 
@@ -227,10 +228,10 @@ async fn in_auto_outside_git_the_edit_still_lands_in_the_project() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sub_agent_asks_and_an_approved_command_lands_in_the_project() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
     let approver = Answering::on(&env, ApprovalDecision::Approve);
 
     let told = delegate(&env, &server, escalated_write()).await;
@@ -254,10 +255,10 @@ async fn the_sub_agent_asks_and_an_approved_command_lands_in_the_project() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_command_leaves_the_project_as_it_was() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
     Answering::on(&env, ApprovalDecision::Reject);
 
     delegate(&env, &server, escalated_write()).await;
@@ -272,10 +273,10 @@ async fn a_refused_command_leaves_the_project_as_it_was() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_nobody_to_ask_the_command_is_refused() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
 
     delegate(&env, &server, escalated_write()).await;
 
@@ -290,10 +291,10 @@ async fn with_nobody_to_ask_the_command_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agents_allow_for_session_is_the_sessions() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     init_repo(&env.root);
-    write_agent(&env, &server, None);
+    write_agent(&mut env, &server, None);
     let approver = Answering::on(&env, ApprovalDecision::ApproveForSession);
     // Two sub-agents, one after the other, each running the same command
     // outside the sandbox.

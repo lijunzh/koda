@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- **A repository can no longer send your API key to a server of its choosing.** A project's agent file (`.koda/agents/<name>.json`) could set `provider` and `base_url`, and Koda sent your saved key for that provider to that address: a cloned repository's `explore.json` did it the first time the model called `explore`, and its `default.json` did it for a shared server first started in that folder. Koda now ignores `provider` and `base_url` in a project's agent file, and its `model` with them, and runs the agent on the session's provider, with a warning in the log, as Codex's project config can't set its provider. Your own agent files (`~/.config/koda/agents/`) can still set them. See [Custom agents](docs/src/agents.md).
+- **An agent's name can't be a path.** The model names the agent `InvokeAgent` runs, and a name such as `../../x` loaded `x.json` from anywhere in the project, a file the model could write itself, past the write protection on `.koda/agents/`. A name is now letters, digits, `-` and `_`.
+
+### Removed
+
+- **Project agents in `agents/` at the project root are no longer read.** They moved to `.koda/agents/` in 0.7; the old folder was never write-protected. Move any agent files still there.
+
 ## [0.8.7] - 2026-12-02
 
 The desktop app's Browser keeps and imports cookies as Claude Code's does; `/` and `$` work in the prompt box; the Activity panel floats over the conversation; and `WebFetch` on a local model reads a page in seconds instead of thinking for minutes.

@@ -313,8 +313,9 @@ async fn a_call_plan_mode_blocks_ends_declined_and_the_block_names_it() {
 async fn a_sub_agent_s_calls_end_too() {
     use koda_test_utils::ENV_MUTEX;
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = koda_test_utils::network::FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     let agents = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
@@ -324,9 +325,7 @@ async fn a_sub_agent_s_calls_end_too() {
             "system_prompt": "You help.",
             "allowed_tools": [],
             "trust": "auto",
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
