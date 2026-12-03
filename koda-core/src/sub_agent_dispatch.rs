@@ -6,15 +6,11 @@
 //! for isolation. Results are cached by `(agent_name, prompt_hash)`.
 
 use crate::config::AgentIsolation;
-use crate::engine::event::ToolOutcome;
-use crate::engine::{ApprovalDecision, EngineEvent};
+use crate::engine::EngineEvent;
 use crate::memory;
-use crate::preview;
 use crate::prompt::build_system_prompt;
-use crate::providers::ChatMessage;
-use crate::tool_dispatch::execute_one_tool;
-use crate::tools::{self, ToolRegistry};
-use crate::trust::{self, ToolApproval, TrustMode, derive_child_trust};
+use crate::tools::ToolRegistry;
+use crate::trust::{TrustMode, derive_child_trust};
 use crate::turn_context::ToolExecutionContext;
 use koda_state::db::Role;
 use koda_state::session_store::SessionStore;
@@ -40,11 +36,6 @@ use tokio_util::sync::CancellationToken;
 /// Starts at 1 so `0` can stay reserved for "unset" should the type
 /// ever change.
 static NEXT_INVOCATION_ID: AtomicU32 = AtomicU32::new(1);
-
-/// Keeps the roles valid between a tool result and the grace-turn reminder.
-/// Nothing was interrupted here, so `INTERRUPTED_TURN_SENTINEL` would tell the
-/// model to carry on just before the reminder tells it to stop.
-const GRACE_TURN_BRIDGE: &str = "[Turn budget reached.]";
 
 /// Allocate a fresh invocation id. See [`NEXT_INVOCATION_ID`].
 pub(crate) fn next_invocation_id() -> u32 {
@@ -238,8 +229,8 @@ impl<'a> Parent<'a> {
 pub(crate) struct Background {
     /// The agent's id, which its approval requests name.
     pub id: String,
-    /// Messages from `SendMessage`, read at each step.
-    pub inbox: crate::tools::bg_agents::Inbox,
+    /// Its loop's command channel, which carries `SendMessage`'s messages.
+    pub mailbox: crate::tools::bg_agents::Mailbox,
     /// Set while it waits for an approval, for the background list.
     pub waiting: crate::tools::bg_agents::Waiting,
     /// The agent's session: filled to continue one, and filled by a new
@@ -1019,42 +1010,6 @@ fn run_sub_agent<'a>(
         .store(db, &sub_session)
         .await;
 
-        // #1265 item 4 PR-3: build the sub-agent's own dispatch
-        // context once. Used by both `execute_one_tool` callsites in
-        // the per-iteration loop below — PR-2 had to construct this
-        // inline twice with identical args. Hoisted here because
-        // `sub_config`, `sub_session`, and `tools` are all bound by
-        // this point and don't change across iterations.
-        let sub_turn = crate::turn_context::TurnContext::new(
-            project_root,
-            &sub_config,
-            db,
-            &sub_session,
-            sink,
-            cancel.clone(),
-            sub_agent_cache,
-            bg_agents,
-            mode,
-            &tools,
-            session_allows,
-        );
-        let sub_tx =
-            crate::turn_context::ToolExecutionContext::new(&sub_turn, Some(my_invocation_id));
-
-        // #1135: gemini-pattern grace turn. When `iter > max_turns` we
-        // append a user reminder to the message list ("you have one
-        // final chance — give your best answer NOW, no more tools")
-        // and run exactly one more turn. Whatever the model returns on
-        // that turn is the final answer (tool calls in the grace
-        // response are ignored, not dispatched). Tracked here rather
-        // than via `iter`-arithmetic alone because the loop body must
-        // know which iteration was "the grace one" to decide whether
-        // to dispatch tools or short-circuit to a return.
-        //
-        // Mirrors gemini-cli's `executeFinalWarningTurn` in
-        // `local-executor.ts:436`.
-        let mut grace_turn_done = false;
-
         // #1232 §3a: pre-flight context-budget check.
         //
         // Estimate `system_prompt + tool_defs + user_prompt` size against
@@ -1067,9 +1022,8 @@ fn run_sub_agent<'a>(
         // The estimate is heuristic and conservative — it doesn't account
         // for the response budget or any future tool-call traffic, but it
         // catches the common "baseline already exceeds the window"
-        // failure mode that drove the issue. Subsequent in-loop estimates
-        // (`estimate_tokens(&messages)` further down) handle the
-        // grow-during-the-conversation case.
+        // failure mode that drove the issue. The main loop's compaction
+        // handles the grow-during-the-conversation case.
         let first_message = match &memory_context {
             Some(memory) => format!("{memory}\n\n{prompt}"),
             None => prompt.to_string(),
@@ -1114,11 +1068,11 @@ fn run_sub_agent<'a>(
             );
         }
 
-        // A blocking sub-agent runs the main loop, as a Codex child runs
-        // `run_turn`: provider retries, thinking replayed through the
-        // streaming call, the loop guard, parallel tools, compaction and
-        // result truncation come with it.
-        if background.is_none() {
+        // A sub-agent runs the main loop, as a Codex child runs `run_turn`:
+        // provider retries, thinking replayed through the streaming call,
+        // the loop guard, parallel tools, compaction and result truncation
+        // come with it.
+        {
             let mut sub_config = sub_config;
             sub_config.max_iterations = max_turns;
             if let Some(approver) = approver.clone() {
@@ -1126,13 +1080,17 @@ fn run_sub_agent<'a>(
             }
             tools.set_asking_agent(crate::approval_flow::AskingAgent {
                 name: agent_name.to_string(),
-                id: None,
-                waiting: None,
+                id: background.map(|b| b.id.clone()),
+                waiting: background.map(|b| b.waiting.clone()),
             });
             let quiet = crate::engine::sink::SubAgentSink::new(sink);
-            // Nobody answers a sub-agent's loop, so its channel is closed:
-            // its step limit ends the run instead of asking to extend it.
-            let (_, mut cmd_rx) = tokio::sync::mpsc::channel(1);
+            // A background agent's command channel carries `SendMessage`'s
+            // messages, read as steering text between model calls; a
+            // blocking one has nobody to send it anything.
+            let mut cmd_rx = match background.and_then(|b| b.mailbox.lock().take()) {
+                Some(rx) => rx,
+                None => tokio::sync::mpsc::channel(1).1,
+            };
             let mut steers = Vec::new();
             let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
             // Boxed: the loop's state is large, and this one runs inside the
@@ -1189,630 +1147,8 @@ fn run_sub_agent<'a>(
                 hint,
             );
             sub_agent_cache.put(agent_name, prompt, &result);
-            return Ok(result);
+            Ok(result)
         }
-
-        // An async block so every `?` in the loop ends up below, where the
-        // workspace goes back and any work left in it stays findable.
-        let result: Result<String> = async {
-            for iter in 1u32.. {
-                // #1110: sub-agents have no hardcoded iteration cap. Termination
-                // is driven by the model (clean stop, no tool calls), `LoopDetector`
-                // (consecutive identical calls -> feedback -> hard stop), parent
-                // cancellation, or context exhaustion. Per DESIGN.md P3:
-                // "Let the model drive [...] don't scaffold around weakness."
-                //
-                // Push the live iteration counter so the TUI overlay and
-                // headless clients reflect real progress instead of the
-                // `iter: 0` placeholder sent on entry.
-                fg_emitter.send(crate::child_agent::AgentStatus::Running { iter });
-                // `SendMessage` to a running background agent: read at its
-                // next step, as a steer is by the main agent.
-                if let Some(background) = background {
-                    let messages = std::mem::take(&mut *background.inbox.lock());
-                    for message in messages {
-                        db.insert_message(
-                            &sub_session,
-                            &Role::User,
-                            Some(&message),
-                            None,
-                            None,
-                            None,
-                        )
-                        .await?;
-                    }
-                }
-                // Respect parent cancellation (#286)
-                if cancel.is_cancelled() {
-                    // Release workspace on cancellation.
-                    release_workspace(
-                        workspace.as_ref(),
-                        &sub_session,
-                        &effective_root,
-                        agent_name,
-                        sink,
-                    )
-                    .await;
-                    return anyhow::Ok(CANCELLED_BY_PARENT.to_string());
-                }
-                let history = db.load_context(&sub_session).await?;
-                let mut messages = crate::inference_helpers::assemble_messages(
-                    &ChatMessage::text("system", &system_prompt),
-                    &history,
-                    &sub_config.model,
-                );
-                crate::inference_helpers::prepend_project_memory(
-                    &mut messages,
-                    memory_context.as_deref(),
-                );
-                crate::inference_helpers::fit_media(&mut messages, &sub_config.input_modalities());
-                if !sub_config.tool_result_images() {
-                    crate::inference_helpers::lift_tool_images(&mut messages);
-                }
-
-                sink.emit(EngineEvent::SpinnerStart {
-                    message: format!("  \u{1f9a5} {agent_name} thinking..."),
-                });
-
-                // #1135: append the grace-turn reminder when this iteration
-                // is the one that exceeded the cap. The reminder is stuffed
-                // into the OUTGOING `messages` only — it is not persisted
-                // to the DB, so a future replay won't see it twice. The
-                // strict "text only, no tools" framing matches gemini's
-                // wording (`local-executor.ts::getFinalWarningMessage`).
-                //
-                // It goes out as `user`: only the leading system prompt reaches
-                // the model as `system`. Anthropic would drop a later one and
-                // Gemini would let it replace the system prompt.
-                if iter > max_turns && !grace_turn_done {
-                    grace_turn_done = true;
-                    let warning = format!(
-                        "You have reached the maximum number of turns ({max_turns}) for this \
-                         sub-agent invocation. You have ONE final chance to complete the task. \
-                         You MUST respond with your best answer NOW as plain text. DO NOT call \
-                         any more tools \u{2014} any tool calls in this response will be ignored. \
-                         Summarize what you found, what you would do next if you had more turns, \
-                         and explain that your investigation was interrupted by the budget."
-                    );
-                    crate::inference_helpers::repair_alternation(&mut messages, GRACE_TURN_BRIDGE);
-                    messages.push(ChatMessage::text("user", &warning));
-                    tracing::warn!(
-                        agent = agent_name,
-                        iter,
-                        max_turns,
-                        "sub-agent reached max_turns; running grace turn"
-                    );
-                    sink.emit(EngineEvent::Info {
-                        message: format!(
-                            "  \u{23f3} {agent_name}: reached max turns ({max_turns}); requesting final summary"
-                        ),
-                    });
-                }
-
-                // The turn's budget spent, the sub-agent makes no further
-                // call and returns what it has, as Claude Code stops a
-                // running sub-agent at `--max-budget-usd`.
-                if sink.turn_budget().is_some_and(|budget| budget.is_spent()) {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    release_workspace(
-                        workspace.as_ref(),
-                        &sub_session,
-                        &effective_root,
-                        agent_name,
-                        sink,
-                    )
-                    .await;
-                    let so_far = db
-                        .last_assistant_message(&sub_session)
-                        .await
-                        .unwrap_or_default();
-                    let note = "[stopped: the turn's token budget (turn_token_budget) is spent]";
-                    return Ok(if so_far.trim().is_empty() {
-                        note.to_string()
-                    } else {
-                        format!("{note}\n\n{so_far}")
-                    });
-                }
-                let chat = provider.chat(&messages, &tool_defs, &sub_config.model_settings);
-                let Some(response) = unless_cancelled(&cancel, chat).await else {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    release_workspace(
-                        workspace.as_ref(),
-                        &sub_session,
-                        &effective_root,
-                        agent_name,
-                        sink,
-                    )
-                    .await;
-                    return Ok(CANCELLED_BY_PARENT.to_string());
-                };
-                let response = response?;
-                sink.emit(EngineEvent::ModelUsage {
-                    usage: crate::engine::UsageTotals::of_call(provider.as_ref(), &response.usage),
-                });
-                sink.emit(EngineEvent::SpinnerStop);
-
-                let tool_calls_json = if response.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&response.tool_calls)?)
-                };
-
-                // **koda#1101**: capture msg_id and mark the assistant
-                // message complete. Pre-fix this call discarded the row
-                // ID and never marked complete, so `load_context` (which
-                // filters out `(role = 'assistant' AND completed_at IS
-                // NULL)`) dropped every sub-agent assistant turn from
-                // the next iteration's history. The orphan tool-result
-                // rows then got pruned by `prune_mismatched_tool_calls`,
-                // leaving the sub-agent with `[system, user]` only — it
-                // re-issued the same tool call every iteration until the
-                // cap. Mirrors the parent inference loop's pattern at
-                // `inference.rs::mark_message_complete`. The contract is
-                // pinned by `db::tests::load_context_excludes_incomplete_assistant_messages`.
-                let assistant_msg_id = db
-                    .insert_message(
-                        &sub_session,
-                        &Role::Assistant,
-                        response.content.as_deref(),
-                        tool_calls_json.as_deref(),
-                        None,
-                        Some(&crate::inference_helpers::stored_usage(&response.usage)),
-                    )
-                    .await?;
-                db.mark_message_complete(assistant_msg_id).await?;
-                if let Some(reasoning) = response.reasoning.as_deref() {
-                    db.update_message_thinking_content(
-                        assistant_msg_id,
-                        &sub_config.model,
-                        reasoning,
-                    )
-                        .await?;
-                }
-
-                // #1135: if this iteration was the grace turn, return
-                // immediately regardless of whether the model called tools.
-                // The grace contract is exactly one extra LLM call —
-                // dispatching its tool calls would defeat the budget.
-                // Falls through to the normal empty-tool-calls return path
-                // when the model complied (typical case after the strong
-                // "text only" framing); short-circuits with a marker if the
-                // model defied the instruction and tried to keep tooling.
-                if grace_turn_done {
-                    let result = match response.content.as_deref() {
-                        Some(text) if !text.trim().is_empty() => text.to_string(),
-                        _ => format!(
-                            "[max_turns reached: agent exceeded the {max_turns}-turn budget \
-                             and did not produce a final summary on its grace turn. \
-                             {n} pending tool call(s) were dropped.]",
-                            n = response.tool_calls.len(),
-                        ),
-                    };
-                    let hint = release_workspace(
-                        workspace.as_ref(),
-                        &sub_session,
-                        &effective_root,
-                        agent_name,
-                        sink,
-                    )
-                    .await;
-                    let result = with_workspace_hint(result, hint);
-                    sub_agent_cache.put(agent_name, prompt, &result);
-                    return Ok(result);
-                }
-
-                if response.tool_calls.is_empty() {
-                    // **#1369**: pre-fix this branch did
-                    //     `response.content.unwrap_or_else(|| "(no output)".to_string())`
-                    // and returned. That worked when the model produced a
-                    // final summary, but a sub-agent loop can also exit
-                    // here with `content == None` (or `Some("")`) when the
-                    // model emits a bare stop signal after a long tool
-                    // chain — a documented Gemini behavior, and reachable
-                    // from any provider per `providers/{anthropic,gemini,
-                    // openai_compat}.rs` which all normalize empty text
-                    // to `None`. The literal sentinel `"(no output)"`
-                    // then surfaced as the sub-agent's "answer", and the
-                    // parent (especially after #1366 phase 1's sync
-                    // dispatch) treated that string as the agent's
-                    // conclusion — either re-invoking in a loop or acting
-                    // on garbage. Fix mirrors `claude_code_src/src/tools/
-                    // AgentTool/agentToolUtils.ts::finalizeAgentTool`
-                    // (~line 297, also vendored under `peers/`): if the
-                    // final assistant turn is empty, walk backward through
-                    // history for the most recent assistant text. Falls
-                    // through to a structured marker only if the entire
-                    // run produced no assistant text at all (which means
-                    // something is genuinely wrong, not just a quiet last
-                    // turn). #1370 will layer a stricter `complete_task`
-                    // contract on top of this; the scan-back stays as the
-                    // robust fallback.
-                    let result = match response.content.as_deref() {
-                        Some(text) if !text.trim().is_empty() => text.to_string(),
-                        _ => recover_last_assistant_text(&messages).unwrap_or_else(|| {
-                            format!(
-                                "[sub-agent '{agent_name}' finished after {iter} turn(s) without \
-                                 producing any text response. The model may have hit a \
-                                 provider-specific stop condition (e.g. Gemini's bare-stop after \
-                                 long tool chains). Try rephrasing the prompt, simplifying the \
-                                 task, or switching models.]"
-                            )
-                        }),
-                    };
-                    // Release workspace; surface branch hint if agent left changes.
-                    let hint = release_workspace(
-                        workspace.as_ref(),
-                        &sub_session,
-                        &effective_root,
-                        agent_name,
-                        sink,
-                    )
-                    .await;
-                    let result = with_workspace_hint(result, hint);
-                    // Cache the result for future identical calls
-                    sub_agent_cache.put(agent_name, prompt, &result);
-                    return Ok(result);
-                }
-
-                for tc in &response.tool_calls {
-                    // Sub-agents inherit the parent's approval mode
-                    let parsed_args: serde_json::Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_default();
-                    // What an edit will change, once, before it runs, as
-                    // the main agent's calls carry it.
-                    let diff_preview = preview::compute_in(
-                        &tc.function_name,
-                        &parsed_args,
-                        effective_root_ref,
-                        notes_vault.as_deref(),
-                    )
-                    .await;
-                    sink.emit(EngineEvent::ToolCallStart {
-                        id: tc.id.clone(),
-                        name: tc.function_name.clone(),
-                        args: parsed_args.clone(),
-                        is_sub_agent: true,
-                        preview: diff_preview.clone(),
-                    });
-
-                    // #1022 B7 (revised): defense-in-depth refusal of
-                    // `InvokeAgent` and `AskUser`. Both are filtered from
-                    // the sub-agent's `tool_defs` above, so a well-behaved
-                    // model never emits them. A misbehaving or scripted
-                    // model still might — short-circuit here with a clear
-                    // refusal message instead of falling through to
-                    // `execute_one_tool` (which would happily recurse for
-                    // InvokeAgent) or the registry stub (which returns
-                    // confusing `success=false` boilerplate).
-                    if tc.function_name == "InvokeAgent" {
-                        let refusal = "InvokeAgent is not available inside a sub-agent. \
-                                       Sub-agents are autonomous workers and cannot spawn \
-                                       further sub-agents. Complete the task directly with \
-                                       the tools you have, or report back what additional \
-                                       dispatch the parent agent should perform.";
-                        sink.emit(EngineEvent::ToolCallResult {
-                            id: tc.id.clone(),
-                            name: tc.function_name.clone(),
-                            output: refusal.to_string(),
-                            outcome: ToolOutcome::Declined,
-                            exit_code: None,
-                            duration_ms: None,
-                        });
-                        db.insert_message(
-                            &sub_session,
-                            &Role::Tool,
-                            Some(refusal),
-                            None,
-                            Some(&tc.id),
-                            None,
-                        )
-                        .await?;
-                        continue;
-                    }
-                    // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at
-                    // dispatch time (`tool_dispatch.rs::execute_one_tool`),
-                    // so a rogue or scripted model emitting `SpawnAgent`
-                    // would otherwise drive the same unbounded recursion
-                    // the InvokeAgent block above prevents. Refuse with
-                    // the same shape so the deny-list filter at line 1356
-                    // and this defense-in-depth refusal stay symmetric.
-                    if tc.function_name == "SpawnAgent" {
-                        let refusal = "SpawnAgent is not available inside a sub-agent. \
-                                       Sub-agents are autonomous workers and cannot spawn \
-                                       further sub-agents. Complete the task directly with \
-                                       the tools you have, or report back what additional \
-                                       dispatch the parent agent should perform.";
-                        sink.emit(EngineEvent::ToolCallResult {
-                            id: tc.id.clone(),
-                            name: tc.function_name.clone(),
-                            output: refusal.to_string(),
-                            outcome: ToolOutcome::Declined,
-                            exit_code: None,
-                            duration_ms: None,
-                        });
-                        db.insert_message(
-                            &sub_session,
-                            &Role::Tool,
-                            Some(refusal),
-                            None,
-                            Some(&tc.id),
-                            None,
-                        )
-                        .await?;
-                        continue;
-                    }
-                    if tc.function_name == "AskUser" {
-                        let refusal = "AskUser is not available inside a sub-agent. \
-                                       Sub-agents have no channel to the user; the parent \
-                                       agent gathers any required input before delegating. \
-                                       Proceed with the information you already have or \
-                                       report what's missing.";
-                        sink.emit(EngineEvent::ToolCallResult {
-                            id: tc.id.clone(),
-                            name: tc.function_name.clone(),
-                            output: refusal.to_string(),
-                            outcome: ToolOutcome::Declined,
-                            exit_code: None,
-                            duration_ms: None,
-                        });
-                        db.insert_message(
-                            &sub_session,
-                            &Role::Tool,
-                            Some(refusal),
-                            None,
-                            Some(&tc.id),
-                            None,
-                        )
-                        .await?;
-                        continue;
-                    }
-
-                    // #1022 B14: pre-flight validation — catch obvious errors
-                    // (missing path, bad regex, file-cache violations) before
-                    // we burn an approval prompt or execute. The top-level
-                    // sequential dispatcher does the same; without this the
-                    // sub-agent would hit the same class of errors *after*
-                    // the user had already approved.
-                    let validation_error = tools::validate::validate_with_registry(
-                        &tools,
-                        &tc.function_name,
-                        &parsed_args,
-                        effective_root_ref,
-                    )
-                    .await;
-
-                    // Images the tool returns (Read's for an image file).
-                    let mut images = Vec::new();
-                    let mut ran = crate::tool_dispatch::Ran::default();
-                    let (output, outcome) = if let Some(error) = validation_error {
-                        (format!("Validation error: {error}"), ToolOutcome::Error)
-                    } else {
-                        // The main agent's rules, as Claude Code's sub-agents
-                        // inherit the session's mode and rules: what would ask
-                        // the main agent asks for a sub-agent too, in the main
-                        // session, naming it.
-                        let mut approval = trust::check_tool_with_registry(
-                            &tc.function_name,
-                            &parsed_args,
-                            mode,
-                            Some(effective_root_ref),
-                            &tools,
-                        );
-                        // Stopping a background process it started is a local
-                        // mutation, not the destructive `kill` it reads as:
-                        // Auto doesn't ask, as for the main agent.
-                        if mode == TrustMode::Auto
-                            && approval == ToolApproval::NeedsConfirmation
-                            && tc.function_name == "Bash"
-                            && crate::tools::shell::signals_only_own_background(
-                                &parsed_args,
-                                &tools.bg_registry,
-                                sub_tx.caller_spawner,
-                            )
-                        {
-                            approval = ToolApproval::AutoApprove;
-                        }
-
-                        // A `kill` of the agent's own processes inside a longer
-                        // command can't work in the sandbox: say how instead.
-                        let own_kill_hint = (mode != TrustMode::Plan
-                            && tc.function_name == "Bash")
-                            .then(|| {
-                                crate::tools::shell::own_kill_in_longer_command(
-                                    &parsed_args,
-                                    &tools.bg_registry,
-                                    sub_tx.caller_spawner,
-                                )
-                            })
-                            .flatten();
-
-                        // A yes "for this session" covers the same command or
-                        // file again, whichever agent it was given to.
-                        let effect = (approval == ToolApproval::NeedsConfirmation).then(|| {
-                            crate::trust::resolve_tool_effect_with_registry(
-                                &tc.function_name,
-                                &parsed_args,
-                                &tools,
-                            )
-                        });
-                        let session_key = effect.and_then(|effect| {
-                            trust::session_allow_key(
-                                &tc.function_name,
-                                &parsed_args,
-                                effect,
-                                effective_root_ref,
-                                notes_vault.as_deref(),
-                            )
-                        });
-                        // Covered by a yes for the session: it runs as
-                        // approved, which lets an edit land in the vault.
-                        let covered = effect.is_some_and(|effect| {
-                            session_allows.covers(
-                                &tc.function_name,
-                                &parsed_args,
-                                effect,
-                                effective_root_ref,
-                                notes_vault.as_deref(),
-                            )
-                        });
-                        if covered {
-                            approval = ToolApproval::AutoApprove;
-                        }
-
-                        if let Some(hint) = own_kill_hint {
-                            (hint, ToolOutcome::Error)
-                        } else {
-                            match approval {
-                                ToolApproval::AutoApprove => {
-                                    // Through `execute_one_tool`, so mutating
-                                    // calls invalidate the sub-agent cache and
-                                    // Bash output streams (#1022 B6, B7).
-                                    let tx = if covered { sub_tx.confirmed() } else { sub_tx };
-                                    tool_output(tc, tx, &cancel, &mut images, &mut ran).await
-                                }
-                                ToolApproval::Blocked => {
-                                    let detail =
-                                        tools::describe_action(&tc.function_name, &parsed_args);
-                                    sink.emit(EngineEvent::ActionBlocked {
-                                        tool_call_id: tc.id.clone(),
-                                        tool_name: tc.function_name.clone(),
-                                        detail,
-                                        preview: diff_preview.clone(),
-                                    });
-                                    (
-                                        crate::trust::PLAN_BLOCKED_MESSAGE.to_string(),
-                                        ToolOutcome::Declined,
-                                    )
-                                }
-                                ToolApproval::NeedsConfirmation => {
-                                    let request = crate::approval_flow::AgentApproval {
-                                        agent_name: agent_name.to_string(),
-                                        agent_id: background.map(|b| b.id.clone()),
-                                        tool_call_id: tc.id.clone(),
-                                        tool_name: tc.function_name.clone(),
-                                        detail: tools::describe_action(
-                                            &tc.function_name,
-                                            &parsed_args,
-                                        ),
-                                        command: tools::approval_command(
-                                            &tc.function_name,
-                                            &parsed_args,
-                                            effective_root_ref,
-                                        ),
-                                        preview: diff_preview.clone(),
-                                        effect: effect.expect("computed for every NeedsConfirmation"),
-                                        allow_for_session: session_key.is_some(),
-                                        grant_root: trust::grant_root(
-                                            &tc.function_name,
-                                            &parsed_args,
-                                            effective_root_ref,
-                                            notes_vault.as_deref(),
-                                        ),
-                                    };
-                                    let asking = crate::approval_flow::AskingAgent {
-                                        name: agent_name.to_string(),
-                                        id: background.map(|b| b.id.clone()),
-                                        waiting: background.map(|b| b.waiting.clone()),
-                                    };
-                                    use crate::approval_flow::AgentAnswer;
-                                    match crate::approval_flow::ask_for_agent(
-                                        approver.as_ref(),
-                                        &asking,
-                                        request,
-                                        &cancel,
-                                    )
-                                    .await
-                                    {
-                                        AgentAnswer::Stopped => {
-                                            ("[cancelled]".to_string(), ToolOutcome::Cancelled)
-                                        }
-                                        AgentAnswer::Nobody => (
-                                            crate::approval_flow::nobody_to_ask(&tc.function_name),
-                                            ToolOutcome::Declined,
-                                        ),
-                                        AgentAnswer::Decided(ApprovalDecision::Approve) => {
-                                            let tx = sub_tx.confirmed();
-                                            tool_output(tc, tx, &cancel, &mut images, &mut ran).await
-                                        }
-                                        AgentAnswer::Decided(ApprovalDecision::ApproveForSession) => {
-                                            if let Some(key) = session_key {
-                                                session_allows.insert(key);
-                                            }
-                                            let tx = sub_tx.confirmed();
-                                            tool_output(tc, tx, &cancel, &mut images, &mut ran).await
-                                        }
-                                        AgentAnswer::Decided(
-                                            ApprovalDecision::Reject | ApprovalDecision::Cancel,
-                                        ) => (
-                                            "User rejected this action.".to_string(),
-                                            ToolOutcome::Declined,
-                                        ),
-                                        AgentAnswer::Decided(ApprovalDecision::RejectWithFeedback {
-                                            feedback,
-                                        }) => (
-                                            format!(
-                                                "User rejected this action with feedback: {feedback}"
-                                            ),
-                                            ToolOutcome::Declined,
-                                        ),
-                                        AgentAnswer::Decided(ApprovalDecision::RejectAuto {
-                                            reason,
-                                        }) => (
-                                            format!("[auto-rejected: {reason}]"),
-                                            ToolOutcome::Declined,
-                                        ),
-                                    }
-                                }
-                            }
-                        }
-                    };
-
-                    sink.emit(EngineEvent::ToolCallResult {
-                        id: tc.id.clone(),
-                        name: tc.function_name.clone(),
-                        output: output.clone(),
-                        outcome,
-                        exit_code: ran.exit_code,
-                        duration_ms: ran.duration_ms,
-                    });
-                    let message_id = db
-                        .insert_message(
-                            &sub_session,
-                            &Role::Tool,
-                            Some(&output),
-                            None,
-                            Some(&tc.id),
-                            None,
-                        )
-                        .await?;
-                    crate::tool_dispatch::store_tool_images(&*db, &sub_session, message_id, &images)
-                        .await?;
-                }
-            }
-            // #1110 + #1135: unreachable in practice. The `for iter in 1u32..`
-            // range is unbounded; exits are:
-            //   - `return Ok(content)` on a clean (no-tool-calls) response,
-            //   - `return Ok(grace_summary)` after the #1135 grace turn,
-            //   - `return Ok("[cancelled by parent]")` on parent cancellation,
-            //   - `?` on a provider/persistence failure.
-            // The grace-turn path guarantees termination within `max_turns + 1`
-            // iterations even when the model refuses to stop on its own — the
-            // class of bug from #1135.
-            unreachable!("sub-agent loop exits via return; the iteration range is unbounded");
-        }
-        .await;
-
-        if result.is_err() {
-            release_workspace(
-                workspace.as_ref(),
-                &sub_session,
-                &effective_root,
-                agent_name,
-                sink,
-            )
-            .await;
-        }
-        result
     }
 }
 
@@ -1873,42 +1209,6 @@ fn with_workspace_hint(result: String, hint: Option<String>) -> String {
     }
 }
 
-/// `work`'s result, or `None` once `cancel` fires.
-///
-/// A sub-agent holds a workspace that only its own cancel path gives back, so
-/// it can't sit on something that doesn't listen for the cancel. If it did,
-/// the turn's [`crate::inference::CANCEL_GRACE`] would drop it, workspace and
-/// all.
-async fn unless_cancelled<T>(
-    cancel: &CancellationToken,
-    work: impl std::future::Future<Output = T>,
-) -> Option<T> {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => None,
-        result = work => Some(result),
-    }
-}
-
-/// Run one tool for a sub-agent. A cancel drops the call, which kills any
-/// command it's running, and the loop's cancel check does the rest.
-async fn tool_output(
-    tc: &crate::providers::ToolCall,
-    tx: crate::turn_context::ToolExecutionContext<'_>,
-    cancel: &CancellationToken,
-    images: &mut Vec<crate::providers::ImageData>,
-    ran: &mut crate::tool_dispatch::Ran,
-) -> (String, ToolOutcome) {
-    match unless_cancelled(cancel, execute_one_tool(tc, tx)).await {
-        Some((_id, result, success, _full, returned, how)) => {
-            *images = returned;
-            *ran = how;
-            (result, success.into())
-        }
-        None => ("[cancelled]".to_string(), ToolOutcome::Cancelled),
-    }
-}
-
 /// isolated sub-agent's workspace provider can't provision.
 ///
 /// Replaces the pre-fix silent fallback to `project_root` — which
@@ -1962,49 +1262,6 @@ fn final_answer(history: &[koda_state::db::Message], agent_name: &str, limit: u3
              rephrasing the prompt, simplifying the task, or switching models.]"
         ),
     }
-}
-
-/// Walk `messages` backward and return the most recent assistant
-/// message's non-empty trimmed text content, if any.
-///
-/// **#1369**: used as a fallback when the final LLM response in a
-/// sub-agent loop comes back with neither tool calls nor text
-/// content (a documented Gemini behavior, but reachable from any
-/// provider per `providers/{anthropic,gemini,openai_compat}.rs`
-/// which all normalize empty content to `None`). Pre-fix the
-/// dispatch loop returned the literal sentinel `"(no output)"`
-/// here, which the parent then mis-treated as the sub-agent's
-/// actual answer.
-///
-/// Mirrors the pattern from `claude_code_src/src/tools/AgentTool/
-/// agentToolUtils.ts::finalizeAgentTool` (~line 297, also vendored
-/// at `peers/claude_code_src/`):
-///
-/// > *"If the final assistant message is a pure tool_use block
-/// > (loop exited mid-turn), fall back to the most recent
-/// > assistant message that has text content."*
-///
-/// Filters out empty / whitespace-only content so a `Some("")`
-/// row from the DB doesn't shadow earlier real text. Stops at
-/// the first hit (most recent, which is what the model is most
-/// likely treating as its conclusion).
-///
-/// Returns `None` only if the entire run produced no assistant
-/// text — which means something is genuinely wrong (e.g. the
-/// model never said anything, only called tools). Caller surfaces
-/// a structured error in that case rather than an empty string.
-fn recover_last_assistant_text(messages: &[ChatMessage]) -> Option<String> {
-    messages
-        .iter()
-        .rev()
-        .filter(|m| m.role == "assistant")
-        .find_map(|m| {
-            m.content
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(|t| t.to_string())
-        })
 }
 
 /// `InvokeAgent { run_in_background: true }`: start the sub-agent and
@@ -2159,7 +1416,7 @@ fn spawn_run(
     let allows = turn.session_allows.clone();
     let background = Background {
         id: run.id.clone(),
-        inbox: std::sync::Arc::clone(&run.inbox),
+        mailbox: std::sync::Arc::clone(&run.mailbox),
         session: std::sync::Arc::clone(&run.session),
         waiting: std::sync::Arc::clone(&run.waiting),
     };
@@ -2210,167 +1467,6 @@ fn spawn_run(
     let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(task);
     let handle = tokio::spawn(task);
     agents.attach(&run, tokio_util::task::AbortOnDropHandle::new(handle));
-}
-
-#[cfg(test)]
-mod recover_last_assistant_text_tests {
-    //! **#1369** regression tests for [`super::recover_last_assistant_text`].
-    //!
-    //! The helper guards the post-#1366-phase-1 sub-agent dispatch
-    //! path: when the final LLM response in a sub-agent loop comes
-    //! back with neither tool calls nor text content, the dispatcher
-    //! falls back to scanning prior assistant turns for the most
-    //! recent useful text. Pre-#1369 this branch returned the bare
-    //! sentinel `"(no output)"`, which the parent (post-sync-dispatch)
-    //! treated as the sub-agent's actual answer — producing the
-    //! parent-loops-on-junk behavior reported in the #1366 phase-1
-    //! validation. Pinning the helper directly is much cheaper and
-    //! more legible than an end-to-end dispatch test, since the
-    //! actual integration sits inside the 1300-line
-    //! `execute_sub_agent` loop and would need a mock provider that
-    //! returns `LlmResponse { content: None, tool_calls: vec![] }`.
-
-    use super::recover_last_assistant_text;
-    use crate::providers::ChatMessage;
-
-    fn assistant(text: &str) -> ChatMessage {
-        ChatMessage::text("assistant", text)
-    }
-
-    fn user(text: &str) -> ChatMessage {
-        ChatMessage::text("user", text)
-    }
-
-    fn system(text: &str) -> ChatMessage {
-        ChatMessage::text("system", text)
-    }
-
-    fn assistant_no_content() -> ChatMessage {
-        // Mirrors what the DB-load path produces for a tool-call-only
-        // assistant turn: role is "assistant" but `content` is `None`.
-        ChatMessage {
-            role: "assistant".to_string(),
-            content: None,
-            tool_calls: None,
-            tool_call_id: None,
-            images: None,
-            reasoning: None,
-            thinking_blocks: None,
-        }
-    }
-
-    /// Happy path: most recent assistant turn has text — use it.
-    /// This shouldn't actually be hit by the dispatcher (the dispatcher
-    /// only calls the helper when the LATEST response is empty), but
-    /// pinning it keeps the helper's contract self-consistent: "return
-    /// the most recent assistant text" with no special edge for
-    /// position.
-    #[test]
-    fn returns_most_recent_assistant_text_when_present() {
-        let messages = vec![
-            system("you are an explorer agent"),
-            user("explore the repo"),
-            assistant("I'll start by listing files."),
-            assistant("I found three Rust crates."),
-        ];
-        assert_eq!(
-            recover_last_assistant_text(&messages),
-            Some("I found three Rust crates.".to_string())
-        );
-    }
-
-    /// The bug we're actually fixing: latest assistant turn is
-    /// content-less (a pure tool-call row from the DB load path),
-    /// so we walk further back and surface the prior turn's text.
-    /// Mirrors claude_code_src's framing: "If the final assistant
-    /// message is a pure tool_use block (loop exited mid-turn),
-    /// fall back to the most recent assistant message that has
-    /// text content."
-    #[test]
-    fn skips_content_less_assistant_turns_and_finds_earlier_text() {
-        let messages = vec![
-            system("you are an explorer agent"),
-            user("explore the repo"),
-            assistant("I see three crates: koda-core, koda-cli, koda-sandbox."),
-            assistant_no_content(), // pure tool-call turn
-            assistant_no_content(), // another pure tool-call turn
-        ];
-        assert_eq!(
-            recover_last_assistant_text(&messages),
-            Some("I see three crates: koda-core, koda-cli, koda-sandbox.".to_string())
-        );
-    }
-
-    /// Whitespace-only content must NOT shadow earlier real text.
-    /// Without the `.trim().is_empty()` guard, a `Some("   \n")` row
-    /// from a quirky provider would short-circuit the scan and
-    /// surface a useless string — same UX failure as the original
-    /// `(no output)` bug, just in disguise.
-    #[test]
-    fn whitespace_only_content_does_not_shadow_earlier_real_text() {
-        let messages = vec![
-            user("explore"),
-            assistant("Found Cargo.toml and src/lib.rs."),
-            assistant("   \n  \t  "), // whitespace-only — must be skipped
-        ];
-        assert_eq!(
-            recover_last_assistant_text(&messages),
-            Some("Found Cargo.toml and src/lib.rs.".to_string())
-        );
-    }
-
-    /// Returned text must come back trimmed. The dispatcher uses the
-    /// return value verbatim as the sub-agent's tool-result string;
-    /// leading/trailing whitespace would render oddly in the parent's
-    /// transcript and burn tokens for nothing.
-    #[test]
-    fn returned_text_is_trimmed() {
-        let messages = vec![
-            user(""),
-            assistant("   final answer with surrounding whitespace.   "),
-        ];
-        assert_eq!(
-            recover_last_assistant_text(&messages),
-            Some("final answer with surrounding whitespace.".to_string())
-        );
-    }
-
-    /// User and system turns with text are NOT recovery candidates.
-    /// Surfacing the user's prompt back to the parent as the sub-agent's
-    /// "answer" would be actively misleading — the parent might think
-    /// the sub-agent agreed with the prompt verbatim. System turns are
-    /// scaffolding, not content. Both must be filtered.
-    #[test]
-    fn ignores_user_and_system_messages() {
-        let messages = vec![
-            system("You are explorer. You MUST summarize at the end."),
-            user("please explore the repo and tell me what you find"),
-            // No assistant text at all.
-        ];
-        assert_eq!(recover_last_assistant_text(&messages), None);
-    }
-
-    /// No assistant text anywhere → caller surfaces a structured
-    /// marker. The helper signals this case with `None`, NOT with an
-    /// empty `Some("")` (which would re-introduce the bug).
-    #[test]
-    fn returns_none_when_no_assistant_text_anywhere() {
-        let messages = vec![
-            system("explorer prompt"),
-            user("explore"),
-            assistant_no_content(),
-            assistant_no_content(),
-        ];
-        assert_eq!(recover_last_assistant_text(&messages), None);
-    }
-
-    /// Empty input slice → `None`. Pin the obvious edge so a future
-    /// refactor that swaps `iter().rev()` for some indexed access
-    /// doesn't panic in the wild.
-    #[test]
-    fn returns_none_for_empty_messages() {
-        assert_eq!(recover_last_assistant_text(&[]), None);
-    }
 }
 
 #[cfg(test)]
@@ -2448,33 +1544,6 @@ mod release_workspace_tests {
         assert!(!needs_worktree(Auto, AgentIsolation::None));
         assert!(needs_worktree(Auto, AgentIsolation::Worktree));
         assert!(!needs_worktree(Plan, AgentIsolation::Worktree));
-    }
-}
-
-#[cfg(test)]
-mod unless_cancelled_tests {
-    use super::unless_cancelled;
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_cancel_abandons_the_work() {
-        let cancel = CancellationToken::new();
-        let waiting = unless_cancelled(&cancel, std::future::pending::<()>());
-        cancel.cancel();
-        assert_eq!(waiting.await, None);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_cancelled_token_never_starts_the_work() {
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        assert_eq!(unless_cancelled(&cancel, async { 1 }).await, None);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn finished_work_keeps_its_result() {
-        let cancel = CancellationToken::new();
-        assert_eq!(unless_cancelled(&cancel, async { 1 }).await, Some(1));
     }
 }
 

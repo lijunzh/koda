@@ -26,8 +26,23 @@ pub const MAX_RUNNING: usize = 6;
 /// conversation stays in its session.
 pub const MAX_RESULT_CHARS: usize = 32_000;
 
-/// Messages waiting for a running agent's next step.
-pub type Inbox = Arc<Mutex<Vec<String>>>;
+/// Where `SendMessage` puts a message for a running agent: the sending half
+/// of its loop's command channel. The message reaches the agent as steering
+/// text before its next model call, as a steer reaches the main agent.
+pub type Inbox = tokio::sync::mpsc::Sender<crate::engine::EngineCommand>;
+
+/// The receiving half of a run's command channel, which the run takes for
+/// its loop.
+pub type Mailbox = Arc<Mutex<Option<tokio::sync::mpsc::Receiver<crate::engine::EngineCommand>>>>;
+
+/// Messages a run can hold before its loop reads them.
+const INBOX_SIZE: usize = 64;
+
+/// A new run's command channel: the table's half and the run's.
+fn channel() -> (Inbox, Mailbox) {
+    let (tx, rx) = tokio::sync::mpsc::channel(INBOX_SIZE);
+    (tx, Arc::new(Mutex::new(Some(rx))))
+}
 
 /// Where a run records the session it works in, so a later run can
 /// continue it.
@@ -116,8 +131,9 @@ pub struct Run {
     pub generation: u64,
     /// Stops this run.
     pub cancel: CancellationToken,
-    /// Messages for it while it runs.
-    pub inbox: Inbox,
+    /// Its loop's command channel, which messages for it go into while it
+    /// runs: the run takes it once.
+    pub mailbox: Mailbox,
     /// The session it works in: empty for a new agent, filled for one
     /// that continues.
     pub session: SessionSlot,
@@ -209,11 +225,12 @@ impl BgAgents {
                 break id;
             }
         };
+        let (inbox, mailbox) = channel();
         let run = Run {
             id: id.clone(),
             generation: 0,
             cancel: CancellationToken::new(),
-            inbox: Inbox::default(),
+            mailbox,
             session: SessionSlot::default(),
             waiting: Waiting::default(),
         };
@@ -225,7 +242,7 @@ impl BgAgents {
                 state: AgentState::Running,
                 started: SystemTime::now(),
                 session: Arc::clone(&run.session),
-                inbox: Arc::clone(&run.inbox),
+                inbox,
                 waiting: Arc::clone(&run.waiting),
                 cancel: run.cancel.clone(),
                 generation: 0,
@@ -290,7 +307,16 @@ impl BgAgents {
             return Delivery::Unknown;
         };
         if entry.state == AgentState::Running {
-            entry.inbox.lock().push(message.to_string());
+            // Full means 64 messages its loop hasn't read: one more is
+            // dropped rather than waited for.
+            if let Err(e) = entry
+                .inbox
+                .try_send(crate::engine::EngineCommand::QueueNext {
+                    text: message.to_string(),
+                })
+            {
+                tracing::warn!("SendMessage to {id}: {e}");
+            }
             return Delivery::Queued;
         }
         let Some(session) = entry.session.lock().clone() else {
@@ -300,18 +326,19 @@ impl BgAgents {
             return Delivery::Full;
         }
         entry.generation += 1;
+        let (inbox, mailbox) = channel();
         let run = Run {
             id: id.to_string(),
             generation: entry.generation,
             cancel: CancellationToken::new(),
-            inbox: Inbox::default(),
+            mailbox,
             session: Arc::clone(&entry.session),
             waiting: Waiting::default(),
         };
         entry.state = AgentState::Running;
         entry.prompt = message.to_string();
         entry.started = SystemTime::now();
-        entry.inbox = Arc::clone(&run.inbox);
+        entry.inbox = inbox;
         entry.waiting = Arc::clone(&run.waiting);
         entry.cancel = run.cancel.clone();
         // A notice not yet read is superseded by the new run's.
@@ -554,7 +581,11 @@ mod tests {
         let table = BgAgents::new();
         let run = table.start("explore", "look").unwrap();
         assert!(matches!(table.deliver(&run.id, "also X"), Delivery::Queued));
-        assert_eq!(run.inbox.lock().as_slice(), ["also X"]);
+        let mut mailbox = run.mailbox.lock().take().unwrap();
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(crate::engine::EngineCommand::QueueNext { text }) if text == "also X"
+        ));
         assert!(matches!(table.deliver("a999", "hi"), Delivery::Unknown));
     }
 

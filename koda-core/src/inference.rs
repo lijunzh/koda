@@ -1420,6 +1420,13 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             sink.emit(ev);
         }
 
+        // A sub-agent's loop stops at its limit: nobody is asked to extend
+        // it, and its answer goes back marked partial, as Claude Code
+        // returns a sub-agent cut off at its `maxTurns`.
+        if iteration >= hard_cap && tools.asking_agent().is_some() {
+            stats.limit = Some("iteration_cap");
+            break Ok(());
+        }
         if iteration >= hard_cap {
             let recent = loop_detector.recent_names();
             let request_id = uuid::Uuid::new_v4().to_string();
