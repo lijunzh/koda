@@ -45,7 +45,12 @@ A session is in one of three states, which every window can see:
   client) loads it if it is stored, or joins it if it is already open,
   showing everything so far, a turn halfway through included.
 - **A session closes** a minute after the last window leaves it, unless a turn
-  is still running. A turn runs to its end with no window open.
+  is still running. A turn runs to its end with no window open, but
+  background commands, background agents and a goal stop when the session
+  closes. To keep them going with no window open, as on an always-on
+  machine, set `session_unload_delay_secs` (a day is `86400`) and run
+  `koda serve` yourself: the server `koda` starts stops after ten minutes
+  with no window and no turn, closing its sessions.
 - **An approval nobody answers** is refused after a day
   (`approval_wait_timeout_secs`).
 - **An archived session** (`koda archive <id>`) is stored but left out of the

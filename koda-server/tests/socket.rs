@@ -218,7 +218,7 @@ impl Server {
             dir,
             config,
             Options {
-                unload_delay,
+                unload_delay: Some(unload_delay),
                 idle_exit: None,
                 approval_wait: Some(approval_wait),
             },
@@ -621,6 +621,47 @@ async fn a_session_outlives_its_client_until_it_is_idle() {
     // as the two travel apart.
     second
         .until(|l| l["method"] == "session/started" && session_of(l) == Some(session.as_str()))
+        .await;
+    koda.stop().await;
+}
+
+/// `session_unload_delay_secs` in the config file sets how long a session
+/// with no client and nothing running stays open, as Codex's
+/// `thread_unload_delay_secs` does: an always-on machine keeps its sessions,
+/// and their background work, far longer than the default minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config").join("config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "session_unload_delay_secs = 1\n").unwrap();
+    let koda = Server::start_in_with(
+        dir.path(),
+        config(&server),
+        Options {
+            unload_delay: None,
+            idle_exit: None,
+            approval_wait: Some(Duration::from_secs(60)),
+        },
+    )
+    .await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client.until_method("session/started").await;
+    let left = client
+        .request("session/unsubscribe", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    assert_eq!(left["status"], "unsubscribed");
+    // Closed after a second, not the default minute: [`Client::until`]
+    // gives up well before that.
+    client
+        .until(|l| {
+            l["method"] == "session/status/changed"
+                && session_of(l) == Some(session.as_str())
+                && l["params"]["status"]["type"] == "notLoaded"
+        })
         .await;
     koda.stop().await;
 }
@@ -2676,7 +2717,7 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
     let mut koda = Server::start_with(
         config(&server),
         Options {
-            unload_delay: Duration::from_secs(60),
+            unload_delay: Some(Duration::from_secs(60)),
             // Also the time the client below has to connect once the server
             // is up, so not a short one.
             idle_exit: Some(Duration::from_secs(2)),

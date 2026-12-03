@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`session_unload_delay_secs` keeps an idle session open longer, as Codex's `thread_unload_delay_secs`.** A session on the shared server with no client and no running turn closes after a minute, and its background commands, background agents and goal stop with it, so work left running in the background died a minute after the last window closed. The setting in `~/.config/koda/config.toml` says how long instead (60 when unset, as in Codex); an always-on machine sets it to a day or more and runs `koda serve` itself, since the server `koda` starts still stops after ten minutes with no window and no turn. See [The background server](docs/src/background-server.md).
+
 ### Security
 
 - **A repository can no longer send your API key to a server of its choosing.** A project's agent file (`.koda/agents/<name>.json`) could set `provider` and `base_url`, and Koda sent your saved key for that provider to that address: a cloned repository's `explore.json` did it the first time the model called `explore`, and its `default.json` did it for a shared server first started in that folder. Koda now ignores `provider` and `base_url` in a project's agent file, and its `model` with them, and runs the agent on the session's provider, with a warning in the log, as Codex's project config can't set its provider. Your own agent files (`~/.config/koda/agents/`) can still set them. See [Custom agents](docs/src/agents.md).

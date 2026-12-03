@@ -159,6 +159,11 @@ unknown key in `-c` stops the run instead.
 # Unset: 86400, a day.
 # approval_wait_timeout_secs = 3600
 
+# How long a session on the shared server stays open with no client and
+# nothing running, as Codex's `thread_unload_delay_secs`. Closing it stops
+# its background commands, background agents and goal. Unset: 60.
+# session_unload_delay_secs = 86400
+
 # Also write the log to <log_dir>/koda.log, at RUST_LOG's level. "~/" is
 # your home folder; a relative path is under ~/.config/koda/.
 # Unset: only the log database (see the Debugging chapter).
