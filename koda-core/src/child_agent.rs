@@ -81,16 +81,12 @@ use crate::engine::EngineEvent;
 pub enum AgentStatus {
     /// Reserved but the spawned future hasn't started yet.
     Pending,
-    /// Actively executing. `iter` is the current inference iteration
-    /// (1..); `0` means "started, no iter info yet" (Layer 0 default).
-    /// There is no upper bound — see #1110 / `LoopDetector` for termination.
+    /// Actively executing. Sub-agents run the main loop and send `0`, as
+    /// "started"; their steps show as their tool calls' activity.
     Running {
-        /// Current inference iteration (1..). `0` is the entry-point
-        /// placeholder emitted before the first iteration in
-        /// `run_bg_agent`; background agents update this live
-        /// (Layer 4, #1058). `u32` because #1110 removed the sub-agent
-        /// iteration cap and a meandering weak model could plausibly
-        /// exceed `u8::MAX` before context exhaustion.
+        /// The step it is on, or `0` for "started": what sub-agents send
+        /// since they run the main loop. Kept in the protocol for clients
+        /// that show it.
         iter: u32,
     },
     /// User or parent fired the cancel token. Terminal.

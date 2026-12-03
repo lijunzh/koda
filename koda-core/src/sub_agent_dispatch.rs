@@ -825,11 +825,9 @@ fn run_sub_agent<'a>(
     background: Option<&'a Background>,
 ) -> impl std::future::Future<Output = Result<String>> + Send + 'a {
     async move {
-        // #1265 item 4 PR-3: rebind context fields to the same names
-        // the body has used since pre-refactor, so the rest of this
-        // 700-line function reads exactly as before. The parent's
-        // `tools` registry is intentionally NOT bound — sub-agents
-        // build their own from `sub_config.allowed_tools`.
+        // The parent's `tools` registry is intentionally not bound:
+        // sub-agents build their own from `sub_config.allowed_tools`
+        // ([`prepare`]).
         let Parent {
             project_root,
             config: parent_config,
@@ -947,8 +945,8 @@ fn run_sub_agent<'a>(
         let sink: &dyn crate::engine::EngineSink = &fg_sink;
         // Now that the registry entry exists, transition to
         // `Running { iter: 0 }` so the overlay shows the agent as
-        // active rather than queued; the loop below pushes
-        // `Running { iter }` on every iteration.
+        // active rather than queued. Its steps show as its tool calls'
+        // activity; no per-step count is sent.
         fg_emitter.send(crate::child_agent::AgentStatus::Running { iter: 0 });
         // The terminal status goes out from `execute_sub_agent` once this
         // returns, by whichever of its exits; `_fg_guard`'s `Drop` removes
