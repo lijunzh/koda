@@ -159,6 +159,29 @@ pub fn fit_media(messages: &mut [ChatMessage], takes: &[koda_config::InputModali
     }
 }
 
+/// The messages a model call sends for `history`: the system message, the
+/// memory block, and the history with its images cut to what the model
+/// takes. The main loop's calls and a summary sent as the conversation
+/// ([`crate::compact::ConversationRequest`]) both build them here, so they
+/// match.
+pub fn request_messages(
+    system_message: &ChatMessage,
+    history: &[koda_state::db::Message],
+    memory_context: Option<&str>,
+    config: &crate::config::KodaConfig,
+) -> Vec<ChatMessage> {
+    let mut messages = assemble_messages(system_message, history, &config.model);
+    prepend_project_memory(&mut messages, memory_context);
+    // Images live in the history, so every call of the turn and every
+    // later turn sends them; cut them to what this model takes.
+    fit_media(&mut messages, &config.input_modalities());
+    // A server that won't take images inside a tool result gets them after.
+    if !config.tool_result_images() {
+        lift_tool_images(&mut messages);
+    }
+    messages
+}
+
 /// Estimate token count for a set of messages.
 ///
 /// Uses a calibrated heuristic: `chars / CHARS_PER_TOKEN + PER_MESSAGE_OVERHEAD`.

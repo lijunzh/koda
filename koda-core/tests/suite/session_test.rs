@@ -737,7 +737,7 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
 }
 
 /// A compaction turn stores its context too, as Codex's does: the model
-/// that wrote the summary. It offers no tools and sends Koda's own prompt.
+/// that wrote the summary, and the request it was asked after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_turn_stores_its_context() {
     let env = Env::new().await;
@@ -754,9 +754,10 @@ async fn a_compaction_turn_stores_its_context() {
     assert_eq!(contexts.len(), 1, "{contexts:#?}");
     assert_eq!(contexts[0].turn_id, "c1");
     assert_eq!(contexts[0].model, env.config.model);
-    assert!(contexts[0].tools.is_empty());
-    assert_eq!(contexts[0].system_prompt_sha256, None);
-    assert_eq!(contexts[0].project_memory_sha256, None);
+    // The summary is sent as the conversation's own request, so the turn
+    // records that request's tools and system prompt.
+    assert!(!contexts[0].tools.is_empty());
+    assert!(contexts[0].system_prompt_sha256.is_some());
 }
 
 /// An image sent with a prompt stays in the conversation, as in Claude

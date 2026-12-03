@@ -660,7 +660,7 @@ thresholds and have different costs:
 | Layer | Trigger | Cost | Mechanism |
 |---|---|---|---|
 | **Microcompact** (`microcompact.rs`) | Time gap since last assistant msg > 5min, AND old tool results exist | Zero LLM tokens — SQL `UPDATE` only | Replaces stale tool result bodies with `[Old tool result content cleared]` stub. Reversible by `RecallContext`. |
-| **Full compact** (`compact.rs`) | Context usage ≥ 85% before a model call (auto), past `model_post_turn_compact_threshold_percent` after a final reply (off by default), or `/compact` (manual) | One LLM call on the session's model | Summarizes everything but the newest 30% into a single synthesis message; archives originals in DB. The summarizer sees user and assistant messages whole, as Codex does, and each tool result's first 2,000 characters. Stored as a `system` row and sent as the first user message, as Codex carries its summary. |
+| **Full compact** (`compact.rs`) | Context usage ≥ 85% before a model call (auto), past `model_post_turn_compact_threshold_percent` after a final reply (off by default), or `/compact` (manual) | One LLM call on the session's model, at the session's effort | Summarizes everything but the newest 30% into a single synthesis message; archives originals in DB. The call is the request the main loop would send next with the summary instruction after it, as Codex's is, so a prompt cache reuses the conversation; it also carries the conversation's tools, which Codex leaves out (below). After a context overflow, where that request is what didn't fit, the older part goes as text instead: user and assistant messages whole, as Codex does, and each tool result's first 2,000 characters. Stored as a `system` row and sent as the first user message, as Codex carries its summary. |
 
 Both are inspired by Claude Code's identically-named layers. We adopt the
 two-layer approach because:
@@ -669,6 +669,18 @@ two-layer approach because:
   reclaim the *messages* themselves; long sessions still blow the budget.
 - **Full compact alone is too expensive**: every long pause would trigger
   an LLM round-trip just to age out a `Bash` output.
+
+**The summary call keeps the conversation's tools, unlike Codex's (decided
+by Lijun, 2026-12-03).** A prompt cache reuses only an identical start, and
+the tools sit at the start of every request Koda sends: Anthropic renders
+`tools` → `system` → `messages`, and local chat templates put them in the
+system block. Codex's empty tool list would change the request from its first
+tokens and lose the cache on every provider; keeping them helps all of them,
+and is not tied to one model family. The instruction says not to call them,
+as Qwen Code's does, and a reply with only tool calls has no summary. Until
+2026-12 the summary also went at `low` effort; on Flash-Next the effort is
+the system prompt's first line, so that alone lost the cache, and it now
+goes at the session's effort, as Codex's does.
 
 **Full compact keeps the task out of the model's hands.** Four rules, each
 from a real run or from what most peer agents do:
