@@ -4,8 +4,8 @@
 //! One table: every action (row) × trust mode (column, Auto and Plan), and
 //! the [`ToolApproval`] `check_tool()` returns for it. Approvals follow
 //! Codex's sandbox: in Auto what the kernel sandbox contains runs without
-//! asking, and only leaving the sandbox, a destructive command or a file
-//! outside the project asks. Plan runs commands in a read-only sandbox and
+//! asking, and only leaving the sandbox, a destructive command, a file
+//! outside the project or a page off WebFetch's documentation list asks. Plan runs commands in a read-only sandbox and
 //! refuses edits.
 //!
 //! Without a kernel sandbox, Auto asks before every change and Plan refuses
@@ -204,7 +204,7 @@ fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
             "web fetch",
             "WebFetch",
             json!({"url": "https://example.com", "prompt": "q"}),
-            Contained,
+            Ask,
             Ask,
         ),
         (

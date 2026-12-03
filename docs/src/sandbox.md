@@ -52,6 +52,8 @@ through Bash, inside the kernel sandbox.
 > - Network exfiltration via Bash is constrained by the sandbox's outbound
 >   network policy: commands reach only the hosts Koda's proxy allows, and
 >   a command that asks to leave the sandbox waits for your approval.
+> - `WebFetch` runs outside the sandbox, so it asks before fetching a page
+>   from a site off its documentation list, in Auto as in Plan.
 >
 > If you work with highly sensitive secrets and want file-level read
 > protection, run koda in a containerised environment with access to only
