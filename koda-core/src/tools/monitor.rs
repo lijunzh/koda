@@ -4,17 +4,18 @@
 //! to stdout to the model as an event while the conversation goes on: the
 //! model needn't poll. It is a background command like `Bash{background}`
 //! (same sandbox, same registry, stopped with the session), except that its
-//! stdout and stderr go to separate files and Koda reads its stdout as it
-//! grows.
+//! stdout and stderr are kept apart, in memory as all background output is
+//! ([`crate::tools::bg_output`]), and Koda reads its stdout as it grows.
 //!
 //! Claude Code's behaviour, kept here:
 //! - inputs `command`, `description` and `timeout_ms`: a deadline of 5
 //!   minutes by default and 30 at most, 10 at most in a session nobody
 //!   attends (`koda exec`, Claude Code's `-p`);
 //! - each stdout line is an event; lines that arrive within 200 ms reach the
-//!   model together; stderr goes to a file, not to events;
+//!   model together; stderr isn't an event;
 //! - at the deadline the watch ends and the model gets one notice, which
-//!   names the stderr file when the watch sent no events but wrote there;
+//!   quotes the end of stderr when the watch sent no events but wrote there
+//!   (Claude Code names a file; Koda keeps no output files);
 //! - "monitors that produce too many events are automatically stopped";
 //! - the same permission rules as `Bash`;
 //! - `TaskStop` stops it by its id.
@@ -28,11 +29,11 @@
 //! start of the next model step, and an idle session starts a turn for them.
 
 use crate::providers::ToolDefinition;
+use crate::tools::bg_output::BgOutput;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Claude Code's default deadline.
@@ -65,16 +66,17 @@ pub enum MonitorEnd {
     Exited(Option<i32>),
 }
 
+/// How much of stderr a silent watch's last notice quotes.
+const STDERR_LINES: usize = 20;
+const STDERR_BYTES: usize = 4_096;
+
 /// A monitor's watch on its command's output, kept in its registry entry.
-#[derive(Debug)]
 pub struct MonitorWatch {
     /// What the model said it watches for.
     pub description: String,
-    stdout: PathBuf,
-    /// The file its stderr goes to.
-    pub stderr: PathBuf,
-    /// How much of `stdout` has been read.
-    offset: u64,
+    stdout: Arc<BgOutput>,
+    /// What it printed to stderr.
+    stderr: Arc<BgOutput>,
     /// The start of a line not yet ended.
     partial: Vec<u8>,
     /// When the watch ends.
@@ -107,19 +109,23 @@ pub struct MonitorNotice {
     pub dropped: usize,
     /// Why it ended, when this is its last notice.
     pub end: Option<MonitorEnd>,
-    /// Its stderr file, named when it ended having sent no events but
-    /// written to stderr.
-    pub stderr: Option<PathBuf>,
+    /// The end of its stderr, quoted when it ended having sent no events
+    /// but written to stderr.
+    pub stderr: Option<String>,
 }
 
 impl MonitorWatch {
     /// A watch on `stdout` that ends after `deadline`.
-    pub fn new(description: String, stdout: PathBuf, stderr: PathBuf, deadline: Duration) -> Self {
+    pub fn new(
+        description: String,
+        stdout: Arc<BgOutput>,
+        stderr: Arc<BgOutput>,
+        deadline: Duration,
+    ) -> Self {
         Self {
             description,
             stdout,
             stderr,
-            offset: 0,
             partial: Vec::new(),
             deadline,
             tokens: BURST,
@@ -151,14 +157,15 @@ impl MonitorWatch {
     /// Read what the command printed since the last read; `flush` takes a
     /// last line that never ended (the command is gone).
     pub fn read(&mut self, flush: bool) {
-        if let Ok(mut file) = std::fs::File::open(&self.stdout)
-            && file.seek(SeekFrom::Start(self.offset)).is_ok()
-        {
-            let mut bytes = Vec::new();
-            if let Ok(n) = file.read_to_end(&mut bytes) {
-                self.offset += n as u64;
-                self.partial.extend_from_slice(&bytes);
-            }
+        let new = self.stdout.take();
+        if new.omitted > 0 {
+            // Bytes were left out in the middle: end the line before them.
+            let (head, tail) = new.bytes.split_at(new.omitted_at);
+            self.partial.extend_from_slice(head);
+            self.partial.push(b'\n');
+            self.partial.extend_from_slice(tail);
+        } else {
+            self.partial.extend_from_slice(&new.bytes);
         }
         while let Some(end) = self.partial.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
@@ -209,8 +216,8 @@ impl MonitorWatch {
         }
         self.since = None;
         let stderr = (ended && self.sent == 0)
-            .then(|| self.stderr.clone())
-            .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.len() > 0));
+            .then(|| self.stderr.last_lines(STDERR_LINES, STDERR_BYTES))
+            .filter(|lines| !lines.trim().is_empty());
         Some(MonitorNotice {
             id,
             description: self.description.clone(),
@@ -283,8 +290,8 @@ pub fn notice_text(notices: &[MonitorNotice]) -> String {
         }
         if let Some(stderr) = &notice.stderr {
             text.push_str(&format!(
-                "It sent no events, but its command wrote to stderr: {}\n",
-                stderr.display()
+                "It sent no events, but its command wrote to stderr:\n{}\n",
+                stderr.replace("</monitor_events>", "<\\/monitor_events>")
             ));
         }
         text.push_str("</monitor_events>\n");
@@ -337,7 +344,7 @@ impl Tool for MonitorTool {
                 grep --line-buffered ERROR`. Filter to the lines you'd act on, and include \
                 failure lines as well as success ones: silence is not success. Every pipe \
                 stage must flush per line (`grep --line-buffered`). Lines arriving within \
-                200 ms come together; stderr goes to a file, not to events. The watch ends \
+                200 ms come together; stderr isn't an event. The watch ends \
                 at its deadline (default 5 minutes, at most 30), when the command exits, or \
                 after 1,000 events, and you get one last notice; a monitor that prints too \
                 much is stopped. Stop one early with TaskStop. It runs in the same sandbox \
@@ -533,31 +540,25 @@ fn stop_agent(ctx: &ToolExecCtx<'_>, id: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
 
-    fn watch_on(dir: &std::path::Path) -> (MonitorWatch, PathBuf) {
-        let out = dir.join("out");
-        std::fs::write(&out, "").unwrap();
-        let err = dir.join("err");
-        std::fs::write(&err, "").unwrap();
-        (
-            MonitorWatch::new("errors".into(), out.clone(), err, DEFAULT_DEADLINE),
-            out,
-        )
+    /// A watch, its stdout and its stderr.
+    fn watch() -> (MonitorWatch, Arc<BgOutput>, Arc<BgOutput>) {
+        let (out, err) = (BgOutput::new(1), BgOutput::new(1));
+        let watch = MonitorWatch::new(
+            "errors".into(),
+            Arc::clone(&out),
+            Arc::clone(&err),
+            DEFAULT_DEADLINE,
+        );
+        (watch, out, err)
     }
 
-    fn append(path: &std::path::Path, text: &str) {
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(path)
-            .unwrap()
-            .write_all(text.as_bytes())
-            .unwrap();
+    fn append(output: &BgOutput, text: &str) {
+        output.push(text.as_bytes());
     }
 
     #[test]
     fn lines_wait_out_the_batch_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut watch, out) = watch_on(dir.path());
+        let (mut watch, out, _) = watch();
         append(&out, "one\ntwo\npart");
         watch.read(false);
         // The window runs from when the lines came. For the check inside
@@ -581,8 +582,7 @@ mod tests {
 
     #[test]
     fn rate_limit_drops_and_counts_after_a_burst() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut watch, out) = watch_on(dir.path());
+        let (mut watch, out, _) = watch();
         append(
             &out,
             &(0..12).map(|i| format!("line {i}\n")).collect::<String>(),
@@ -597,8 +597,7 @@ mod tests {
 
     #[test]
     fn long_lines_are_cut_and_blank_ones_skipped() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut watch, out) = watch_on(dir.path());
+        let (mut watch, out, _) = watch();
         append(&out, &format!("\n   \n{}\n", "x".repeat(5_000)));
         watch.read(false);
         std::thread::sleep(BATCH_WINDOW + Duration::from_millis(20));
@@ -609,16 +608,18 @@ mod tests {
 
     #[test]
     fn the_end_is_told_once_with_stderr_when_silent() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut watch, _) = watch_on(dir.path());
-        append(&watch.stderr.clone(), "permission denied\n");
+        let (mut watch, _, err) = watch();
+        append(&err, "permission denied\n");
         watch.end = Some(MonitorEnd::Deadline(DEFAULT_DEADLINE));
         let notice = watch.take_notice(3).unwrap();
         assert_eq!(notice.end, Some(MonitorEnd::Deadline(DEFAULT_DEADLINE)));
-        assert_eq!(notice.stderr.as_deref(), Some(watch.stderr.as_path()));
+        assert_eq!(notice.stderr.as_deref(), Some("permission denied"));
         let text = notice_text(&[notice]);
         assert!(text.contains("its deadline of 5m passed"), "{text}");
-        assert!(text.contains("wrote to stderr"), "{text}");
+        assert!(
+            text.contains("wrote to stderr:\npermission denied\n"),
+            "{text}"
+        );
         assert!(watch.take_notice(3).is_none(), "once");
         assert!(!watch.untold());
     }

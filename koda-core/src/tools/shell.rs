@@ -14,9 +14,10 @@
 //! When `background: true` the command is spawned detached and control returns
 //! immediately with the PID. Use for dev servers, file watchers, and other
 //! long-running processes. Background processes are tracked in `BgRegistry`.
-//! Their stdout and stderr go to a log file under the temp directory, and the
-//! result names it, as Claude Code does. Without it the output was lost, and a
-//! model that backgrounded a test run got nothing back.
+//! Their stdout and stderr are kept in memory, as Codex's unified exec keeps
+//! them, and the model reads them with `WriteStdin` and no chars, as Codex's
+//! `write_stdin` polls a session. There is no log file: one in a folder the
+//! sandbox can write could be swapped for a link to a file of Koda's.
 //!
 //! ## Safety
 //!
@@ -35,6 +36,7 @@
 
 use crate::engine::{EngineEvent, EngineSink};
 use crate::providers::ToolDefinition;
+use crate::tools::bg_output::BgOutput;
 use crate::tools::bg_process::{BgRegistry, MAX_BACKGROUND_LIMIT};
 use crate::tools::terminal::Terminal;
 use anyhow::Result;
@@ -113,7 +115,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             a marker in the middle naming the omitted lines; narrow the command \
             (grep, sed -n 'A,Bp') to see them. \
             Set background=true for long-running processes (dev servers, watchers) \
-            — returns immediately with the PID and a log file holding the output{bg_localhost}. \
+            — returns immediately with the PID; read its output with WriteStdin{bg_localhost}. \
             Run a command whose result you need, such as tests, in the foreground \
             with a longer timeout instead. \
             Set tty=true for a program that waits for typed input (a REPL, a debugger, \
@@ -151,7 +153,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "type": "boolean",
                     "description": "Run in background and return immediately with PID (default: false). \
                         Use for dev servers, file watchers, and other long-running processes. \
-                        Its stdout and stderr go to a log file named in the result."
+                        Its stdout and stderr are kept for WriteStdin with no chars to read."
                 },
                 "tty": {
                     "type": "boolean",
@@ -299,8 +301,8 @@ pub async fn run_shell_command(
             ),
             _ => {}
         }
-        if let Some((pid, terminal)) = terminal {
-            let output = terminal.read(FIRST_OUTPUT_WAIT).await;
+        if let Some(output) = terminal {
+            let output = output.read(FIRST_OUTPUT_WAIT).await;
             let status = settled_status(bg, pid, output.closed).await;
             msg.push_str(&terminal_report(&output, status));
         }
@@ -524,8 +526,8 @@ fn timeout_message(timeout_secs: u64, asked: Option<u64>, command: &str) -> Stri
     match asked {
         Some(asked) if asked > MAX_TIMEOUT_SECS => format!(
             "Command timed out after {timeout_secs}s, the most a foreground command gets \
-             ({asked}s was asked for). Run it with background=true and read its log \
-             instead: {command}"
+             ({asked}s was asked for). Run it with background=true and read its output \
+             with WriteStdin instead: {command}"
         ),
         _ => format!("Command timed out after {timeout_secs}s: {command}"),
     }
@@ -656,27 +658,6 @@ async fn read_streams(
     Ok(())
 }
 
-/// A new log file for a background command's output, under
-/// `<temp dir>/koda-bg/`. Reads are unrestricted, so the model can `Read` it,
-/// and the kernel sandbox already lets commands write to the temp directory.
-fn background_log() -> Result<(std::path::PathBuf, std::fs::File)> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join("koda-bg");
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| anyhow::anyhow!("Failed to create {}: {e}", dir.display()))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = dir.join(format!("{}-{stamp}-{n}.log", std::process::id()));
-    let file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| anyhow::anyhow!("Failed to create {}: {e}", path.display()))?;
-    Ok((path, file))
-}
-
 /// Whether a Bash call asks to run outside the sandbox. The user approves
 /// each such call: [`BashTool::classify`] makes it `Destructive`, which asks
 /// in every mode and is refused where no one can answer (sub-agents, Plan,
@@ -745,12 +726,10 @@ fn command_for(
     }
 }
 
-/// A background command's PID and terminal, when it was started with `tty`.
-type StartedTerminal = (u32, Arc<Terminal>);
-
 /// Spawn a command in the background and register it.
 ///
-/// Returns immediately with PID, log file and instructions. Sync because
+/// Returns immediately with the PID and instructions, and the command's
+/// output when it was started with `tty`, for its first second. Sync because
 /// `spawn()` doesn't need to await — only `output()` / `wait()` block.
 #[allow(clippy::too_many_arguments)]
 fn spawn_background(
@@ -765,23 +744,17 @@ fn spawn_background(
     policy: &koda_sandbox::SandboxPolicy,
     egress: Egress,
     caller_spawner: Option<u32>,
-) -> Result<(String, u32, Option<StartedTerminal>)> {
+) -> Result<(String, u32, Option<Arc<BgOutput>>)> {
     // Spawn via sandbox wrapper (enforced for all trust modes).
-    // No stdin, so the process doesn't block on terminal I/O; stdout and
-    // stderr share one append-mode log, in the order they were written.
     // Phase 5 PR-2 of #934: policy threaded in from the registry
     // (see comment on `run_shell_command` above for the threading rationale).
-    let (log_path, log) = background_log()?;
     let serve = match &egress {
         Egress::Sandboxed { loopback, .. } => loopback.serve.clone(),
         Egress::Unsandboxed => None,
     };
-    let stderr_log = log
-        .try_clone()
-        .map_err(|e| anyhow::anyhow!("Failed to share {}: {e}", log_path.display()))?;
-    // With a terminal, the command reads and writes it, and Koda's end of it
-    // goes to the log; it also leads its own group, as `isolate` makes it.
-    // The sandbox opens that one terminal to it.
+    // With a terminal, the command reads and writes it, and Koda reads its
+    // end; it also leads its own group, as `isolate` makes it. The sandbox
+    // opens that one terminal to it.
     let pty = if tty {
         let opened = koda_sandbox::pty::open()
             .and_then(|pty| koda_sandbox::pty::device_path(&pty.terminal).map(|path| (pty, path)))
@@ -798,37 +771,48 @@ fn spawn_background(
         }
         None => command_for(spawned, project_root, trust, policy, egress)?,
     };
-    let controller = if let Some((pty, _)) = pty {
-        drop(stderr_log);
+    let (controller, pipe) = if let Some((pty, _)) = pty {
         koda_sandbox::pty::attach(&mut cmd, &pty.terminal)
             .map_err(|e| anyhow::anyhow!("Failed to open a terminal: {e}"))?;
-        Some((pty.controller, log))
+        (Some(pty.controller), None)
     } else {
+        // No stdin, so the process doesn't block on terminal I/O; stdout and
+        // stderr share one pipe, so Koda keeps them in the order written.
+        let (reader, writer) = std::io::pipe()
+            .map_err(|e| anyhow::anyhow!("Failed to open a pipe for its output: {e}"))?;
+        let stderr = writer
+            .try_clone()
+            .map_err(|e| anyhow::anyhow!("Failed to open a pipe for its output: {e}"))?;
         cmd.stdin(std::process::Stdio::null())
-            .stdout(log)
-            .stderr(stderr_log);
+            .stdout(writer)
+            .stderr(stderr);
         // Its own group, so the registry can find the ports its children
         // listen on and stop them with it (`npm run dev` and its server).
         process_group::isolate(&mut cmd);
-        None
+        (None, Some(reader))
     };
     let child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("Failed to spawn background command: {e}"))?;
-    // The command has its copies of the terminal; ours must close, or the
-    // terminal never reports that the command is done.
+    // The command has its copies of the terminal or pipe; ours must close, or
+    // Koda never sees that the command is done.
     drop(cmd);
+    let output = BgOutput::new(1);
 
     let pid = child
         .id()
         .ok_or_else(|| anyhow::anyhow!("Spawned process has no PID (already exited)"))?;
 
     bg.insert(pid, command.to_string(), child, caller_spawner);
-    bg.set_log(pid, log_path.clone());
+    bg.set_output(pid, Arc::clone(&output));
     if let Some(socket) = serve {
         bg.set_loopback_socket(pid, socket);
     }
-    let log = log_path.display();
+    if let Some(reader) = pipe {
+        output
+            .drain(reader)
+            .map_err(|e| anyhow::anyhow!("Failed to read its output: {e}"))?;
+    }
     // The session tells the model when its own commands exit; a
     // sub-agent's are stopped when it ends.
     let told = if caller_spawner.is_none() {
@@ -837,29 +821,30 @@ fn spawn_background(
     } else {
         ""
     };
-    if let Some((controller, log_file)) = controller {
+    if let Some(controller) = controller {
         let terminal = Arc::new(
-            Terminal::start(controller, log_file)
+            Terminal::start(controller, &output)
                 .map_err(|e| anyhow::anyhow!("Failed to read the terminal: {e}"))?,
         );
-        bg.set_terminal(pid, Arc::clone(&terminal));
+        bg.set_terminal(pid, terminal);
         return Ok((
             format!(
                 "Background process started with a terminal.\n  PID:     {pid}\n  \
-                 Command: {command}\n  Output:  {log} (everything it printed)\n\
+                 Command: {command}\n\
                  Type into it with WriteStdin{{pid: {pid}, chars: \"...\"}}: end a line with \
                  \"\\n\", and \"\\u0003\" is Ctrl+C. WriteStdin with no chars waits for more \
                  output.\n{told}To stop:  Bash{{command: \"kill {pid}\"}}\n\
                  Note: process will be stopped automatically when the session ends."
             ),
             pid,
-            Some((pid, terminal)),
+            Some(output),
         ));
     }
     Ok((
         format!(
             "Background process started.\n  PID:     {pid}\n  Command: {command}\n  \
-         Output:  {log} (stdout and stderr; read it with Read, or Bash{{command: \"tail -50 {log}\"}})\n\
+         Output:  read what it printed since the last read (stdout and stderr) with \
+         WriteStdin{{pid: {pid}}}\n\
          {told}Still running?  Bash{{command: \"kill -0 {pid}\"}}\n\
          To stop:  Bash{{command: \"kill {pid}\"}}\n\
          Send either on its own, not chained with other commands, and Koda \
@@ -872,9 +857,9 @@ fn spawn_background(
 }
 
 /// Start `Monitor`'s command: a background command in the sandbox, as
-/// [`spawn_background`] starts one, whose stdout and stderr go to separate
-/// files, since its stdout lines are the monitor's events. Returns its PID,
-/// the monitor's id.
+/// [`spawn_background`] starts one, whose stdout and stderr are kept apart,
+/// since its stdout lines are the monitor's events. Returns its PID, the
+/// monitor's id.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_monitor(
     project_root: &Path,
@@ -887,8 +872,11 @@ pub(crate) async fn spawn_monitor(
     description: &str,
     deadline: std::time::Duration,
 ) -> Result<u32> {
-    let (out_path, out) = background_log()?;
-    let (err_path, err) = background_log()?;
+    let pipe = || {
+        std::io::pipe().map_err(|e| anyhow::anyhow!("Failed to open a pipe for its output: {e}"))
+    };
+    let (out_reader, out_writer) = pipe()?;
+    let (err_reader, err_writer) = pipe()?;
     let loopback = koda_sandbox::Loopback {
         serve: loopback_socket(proxy_port),
         ..bg.loopback().await
@@ -906,8 +894,8 @@ pub(crate) async fn spawn_monitor(
         },
     )?;
     cmd.stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(err);
+        .stdout(out_writer)
+        .stderr(err_writer);
     process_group::isolate(&mut cmd);
     let child = cmd
         .spawn()
@@ -916,8 +904,10 @@ pub(crate) async fn spawn_monitor(
     let pid = child
         .id()
         .ok_or_else(|| anyhow::anyhow!("The monitor's command has no PID (already exited)"))?;
+    let (stdout, stderr) = (BgOutput::new(1), BgOutput::new(1));
     bg.insert(pid, command.to_string(), child, None);
-    bg.set_log(pid, out_path.clone());
+    // Its stdout settles its exit; the watch reads it, and nothing else may.
+    bg.set_output(pid, Arc::clone(&stdout));
     if let Some(socket) = serve {
         bg.set_loopback_socket(pid, socket);
     }
@@ -925,11 +915,18 @@ pub(crate) async fn spawn_monitor(
         pid,
         crate::tools::monitor::MonitorWatch::new(
             description.to_string(),
-            out_path,
-            err_path,
+            Arc::clone(&stdout),
+            Arc::clone(&stderr),
             deadline,
         ),
     );
+    let read = |output: &Arc<BgOutput>, reader| {
+        output
+            .drain(reader)
+            .map_err(|e| anyhow::anyhow!("Failed to read the monitor's output: {e}"))
+    };
+    read(&stdout, out_reader)?;
+    read(&stderr, err_reader)?;
     Ok(pid)
 }
 
@@ -974,22 +971,17 @@ pub(crate) async fn settled_status(
     }
 }
 
-/// What a terminal printed, for the model: plain text, cut to the shell
-/// output budget around a marker, then whether the process is still running.
+/// What a background command printed, for the model: plain text, cut to the
+/// shell output budget around a marker, then whether the process is still
+/// running.
 pub(crate) fn terminal_report(
-    output: &crate::tools::terminal::Output,
+    output: &crate::tools::bg_output::Output,
     status: Option<crate::tools::bg_process::BgProcessStatus>,
 ) -> String {
     use crate::tools::bg_process::BgProcessStatus;
-    let text = crate::tools::terminal::plain_text(&output.bytes);
+    let text = output.text();
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut out = String::from("\n\n");
-    if output.dropped > 0 {
-        out.push_str(&format!(
-            "[{} earlier bytes dropped; the log has them]\n",
-            output.dropped
-        ));
-    }
     if lines.iter().all(|line| line.trim().is_empty()) {
         out.push_str("(no new output)");
     } else {
@@ -1789,32 +1781,32 @@ mod tests {
         }
     }
 
+    /// The PID a background start's result names.
+    fn started_pid(started: &ShellOutput) -> Option<u32> {
+        started
+            .summary
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("PID:"))
+            .and_then(|rest| rest.trim().parse().ok())
+    }
+
     /// For a failure message: how the registry's background commands stand,
     /// and what the one `started` reports has printed. A command the sandbox
-    /// couldn't start exits at once, and only its log says why: on Linux CI a
-    /// background `sleep 60` has "exited with code 1" with nothing else to go
-    /// on (2026-11-15 and 16).
+    /// couldn't start exits at once, and only its output says why: on Linux
+    /// CI a background `sleep 60` has "exited with code 1" with nothing else
+    /// to go on (2026-11-15 and 16).
     fn background_report(registry: &BgRegistry, started: &ShellOutput) -> String {
         let commands: Vec<_> = registry
             .snapshot()
             .into_iter()
             .map(|s| (s.pid, s.command, s.status))
             .collect();
-        let log = started
-            .summary
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("Output:"))
-            .and_then(|rest| rest.trim().split(' ').next())
-            .map(std::path::PathBuf::from);
-        let printed = match &log {
-            Some(log) => match std::fs::read_to_string(log) {
-                Ok(text) if text.is_empty() => format!("{}: (empty)", log.display()),
-                Ok(text) => format!("{}:\n{text}", log.display()),
-                Err(e) => format!("{}: unreadable: {e}", log.display()),
-            },
-            None => format!("no log named in: {}", started.summary),
+        let printed = match started_pid(started).and_then(|pid| registry.transcript(pid)) {
+            Some(text) if text.is_empty() => "(empty)".to_string(),
+            Some(text) => format!("\n{text}"),
+            None => format!("no output kept for: {}", started.summary),
         };
-        format!("background commands (PID, command, status): {commands:?}\nlog {printed}")
+        format!("background commands (PID, command, status): {commands:?}\noutput {printed}")
     }
     use crate::tools::bg_process::{BgProcessStatus, BgRegistry};
 
@@ -2104,7 +2096,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_monitor_stops_at_its_deadline_and_names_stderr_when_silent() {
+    async fn a_monitor_stops_at_its_deadline_and_quotes_stderr_when_silent() {
         use crate::tools::monitor::MonitorEnd;
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2122,7 +2114,11 @@ mod tests {
         let notices = notices_until_end(&registry, std::time::Duration::from_secs(40)).await;
         let last = notices.last().expect("an end notice");
         assert_eq!(last.end, Some(MonitorEnd::Deadline(deadline)));
-        assert!(last.stderr.is_some(), "silent, but it wrote to stderr");
+        assert_eq!(
+            last.stderr.as_deref(),
+            Some("cannot open log"),
+            "silent, but it wrote to stderr"
+        );
         assert_ne!(registry.status(pid), Some(BgProcessStatus::Running));
     }
 
@@ -2496,13 +2492,15 @@ mod tests {
         );
     }
 
-    /// The output of a background command lands in the log the result
-    /// names, stdout and stderr both, and a passed timeout is reported as
-    /// ignored. Before, both streams went to /dev/null and the result said
-    /// nothing about either (seen on Ornith: a backgrounded test run with
-    /// `timeout: 600` came back with only a PID).
+    /// The output of a background command is kept in memory, stdout and
+    /// stderr both, and `WriteStdin`'s read returns it; a passed timeout is
+    /// reported as ignored. Before, both streams went to /dev/null and the
+    /// result said nothing about either (seen on Ornith: a backgrounded test
+    /// run with `timeout: 600` came back with only a PID). Then they went to
+    /// a log file in the temp folder, which a sandboxed command could swap
+    /// for a link to one of Koda's own files.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn background_output_goes_to_the_named_log() {
+    async fn background_output_is_kept_in_memory() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
         let args = serde_json::json!({
@@ -2530,34 +2528,39 @@ mod tests {
             "{}",
             result.summary
         );
-        let log = result
-            .summary
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("Output:"))
-            .and_then(|rest| rest.trim().split(' ').next())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| panic!("no log path in {}", result.summary));
-        // Both lines are in the log once the sandboxed shell has run, which
-        // a busy runner can take seconds to start: wait up to 30 s for them.
+        assert!(
+            result.summary.contains("WriteStdin{pid: ") && !result.summary.contains("tail -50"),
+            "no file to name: {}",
+            result.summary
+        );
+        let pid = started_pid(&result).unwrap_or_else(|| panic!("no PID in {}", result.summary));
+        let (output, terminal) = registry.output_as_caller(pid, None).unwrap();
+        assert!(terminal.is_none());
+        // Both lines are there once the sandboxed shell has run, which a busy
+        // runner can take seconds to start: read for up to 30 s.
         let mut text = String::new();
-        for _ in 0..600 {
-            text = std::fs::read_to_string(&log).unwrap_or_default();
-            if text.contains("to-stdout") && text.contains("to-stderr") {
+        for _ in 0..60 {
+            let read = output.read(std::time::Duration::from_millis(500)).await;
+            text.push_str(&read.text());
+            if read.closed {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert!(
-            text.contains("to-stdout"),
-            "log {}: {text:?}",
-            log.display()
+        assert!(text.contains("to-stdout"), "{text:?}");
+        assert!(text.contains("to-stderr"), "{text:?}");
+        assert_eq!(
+            output.take(),
+            crate::tools::bg_output::Output {
+                closed: true,
+                ..Default::default()
+            },
+            "read once"
         );
+        let all = registry.transcript(pid).unwrap();
         assert!(
-            text.contains("to-stderr"),
-            "log {}: {text:?}",
-            log.display()
+            all.contains("to-stdout") && all.contains("to-stderr"),
+            "{all:?}"
         );
-        let _ = std::fs::remove_file(&log);
     }
 
     /// Phase E of #996 regression: when a sub-agent (caller_spawner =
@@ -3293,17 +3296,11 @@ mod tests {
             true,
         )
         .await;
-        let log = started
-            .summary
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("Output:"))
-            .and_then(|rest| rest.trim().split(' ').next())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| panic!("no log in {}", started.summary));
+        let pid = started_pid(&started).unwrap_or_else(|| panic!("no PID in {}", started.summary));
         // A busy CI runner can take a while to start Python in the sandbox.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let port = loop {
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let text = registry.transcript(pid).unwrap_or_default();
             let announced = text
                 .split("port ")
                 .nth(1)

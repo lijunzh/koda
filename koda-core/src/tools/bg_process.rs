@@ -43,6 +43,7 @@
 //! the spawning thread, the reaper, and the cleanup path all touch it.
 
 use crate::child_agent::CancelOutcome;
+use crate::tools::bg_output::BgOutput;
 use crate::tools::terminal::Terminal;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -95,8 +96,6 @@ pub struct BgProcessSnapshot {
     /// Other PIDs seen in this entry's group (a server its shell started with
     /// `&`), so a check after the group is gone still knows them as Koda's.
     pub members: Vec<u32>,
-    /// The file its output goes to.
-    pub log: Option<std::path::PathBuf>,
 }
 
 /// Metadata stored alongside the child handle.
@@ -124,8 +123,12 @@ struct BgEntry {
     /// The command's terminal, when it was started with `tty`: what
     /// `WriteStdin` types into.
     terminal: Option<Arc<Terminal>>,
-    /// The file its output goes to.
-    log: Option<std::path::PathBuf>,
+    /// What it printed, kept in memory as Codex keeps it: what `WriteStdin`
+    /// reads and the exit notice quotes. `None` for a group taken over from
+    /// a foreground call, whose output went to that call.
+    output: Option<Arc<BgOutput>>,
+    /// When the reaper saw the group gone.
+    exited_at: Option<Instant>,
     /// Its exit has been handed out by [`BgRegistry::take_exits`].
     reported: bool,
     /// How long it may run, in a session with a time limit for background
@@ -145,7 +148,11 @@ struct BgEntry {
 
 /// The most of a command's output an exit notice quotes.
 const NOTICE_TAIL_LINES: usize = 20;
-const NOTICE_TAIL_BYTES: u64 = 4_096;
+const NOTICE_TAIL_BYTES: usize = 4_096;
+
+/// How long an exit waits for the last of the command's output: a process
+/// that left the group can hold its pipe open after the group is gone.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// What the model is told when background commands exit: each one's
 /// command, exit code, run time and the end of its output, which is the
@@ -171,15 +178,10 @@ pub fn exit_notice(exits: &[BgExit]) -> String {
             exit.command,
             ran(exit.ran)
         ));
-        if let Some(log) = &exit.log {
-            text.push_str(&format!("Output: {}\n", log.display()));
-            match tail(log) {
-                Some(tail) if !tail.is_empty() => {
-                    text.push_str(&format!("Its last lines:\n{tail}\n"));
-                }
-                Some(_) => text.push_str("It printed nothing.\n"),
-                None => {}
-            }
+        match exit.last_lines.as_deref() {
+            Some("") => text.push_str("It printed nothing.\n"),
+            Some(lines) => text.push_str(&format!("Its last lines:\n{lines}\n")),
+            None => {}
         }
         text.push_str("</background_command_exited>\n");
     }
@@ -196,28 +198,6 @@ fn ran(ran: Duration) -> String {
     }
 }
 
-/// The last lines of a log, at most [`NOTICE_TAIL_LINES`] from its last
-/// [`NOTICE_TAIL_BYTES`]. `None` when it can't be read.
-fn tail(log: &std::path::Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(log).ok()?;
-    let length = file.metadata().ok()?.len();
-    let start = length.saturating_sub(NOTICE_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    // A cut start is a partial line; leave it out.
-    let text = if start > 0 {
-        text.split_once('\n').map_or("", |(_, rest)| rest)
-    } else {
-        &text
-    };
-    let lines: Vec<&str> = text.trim_end().lines().collect();
-    let keep = lines.len().saturating_sub(NOTICE_TAIL_LINES);
-    Some(lines[keep..].join("\n"))
-}
-
 /// A background command that exited by itself, for the session to tell the
 /// model, as Claude Code tells Claude when a background task finishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,8 +210,9 @@ pub struct BgExit {
     pub code: Option<i32>,
     /// How long it ran, about: until the exit was noticed.
     pub ran: Duration,
-    /// The file its output went to.
-    pub log: Option<std::path::PathBuf>,
+    /// The end of what it printed ([`NOTICE_TAIL_LINES`] lines at most),
+    /// empty when it printed nothing; `None` when Koda kept no output.
+    pub last_lines: Option<String>,
     /// The time limit that stopped it, if that's what ended it.
     pub limit: Option<Duration>,
 }
@@ -282,7 +263,8 @@ impl BgRegistry {
                 members: Vec::new(),
                 loopback_socket: None,
                 terminal: None,
-                log: None,
+                output: None,
+                exited_at: None,
                 reported: false,
                 limit: None,
                 monitor: None,
@@ -314,7 +296,8 @@ impl BgRegistry {
                 members: Vec::new(),
                 loopback_socket: None,
                 terminal: None,
-                log: None,
+                output: None,
+                exited_at: None,
                 reported: false,
                 limit: None,
                 monitor: None,
@@ -372,7 +355,6 @@ impl BgRegistry {
                 status: e.status,
                 spawner: e.spawner,
                 members: e.members.clone(),
-                log: e.log.clone(),
             })
             .collect();
         out.sort_by_key(|s| s.pid);
@@ -440,6 +422,7 @@ impl BgRegistry {
             if !koda_sandbox::process_group::group_alive(*group) {
                 let code = entry.leader_code.filter(|c| *c >= 0);
                 entry.status = BgProcessStatus::Exited { code };
+                entry.exited_at = Some(Instant::now());
             }
         }
     }
@@ -526,22 +509,35 @@ fn kill_command(group: u32, child: Option<&mut Child>) -> std::io::Result<()> {
     }
 }
 
-/// Why [`BgRegistry::terminal_as_caller`] found no terminal.
+/// Why [`BgRegistry::output_as_caller`] found nothing to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalLookup {
+pub enum OutputLookup {
     /// No background process has this PID.
     NotFound,
     /// Another agent started it (Model E).
     Forbidden,
-    /// It was started without `tty`, so it has no terminal to type into.
-    NoTerminal,
+    /// A foreground call left it running: its output went to that call.
+    NoOutput,
+    /// `Monitor` started it: its stdout lines reach the model as events.
+    Monitor,
+}
+
+impl BgEntry {
+    /// Whether its exit can be reported: all its output has arrived, or
+    /// [`OUTPUT_GRACE`] has passed since the group was gone.
+    fn settled(&self) -> bool {
+        self.output.as_ref().is_none_or(|output| output.closed())
+            || self
+                .exited_at
+                .is_some_and(|at| at.elapsed() >= OUTPUT_GRACE)
+    }
 }
 
 impl BgRegistry {
-    /// Record the file `pid`'s output goes to.
-    pub fn set_log(&self, pid: u32, log: std::path::PathBuf) {
+    /// Record where `pid`'s output is kept.
+    pub fn set_output(&self, pid: u32, output: Arc<BgOutput>) {
         if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
-            entry.log = Some(log);
+            entry.output = Some(output);
         }
     }
 
@@ -560,6 +556,7 @@ impl BgRegistry {
             .filter_map(|(pid, entry)| {
                 let code = match entry.status {
                     BgProcessStatus::Running => return None,
+                    BgProcessStatus::Exited { .. } if !entry.settled() => return None,
                     BgProcessStatus::Killed if !entry.timed_out => {
                         entry.reported = true;
                         return None;
@@ -573,7 +570,10 @@ impl BgRegistry {
                     command: entry.command.clone(),
                     code,
                     ran: now.saturating_duration_since(entry.started_at),
-                    log: entry.log.clone(),
+                    last_lines: entry
+                        .output
+                        .as_ref()
+                        .map(|output| output.last_lines(NOTICE_TAIL_LINES, NOTICE_TAIL_BYTES)),
                     limit: entry.limit.filter(|_| entry.timed_out),
                 })
             })
@@ -593,7 +593,8 @@ impl BgRegistry {
                 && entry.spawner.is_none()
                 && !entry.adopted
                 && entry.monitor.is_none()
-                && (matches!(entry.status, BgProcessStatus::Exited { .. }) || entry.timed_out)
+                && ((matches!(entry.status, BgProcessStatus::Exited { .. }) && entry.settled())
+                    || entry.timed_out)
         })
     }
 
@@ -623,6 +624,7 @@ impl BgRegistry {
         self.reap();
         let mut guard = self.inner.lock().unwrap();
         for (pid, entry) in guard.iter_mut() {
+            let settled = entry.settled();
             let Some(watch) = entry.monitor.as_mut() else {
                 continue;
             };
@@ -645,6 +647,8 @@ impl BgRegistry {
                         watch.end = Some(end);
                     }
                 }
+                // Until the last of its output has arrived.
+                BgProcessStatus::Exited { .. } if !settled => watch.read(false),
                 BgProcessStatus::Exited { code } => {
                     watch.read(true);
                     watch.end = Some(MonitorEnd::Exited(code));
@@ -728,20 +732,35 @@ impl BgRegistry {
         }
     }
 
-    /// The terminal of background process `pid`, if the caller started it
-    /// with one. Same Model E rule as [`Self::kill_as_caller`]. An exited
-    /// process keeps its terminal, so its last output can still be read.
-    pub fn terminal_as_caller(
+    /// The output of background process `pid`, and its terminal if it was
+    /// started with one, for the caller that started it. Same Model E rule as
+    /// [`Self::kill_as_caller`]. An exited process keeps its output, so its
+    /// last lines can still be read.
+    pub fn output_as_caller(
         &self,
         pid: u32,
         caller_spawner: Option<u32>,
-    ) -> Result<Arc<Terminal>, TerminalLookup> {
+    ) -> Result<(Arc<BgOutput>, Option<Arc<Terminal>>), OutputLookup> {
         let guard = self.inner.lock().unwrap();
-        let entry = guard.get(&pid).ok_or(TerminalLookup::NotFound)?;
+        let entry = guard.get(&pid).ok_or(OutputLookup::NotFound)?;
         if entry.spawner != caller_spawner {
-            return Err(TerminalLookup::Forbidden);
+            return Err(OutputLookup::Forbidden);
         }
-        entry.terminal.clone().ok_or(TerminalLookup::NoTerminal)
+        if entry.monitor.is_some() {
+            return Err(OutputLookup::Monitor);
+        }
+        let output = entry.output.clone().ok_or(OutputLookup::NoOutput)?;
+        Ok((output, entry.terminal.clone()))
+    }
+
+    /// Everything kept of what `pid` printed: for tests and failure messages.
+    pub fn transcript(&self, pid: u32) -> Option<String> {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .get(&pid)?
+            .output
+            .as_ref()
+            .map(|output| output.transcript())
     }
 
     /// The status of background process `pid`, freshly reaped.
@@ -946,16 +965,30 @@ mod tests {
         }
     }
 
+    /// `sh -c script` as [`spawn_script`] starts it, its stdout and stderr
+    /// kept in memory as a background command's are.
+    fn spawn_with_output(script: &str) -> (u32, Child, Arc<BgOutput>) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .process_group(0)
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .spawn()
+            .expect("spawn sh");
+        let output = BgOutput::new(1);
+        output.drain(reader).unwrap();
+        (child.id().expect("pid"), child, output)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_exit_is_handed_out_once_with_its_code_and_log() {
+    async fn an_exit_is_handed_out_once_with_its_code_and_last_lines() {
         let reg = BgRegistry::new();
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("out.log");
-        let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
-        std::fs::write(&log, lines).unwrap();
-        let (pid, child) = spawn_script("exit 3");
+        let (pid, child, output) =
+            spawn_with_output("for n in $(seq 1 30); do echo line $n; done; echo oops >&2; exit 3");
         reg.insert(pid, "make it".into(), child, None);
-        reg.set_log(pid, log.clone());
+        reg.set_output(pid, output);
         until_exited(&reg).await;
         assert!(!reg.any_running());
 
@@ -963,16 +996,19 @@ mod tests {
         assert_eq!(exits.len(), 1);
         assert_eq!(exits[0].pid, pid);
         assert_eq!(exits[0].code, Some(3));
-        assert_eq!(exits[0].log.as_deref(), Some(log.as_path()));
         assert!(reg.take_exits().is_empty(), "once");
         assert!(!reg.has_exits());
 
         let notice = exit_notice(&exits);
         assert!(notice.contains(&format!("<background_command_exited pid=\"{pid}\">")));
         assert!(notice.contains("Command: make it\nResult: exit code 3"));
-        assert!(notice.contains("line 30"), "{notice}");
-        assert!(notice.contains("line 11\n"), "the last 20 lines: {notice}");
-        assert!(!notice.contains("line 10\n"), "{notice}");
+        assert!(
+            notice.contains("line 30\noops"),
+            "stderr too, in order: {notice}"
+        );
+        assert!(notice.contains("line 12\n"), "the last 20 lines: {notice}");
+        assert!(!notice.contains("line 11\n"), "{notice}");
+        assert!(!notice.contains("Output:"), "no file to name: {notice}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

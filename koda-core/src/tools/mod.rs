@@ -51,6 +51,7 @@ pub use koda_command::ToolEffect;
 /// Sub-agent invocation tool (`InvokeAgent`, `ListAgents`).
 pub mod agent;
 pub mod ask_user;
+pub mod bg_output;
 pub mod bg_process;
 /// `Cargo` tool: sandboxed cargo runs with parsed compiler and test output.
 pub mod cargo;
