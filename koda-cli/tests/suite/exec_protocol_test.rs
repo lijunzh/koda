@@ -15,7 +15,7 @@ fn koda_bin() -> String {
     env!("CARGO_BIN_EXE_koda").to_string()
 }
 
-/// A non-streaming reply, which is how sub-agents and summaries call.
+/// A non-streaming reply, which is how sub-agents call.
 fn plain(reply: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "choices": [{"message": reply, "finish_reason": "stop"}],
@@ -548,15 +548,14 @@ async fn filling_stub() -> FakeLlmServer {
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let request = body(request);
-            if request["stream"] != json!(true) {
+            if koda_test_utils::openai::is_summary_request(&request) {
                 *summarized.lock().unwrap() = true;
-                return ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"role": "assistant", "content": "<summary>Read notes.</summary>"},
-                        "finish_reason": "stop",
-                    }],
-                    "usage": {"prompt_tokens": 70, "completion_tokens": 7},
-                }));
+                return koda_test_utils::openai::summary_reply(
+                    &request,
+                    "<summary>Read notes.</summary>",
+                    70,
+                    7,
+                );
             }
             if *summarized.lock().unwrap() {
                 return text("Done.");

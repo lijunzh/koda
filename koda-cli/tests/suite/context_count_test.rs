@@ -6,7 +6,7 @@
 
 use koda_test_utils::log::{log_line, read_log};
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
-use koda_test_utils::openai::sse;
+use koda_test_utils::openai::{is_summary_request, sse, summary_reply};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -49,13 +49,8 @@ async fn run_koda(usage: Value) -> String {
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
-            if body["stream"] != json!(true) {
-                return ResponseTemplate::new(200).set_body_json(json!({
-                    "choices": [{
-                        "message": {"role": "assistant", "content": "<summary>Read notes.</summary>"},
-                        "finish_reason": "stop",
-                    }],
-                }));
+            if is_summary_request(&body) {
+                return summary_reply(&body, "<summary>Read notes.</summary>", 300, 30);
             }
             let turn = turns.fetch_add(1, Ordering::SeqCst);
             if turn < READS {

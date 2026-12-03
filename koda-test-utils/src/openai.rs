@@ -27,6 +27,47 @@ pub fn sse(chunks: &[Value]) -> ResponseTemplate {
         .set_body_string(body)
 }
 
+/// The line every compaction summary request carries, at the start of
+/// its instruction.
+pub const SUMMARY_INSTRUCTION: &str = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.";
+
+/// Whether `body`, a chat request, asks for a compaction summary. The
+/// summary goes as the conversation with the instruction after it, streamed
+/// like any turn, or after a context overflow as one message of text; the
+/// instruction is in both.
+pub fn is_summary_request(body: &Value) -> bool {
+    body["messages"].as_array().is_some_and(|messages| {
+        messages.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|text| text.contains(SUMMARY_INSTRUCTION))
+        })
+    })
+}
+
+/// A summary reply to `body`, `prompt` tokens in and `completion` out:
+/// streamed when the request streams, else one JSON reply.
+pub fn summary_reply(body: &Value, text: &str, prompt: u32, completion: u32) -> ResponseTemplate {
+    if body["stream"] == json!(true) {
+        return sse(&[
+            json!({"choices": [{"delta": {"content": text}}]}),
+            json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            usage(prompt, completion),
+        ]);
+    }
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "application/json")
+        .set_body_string(
+            json!({
+                "id": "c", "object": "chat.completion", "model": "stub",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": text}}],
+                "usage": {"prompt_tokens": prompt, "completion_tokens": completion},
+            })
+            .to_string(),
+        )
+}
+
 /// The usage chunk a stream ends with.
 pub fn usage(prompt: u32, completion: u32) -> Value {
     json!({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": completion}})

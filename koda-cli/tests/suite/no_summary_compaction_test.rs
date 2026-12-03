@@ -3,13 +3,14 @@
 //! The no-summary path runs only when a summary fails, so eval runs never
 //! reach it and the unit tests in `compact_reasoning_test.rs` stop at the
 //! database. These run the `koda` binary against a local OpenAI-compatible
-//! stub (#1455): streaming requests are the agent's own turns, which read
-//! files until the context fills, and non-streaming requests are summary
-//! calls, which the stub empties or fails. No API key, no model.
+//! stub (#1455): the agent's own turns read files until the context fills,
+//! and summary calls, told apart by the summary instruction (streamed after
+//! the conversation, or as text after an overflow), are emptied or failed.
+//! No API key, no model.
 
 use koda_test_utils::log::{log_line, read_log};
 use koda_test_utils::network::{FakeLlmServer, Request, ResponseTemplate};
-use koda_test_utils::openai::sse;
+use koda_test_utils::openai::{is_summary_request, sse};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,17 +64,17 @@ fn text_of(request: &Value) -> String {
 }
 
 /// Stub an agent that reads files until the marker shows up in its context,
-/// then finishes. Summary calls get `summary_reply`.
+/// then finishes. Summary calls get `summary_reply`, given the request.
 async fn spawn_stub(
-    summary_reply: impl Fn() -> ResponseTemplate + Send + Sync + 'static,
+    summary_reply: impl Fn(&Value) -> ResponseTemplate + Send + Sync + 'static,
 ) -> FakeLlmServer {
     let server = FakeLlmServer::spawn().await;
     let turns = AtomicUsize::new(0);
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let request = body(request);
-            if request["stream"] != json!(true) {
-                return summary_reply();
+            if is_summary_request(&request) {
+                return summary_reply(&request);
             }
             let turn = turns.fetch_add(1, Ordering::SeqCst);
             if turn >= FILES || text_of(&request).contains(MARKER) {
@@ -133,7 +134,7 @@ fn assert_task_survived(result: &Value, requests: &[Value]) {
     assert_eq!(result["success"], true, "{result}");
     assert_eq!(result["response"], FINAL_TEXT, "{result}");
 
-    let summary_calls = requests.iter().filter(|r| r["stream"] != json!(true));
+    let summary_calls = requests.iter().filter(|r| is_summary_request(r));
     assert!(
         summary_calls.count() > 0,
         "the run never tried to summarize"
@@ -141,7 +142,7 @@ fn assert_task_survived(result: &Value, requests: &[Value]) {
 
     let turns: Vec<&Value> = requests
         .iter()
-        .filter(|r| r["stream"] == json!(true))
+        .filter(|r| r["messages"].is_array() && !is_summary_request(r))
         .collect();
     assert!(!text_of(turns[0]).contains(MARKER));
     let after = turns
@@ -168,24 +169,14 @@ fn assert_task_survived(result: &Value, requests: &[Value]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_summary_keeps_the_task_and_the_run_carries_on() {
-    let server = spawn_stub(|| {
-        ResponseTemplate::new(200).set_body_json(json!({
-            "choices": [{
-                "message": {"role": "assistant", "content": ""},
-                "finish_reason": "stop",
-            }],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 0},
-        }))
-    })
-    .await;
+    let server =
+        spawn_stub(|request| koda_test_utils::openai::summary_reply(request, "", 10, 0)).await;
 
     let (result, requests, log) = run_koda(&server).await;
 
     assert_task_survived(&result, &requests);
     // The stub's turns report no usage, so this is the summary calls alone.
-    let summary_calls = requests
-        .iter()
-        .filter(|r| r["messages"].is_array() && r["stream"] != json!(true));
+    let summary_calls = requests.iter().filter(|r| is_summary_request(r));
     assert_eq!(
         result["usage"]["inputTokens"],
         10 * summary_calls.count() as i64,
@@ -208,7 +199,7 @@ async fn empty_summary_keeps_the_task_and_the_run_carries_on() {
 async fn failing_summary_keeps_the_task_and_the_run_carries_on() {
     // Every summary call fails, so nothing shrinks the history until it
     // passes the window and the pre-flight check drops it with no model call.
-    let server = spawn_stub(|| ResponseTemplate::new(500).set_body_string("summary failed")).await;
+    let server = spawn_stub(|_| ResponseTemplate::new(500).set_body_string("summary failed")).await;
 
     let (result, requests, log) = run_koda(&server).await;
 

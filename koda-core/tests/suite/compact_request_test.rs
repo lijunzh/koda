@@ -120,7 +120,7 @@ fn json(messages: &[ChatMessage]) -> String {
     serde_json::to_string(messages).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_summary_is_asked_after_the_conversations_own_request() {
     let env = env_with_history("xhigh").await;
     let history = env.db.load_context(&env.session_id).await.unwrap();
@@ -171,7 +171,7 @@ async fn the_summary_is_asked_after_the_conversations_own_request() {
     assert!(call.streamed);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_the_request_the_older_history_goes_as_text() {
     let env = env_with_history("xhigh").await;
     let provider = Recording::default();
@@ -207,7 +207,7 @@ async fn without_the_request_the_older_history_goes_as_text() {
 
 /// A request that leaves too little of the window for the reply falls back
 /// to the text, which fits.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_with_no_room_left_falls_back_to_text() {
     let env = env_with_history("high").await;
     let history = env.db.load_context(&env.session_id).await.unwrap();
