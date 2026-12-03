@@ -160,7 +160,6 @@ pub struct Options {
     pub approval_wait: Option<Duration>,
 }
 
-
 /// Listen at `socket` until `stop` completes, then stop every session and
 /// remove the socket. New sessions start from the config file.
 ///
