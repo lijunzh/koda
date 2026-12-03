@@ -556,35 +556,41 @@ impl KodaSession {
     /// built and `/mcp` can change them mid-session, and a note saved with
     /// `/memory add` or the memory tool, or an edit to an instruction file,
     /// reaches the next turn.
-    fn turn_request(&self, config: &KodaConfig) -> TurnRequest {
+    async fn turn_request(&self, config: &KodaConfig) -> TurnRequest {
         // A Claude model with tool search finds MCP tools on demand, as
         // Codex's models find theirs; any other gets them all up front.
         let searches = config.provider_type == crate::config::ProviderType::Anthropic
             && crate::providers::model_effort::takes_tool_search(&config.model);
         let mut parts = crate::context_usage::PromptParts::default();
         let mut deferred_tools = Vec::new();
+        let mut mcp_defs = Vec::new();
         if let Some(mgr) = self.agent.tools.mcp_manager() {
-            // Bind the Arc to extend its lifetime past the read guard
-            // (try_read() returns a guard that borrows the lock).
-            // A manager momentarily locked is skipped this turn.
-            if let Ok(guard) = mgr.try_read() {
-                parts.mcp_instructions =
-                    crate::prompt::render_mcp_instructions_section(&guard.server_instructions());
-                if searches {
-                    deferred_tools = guard.deferrable_tool_names();
-                }
-                if !deferred_tools.is_empty() {
-                    parts.deferred_note =
-                        crate::prompt::render_deferred_tools_section(&guard.deferrable_servers());
-                }
+            // Waited for, as Codex waits for its MCP tool list: a manager
+            // that is busy (a server connecting, `/mcp`) must not drop the
+            // MCP tools for one turn, which changes the request near its
+            // start and costs the prompt cache twice.
+            let guard = mgr.read().await;
+            parts.mcp_instructions = guard
+                .server_instructions()
+                .into_iter()
+                .map(|(server, text)| (server, text.trim().len()))
+                .collect();
+            if searches {
+                deferred_tools = guard.deferrable_tool_names();
             }
+            if !deferred_tools.is_empty() {
+                parts.deferred_note =
+                    crate::prompt::render_deferred_tools_section(&guard.deferrable_servers());
+            }
+            mcp_defs = crate::tools::catalog::mcp_definitions_from(
+                &guard,
+                &config.allowed_tools,
+                &config.disallowed_tools,
+            );
         }
         let base_prompt = self.agent.system_prompt_for_turn(&config.model, self.mode);
-        let system_prompt = format!(
-            "{base_prompt}{}{}",
-            parts.mcp_instructions, parts.deferred_note
-        );
-        let tool_defs = self.agent.turn_tool_defs(config);
+        let system_prompt = format!("{base_prompt}{}", parts.deferred_note);
+        let tool_defs = self.agent.turn_tool_defs(config, mcp_defs);
         // `memory::load` re-reads only files whose mtime or size changed.
         let memory = match crate::memory::load(&self.agent.project_root) {
             Ok(memory) => memory,
@@ -617,7 +623,7 @@ impl KodaSession {
         &self,
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
-        let request = self.turn_request(config);
+        let request = self.turn_request(config).await;
         let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
@@ -692,7 +698,7 @@ impl KodaSession {
             tool_defs,
             memory_context,
             prompt_parts,
-        } = self.turn_request(config);
+        } = self.turn_request(config).await;
 
         // #1216: snapshot the effective cancel token *before* handing
         // it to the inference loop. After the loop finishes we need to

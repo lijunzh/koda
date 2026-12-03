@@ -198,9 +198,9 @@ impl KodaAgent {
     /// Call this after injecting additional skills (e.g. `inject_builtin_skills`)
     /// so the rebuilt prompt includes all available skills in the `## Skills` section.
     ///
-    /// Note: MCP server instructions are NOT included here — they are composed
-    /// per-turn in `KodaSession::run_turn` via `render_mcp_instructions_section`,
-    /// because MCP servers may attach after this static prompt is built (#922).
+    /// Note: MCP server instructions are not in the system prompt; they follow
+    /// each of the server's tools' descriptions, as in Codex
+    /// ([`crate::mcp::McpManager::all_tool_definitions`]).
     pub fn rebuild_system_prompt(&mut self, config: &KodaConfig) {
         // Reuse cached memory loaded in `new()` — avoids duplicate disk read
         // and duplicate `Loaded project memory from CLAUDE.md` log line (#1136).
@@ -246,10 +246,14 @@ impl KodaAgent {
         prompt
     }
 
-    /// The tools a turn offers the model: the built-ins plus whatever the
-    /// connected MCP servers expose right now, under the same allow/deny
-    /// lists.
-    pub fn turn_tool_defs(&self, config: &KodaConfig) -> Vec<ToolDefinition> {
+    /// The tools a turn offers the model: the built-ins plus `mcp`, what the
+    /// connected MCP servers expose right now under the same allow/deny
+    /// lists ([`crate::tools::catalog::mcp_definitions_from`]).
+    pub fn turn_tool_defs(
+        &self,
+        config: &KodaConfig,
+        mcp: Vec<ToolDefinition>,
+    ) -> Vec<ToolDefinition> {
         let mut defs = self.tool_defs.clone();
         if config.shell_search {
             crate::shell_search::adapt_tool_defs(&mut defs);
@@ -261,10 +265,7 @@ impl KodaAgent {
             // model can't mark it, as in Claude Code. The user pauses it.
             defs.retain(|d| d.name != "UpdateGoal");
         }
-        defs.extend(
-            self.tools
-                .mcp_definitions(&config.allowed_tools, &config.disallowed_tools),
-        );
+        defs.extend(mcp);
         defs
     }
 }

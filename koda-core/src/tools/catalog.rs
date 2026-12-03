@@ -456,9 +456,8 @@ impl ToolCatalog {
     ///
     /// Servers connect after the agent is built, and `/mcp` can add or drop
     /// them mid-session, so callers take this per turn rather than caching
-    /// it with the built-ins. `try_read` (not `read`) is intentional: if a
-    /// writer is mid-update we'd rather return nothing for this turn than
-    /// block the LLM's prompt-build path.
+    /// it with the built-ins. Not for a turn: this skips a manager that is
+    /// busy, and a turn waits for it with [`mcp_definitions_from`].
     pub fn mcp_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
         let Some(mgr) = self.mcp_manager() else {
             return Vec::new();
@@ -466,19 +465,30 @@ impl ToolCatalog {
         let Ok(mgr) = mgr.try_read() else {
             return Vec::new();
         };
-        let mut defs = mgr.all_tool_definitions();
-        // The resource tools come with any MCP server, as Codex's do.
-        if mgr.has_servers() {
-            defs.extend(crate::mcp::resource_tools::definitions());
-        }
-        defs.sort_by(|a, b| a.name.cmp(&b.name));
-        if !allowed.is_empty() {
-            defs.retain(|d| allowed.contains(&d.name));
-        } else if !denied.is_empty() {
-            defs.retain(|d| !denied.contains(&d.name));
-        }
-        defs
+        mcp_definitions_from(&mgr, allowed, denied)
     }
+}
+
+/// `mgr`'s tool definitions, sorted by name, with the same allow/deny
+/// semantics as [`ToolCatalog::get_definitions`]: for a turn, which holds
+/// the manager as Codex waits for its tool list.
+pub fn mcp_definitions_from(
+    mgr: &crate::mcp::McpManager,
+    allowed: &[String],
+    denied: &[String],
+) -> Vec<ToolDefinition> {
+    let mut defs = mgr.all_tool_definitions();
+    // The resource tools come with any MCP server, as Codex's do.
+    if mgr.has_servers() {
+        defs.extend(crate::mcp::resource_tools::definitions());
+    }
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    if !allowed.is_empty() {
+        defs.retain(|d| allowed.contains(&d.name));
+    } else if !denied.is_empty() {
+        defs.retain(|d| !denied.contains(&d.name));
+    }
+    defs
 }
 
 impl Default for ToolCatalog {
