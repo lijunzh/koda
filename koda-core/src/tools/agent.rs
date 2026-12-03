@@ -597,13 +597,10 @@ mod tests {
         );
     }
 
-    /// **#1366 phase 1**: the schema must NOT carry a `background`
-    /// property anymore. Pre-#1163 the field was `required`; #1163
-    /// removed it because everything was bg; #1366 keeps it removed
-    /// because everything is now sync. A regression that re-adds
-    /// `background` (e.g. a copy-paste from the v0.3 schema) would
-    /// re-introduce the asymmetric foreground/background behaviour
-    /// both #1163 and #1366 worked to delete.
+    /// The schema must not carry the old `background` property: running
+    /// in the background is `run_in_background`, Claude Code's name (since
+    /// 0.7.11). A regression that re-adds `background` (a copy-paste from
+    /// the v0.3 schema) would offer the model two ways to say one thing.
     #[test]
     fn test_invoke_agent_schema_does_not_carry_background_param() {
         let defs = definitions();

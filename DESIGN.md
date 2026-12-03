@@ -879,6 +879,27 @@ calls to potentially different providers.
 
 ### Sub-Agent Lifecycle (P2, P3)
 
+> **Status (2026-12-03): one loop.** A sub-agent, blocking or in the
+> background, runs the main loop, as a Codex sub-agent runs `run_turn`
+> (#1957, #1961–#1963). `prepare()` (`sub_agent_dispatch.rs`) builds its run:
+> config from the fork or agent file with trust clamped, its own session,
+> workspace, tools (the session's MCP tools included) and prompt; then
+> `inference_loop` runs it. The separate sub-agent loop had drifted: no
+> provider retries, thinking dropped (it read replies with the non-streaming
+> call, which on Anthropic also missed the prompt cache), no loop guard, tools
+> one at a time, no compaction. Folding it gives sub-agents all of them and
+> leaves one loop to maintain. What differs for a sub-agent is set on its
+> tool registry (`set_asking_agent`): its approvals go to the main session
+> naming it, it can't start or message agents or ask the user, and at its
+> step limit it stops without asking. The limit is the main loop's (200)
+> unless the agent file sets `max_iterations`, as Claude Code's `maxTurns`;
+> the answer then comes back marked partial. `SubAgentSink` keeps the
+> child's context gauge from the parent's client. Background sub-agents
+> returned in 0.7.11 (`run_in_background`, `SendMessage`, `TaskStop`, in
+> Claude Code's shape); a running one's `SendMessage` arrives as steering
+> text through its loop's command channel. The status notes below record
+> how it got here.
+>
 > **Status (2026-10-27).** The two sections below ("Sub-Agent Lifecycle" and
 > "Background-task management surface") record the asynchronous design of
 > #1163 and #1325. Sub-agents have been synchronous since #1366: `InvokeAgent`
@@ -1143,10 +1164,13 @@ different set.
   root)` calls `SandboxPolicy::compose()` (denies = union, allows = intersect,
   limits = min). Bg agents snapshot the parent's effective policy at spawn
   time — they do not regress to `strict_default()`.
-- **Cancellation cascades**. Sub-agents receive `parent_cancel.child_token()`
-  via `tokio_util::sync::CancellationToken`. Bg agents are no exception:
-  Ctrl+C in the parent kills in-flight bg work. `tokio::task::JoinSet` (or
-  `AbortOnDropHandle`) ensures registry drop = task abort = workspace release.
+- **Cancellation cascades, one way**. A blocking sub-agent runs on a child of
+  its caller's turn token (#1956): stopping the turn stops it, and stopping
+  it ("No, and stop" at one of its approvals) leaves the turn running, as
+  Codex's `cancel` ends only the asking thread's turn. A background agent has
+  its own token: Esc stops the turn, not background agents (Claude Code's
+  behaviour); `TaskStop` and the session's end stop them. `AbortOnDropHandle`
+  ensures registry drop = task abort = workspace release.
 - **Sub-agents write in the project** (P2). They inherit the session's mode
   and work where the main agent works, as Claude Code's and Codex's do, so
   edits land where the user expects. Copying the
@@ -1164,8 +1188,8 @@ different set.
   `EngineEvent::Info` so it isn't buried in trace logs.
 - **Structural failures use the `[ERROR: ...]` marker convention**
   (#1022 B18, B21). When a sub-agent can't produce an answer for
-  reasons that are *not* the model's fault — iteration cap exhausted,
-  workspace provision failed, future failure modes — the dispatch
+  reasons that are *not* the model's fault — workspace provision failed,
+  future failure modes — the dispatch
   returns a single-line marker shaped `[ERROR: sub-agent '<name>' ...
   <reason> ... <re-strategize hint>]`. Three properties are
   load-bearing and pinned by unit tests: (1) the `[ERROR:` prefix
@@ -1177,10 +1201,9 @@ different set.
   with the same key as a successful result, so a verbatim
   re-dispatch with the same prompt doesn't pay the failure cost
   twice — the cache invalidates on any mutating tool, so a
-  write-then-retry naturally bypasses the marker. Free constructor
-  functions (e.g. `iteration_cap_marker`, `workspace_provision_failure_marker`)
-  keep the contract testable without standing up the full sub-agent
-  harness.
+  write-then-retry naturally bypasses the marker. A free constructor
+  (`workspace_provision_failure_marker`) keeps the contract testable
+  without standing up the full sub-agent harness.
 - **Result caching** (P1, cost lever). `SubAgentCache` keyed by
   `(agent_name, prompt_hash)`. Cache hits = no LLM call. Lives on
   `KodaSession` (sibling of `BgAgentRegistry`) so cross-turn hits
@@ -1191,19 +1214,18 @@ different set.
   `is_mutating_tool` invalidation just like the top-level path).
   Generation-bumping invalidation makes cross-turn safe: stale entries
   become misses without needing explicit eviction.
-- **Single tool-dispatch path**. Sub-agent tool execution does *not*
-  re-implement approval+execute logic. After the sub-agent's own approval
-  check (using its `effective_root` for path-aware decisions), the call
-  flows through `tool_dispatch::execute_one_tool` — the same function the
-  parent uses. This guarantees two things uniformly: mutating tools
-  invalidate `SubAgentCache` regardless of who called them, and Bash
-  output streams through the parent's sink. (`InvokeAgent` is the one
-  exception — see the no-nesting invariant below.)
+- **Single loop and tool-dispatch path**. A sub-agent runs the main loop,
+  so its approval checks (against its `effective_root`) and its calls go
+  through `tool_dispatch`, as the parent's do. Mutating tools invalidate
+  `SubAgentCache` whoever called them, and Bash output streams through the
+  parent's sink. (`InvokeAgent` is the one exception — see the no-nesting
+  invariant below.)
 - **No nested sub-agents**. Sub-agents (named, fork, *and* background)
   cannot themselves call `InvokeAgent`. Enforced two ways: (1) the tool
   is filtered from every sub-agent's tool definitions so the model never
-  sees it; (2) the sub-agent dispatch loop short-circuits with a clear
-  refusal message if a rogue or scripted model emits it anyway. The
+  sees it; (2) tool dispatch, running as a sub-agent (`asking_agent`),
+  refuses it with a clear message if a rogue or scripted model emits it
+  anyway. The
   parent at depth 0 can fan out as many parallel/background workers as
   it wants — fan-out is what scales delegation, not depth. Allowing real
   recursion was considered and rejected: it requires a depth cap
@@ -1228,17 +1250,12 @@ different set.
   matches Codex / Claude Code / Gemini-CLI's design and avoids the
   multi-sub-agent attribution problem (which sub-agent is asking?) plus
   the bg-agent deadlock problem (no `cmd_rx` reachable from the user).
-  As a defense-in-depth backstop, the dummy `cmd_rx` handed to every
-  sub-agent is constructed with the sender bound to `_` so it drops
-  immediately at construction — if a non-AskUser tool ever hits the
-  `request_approval` path inside a sub-agent (e.g. a Destructive
-  operation under inherited Plan trust), `recv()` returns `None`
-  rather than blocking forever, and the sub-agent loop maps that to a
-  clear `[auto-rejected: '<tool>' requires user confirmation but this
-  sub-agent has no channel to the user]` tool result. The model can
-  reason about and recover from the rejection; the dispatch loop
-  continues. This distinguishes from genuine cancellation (Ctrl+C),
-  which still surfaces as `[cancelled]`.
+  A sub-agent's calls that need a yes ask in the main session, naming it
+  (`AskingAgent`, as Claude Code and Codex ask); with nobody to ask (no
+  client, or `koda exec`) the call is refused with `[auto-rejected: '<tool>'
+  needs the user's approval, and nobody could be asked ...]`, which the model
+  can reason about and recover from. A sub-agent stopped at its step limit
+  returns its answer so far marked `[partial: ...]`, not an error.
 
 **What we considered and rejected**:
 

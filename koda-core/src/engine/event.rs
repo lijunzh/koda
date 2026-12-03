@@ -217,8 +217,8 @@ pub enum EngineEvent {
         /// deserialize as the historical bg-only behavior.
         #[serde(default = "default_is_background_true")]
         is_background: bool,
-        /// New status. Includes `Running { iter }` heartbeats so
-        /// clients can render iteration progress without polling.
+        /// New status: `Pending`, `Running` once started, then how it
+        /// ended. Its steps show as `ChildAgentActivity`.
         status: crate::child_agent::AgentStatus,
     },
 

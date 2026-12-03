@@ -91,7 +91,7 @@ async fn validate_tool_call_in(
 /// DRY wrapper: pull the three caches from a `ToolRegistry` and run
 /// the standard pre-flight validation against the given root.
 ///
-/// Three call sites used to inline the same 9-line cache-pull-then-
+/// Two call sites used to inline the same 9-line cache-pull-then-
 /// call-validate dance:
 ///
 ///   * `tool_dispatch::validate_then_execute_one_tool` (parallel +
@@ -99,11 +99,10 @@ async fn validate_tool_call_in(
 ///   * `tool_dispatch::execute_tools_sequential` (sequential arm,
 ///     validates before approval prompting so we don't bother the
 ///     user with doomed prompts)
-///   * `sub_agent_dispatch::execute_sub_agent` (sub-agent loop,
-///     validates before per-tool approval branch)
 ///
-/// `project_root` is taken explicitly because the sub-agent path
-/// validates against its (possibly worktree-shifted) effective root,
+/// A sub-agent runs the same loop, so its calls go through these too.
+/// `project_root` is taken explicitly because a sub-agent validates
+/// against its (possibly worktree-shifted) effective root,
 /// not the registry's `project_root`. Everything else is mechanical
 /// cache plumbing that's identical across call sites.
 pub async fn validate_with_registry(

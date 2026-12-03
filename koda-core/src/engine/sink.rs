@@ -167,133 +167,11 @@ impl EngineSink for BufferingSink {
     }
 }
 
-// ── ForwardingChildSink (#1201 B) ──────────────────────────
-
-/// A decorator around [`BufferingSink`] that *also* forwards select
-/// events as [`crate::engine::event::EngineEvent::ChildAgentActivity`]
-/// up to the parent's sink via the bg-task's status emitter.
-///
-/// **#1201 B**: pre-this-decorator the parent's TUI had zero live
-/// signal from inside a running bg agent — only `ChildTaskUpdate`
-/// heartbeats (`Running { iter: N }`), which tell you "still going"
-/// but not "doing what". The narrative trace from `BufferingSink`
-/// only surfaced at result-injection time, so a 30-second tool call
-/// inside a bg agent looked identical to a 30-second hang.
-///
-/// `ForwardingChildSink` is the live tap. For each event interesting
-/// enough to surface in the parent's feed, it builds a
-/// [`crate::engine::event::ChildAgentActivityKind`] and pushes it onto
-/// the registry's status-event queue via
-/// [`crate::child_agent::ChildStatusEmitter::send_activity`]. The
-/// inference loop's existing drain in `inference.rs` forwards the
-/// resulting `ChildAgentActivity` event to whatever sink is active
-/// (TUI / headless) without further plumbing.
-///
-/// **The narrative trace is preserved.** Every event that hits this
-/// sink is also forwarded to the inner `BufferingSink`, so the
-/// authoritative post-completion trace (drained at result-injection
-/// time and persisted to the transcript) is unchanged. Live and
-/// post-completion are deliberately two separate channels:
-/// - Live (`ChildAgentActivity`) is for real-time UX; events are
-///   ephemeral and may be coalesced or dropped by the renderer.
-/// - Post-completion (the `BufferingSink::take_lines` dump) is the
-///   load-bearing record — it's what the model sees in the result
-///   message and what the transcript exporter persists.
-///
-/// ## Sink wrapping order
-///
-/// `PersistingSink` wraps `ForwardingChildSink` wraps `BufferingSink`.
-/// Persisting sees every event first (so the transcript captures
-/// `SubAgentEvent` rows in real time), then forwarding fans out to
-/// the parent's queue, then buffering captures the line for the
-/// post-completion drain.
-pub struct ForwardingChildSink {
-    inner: BufferingSink,
-    emitter: crate::child_agent::ChildStatusEmitter,
-}
-
-impl ForwardingChildSink {
-    /// Wrap a `BufferingSink` and forward live activity through the
-    /// emitter. The emitter is cheap to clone (two `Arc`s and a
-    /// `watch::Sender`); pass a clone and keep the original for the
-    /// status sends.
-    pub fn new(inner: BufferingSink, emitter: crate::child_agent::ChildStatusEmitter) -> Self {
-        Self { inner, emitter }
-    }
-
-    /// Drain the inner buffering sink. Same semantics as
-    /// [`BufferingSink::take_lines`] — the buffer is empty after
-    /// this returns. Only the post-completion narrative is drained
-    /// here; live `ChildAgentActivity` events have already been
-    /// forwarded individually as they happened.
-    pub fn take_lines(&self) -> Vec<String> {
-        self.inner.take_lines()
-    }
-}
-
-impl EngineSink for ForwardingChildSink {
-    fn can_ask(&self) -> bool {
-        // A background child has no one to ask.
-        false
-    }
-
-    fn emit(&self, event: EngineEvent) {
-        // Forward the *live* signal first while we still own the
-        // event by reference. Dropping a delta on the floor here
-        // (e.g. an unknown future variant) is silently fine — the
-        // post-completion trace via the inner BufferingSink remains
-        // authoritative.
-        match &event {
-            EngineEvent::ToolCallStart { name, args, .. } => {
-                tracing::debug!(
-                    target: "koda_core::diag::child_activity",
-                    stage = "forwarding_child_sink",
-                    tool_name = %name,
-                    "emit ToolCallStart -> send_activity ToolStart"
-                );
-                self.emitter.send_activity(
-                    crate::engine::event::ChildAgentActivityKind::ToolStart {
-                        tool_name: name.clone(),
-                        summary: summarize_tool_call(name, args),
-                    },
-                );
-            }
-            EngineEvent::ToolCallResult { name, output, .. } => {
-                // Best-effort success classification: tool dispatchers
-                // prefix failed results with "Error:" or "❌". Cheap
-                // string sniff — the live feed only uses this for an
-                // icon hint, not for any control-flow decision.
-                let success = !looks_like_tool_error(output);
-                self.emitter
-                    .send_activity(crate::engine::event::ChildAgentActivityKind::ToolEnd {
-                        tool_name: name.clone(),
-                        success,
-                    });
-            }
-            EngineEvent::Info { message } => {
-                self.emitter
-                    .send_activity(crate::engine::event::ChildAgentActivityKind::Info {
-                        message: message.clone(),
-                    });
-            }
-            // Streaming text, thinking, status, approval, etc. are
-            // intentionally not forwarded — too noisy for a feed,
-            // duplicative with the result oneshot, or already covered
-            // by `ChildTaskUpdate` heartbeats.
-            _ => {}
-        }
-        // Forward to the inner buffering sink for the post-completion
-        // narrative trace.
-        self.inner.emit(event);
-    }
-}
-
 /// What a sub-agent running on the main loop sends to its parent's sink:
 /// everything but what belongs to a session's own client. The child's
 /// context gauge (`ContextUsage`, `ContextBreakdown`) would overwrite the
 /// parent's, and its step limit (`LoopCapReached`) has nobody to answer it:
-/// the run ends there. Its tool calls are marked as a sub-agent's, as the
-/// old sub-agent loop marked them.
+/// the run ends there. Its tool calls are marked as a sub-agent's.
 pub struct SubAgentSink<'a> {
     inner: &'a dyn EngineSink,
 }
@@ -337,20 +215,12 @@ impl EngineSink for SubAgentSink<'_> {
     }
 }
 
-/// Live-activity tap for **foreground** sub-agents.
+/// Live-activity tap for sub-agents.
 ///
-/// **PR-A of #1232 §1**: foreground sub-agents share the parent's
-/// sink (the parent is blocked awaiting them inline), so unlike
-/// [`ForwardingChildSink`] there's no `BufferingSink` to wrap and
-/// no post-completion narrative to drain. The parent already sees
-/// every event the child emits because they go to the same sink.
-///
-/// What's missing without this wrapper is the
+/// A sub-agent's events go to its parent's sink, tagged with the
+/// `InvokeAgent` call they belong to. This wrapper adds the
 /// [`crate::engine::event::EngineEvent::ChildAgentActivity`] fan-out
-/// that powers the `/agents` overlay's per-row "last activity"
-/// snippet. The bg path gets that fan-out via
-/// [`ForwardingChildSink`]'s `emitter.send_activity` calls; this
-/// type is the fg analog — same emitter API, no buffering.
+/// that powers the overlay's per-row "last activity" snippet.
 ///
 /// Borrows the parent sink to avoid an `Arc` allocation per
 /// invocation. The borrow lives for the duration of the inline
@@ -390,11 +260,6 @@ impl EngineSink for FgForwardingSink<'_> {
     }
 
     fn emit(&self, event: EngineEvent) {
-        // Same fan-out shape as `ForwardingChildSink::emit` — keep
-        // the two arms in sync. Diverged behavior here would mean
-        // bg and fg overlay rows show different content for the
-        // same tool call, which is exactly the inconsistency PR-A
-        // is trying to eliminate.
         match &event {
             EngineEvent::ToolCallStart { name, args, .. } => {
                 self.emitter.send_activity(
@@ -956,7 +821,7 @@ mod tests {
         assert_send_sync::<BufferingSink>();
     }
 
-    // ── ForwardingChildSink (#1201 B) ────────────────────
+    // ── FgForwardingSink: the live tap ────────────────────
 
     /// Build a [`crate::child_agent::ChildStatusEmitter`] hooked up to a
     /// real registry so we can drain forwarded events. The registry
@@ -983,9 +848,10 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_child_sink_emits_tool_start_and_end_to_registry() {
+    fn fg_forwarding_sink_emits_tool_start_and_end_to_registry() {
         let (registry, emitter) = make_test_emitter(7);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         sink.emit(EngineEvent::ToolCallStart {
             id: "t1".into(),
@@ -1027,9 +893,10 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_child_sink_classifies_tool_errors() {
+    fn fg_forwarding_sink_classifies_tool_errors() {
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         sink.emit(EngineEvent::ToolCallResult {
             id: "t1".into(),
@@ -1140,12 +1007,13 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_child_sink_preserves_buffering_for_post_completion_drain() {
+    fn fg_forwarding_sink_preserves_buffering_for_post_completion_drain() {
         // The whole point of the decorator is "live AND buffered" —
         // dropping the inner buffer would silently break the
         // model-facing narrative trace. This test pins that.
         let (_registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         sink.emit(EngineEvent::ToolCallStart {
             id: "t1".into(),
@@ -1158,20 +1026,21 @@ mod tests {
             message: "  \u{26a1} cache hit".into(),
         });
 
-        let lines = sink.take_lines();
+        let lines = buffer.take_lines();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("Read"));
         assert!(lines[1].contains("cache hit"));
     }
 
     #[test]
-    fn forwarding_child_sink_drops_streaming_text() {
+    fn fg_forwarding_sink_drops_streaming_text() {
         // Streaming text is forwarded neither live nor to the buffer:
         // the model's final output already crosses the result oneshot,
         // so capturing it here would duplicate it AND spam the parent
         // feed with per-token noise.
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         sink.emit(EngineEvent::TextDelta {
             text: "hello".into(),
@@ -1182,17 +1051,18 @@ mod tests {
         sink.emit(EngineEvent::TextDone { tools_follow: None });
 
         assert!(registry.drain_status_events().is_empty());
-        assert!(sink.take_lines().is_empty());
+        assert!(buffer.take_lines().is_empty());
     }
 
     #[test]
-    fn forwarding_child_sink_summarizes_known_tool_args() {
+    fn fg_forwarding_sink_summarizes_known_tool_args() {
         // Per-tool special cases live inside the sink so every client
         // renders the same summary string. Pin the contracts the TUI
         // depends on — if the summary format changes, the activity
         // feed render needs to update too.
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         // Bash: command
         sink.emit(EngineEvent::ToolCallStart {
@@ -1249,9 +1119,10 @@ mod tests {
     /// fix to prevent silent regression if either the tool schemas
     /// or the summariser drift apart again.
     #[test]
-    fn forwarding_child_sink_extracts_file_path_for_filesystem_tools() {
+    fn fg_forwarding_sink_extracts_file_path_for_filesystem_tools() {
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         for (name, args, expected_substr) in [
             (
@@ -1306,9 +1177,10 @@ mod tests {
     /// `file_path` must still get a meaningful summary. Mirrors the
     /// dispatcher fallback in `koda-core/src/tools/file_tools.rs`.
     #[test]
-    fn forwarding_child_sink_falls_back_to_legacy_path_arg() {
+    fn fg_forwarding_sink_falls_back_to_legacy_path_arg() {
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
         sink.emit(EngineEvent::ToolCallStart {
             id: "x".into(),
             name: "Read".into(),
@@ -1334,12 +1206,13 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_child_sink_truncates_long_summaries() {
+    fn fg_forwarding_sink_truncates_long_summaries() {
         // Summaries land in tight horizontal real estate (inline
         // under the bg-task spawn cell). A 5KB commit message in the
         // args must not blow up the feed.
         let (registry, emitter) = make_test_emitter(1);
-        let sink = ForwardingChildSink::new(BufferingSink::new(), emitter);
+        let buffer = BufferingSink::new();
+        let sink = FgForwardingSink::new(&buffer, emitter, None);
 
         let long_cmd = "x".repeat(500);
         sink.emit(EngineEvent::ToolCallStart {
@@ -1363,9 +1236,9 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_child_sink_is_send_sync() {
+    fn fg_forwarding_sink_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<ForwardingChildSink>();
+        assert_send_sync::<FgForwardingSink<'static>>();
     }
 
     // ── wait_for_map ────────────────────────────────────────────────────
