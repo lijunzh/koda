@@ -68,6 +68,51 @@ pub fn summary_reply(body: &Value, text: &str, prompt: u32, completion: u32) -> 
         )
 }
 
+/// Whether `body`, a chat request, is a sub-agent's: it offers tools, and
+/// `InvokeAgent` isn't among them (a sub-agent can't start one; the main
+/// agent always can). A sub-agent streams like the main agent, so this is
+/// how a stub tells their calls apart.
+pub fn is_sub_agent_request(body: &Value) -> bool {
+    body["tools"].as_array().is_some_and(|tools| {
+        !tools.is_empty()
+            && !tools
+                .iter()
+                .any(|t| t["function"]["name"] == "InvokeAgent" || t["name"] == "InvokeAgent")
+    })
+}
+
+/// `message`, an assistant message as a non-streamed reply carries it
+/// (`content` and/or `tool_calls`), as a streamed reply.
+pub fn sse_message(message: &Value, prompt: u32, completion: u32) -> ResponseTemplate {
+    let mut chunks = Vec::new();
+    if let Some(text) = message["content"].as_str() {
+        chunks.push(json!({"choices": [{"delta": {"content": text}}]}));
+    }
+    let calls = message["tool_calls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for (index, call) in calls.iter().enumerate() {
+        chunks.push(json!({"choices": [{"delta": {"tool_calls": [{
+            "index": index,
+            "id": call["id"],
+            "type": "function",
+            "function": {
+                "name": call["function"]["name"],
+                "arguments": call["function"]["arguments"],
+            },
+        }]}}]}));
+    }
+    let finish = if calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    chunks.push(json!({"choices": [{"delta": {}, "finish_reason": finish}]}));
+    chunks.push(usage(prompt, completion));
+    sse(&chunks)
+}
+
 /// The usage chunk a stream ends with.
 pub fn usage(prompt: u32, completion: u32) -> Value {
     json!({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": completion}})

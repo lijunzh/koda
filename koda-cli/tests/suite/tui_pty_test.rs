@@ -1670,8 +1670,8 @@ async fn a_finished_sub_agent_starts_no_other_turn() {
         "InvokeAgent",
         json!({"agent_name": "explore", "prompt": "look around"}),
     )]);
-    // Sub-agents call the model without streaming.
-    let server = scripted_model(vec![invoke, json_reply("SUB-AGENT-ANSWER")]).await;
+    // A sub-agent runs the main loop, so its call streams too.
+    let server = scripted_model(vec![invoke, text_reply("SUB-AGENT-ANSWER")]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 

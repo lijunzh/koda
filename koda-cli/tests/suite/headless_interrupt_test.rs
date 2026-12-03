@@ -94,20 +94,15 @@ fn stream_call(name: &str, args: Value) -> ResponseTemplate {
     ])
 }
 
-/// A sub-agent's reply, which doesn't stream, that calls one tool.
+/// A sub-agent's reply that calls one tool. It streams: a sub-agent runs
+/// the main loop.
 fn child_call(name: &str, args: Value) -> ResponseTemplate {
     let call = json!({
         "id": "child",
         "type": "function",
         "function": {"name": name, "arguments": args.to_string()},
     });
-    ResponseTemplate::new(200).set_body_json(json!({
-        "choices": [{
-            "message": {"role": "assistant", "tool_calls": [call]},
-            "finish_reason": "stop",
-        }],
-        "usage": {"prompt_tokens": 30, "completion_tokens": 3},
-    }))
+    koda_test_utils::openai::sse_message(&json!({"role": "assistant", "tool_calls": [call]}), 30, 3)
 }
 
 fn never_answers() -> ResponseTemplate {
@@ -131,7 +126,7 @@ async fn stub_with_a_sub_agent(first: ResponseTemplate, then: ResponseTemplate) 
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let request: Value = serde_json::from_slice(&request.body).unwrap();
-            if request["stream"] == json!(true) {
+            if !koda_test_utils::openai::is_sub_agent_request(&request) {
                 if delegated.swap(true, Ordering::SeqCst) {
                     return stream_text("Done.");
                 }

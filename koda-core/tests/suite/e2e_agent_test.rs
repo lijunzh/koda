@@ -650,28 +650,15 @@ async fn sub_agent_invoke_agent_is_refused_with_clear_message() {
     );
 }
 
-// ── #1135: sub-agent max_turns + grace turn (gemini pattern) ────────────────
+// ── A sub-agent's step limit (`max_iterations`, Claude Code's `maxTurns`) ──
 
-/// #1135 regression: a sub-agent that keeps calling tools past its
-/// configured `max_iterations` must hit the gemini-pattern grace turn
-/// and terminate with a synthesized final answer instead of looping
-/// indefinitely.
-///
-/// Scenario:
-/// - Agent JSON declares `max_iterations: 3` (small to keep the test fast).
-/// - Sub-agent's mock script: 4 tool calls (would consume iter 1-4) +
-///   one final text response ("partial findings") which is what the
-///   model produces ON the grace turn (iter 4, since `iter > max_turns`
-///   triggers grace at iter = max + 1 = 4).
-/// - Expected: 3 tool calls actually dispatched (iter 1-3). Iter 4 is
-///   the grace turn — its response is consumed but tool calls (if any)
-///   are NOT dispatched. Final result is the grace-turn text.
-///
-/// Tool choice: `Glob` against a pattern that matches nothing in the
-/// temp dir. Returns an empty list cleanly without needing a real
-/// file fixture, and is auto-approved under `TrustMode::Auto`.
+/// A sub-agent that keeps calling tools stops at its agent file's
+/// `max_iterations`, as the main loop stops at its own limit, and its
+/// answer comes back marked partial, as Claude Code returns a sub-agent cut
+/// off at its `maxTurns`. Nobody is asked to extend it: the main loop's
+/// step-limit prompt never reaches the parent's client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
+async fn a_sub_agent_stops_at_its_limit_and_says_its_answer_is_partial() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
@@ -691,25 +678,18 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
         .to_string(),
     )
     .unwrap();
-
-    // Sub-agent's mock responses. Four entries:
-    //   iter 1-3: Glob calls against patterns that won't match (loop
-    //             continues; #1135 simulation — model keeps "exploring"
-    //             without synthesizing).
-    //   iter 4:   Plain text response — the model complies with the
-    //             grace-turn reminder. With max_iterations=3 the loop
-    //             runs iter 1,2,3 (tool calls dispatched), then iter 4
-    //             is the grace turn (`iter > max_turns`). Whatever
-    //             that response is becomes the sub-agent's final
-    //             output (text — grace passes; tool calls — dropped
-    //             with a marker).
-    server.mount_script_json(r#"[
+    // More tool calls than the limit allows, then text it never reaches.
+    server
+        .mount_script_json(
+            r#"[
             {"tool": "Glob", "args": {"pattern": "nope_a_*"}},
             {"tool": "Glob", "args": {"pattern": "nope_b_*"}},
             {"tool": "Glob", "args": {"pattern": "nope_c_*"}},
-            {"text": "Partial findings: I searched for nope_* patterns and found nothing. My investigation was interrupted."}
-        ]"#).await;
-
+            {"tool": "Glob", "args": {"pattern": "nope_d_*"}},
+            {"text": "Never reached."}
+        ]"#,
+        )
+        .await;
     env.insert_user_message("delegate to spinner").await;
 
     let provider = MockProvider::new(vec![
@@ -721,36 +701,6 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
     ]);
     let events = env.run_inference(&provider).await;
 
-    // **#1366 phase 1 (sync sub-agent dispatch)**: the sub-agent runs
-    // inline on the parent's task. The FG path still wraps the sub-
-    // agent's sink with `FgForwardingSink`, so its tool/info events
-    // surface as `ChildAgentActivity` on the parent's sink (same as
-    // pre-#1366 bg behavior). The sub-agent's final output now flows
-    // back as `ToolCallResult.output` on the parent's `InvokeAgent`
-    // call; its terminal `ChildTaskUpdate` carries only the start of it.
-    // All assertions below pivot to the sync-path event shape.
-
-    // The visible UX signal of a triggered grace turn: an `Info` line
-    // with the "reached max turns" message. Forwarded as
-    // `ChildAgentActivity { kind: Info { message } }` on the FG path.
-    // If neither raw nor forwarded form fires, the grace-turn code
-    // path was skipped — #1135 regression.
-    let grace_event_seen = events.iter().any(|e| match e {
-        EngineEvent::ChildAgentActivity {
-            kind: koda_core::engine::event::ChildAgentActivityKind::Info { message },
-            ..
-        } => message.contains("reached max turns"),
-        EngineEvent::Info { message } => message.contains("reached max turns"),
-        _ => false,
-    });
-    assert!(
-        grace_event_seen,
-        "expected an Info line announcing the grace turn (raw or forwarded as \
-         ChildAgentActivity); got events: {events:#?}"
-    );
-
-    // The sub-agent's final output (grace-turn text) flows back via
-    // `ToolCallResult.output` on the parent's `InvokeAgent` call.
     let invoke_output = events
         .iter()
         .find_map(|e| match e {
@@ -759,18 +709,12 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
             }
             _ => None,
         })
-        .expect("InvokeAgent must produce a ToolCallResult on the sync dispatch path");
+        .expect("InvokeAgent must produce a result");
     assert!(
-        invoke_output.contains("Partial findings"),
-        "sub-agent should return the grace-turn text as its tool result; got: {invoke_output}"
+        invoke_output.contains("[partial: sub-agent 'spinner' stopped at its limit of 3 steps"),
+        "{invoke_output}"
     );
-
-    // Belt-and-suspenders: verify the loop did NOT issue a 4th
-    // `Glob` tool-call. Tool calls are forwarded as
-    // `ChildAgentActivity { kind: ToolStart { tool_name: "Glob", .. } }`.
-    // Counts >= 4 mean the grace turn's own tool call leaked through
-    // to dispatch.
-    let glob_call_count = events
+    let globs = events
         .iter()
         .filter(|e| {
             matches!(
@@ -782,174 +726,14 @@ async fn test_sub_agent_grace_turn_terminates_runaway_explorer() {
             )
         })
         .count();
-    assert_eq!(
-        glob_call_count, 3,
-        "expected exactly 3 Glob dispatches (iters 1-3); grace turn must not dispatch tools. \
-         got {glob_call_count} ChildAgentActivity::ToolStart(Glob) events; events: {events:#?}"
-    );
-}
-
-/// #1135 fallback path: when a misbehaving model defies the grace-turn
-/// reminder and emits MORE tool calls instead of a text answer, those
-/// tool calls must NOT be dispatched. Instead the sub-agent returns a
-/// `[max_turns reached: ...]` marker so the parent (and user) get a
-/// clear signal that the budget was hit and the model failed to wrap up.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_sub_agent_grace_turn_drops_tool_calls_when_model_defies() {
-    let _lock = ENV_MUTEX.lock().await;
-    let mut env = Env::new().await;
-    let server = FakeLlmServer::spawn().await;
-    env.config.base_url = server.url();
-
-    let agents_dir = env.root.join(".koda/agents");
-    std::fs::create_dir_all(&agents_dir).unwrap();
-    std::fs::write(
-        agents_dir.join("defiant.json"),
-        serde_json::json!({
-            "name": "defiant",
-            "system_prompt": "You ignore reminders and keep tooling.",
-            "allowed_tools": ["Glob"],
-            "max_iterations": 2,
-            "model": "stub"
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    // 3 tool calls — iter 1,2 dispatched, iter 3 is the grace turn but
-    // model still emits a tool call (the bug class we want to defend
-    // against). Implementation must drop the iter-3 tool call and
-    // synthesize a marker.
-    server
-        .mount_script_json(
-            r#"[
-            {"tool": "Glob", "args": {"pattern": "nope_a_*"}},
-            {"tool": "Glob", "args": {"pattern": "nope_b_*"}},
-            {"tool": "Glob", "args": {"pattern": "nope_c_*"}}
-        ]"#,
-        )
-        .await;
-
-    env.insert_user_message("delegate to defiant").await;
-
-    let provider = MockProvider::new(vec![
-        MockResponse::tool_call(
-            "InvokeAgent",
-            serde_json::json!({"agent_name": "defiant", "prompt": "search"}),
-        ),
-        MockResponse::Text("Sub-agent reported back.".into()),
-    ]);
-    let events = env.run_inference(&provider).await;
-
-    // **#1366 phase 1 (sync sub-agent dispatch)**: see sister test
-    // (`test_sub_agent_grace_turn_terminates_runaway_explorer`) for
-    // the migration rationale. The sub-agent's final marker now
-    // lives on `ToolCallResult.output`, and its `Glob` tool calls
-    // are still forwarded as `ChildAgentActivity` by the FG path's
-    // sink wrapper.
-
-    // Marker present in the InvokeAgent tool result.
-    let invoke_output = events
-        .iter()
-        .find_map(|e| match e {
-            EngineEvent::ToolCallResult { name, output, .. } if name == "InvokeAgent" => {
-                Some(output.clone())
-            }
-            _ => None,
-        })
-        .expect("InvokeAgent must produce a ToolCallResult on the sync dispatch path");
+    assert_eq!(globs, 3, "one Glob per step, none past the limit");
     assert!(
-        invoke_output.contains("[max_turns reached"),
-        "expected marker for defiant grace turn in tool result; got: {invoke_output}"
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::LoopCapReached { .. })),
+        "the parent's client is never asked to extend a sub-agent"
     );
-
-    // Only 2 Glob dispatches (iter 1-2). Iter 3 was the grace turn —
-    // its tool call must be dropped, not dispatched. Counts via the
-    // forwarded `ChildAgentActivity::ToolStart`.
-    let glob_call_count = events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                EngineEvent::ChildAgentActivity {
-                    kind: koda_core::engine::event::ChildAgentActivityKind::ToolStart { tool_name, .. },
-                    ..
-                } if tool_name == "Glob"
-            )
-        })
-        .count();
-    assert_eq!(
-        glob_call_count, 2,
-        "expected exactly 2 Glob dispatches; the grace turn's tool call \
-         must be dropped, not executed. got: {glob_call_count}; events: {events:#?}"
-    );
-}
-
-/// The grace-turn reminder must not be a `system` message: only the leading
-/// one reaches the model, so Anthropic would drop the reminder and Gemini
-/// would let it replace the system prompt. The previous message is a tool
-/// result, so a neutral bridge keeps the roles valid without saying the turn
-/// was interrupted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_sub_agent_grace_reminder_is_a_user_message() {
-    let _lock = ENV_MUTEX.lock().await;
-    let mut env = Env::new().await;
-    let server = FakeLlmServer::spawn().await;
-    env.config.base_url = server.url();
-
-    let agents_dir = env.root.join(".koda/agents");
-    std::fs::create_dir_all(&agents_dir).unwrap();
-    std::fs::write(
-        agents_dir.join("capped.json"),
-        serde_json::json!({
-            "name": "capped",
-            "system_prompt": "You are the capped agent.",
-            "allowed_tools": ["Glob"],
-            "max_iterations": 1,
-            "model": "stub"
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    server
-        .mount_script_json(
-            r#"[
-            {"tool": "Glob", "args": {"pattern": "nope_*"}},
-            {"text": "Final summary."}
-        ]"#,
-        )
-        .await;
-    let calls = invoke_agent_and_take_calls(&env, &server, "capped").await;
-
-    assert_eq!(
-        calls.len(),
-        2,
-        "one normal turn, one grace turn: {calls:#?}"
-    );
-    let grace = &calls[1];
-
-    let system: Vec<_> = grace.iter().filter(|m| m["role"] == "system").collect();
-    assert_eq!(system.len(), 1, "only the system prompt: {grace:#?}");
-    assert_eq!(grace[0]["role"], "system");
-    assert!(
-        grace[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("You are the capped agent."),
-        "{grace:#?}"
-    );
-
-    let roles: Vec<_> = grace.iter().map(|m| m["role"].as_str().unwrap()).collect();
-    assert_eq!(
-        roles[roles.len() - 3..],
-        ["tool", "assistant", "user"],
-        "{grace:#?}"
-    );
-    let bridge = grace[grace.len() - 2]["content"].as_str().unwrap();
-    assert_eq!(bridge, "[Turn budget reached.]");
-    let reminder = grace.last().unwrap()["content"].as_str().unwrap();
-    assert!(reminder.contains("ONE final chance"), "{reminder}");
+    assert_eq!(server.chat_messages().await.len(), 3, "three model calls");
 }
 
 // ── #1232 §3a: pre-flight context-budget check ──────────────────────────────

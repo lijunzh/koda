@@ -3741,22 +3741,10 @@ async fn usage_is_split_by_agent_and_restored_on_resume() {
     koda.client.shutdown().await;
 }
 
-/// A reply that doesn't stream, as a sub-agent asks for.
+/// A sub-agent's reply with `message` as its assistant message: streamed,
+/// as a sub-agent runs the main loop.
 fn whole(message: Value) -> ResponseTemplate {
-    let finish = if message["tool_calls"].is_null() {
-        "stop"
-    } else {
-        "tool_calls"
-    };
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "application/json")
-        .set_body_string(
-            json!({
-                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                "usage": {"prompt_tokens": 50, "completion_tokens": 5},
-            })
-            .to_string(),
-        )
+    koda_test_utils::openai::sse_message(&message, 50, 5)
 }
 
 /// A resumed session returns its turns exactly as they were sent, a
@@ -3771,7 +3759,7 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
             "InvokeAgent",
             json!({"agent_name": "explore", "prompt": "What does notes.txt say?"}),
         ),
-        // The sub-agent, which doesn't stream.
+        // The sub-agent.
         whole(json!({
             "role": "assistant",
             "content": null,

@@ -1108,6 +1108,10 @@ pub struct InferenceContext<'a> {
     /// A JSON Schema the turn's last reply must match
     /// ([`crate::output_schema`]); `None` for a free reply.
     pub output_schema: Option<&'a serde_json::Value>,
+    /// The sub-agent invocation this loop runs for, if any: its tool calls'
+    /// background work is tagged with it, and reaped when it ends. `None`
+    /// for a main turn.
+    pub caller_spawner: Option<u32>,
 }
 
 /// Run the inference loop: send messages, stream responses, dispatch tool calls.
@@ -1288,6 +1292,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         bg_agents,
         sub_agent_cache,
         output_schema,
+        caller_spawner,
     } = ctx;
     let mut cmd_rx = CommandInbox::new(cmd_rx, queued_steers);
 
@@ -1351,7 +1356,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // bg-task tools see the global scope. Sub-agents construct their
     // own `ToolExecutionContext` with `Some(parent_spawner)` inside
     // `sub_agent_dispatch`.
-    let tool_ctx = crate::turn_context::ToolExecutionContext::new(&turn_ctx, None);
+    let tool_ctx = crate::turn_context::ToolExecutionContext::new(&turn_ctx, caller_spawner);
 
     // Hard cap is configurable per-agent; user can extend it interactively.
     let mut hard_cap = config.max_iterations;

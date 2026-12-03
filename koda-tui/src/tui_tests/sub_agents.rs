@@ -10,55 +10,53 @@ use koda_test_utils::openai::{text, tool_calls};
 use serde_json::{Value, json};
 
 use super::{
-    asked_write, assert_no_more_calls, assert_stopped, esc, go, is_turn_started, json_reply,
-    read_until, start_turn, wait_for_go,
+    asked_write, assert_no_more_calls, assert_stopped, esc, go, is_turn_started, read_until,
+    start_turn, wait_for_go,
 };
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui};
 
-/// A sub-agent's reply, which doesn't stream, that calls one tool as call
-/// `id`.
-fn sub_agent_call(id: &str, name: &str, args: Value) -> ResponseTemplate {
-    let call = json!({
+/// A sub-agent's reply that calls one tool as call `id`: its assistant
+/// message, sent as the request asks ([`reply_to`]).
+fn sub_agent_call(id: &str, name: &str, args: Value) -> Value {
+    json!({"role": "assistant", "tool_calls": [{
         "id": id,
         "type": "function",
         "function": {"name": name, "arguments": args.to_string()},
-    });
+    }]})
+}
+
+/// `message` as the reply to `body`: streamed for a sub-agent on the main
+/// loop (a blocking one), whole for one that doesn't stream (a background
+/// one, until it runs the main loop too).
+fn reply_to(body: &Value, message: &Value) -> ResponseTemplate {
+    if body["stream"] == json!(true) {
+        return koda_test_utils::openai::sse_message(message, 30, 3);
+    }
     ResponseTemplate::new(200).set_body_json(json!({
-        "choices": [{
-            "message": {"role": "assistant", "tool_calls": [call]},
-            "finish_reason": "stop",
-        }],
+        "choices": [{"message": message, "finish_reason": "stop"}],
     }))
 }
 
-/// The main agent's streamed replies in order, then "All done."; a
-/// sub-agent's replies (which don't stream) in order, then "Sub-agent
-/// done.".
-async fn model_with_a_sub_agent(
-    main: Vec<ResponseTemplate>,
-    sub: Vec<ResponseTemplate>,
-) -> FakeLlmServer {
+/// The main agent's replies in order, then "All done."; a sub-agent's
+/// replies in order, then "Sub-agent done.". A sub-agent's request is told
+/// apart by its tools ([`koda_test_utils::openai::is_sub_agent_request`]).
+async fn model_with_a_sub_agent(main: Vec<ResponseTemplate>, sub: Vec<Value>) -> FakeLlmServer {
     let server = FakeLlmServer::spawn().await;
     let (main_next, sub_next) = (AtomicUsize::new(0), AtomicUsize::new(0));
     server
         .mount_fn("POST", r".*/chat/completions$", move |request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
-            if body["stream"] == json!(true) {
+            if !koda_test_utils::openai::is_sub_agent_request(&body) {
                 return main
                     .get(main_next.fetch_add(1, Ordering::SeqCst))
                     .cloned()
                     .unwrap_or_else(|| text("All done."));
             }
-            sub.get(sub_next.fetch_add(1, Ordering::SeqCst))
+            let message = sub
+                .get(sub_next.fetch_add(1, Ordering::SeqCst))
                 .cloned()
-                .unwrap_or_else(|| {
-                    ResponseTemplate::new(200).set_body_json(json!({
-                        "choices": [{
-                            "message": {"role": "assistant", "content": "Sub-agent done."},
-                            "finish_reason": "stop",
-                        }],
-                    }))
-                })
+                .unwrap_or_else(|| json!({"role": "assistant", "content": "Sub-agent done."}));
+            reply_to(&body, &message)
         })
         .await;
     server
@@ -183,8 +181,8 @@ async fn esc_during_a_sub_agent_starts_no_other_turn() {
         "InvokeAgent",
         json!({"agent_name": "explore", "prompt": "look around"}),
     )]);
-    // Sub-agents call the model without streaming.
-    let slow = json_reply("too late").set_delay(Duration::from_secs(10));
+    // A sub-agent runs the main loop, so its call streams.
+    let slow = text("too late").set_delay(Duration::from_secs(10));
     let tui = TestTui::start(vec![invoke, slow]).await;
     tui.run(async |driver: Driver| {
         driver.submit("first prompt").await;

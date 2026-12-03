@@ -13,7 +13,6 @@ mod waits;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use koda_test_utils::network::ResponseTemplate;
 use serde_json::{Value, json};
 
 use crate::test_tui::Driver;
@@ -36,21 +35,6 @@ fn ctrl(c: char) -> KeyEvent {
 /// leave the sandbox, the call that asks in Auto.
 fn asked_write(name: &str) -> Value {
     json!({"command": format!("printf 'x\\n' > {name}"), "outside_sandbox": true, "reason": "test"})
-}
-
-/// A plain JSON reply, for the calls Koda doesn't stream (sub-agents).
-fn json_reply(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "application/json")
-        .set_body_string(
-            json!({
-                "id": "c", "object": "chat.completion", "model": "stub-model",
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
-            })
-            .to_string(),
-        )
 }
 
 /// A local server's model list, naming `id`.
