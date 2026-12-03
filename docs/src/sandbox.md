@@ -219,7 +219,7 @@ the main session, naming the agent. See
 
 | Platform | Backend | Install |
 |----------|---------|---------|
-| macOS | `sandbox-exec` (seatbelt) | Built-in |
+| macOS | `/usr/bin/sandbox-exec` (seatbelt), never one found on `PATH` | Built-in |
 | Linux | `bwrap` (bubblewrap) | `apt install bubblewrap` |
 | Windows | Not supported | — |
 

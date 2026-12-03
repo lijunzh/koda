@@ -96,8 +96,9 @@ sign-in. Over the protocol, `mcpServer/oauth/login` answers with the page to
 open and sends `mcpServer/oauthLogin/completed` when the browser comes back.
 
 > **Security note:** Bearer tokens sent over plaintext `http://` are logged as
-> a warning. Use `https://` in production. Koda also blocks connections to
-> private/loopback addresses (SSRF protection), and follows only same-origin
+> a warning. Use `https://` in production. Koda also refuses a server URL
+> whose host is `localhost` or an address that isn't public (SSRF protection;
+> the list is in [Fetching pages](./tools.md#fetching-pages)), and follows only same-origin
 > `307`/`308` redirects. A redirect to another host, port or scheme fails the
 > connection instead of sending the token and custom headers there.
 
