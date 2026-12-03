@@ -1539,6 +1539,17 @@ user-facing mental-model doc).
   proxy asks before `curl` reaches a host off its list, and Claude Code's
   WebFetch asks for a new site, so Koda's asks as well; "this session"
   covers the site.
+- **Mach services and Unix sockets are lists on macOS (2026-12).** The
+  seatbelt profile used to allow `mach*` and every outbound Unix socket. In
+  Auto, `docker run -v "$HOME":/h` through OrbStack's socket wrote the home
+  folder outside the sandbox with open network, ssh-agent's socket signed
+  with the user's keys, and the pasteboard and resolver were reachable,
+  Plan included. The profile now takes Codex's lists
+  (`seatbelt_base_policy.sbpl`, `seatbelt_network_policy.sbpl`,
+  `seatbelt_preferences_policy.sbpl`), with Codex's final deny of XPC
+  services, and allows no Unix socket, as Codex and sandbox-runtime do
+  unless configured. Koda has no setting for a socket list yet: a command
+  that needs one leaves the sandbox and asks. Linux still allows sockets.
 - **What counts as Destructive follows Codex, plus four kinds of command
   it leaves out** (`bash_safety.rs`, 2026-11). Codex treats a forced `rm`
   as its one dangerous command and lets its sandbox handle everything
