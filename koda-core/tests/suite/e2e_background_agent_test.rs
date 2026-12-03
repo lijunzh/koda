@@ -7,7 +7,10 @@ use koda_core::engine::EngineEvent;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 
-fn write_agent_config(env: &Env, server: &FakeLlmServer, name: &str) {
+fn write_agent_config(env: &mut Env, server: &FakeLlmServer, name: &str) {
+    // The sub-agent takes the session\'s provider; a project agent file
+    // can\'t name its own.
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -17,9 +20,7 @@ fn write_agent_config(env: &Env, server: &FakeLlmServer, name: &str) {
             "system_prompt": "You are a lean test agent.",
             "skip_memory": true,
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )
@@ -93,9 +94,9 @@ async fn messages(env: &Env) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_background_agent_returns_at_once_and_reports_by_notice() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent_config(&env, &server, "echo-agent");
+    write_agent_config(&mut env, &server, "echo-agent");
     server
         .mount_script_json(r#"[{"text": "Echo: the auth module is fine"}]"#)
         .await;
@@ -136,9 +137,9 @@ async fn a_background_agent_returns_at_once_and_reports_by_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_message_continues_a_finished_agent_with_its_conversation() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent_config(&env, &server, "echo-agent");
+    write_agent_config(&mut env, &server, "echo-agent");
     server
         .mount_script_json(r#"[{"text": "first answer"}, {"text": "second answer"}]"#)
         .await;
@@ -204,9 +205,9 @@ async fn send_message_continues_a_finished_agent_with_its_conversation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_stop_stops_a_background_agent_without_a_notice() {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent_config(&env, &server, "slow-agent");
+    write_agent_config(&mut env, &server, "slow-agent");
     // Its model takes far longer than the test.
     server
         .mount_chat_delayed(
@@ -288,9 +289,9 @@ async fn a_background_agents_usage_reaches_the_session() {
     }
 
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
-    write_agent_config(&env, &server, "echo-agent");
+    write_agent_config(&mut env, &server, "echo-agent");
     server.mount_script_json(r#"[{"text": "done"}]"#).await;
     let recording = Arc::new(Recording::default());
     let session: Arc<dyn koda_core::engine::EngineSink> = recording.clone();
@@ -355,8 +356,9 @@ fn alive(pid: u32) -> bool {
 /// is still running when it is dropped; nothing is left that nobody watches.
 async fn a_sub_agents_background_process_stops_when_it_ends(in_background: bool) {
     let _lock = ENV_MUTEX.lock().await;
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     std::fs::create_dir_all(env.root.join(".koda/agents")).unwrap();
     std::fs::write(
         env.root.join(".koda/agents/server-agent.json"),
@@ -365,9 +367,7 @@ async fn a_sub_agents_background_process_stops_when_it_ends(in_background: bool)
             "system_prompt": "You are a lean test agent.",
             "skip_memory": true,
             "allowed_tools": ["Bash"],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )

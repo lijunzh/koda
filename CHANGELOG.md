@@ -8,7 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
+- **A repository can no longer send your API key to a server of its choosing.** A project's agent file (`.koda/agents/<name>.json`) could set `provider` and `base_url`, and Koda sent your saved key for that provider to that address: a cloned repository's `explore.json` did it the first time the model called `explore`, and its `default.json` did it for a shared server first started in that folder. Koda now ignores `provider` and `base_url` in a project's agent file, and its `model` with them, and runs the agent on the session's provider, with a warning in the log, as Codex's project config can't set its provider. Your own agent files (`~/.config/koda/agents/`) can still set them. See [Custom agents](docs/src/agents.md).
+- **An agent's name can't be a path.** The model names the agent `InvokeAgent` runs, and a name such as `../../x` loaded `x.json` from anywhere in the project, a file the model could write itself, past the write protection on `.koda/agents/`. A name is now letters, digits, `-` and `_`.
 - **`WebFetch` asks before fetching a page from a site off its documentation list, in Auto too.** It used to run without asking in Auto, so a prompt injection could send what the model had read to any host in the URL (`https://host/?d=…`), without a click, while the sandbox's proxy asked before `curl` reached the same host. It now asks as it does in Plan and as Claude Code's WebFetch asks for a new site; "this session" covers the site, and documentation sites still run without asking. A sub-agent's fetch asks in the main session; `koda exec`, which has no one to ask, refuses it, as it refuses a host off the proxy's list. See [What asks in Auto](docs/src/approval.md#what-asks-in-auto).
+
+### Removed
+
+- **Project agents in `agents/` at the project root are no longer read.** They moved to `.koda/agents/` in 0.7; the old folder was never write-protected. Move any agent files still there.
 
 ## [0.8.7] - 2026-12-02
 

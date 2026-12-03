@@ -316,8 +316,9 @@ async fn a_monitor_line_reaches_the_model_once_with_how_it_ended() {
 /// result would read "kept going" instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_the_turn_stops_a_foreground_sub_agent_mid_call() {
-    let env = Env::new().await;
+    let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
     std::fs::write(
@@ -326,9 +327,7 @@ async fn cancelling_the_turn_stops_a_foreground_sub_agent_mid_call() {
             "name": "slow-agent",
             "system_prompt": "You are a slow agent.",
             "allowed_tools": [],
-            "provider": "lmstudio",
-            "model": "stub",
-            "base_url": server.url()
+            "model": "stub"
         })
         .to_string(),
     )

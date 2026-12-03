@@ -854,6 +854,11 @@ against context-window forgetting.
 
 Sub-agents respect their own provider/model config when explicitly set. The
 parent's base_url is only inherited if the sub-agent uses the same provider.
+Only the user's own agent files (`~/.config/koda/agents/`) can set a
+provider or `base_url`; a project's (`.koda/agents/`) are ignored, with its
+`model`, as Codex's project config can't set `model_provider` or a base
+URL. Those settings decide where the user's API key goes, and a cloned
+repository, or a model that writes a file in it, mustn't choose that.
 
 The biggest cost lever — expensive models think, cheap models grunt. A scout
 on Gemini Flash costs 1/20th of Opus for codebase exploration. The parent's
@@ -1586,6 +1591,13 @@ user-facing mental-model doc).
   deprecation warning. The new field is strictly more expressive: it
   captures sandbox bounds + approval rules + sub-agent defaults in one
   declaration, where `write_access` only spoke to the second.
+- **A repository can't choose where the API key goes** (2026-12). A
+  project's agent file can't set `provider` or `base_url` (see Sub-Agent
+  Model Routing), and an agent's name is letters, digits, `-` and `_`, never
+  a path: the model picks the name in `InvokeAgent`, and `../../x` would
+  load a file it had just written anywhere in the project, past the write
+  protection on `.koda/agents/`. Codex keeps the same settings out of
+  project config, trusted or not.
 - Sub-agents inherit the parent’s trust mode (clamped via `TrustMode::clamp()`
   — child can never run with less protection than parent). The clamp is the
   *single source of truth* across all four sub-agent modes (sequential,

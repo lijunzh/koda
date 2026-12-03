@@ -234,6 +234,10 @@ fn load_agents_from_dir(dir: &Path, source: &'static str, agents: &mut HashMap<S
         if agent_name == "default" || agent_name == "koda" {
             continue;
         }
+        // A file whose name can't be an agent's can't be invoked either.
+        if !crate::config::is_valid_agent_name(agent_name) {
+            continue;
+        }
         let Ok(content) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
