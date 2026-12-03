@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-02
+
+The desktop app's Browser keeps and imports cookies as Claude Code's does; `/` and `$` work in the prompt box; the Activity panel floats over the conversation; and `WebFetch` on a local model reads a page in seconds instead of thinking for minutes.
+
 ### Added
 
 - **Keep cookies in the desktop app's Browser, as Claude Code's desktop app has it.** The Browser's "⋯" and Settings › Browser offer **Until quit** (the default; nothing saved), **Shared** (one saved browser per project) and **Per session** (each session its own; the 32 most recently used are kept). A saved browser keeps cookies, local storage, sign-ins and the browser's cache across restarts, as Claude's does; changing the setting deletes what the earlier one saved, and **Clear browsing data** asks, in Claude's words, before deleting this page's. The Browser pane now belongs to its session. See [Browser](docs/src/desktop-conversation.md#browser).
