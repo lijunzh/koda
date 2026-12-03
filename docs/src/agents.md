@@ -120,8 +120,9 @@ A deprecation warning is logged at load when both `trust` and
 
 ## Sub-agent budget
 
-A sub-agent the turn waits for runs the same loop as the main agent, as a
-Codex sub-agent runs its main turn loop, and stops at the same limit: 200
+A sub-agent, waited for or in the background, runs the same loop as the
+main agent, as a Codex sub-agent runs its main turn loop, and stops at the
+same limit: 200
 steps unless its agent file sets `max_iterations`, as Claude Code's
 `maxTurns` does:
 
@@ -143,8 +144,6 @@ comes back to the main agent marked partial:
 
 Neither Claude Code nor Codex gives sub-agents a smaller default, so Koda
 doesn't either (it used 30 steps, with one extra "grace" step, until 0.8.8).
-A background sub-agent has the same limit but still runs its own loop, with
-one extra "grace" step at the limit, until it moves to the main loop as well.
 
 ## Using agents
 

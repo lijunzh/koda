@@ -1089,22 +1089,6 @@ async fn a_message_that_cant_be_saved_isnt_sent() {
 // next, not only what the screen says, so the move behind one client API
 // (vault: "Koda - Client API Design") can't break one quietly.
 
-/// A plain JSON reply, for the calls Koda doesn't stream (a sub-agent's).
-/// A compaction summary streams, as a turn does.
-fn json_reply(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "application/json")
-        .set_body_string(
-            json!({
-                "id": "c", "object": "chat.completion", "model": "stub-model",
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
-            })
-            .to_string(),
-        )
-}
-
 /// A reply with this text and nothing else.
 fn text_reply(text: &str) -> ResponseTemplate {
     sse(&[
@@ -1748,8 +1732,8 @@ async fn a_sub_agent_row_shows_while_it_works() {
         "InvokeAgent",
         json!({"agent_name": "explore", "prompt": "look around"}),
     )]);
-    // Sub-agents call the model without streaming.
-    let server = scripted_model(vec![invoke, json_reply("SUB-AGENT-ANSWER")]).await;
+    // A sub-agent runs the main loop, so its call streams.
+    let server = scripted_model(vec![invoke, text_reply("SUB-AGENT-ANSWER")]).await;
     // The sub-agent's answer waits at the gate until its row has been seen.
     let gate = server.gate("look around").await;
     let home = home();

@@ -435,3 +435,81 @@ async fn a_sub_agents_background_process_stops_when_it_returns() {
 async fn a_background_sub_agents_process_stops_when_it_finishes() {
     a_sub_agents_background_process_stops_when_it_ends(true).await;
 }
+
+/// `SendMessage` to a running background agent reaches it before its next
+/// model call, as a steer reaches the main agent: the agent runs the main
+/// loop, and its command channel carries the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_message_reaches_a_running_agent_before_its_next_call() {
+    use koda_test_utils::network::ResponseTemplate;
+    use koda_test_utils::openai::sse_message;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    write_agent_config(&mut env, &server, "echo-agent");
+    // Its first call takes a moment and searches; the second answers.
+    let calls = AtomicUsize::new(0);
+    server
+        .mount_fn(
+            "POST",
+            r".*/chat/completions$",
+            move |_| -> ResponseTemplate {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return sse_message(
+                        &serde_json::json!({"role": "assistant", "tool_calls": [{
+                            "id": "g1",
+                            "type": "function",
+                            "function": {"name": "Glob", "arguments": "{\"pattern\":\"nope_*\"}"},
+                        }]}),
+                        30,
+                        3,
+                    )
+                    .set_delay(Duration::from_millis(1_500));
+                }
+                sse_message(
+                    &serde_json::json!({"role": "assistant", "content": "checked A and C"}),
+                    30,
+                    3,
+                )
+            },
+        )
+        .await;
+
+    env.insert_user_message("go").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            serde_json::json!({
+                "agent_name": "echo-agent",
+                "prompt": "look at A",
+                "run_in_background": true,
+            }),
+        ),
+        MockResponse::Text("started".into()),
+    ]);
+    let id = agent_id(&result_of(
+        &env.run_inference(&provider).await,
+        "InvokeAgent",
+    ));
+    // While its first call is out, a message.
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "SendMessage",
+            serde_json::json!({"to": id, "message": "also look at C"}),
+        ),
+        MockResponse::Text("asked it".into()),
+    ]);
+    let events = env.run_inference(&provider).await;
+    let sent = result_of(&events, "SendMessage");
+    assert!(
+        sent.contains("next step") || sent.contains("queued"),
+        "{sent}"
+    );
+    wait_idle(&env).await;
+
+    let calls = server.chat_messages().await;
+    assert_eq!(calls.len(), 2, "{calls:#?}");
+    let second = serde_json::to_string(&calls[1]).unwrap();
+    assert!(second.contains("also look at C"), "{second}");
+}
