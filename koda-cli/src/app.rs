@@ -106,7 +106,9 @@ struct SessionFlags {
     #[arg(long, value_name = "URL", display_order = 3)]
     base_url: Option<String>,
 
-    /// Model to use: an id, or an alias such as `claude-opus`.
+    /// Model to use: an alias such as `claude-opus`, which also picks its
+    /// provider, or an id, which goes to the provider in use (add
+    /// `--provider`).
     #[arg(short = 'm', long, display_order = 1)]
     model: Option<String>,
 

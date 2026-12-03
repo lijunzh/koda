@@ -76,7 +76,9 @@ Aliases let you switch models without memorising exact IDs. They're shown
 in the `/model` picker and accepted by `/model`, `--model` and `model` in the config file.
 On the command line an alias also picks its provider, unless `--provider` or
 `--base-url` names a different one; then the name goes to that provider as
-given. A Claude alias resolves to the newest model in its line, as `/model`
+given. A model ID doesn't pick one: `-m claude-sonnet-5-5` alone goes to the
+provider in use, which may be a local server that answers with whatever model
+it has loaded. Add `--provider anthropic`, or use the alias. A Claude alias resolves to the newest model in its line, as `/model`
 does.
 
 | Alias | Provider | Exact model ID |
