@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **A second `WebFetch` question about the same page reuses the reader's prompt cache.** The reader's prompt named the page's fence at random, as Claude Code does, before the page, so a local server read the whole page again for every question (67 s for a 35K-token page on Flash-Next). The name now comes from a hash of the URL and the page, so the prompt is the same up to the page's end; the page still can't close its fence.
 - **Read a background command's output with `WriteStdin`, as with Codex's `write_stdin`.** `WriteStdin` with the command's PID and no `chars` returns what it printed since the last read, for any background command, not only one started with `tty`. A command without `tty` takes Ctrl+C (`\u0003`), sent as SIGINT; other typing is refused, as in Codex. The result of `Bash{background: true}` no longer names a log file, a goal's check-in says to read with `WriteStdin`, and a silent `Monitor` that wrote to stderr quotes it instead of naming a file.
 
 ### Fixed

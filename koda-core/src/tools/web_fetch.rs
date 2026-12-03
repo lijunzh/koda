@@ -813,13 +813,26 @@ const QUOTING_RULES: &str = " - Enforce a strict 125-character maximum for quote
 
 /// The reader's prompt, as Claude Code builds it: the page in a fence named
 /// so the page can't close it, marked untrusted, then the question.
+///
+/// Claude Code names the fence at random. Koda names it from a hash of the
+/// URL and the page, so everything up to the end of the page is the same
+/// each time the same page is read, and a second question about it reuses
+/// the reader's prompt cache, which matters on a local server (a 35K-token
+/// page took 67 s to read on Flash-Next). The page still can't name its own
+/// fence, which would take its own hash inside it.
 fn reader_prompt(url: &str, page: &str, question: &str, preapproved: bool) -> String {
-    let fence = format!(
-        "untrusted-content-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
     // A page can't name the fence: each mention of it gets a backslash.
     let page = page.replace("untrusted-content", "untrusted-content\\");
+    let fence = {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::new()
+            .chain_update(url.as_bytes())
+            .chain_update([0])
+            .chain_update(page.as_bytes())
+            .finalize();
+        let hex: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+        format!("untrusted-content-{hex}")
+    };
     let instruction = if preapproved {
         "Provide a concise response based on the content above. Include relevant details, \
          code examples, and documentation excerpts as needed."
@@ -1170,6 +1183,21 @@ mod tests {
         assert!(prompt.contains("125-character maximum"), "not a docs site");
         // The page can't close the fence.
         assert!(prompt.contains("</untrusted-content\\-x>"), "{prompt}");
+    }
+
+    /// The same page read twice gives the same prompt up to the page's end,
+    /// so a second question reuses the reader's cache; another page gets
+    /// another fence.
+    #[test]
+    fn the_prompt_is_the_same_up_to_the_end_of_the_page() {
+        let first = reader_prompt("https://example.com/a", "the page", "Who wrote it?", false);
+        let second = reader_prompt("https://example.com/a", "the page", "When?", false);
+        let end = first.find("</untrusted-content-").unwrap();
+        assert_eq!(first[..end], second[..end]);
+        let other = reader_prompt("https://example.com/a", "another page", "When?", false);
+        let fence = |p: &str| p[p.find("<untrusted-content-").unwrap()..][..31].to_string();
+        assert_ne!(fence(&first), fence(&other));
+        assert_eq!(fence(&first).len(), "<untrusted-content-".len() + 12);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
