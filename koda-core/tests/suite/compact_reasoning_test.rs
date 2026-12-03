@@ -38,6 +38,7 @@ async fn compact_with(env: &Env, provider: &MockProvider) -> CompactResult {
         env.config.max_context_tokens,
         &env.config.model_settings,
         provider,
+        None,
     )
     .await
     .unwrap()
@@ -162,6 +163,7 @@ async fn an_oversized_compaction_keeps_the_last_summary_whole() {
         12_000,
         &env.config.model_settings,
         &provider,
+        None,
     )
     .await
     .unwrap();

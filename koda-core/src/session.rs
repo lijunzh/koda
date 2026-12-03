@@ -817,19 +817,45 @@ impl KodaSession {
         let started = std::time::Instant::now();
         let meter = crate::engine::sink::TurnMeter::new(sink);
         let cancel = turn_cancel.unwrap_or_else(|| self.cancel_token());
-        // A compaction turn records its context too, as Codex's does. It
-        // offers no tools; the prompts are the summary's own.
+        // The summary is asked for after the request the next turn would
+        // send, so it reuses the conversation's prompt cache, as the
+        // automatic compactions do. A compaction turn records that context
+        // too, as Codex's does.
+        let request = self.turn_request(config).await;
+        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let system =
+            providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
         crate::turn_context::context_item(
             &turn_id,
             config,
             self.mode,
             &self.agent.project_root,
-            &[],
-            None,
-            None,
+            &request.tool_defs,
+            Some(&request.system_prompt),
+            Some(request.memory_context.as_deref().unwrap_or_default()),
         )
         .store(&self.db, &self.id)
         .await;
+        let messages = match self.db.load_context(&self.id).await {
+            Ok(history) => Some(crate::inference_helpers::request_messages(
+                &system,
+                &history,
+                request.memory_context.as_deref(),
+                config,
+            )),
+            // The text path still works without the history here.
+            Err(e) => {
+                tracing::warn!("Couldn't load the history for /compact's request: {e:#}");
+                None
+            }
+        };
+        let conversation =
+            messages
+                .as_deref()
+                .map(|messages| crate::compact::ConversationRequest {
+                    messages,
+                    tool_defs: &request.tool_defs,
+                });
         let outcome = crate::inference::compact_now(
             &self.db,
             &self.id,
@@ -840,6 +866,7 @@ impl KodaSession {
             CompactionTrigger::Manual,
             None,
             &cancel,
+            conversation,
         )
         .await;
         let reason = match outcome {

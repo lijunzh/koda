@@ -22,7 +22,10 @@ When usage reaches **85%**, Koda automatically compacts the session:
 
 1. The newest 30% of the history by size stays as it is (at least 4 messages)
 2. The rest is summarised by the model, and your own messages from that part
-   are kept word for word beside the summary
+   are kept word for word beside the summary. The model is asked for the
+   summary after the conversation itself, with the same instructions, tools
+   and effort, as Codex asks, so a model server reuses what it has already
+   read instead of reading the whole conversation again
 3. The old messages are archived in the DB and the summary takes their place
 4. A status line appears: `📦 Context at 85% — compacting...`
 

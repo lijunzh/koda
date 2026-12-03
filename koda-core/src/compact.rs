@@ -6,7 +6,7 @@
 //! ## How it works
 //!
 //! 1. **Trigger**: user types `/compact`, or auto-compact fires at ~80% context usage
-//! 2. **Summarization**: the session's model writes a summary of old messages, at low effort
+//! 2. **Summarization**: the session's model writes a summary, sent as the conversation itself with the summary instruction after it
 //! 3. **Replacement**: old messages are archived in the DB, replaced by the summary
 //! 4. **Result**: context usage drops, conversation continues with full history awareness
 //!
@@ -26,10 +26,25 @@
 //! Pure logic, zero UI dependencies. Returns structured results
 //! for the caller (TUI or headless) to render however it likes.
 //!
-//! Compaction uses the session's model at `low` reasoning effort (see
-//! `summary_effort`): summarizing is a simple task that doesn't need the
-//! session's deeper reasoning, and on a local model the reasoning is most of
-//! the wait.
+//! The summary request is the request the main loop would send next, with
+//! the summary instruction after it, at the session's effort, as Codex sends
+//! its summary (`codex-rs/core/src/compact.rs`: the history with
+//! `SUMMARIZATION_PROMPT` appended; `session/reasoning_effort.rs`: "Sampling
+//! and compaction share the original request effort"). It starts exactly as
+//! the conversation's requests do, so a prompt cache, a local server's or
+//! the provider's, reuses the conversation instead of reading it again.
+//!
+//! **One deviation from Codex, decided by Lijun (2026-12-03):** Codex sends
+//! no tools with its summary; Koda sends the conversation's own. The tools
+//! sit at the start of a request (Anthropic renders `tools` → `system` →
+//! `messages`; local chat templates put them in the system block), so
+//! leaving them out would change the request from its first tokens and lose
+//! the cache on any provider. The instruction says not to call them, as
+//! Qwen Code's does, and a reply with only tool calls has no summary.
+//!
+//! When there is no such request (a context overflow, where the request is
+//! what didn't fit), the older part of the history is sent as text in one
+//! message, cut to fit.
 
 use crate::config::ModelSettings;
 use crate::providers::{ChatMessage, LlmProvider};
@@ -40,32 +55,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use tokio::sync::RwLock;
-
-/// The reasoning effort a summary call carries: `low` wherever the session
-/// sends an effort, nothing where it sends none.
-///
-/// Measured 2026-11-09 on Qwen3.8-Flash-Next (llama-server) with a real
-/// compaction prompt: 96 s and 3.5K output tokens at `low` against 200 s and
-/// 7.7K at `xhigh`. In a 32K-window eval run compaction had taken 55-65% of
-/// the run's time. The session's effort stays as it is for every other call.
-///
-/// - A level from [`crate::model_effort::LEVELS`] becomes `low`, its lowest.
-/// - Another value the session chose for its server (`minimal`, `none`) is
-///   kept: it already asks for less, and `low` might not exist there.
-/// - No choice: on Anthropic a model in the effort table gets `low` (Koda
-///   would otherwise send its default); elsewhere nothing is sent, since a
-///   server or model without reasoning may reject the field.
-pub(crate) fn summary_effort(provider: &str, model: &str, chosen: Option<&str>) -> Option<String> {
-    const SUMMARY: &str = "low";
-    match chosen {
-        Some(level) if crate::model_effort::LEVELS.contains(&level) => Some(SUMMARY.into()),
-        Some(other) => Some(other.into()),
-        None if provider == "anthropic" && crate::model_effort::lookup(model).is_some() => {
-            Some(SUMMARY.into())
-        }
-        None => None,
-    }
-}
 
 /// Minimum number of recent messages to keep verbatim during compaction.
 pub const COMPACT_PRESERVE_COUNT: usize = 4;
@@ -201,6 +190,17 @@ impl CompactSkip {
     }
 }
 
+/// The request the main loop would send next: its messages, system prompt
+/// first, and the tools it offers. A summary sent as this request plus the
+/// instruction reuses the conversation's prompt cache.
+#[derive(Clone, Copy)]
+pub struct ConversationRequest<'a> {
+    /// The messages as the main loop sends them, system message first.
+    pub messages: &'a [ChatMessage],
+    /// The tools it offers.
+    pub tool_defs: &'a [crate::providers::ToolDefinition],
+}
+
 /// Attempt to compact a session.
 ///
 /// Returns `Ok(Ok(result))` on success, `Ok(Err(skip))` if a
@@ -213,7 +213,15 @@ pub async fn compact_session(
     provider: &Arc<RwLock<Box<dyn LlmProvider>>>,
 ) -> Result<std::result::Result<CompactResult, CompactSkip>> {
     let prov = provider.read().await;
-    compact_session_with_provider(db, session_id, max_context_tokens, model_settings, &**prov).await
+    compact_session_with_provider(
+        db,
+        session_id,
+        max_context_tokens,
+        model_settings,
+        &**prov,
+        None,
+    )
+    .await
 }
 
 /// Core compaction logic — accepts `&dyn LlmProvider` directly.
@@ -221,6 +229,11 @@ pub async fn compact_session(
 /// Keeps the newest 30% of the history, by size, verbatim and summarizes the
 /// rest. The user's own messages from that part are carried past
 /// the summary word for word, so a poor summary can't lose or rewrite the task.
+///
+/// With `request`, the conversation as the main loop would send it, the
+/// summary is asked for after it ([`ConversationRequest`]); without one, or
+/// when it leaves too little room for the reply, the part being summarized
+/// is sent as text.
 ///
 /// Used by the inference loop for pre-flight compaction (where we already
 /// have a `&dyn LlmProvider` and don't need the Arc<RwLock<>> wrapper).
@@ -230,6 +243,7 @@ pub async fn compact_session_with_provider(
     max_context_tokens: usize,
     model_settings: &crate::config::ModelSettings,
     provider: &dyn LlmProvider,
+    request: Option<ConversationRequest<'_>>,
 ) -> Result<std::result::Result<CompactResult, CompactSkip>> {
     let (history, preserve_count) = match compaction_range(db, session_id).await? {
         Ok(range) => range,
@@ -237,43 +251,75 @@ pub async fn compact_session_with_provider(
     };
     let compact_count = history.len() - preserve_count;
 
-    // Only summarize the messages being compacted, not the ones we're keeping.
     let to_compact = &history[..compact_count];
-    let conversation_text = build_conversation_text(to_compact);
-    let conversation_chars = conversation_text.len();
+    let conversation_chars = build_conversation_text(to_compact).len();
 
     tracing::info!(
         "Compacting {compact_count}/{} messages (preserving {preserve_count})",
         history.len(),
     );
 
-    // Check if the conversation text fits in the current model's context,
-    // leaving room for the summary (and any thinking before it).
-    let text_tokens = (conversation_text.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN)
-        as usize
-        + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
-    let available = max_context_tokens
-        .saturating_sub((max_context_tokens / 4).clamp(4096, COMPACT_MAX_OUTPUT_TOKENS));
-
-    // If history fits, use it as-is. Otherwise, progressively truncate
-    // the oldest messages until it fits (up to MAX_TRUNCATION_RETRIES).
-    let final_text = if text_tokens <= available {
-        conversation_text
+    // The conversation as the main loop sends it, with the instruction
+    // after it, when that leaves room for the reply.
+    let instruction = summary_instruction();
+    let as_conversation = request.and_then(|request| {
+        let mut messages = request.messages.to_vec();
+        messages.push(ChatMessage::text("user", &instruction));
+        let prompt_tokens = crate::inference_helpers::estimate_tokens(&messages)
+            + crate::inference_helpers::estimate_tool_defs(request.tool_defs);
+        let room = max_context_tokens.saturating_sub(prompt_tokens);
+        (room >= COMPACT_MIN_OUTPUT_TOKENS).then_some((messages, request.tool_defs, room))
+    });
+    let shape = if as_conversation.is_some() {
+        "conversation"
     } else {
-        match truncate_until_fits(to_compact, available) {
-            Some(text) => text,
-            None => return Ok(Err(CompactSkip::HistoryTooLarge)),
+        "text"
+    };
+    let (messages, tool_defs, room, prompt_chars, truncated) = match as_conversation {
+        Some((messages, tool_defs, room)) => (messages, tool_defs, room, instruction.len(), false),
+        None => {
+            // Only summarize the messages being compacted, not the ones
+            // we're keeping.
+            let conversation_text = build_conversation_text(to_compact);
+            // Check if the conversation text fits in the current model's
+            // context, leaving room for the summary (and any thinking
+            // before it).
+            let text_tokens = (conversation_text.len() as f64
+                / crate::inference_helpers::CHARS_PER_TOKEN) as usize
+                + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
+            let available = max_context_tokens
+                .saturating_sub((max_context_tokens / 4).clamp(4096, COMPACT_MAX_OUTPUT_TOKENS));
+            // If history fits, use it as-is. Otherwise, progressively
+            // truncate the oldest messages until it fits.
+            let final_text = if text_tokens <= available {
+                conversation_text
+            } else {
+                match truncate_until_fits(to_compact, available) {
+                    Some(text) => text,
+                    None => return Ok(Err(CompactSkip::HistoryTooLarge)),
+                }
+            };
+            let truncated = final_text.len() < conversation_chars;
+            let summary_prompt = build_summary_prompt(&final_text);
+            let prompt_tokens =
+                (summary_prompt.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN) as usize
+                    + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
+            // What the window has left for the reply: thinking plus the summary.
+            let room = max_context_tokens
+                .saturating_sub(prompt_tokens)
+                .max(COMPACT_MIN_OUTPUT_TOKENS);
+            // Debug only, like the stored summary: this is conversation text.
+            tracing::debug!("Compaction prompt:\n{summary_prompt}");
+            let len = summary_prompt.len();
+            (
+                vec![ChatMessage::text("user", &summary_prompt)],
+                &[][..],
+                room,
+                len,
+                truncated,
+            )
         }
     };
-
-    let summary_prompt = build_summary_prompt(&final_text);
-    let prompt_tokens = (summary_prompt.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN)
-        as usize
-        + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
-    // What the window has left for the reply: thinking plus the summary.
-    let room = max_context_tokens
-        .saturating_sub(prompt_tokens)
-        .max(COMPACT_MIN_OUTPUT_TOKENS);
     let first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
     // A reply cut off before the summary is complete gets one retry with
     // twice the room, as long as the window has it. The Claude API's
@@ -281,29 +327,50 @@ pub async fn compact_session_with_provider(
     // was cut off, resend with a larger cap.
     let retry_cap = room.min(first_cap * 2);
 
-    // Debug only, like the stored summary: this is conversation text.
-    tracing::debug!("Compaction prompt:\n{summary_prompt}");
-    let messages = vec![ChatMessage::text("user", &summary_prompt)];
-    // Same model and settings as the session, as Claude Code and Codex
-    // summarize, except the output cap, the temperature and the effort.
+    // Same model, settings and effort as the session, as Codex summarizes,
+    // except the output cap and the temperature.
     let mut cap = first_cap;
     let mut attempts = 0u32;
     let mut usage = crate::providers::TokenUsage::default();
     let mut context_tokens = 0;
     let (summary, reply) = loop {
         attempts += 1;
+        // The conversation goes with the session's settings but the cap, as
+        // Codex's does: a sampling setting the loop doesn't send could be
+        // refused (current Claude models take no temperature). The text
+        // keeps the lower temperature it always had.
         let compact_settings = ModelSettings {
             max_tokens: Some(cap as u32),
-            temperature: Some(0.3),
-            reasoning_effort: summary_effort(
-                provider.provider_name(),
-                &model_settings.model,
-                model_settings.reasoning_effort.as_deref(),
-            ),
+            temperature: if shape == "conversation" {
+                model_settings.temperature
+            } else {
+                Some(0.3)
+            },
             ..model_settings.clone()
         };
         let call_started = std::time::Instant::now();
-        let response = provider.chat(&messages, &[], &compact_settings).await?;
+        // The conversation goes through the call the main loop makes, so
+        // the request is built the same way: on Anthropic `chat` leaves out
+        // the earlier thinking blocks that `chat_stream` replays, and the
+        // request would part from the cached one at the first of them.
+        let response = if shape == "conversation" {
+            let reply = crate::inference_helpers::read_whole_reply(
+                provider.chat_stream(&messages, tool_defs, &compact_settings),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await?
+            .unwrap_or_default();
+            crate::providers::LlmResponse {
+                content: Some(reply.text),
+                tool_calls: Vec::new(),
+                reasoning: None,
+                usage: reply.usage,
+            }
+        } else {
+            provider
+                .chat(&messages, tool_defs, &compact_settings)
+                .await?
+        };
         usage.prompt_tokens += response.usage.prompt_tokens;
         usage.completion_tokens += response.usage.completion_tokens;
         usage.cache_read_tokens += response.usage.cache_read_tokens;
@@ -426,9 +493,15 @@ pub async fn compact_session_with_provider(
         rows_kept = preserve_count,
         rows_archived = deleted,
         conversation_chars,
-        prompt_chars = summary_prompt.len(),
-        truncated = final_text.len() < conversation_chars,
-        clipped_chars = clipped_chars(to_compact),
+        shape,
+        prompt_chars,
+        truncated,
+        // The conversation goes whole; only the text is clipped.
+        clipped_chars = if truncated || shape == "text" {
+            clipped_chars(to_compact)
+        } else {
+            0
+        },
         attempts,
         reply_chars,
         stop_reason = %stop_reason,
@@ -644,12 +717,19 @@ fn preserve_count(history: &[koda_state::db::Message]) -> usize {
     rows.max(COMPACT_PRESERVE_COUNT).min(history.len())
 }
 
-/// Build the 9-section summarization prompt.
+/// The summary prompt with `conversation_text`, the older history as text,
+/// after it: for a summary sent without the conversation's own request.
+fn build_summary_prompt(conversation_text: &str) -> String {
+    format!("{}\n---\n\n{conversation_text}", summary_instruction())
+}
+
+/// The 9-section summary instruction, sent after the conversation or before
+/// it as text.
 ///
 /// Adapted from CC's compaction prompt. Uses an `<analysis>` scratchpad block
 /// (stripped before storing) that demonstrably improves summary quality.
-fn build_summary_prompt(conversation_text: &str) -> String {
-    format!(
+fn summary_instruction() -> String {
+    String::from(
         "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\
          Tool calls will be REJECTED and will waste your only turn.\n\
          Your entire response must be plain text: an <analysis> block followed by a <summary> block.\n\
@@ -713,9 +793,7 @@ fn build_summary_prompt(conversation_text: &str) -> String {
          ...\n\
          </summary>\n\
          \n\
-         REMINDER: Do NOT call any tools. Respond with plain text only.\n\
-         \n\
-         ---\n\n{conversation_text}"
+         REMINDER: Do NOT call any tools. Respond with plain text only.\n",
     )
 }
 
@@ -969,37 +1047,6 @@ fn clipped_chars(history: &[koda_state::db::Message]) -> usize {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_summary_is_written_at_low_effort_but_never_gains_one() {
-        // A chosen level drops to low, on any provider.
-        assert_eq!(
-            summary_effort("openai-compat", "flashnext", Some("xhigh")).as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            summary_effort("anthropic", "claude-haiku-5-5", Some("high")).as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            summary_effort("openai-compat", "gpt-x", Some("low")).as_deref(),
-            Some("low")
-        );
-        // A server's own lower value stays.
-        assert_eq!(
-            summary_effort("openai-compat", "gpt-x", Some("minimal")).as_deref(),
-            Some("minimal")
-        );
-        // No choice: Claude models in the table get low instead of their default.
-        assert_eq!(
-            summary_effort("anthropic", "claude-haiku-5-5", None).as_deref(),
-            Some("low")
-        );
-        // Elsewhere nothing is added.
-        assert_eq!(summary_effort("anthropic", "claude-opus-9", None), None);
-        assert_eq!(summary_effort("openai-compat", "flashnext", None), None);
-        assert_eq!(summary_effort("gemini", "gemini-x", None), None);
-    }
     use super::*;
     use koda_state::db::Message;
 

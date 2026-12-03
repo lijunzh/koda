@@ -43,9 +43,8 @@ use crate::engine::{
 };
 use crate::inference_helpers::{
     AUTO_COMPACT_THRESHOLD, CONTEXT_WARN_THRESHOLD, ContextShape, MAX_SERVER_DELAY,
-    MIN_COMPACTABLE_DIVISOR, ModelCall, assemble_messages, ends_with_question,
-    estimate_subagent_preflight, estimate_tokens, estimate_tool_defs, is_failed_stop,
-    rate_limit_backoff, short_hash,
+    MIN_COMPACTABLE_DIVISOR, ModelCall, ends_with_question, estimate_subagent_preflight,
+    estimate_tokens, estimate_tool_defs, is_failed_stop, rate_limit_backoff, short_hash,
 };
 use crate::loop_guard::{
     LoopAction, LoopDetector, MAX_REPEATED_REPLIES, MAX_TRUNCATED_REPLIES, ReplyRepetition,
@@ -185,16 +184,7 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
         }
     }
 
-    let mut messages = assemble_messages(turn.system_message, &history, &turn.config.model);
-    crate::inference_helpers::prepend_project_memory(&mut messages, turn.memory_context);
-
-    // Images live in the history, so every call of the turn and every
-    // later turn sends them; cut them to what this model takes.
-    crate::inference_helpers::fit_media(&mut messages, &turn.config.input_modalities());
-    // A server that won't take images inside a tool result gets them after.
-    if !turn.config.tool_result_images() {
-        crate::inference_helpers::lift_tool_images(&mut messages);
-    }
+    let messages = request_messages(turn, &history);
 
     let correction = turn.context_correction.load(Ordering::Relaxed);
     let context_used = estimate_tokens(&messages) + estimate_tool_defs(turn.tool_defs) + correction;
@@ -270,6 +260,19 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
     Ok((messages, context_used))
 }
 
+/// The messages a call of this turn sends for `history`: the system message,
+/// the memory block, and the history with its images cut to what the model
+/// takes. One place, so a summary sent as the conversation
+/// ([`crate::compact::ConversationRequest`]) matches the loop's own requests.
+fn request_messages(turn: &TurnState<'_>, history: &[koda_state::db::Message]) -> Vec<ChatMessage> {
+    crate::inference_helpers::request_messages(
+        turn.system_message,
+        history,
+        turn.memory_context,
+        turn.config,
+    )
+}
+
 /// Pre-flight budget check: if context usage exceeds the threshold, compact
 /// before sending to the provider. Re-assembles context after successful compaction.
 /// `context_used` is the token estimate `assemble_context` returned for `messages`.
@@ -311,12 +314,19 @@ async fn preflight_compact_if_needed(
         ))),
     });
 
+    // The summary is asked for after the request about to be sent, so it
+    // reuses that request's prompt cache.
+    let request = crate::compact::ConversationRequest {
+        messages: &messages,
+        tool_defs: turn.tool_defs,
+    };
     match crate::compact::compact_session_with_provider(
         turn.db,
         turn.session_id,
         turn.max_context_tokens,
         &turn.config.model_settings,
         turn.provider,
+        Some(request),
     )
     .await
     {
@@ -418,6 +428,7 @@ pub(crate) async fn compact_now(
     trigger: CompactionTrigger,
     context_percent: Option<usize>,
     cancel: &CancellationToken,
+    request: Option<crate::compact::ConversationRequest<'_>>,
 ) -> CompactOutcome {
     let manual = trigger == CompactionTrigger::Manual;
     let started = match context_percent {
@@ -439,6 +450,7 @@ pub(crate) async fn compact_now(
             max_context_tokens,
             &config.model_settings,
             provider,
+            request,
         ),
         cancel,
     )
@@ -693,12 +705,14 @@ async fn try_overflow_recovery(
     });
     tracing::warn!("Context overflow from provider: {original_err:#}");
 
+    // The request is what didn't fit: the older history goes as text.
     let compacted = crate::compact::compact_session_with_provider(
         turn.db,
         turn.session_id,
         turn.max_context_tokens,
         &turn.config.model_settings,
         turn.provider,
+        None,
     )
     .await;
     let status = match compacted {
@@ -2210,6 +2224,14 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
                     last_prompt_tokens.max(0) as usize + usage.completion_tokens.max(0) as usize;
                 let pct = crate::context::percent_of(used, max_context);
                 if pct >= after_turn && !crate::compact::is_compact_circuit_broken(session_id) {
+                    // The summary is asked for after the turn's next request,
+                    // the reply included, so it reuses the turn's prompt cache.
+                    let history = db.load_context(session_id).await?;
+                    let messages = request_messages(&turn, &history);
+                    let request = crate::compact::ConversationRequest {
+                        messages: &messages,
+                        tool_defs: turn.tool_defs,
+                    };
                     let outcome = compact_now(
                         db,
                         session_id,
@@ -2220,6 +2242,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
                         CompactionTrigger::PostTurn,
                         Some(pct),
                         &cancel,
+                        Some(request),
                     )
                     .await;
                     if let CompactOutcome::Failed(_) = outcome {

@@ -1089,7 +1089,8 @@ async fn a_message_that_cant_be_saved_isnt_sent() {
 // next, not only what the screen says, so the move behind one client API
 // (vault: "Koda - Client API Design") can't break one quietly.
 
-/// A plain JSON reply, for the calls Koda doesn't stream (compaction).
+/// A plain JSON reply, for the calls Koda doesn't stream (a sub-agent's).
+/// A compaction summary streams, as a turn does.
 fn json_reply(text: &str) -> ResponseTemplate {
     ResponseTemplate::new(200)
         .insert_header("content-type", "application/json")
@@ -1447,7 +1448,7 @@ async fn compact_replaces_earlier_turns_with_the_summary() {
         final_text(),
         final_text(),
         final_text(),
-        json_reply(summary),
+        text_reply(summary),
     ])
     .await;
     let home = home();
@@ -1495,7 +1496,7 @@ async fn esc_stops_a_compaction_and_keeps_the_history() {
         final_text(),
         final_text(),
         final_text(),
-        json_reply("<summary>NEVER-SEEN</summary>").set_delay(Duration::from_secs(30)),
+        text_reply("<summary>NEVER-SEEN</summary>").set_delay(Duration::from_secs(30)),
         final_text(),
     ])
     .await;
@@ -1634,7 +1635,7 @@ async fn a_compaction_during_a_turn_lets_the_turn_go_on() {
             sse(&chunks)
         })
         .collect();
-    replies.push(json_reply(summary));
+    replies.push(text_reply(summary));
     let server = scripted_model(replies).await;
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 

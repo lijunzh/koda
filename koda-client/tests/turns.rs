@@ -1841,19 +1841,14 @@ fn text_using(reply: &str, prompt_tokens: u64) -> ResponseTemplate {
     ])
 }
 
-/// The summary call's reply: compaction doesn't stream.
+/// The summary call's reply: streamed, as compaction sends the conversation
+/// through the same call as a turn.
 fn summary(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "application/json")
-        .set_body_string(
-            json!({
-                "id": "c", "object": "chat.completion", "model": "stub",
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": 300, "completion_tokens": 30},
-            })
-            .to_string(),
-        )
+    sse(&[
+        json!({"choices": [{"delta": {"content": text}}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 30}}),
+    ])
 }
 
 impl Koda {

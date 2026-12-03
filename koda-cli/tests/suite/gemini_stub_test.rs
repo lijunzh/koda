@@ -147,18 +147,18 @@ async fn compaction_leaves_the_system_prompt_alone() {
     const SUMMARY: &str = "The user asked to read the notes.";
 
     let server = FakeLlmServer::spawn().await;
-    server
-        .mount_fn("POST", r".*:generateContent$", |_| {
-            ResponseTemplate::new(200).set_body_json(json!({"candidates": [{
-                "content": {"parts": [{"text": format!("<summary>{SUMMARY}</summary>")}]},
-                "finishReason": "STOP",
-            }]}))
-        })
-        .await;
     let turn = AtomicUsize::new(0);
     server
         .mount_fn("POST", r".*:streamGenerateContent$", move |request| {
             let body = String::from_utf8_lossy(&request.body);
+            // The summary is asked for after the conversation, streamed
+            // like a turn.
+            if body.contains("CRITICAL: Respond with TEXT ONLY") {
+                return sse(json!({"candidates": [{
+                    "content": {"parts": [{"text": format!("<summary>{SUMMARY}</summary>")}]},
+                    "finishReason": "STOP",
+                }]}));
+            }
             let turn = turn.fetch_add(1, Ordering::SeqCst);
             if turn >= FILES || body.contains(SUMMARY) {
                 reply(usize::MAX)
@@ -210,7 +210,6 @@ async fn compaction_leaves_the_system_prompt_alone() {
     let (first, last) = (&turns[0], &turns[turns.len() - 1]);
     assert!(last.to_string().contains(SUMMARY), "never compacted");
     let log = read_log(tmp.path());
-    assert!(log.contains("Compaction prompt:"), "{log}");
     assert!(log.contains("Compaction reply:"), "{log}");
     assert!(log.contains("System prompt:"), "{log}");
     assert!(!log.contains("test-key"), "a key reached the log: {log}");
@@ -242,6 +241,7 @@ async fn compaction_leaves_the_system_prompt_alone() {
             "rows_archived=",
             "conversation_chars=",
             "attempts=1",
+            r#"shape="conversation""#,
             "clipped_chars=",
             "reply_chars=",
             "stop_reason=",
@@ -262,7 +262,8 @@ async fn compaction_leaves_the_system_prompt_alone() {
             "duplicate_read_tokens=",
         ],
     );
-    assert!(!compaction.contains("clipped_chars=0 "), "{compaction}");
+    // The conversation goes whole: nothing is clipped.
+    assert!(compaction.contains("clipped_chars=0 "), "{compaction}");
     // The first request holds the prompt, one short message and the tool
     // definitions, so an estimate of the messages alone would come in far below.
     let opening = log_line(&log, "context assembled", &["iteration=0"]);
