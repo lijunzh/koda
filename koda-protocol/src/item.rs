@@ -127,6 +127,28 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         progress: Vec<String>,
     },
+    /// A review (`review/start`) began: the reviewer's tool calls follow,
+    /// each with this item as its `parentItemId`. Codex's.
+    #[serde(rename_all = "camelCase")]
+    EnteredReviewMode {
+        /// The item's id.
+        id: String,
+        /// What is reviewed, in a few words (`current changes`, `commit
+        /// 1a2b3c4: Fix the parser`), as Codex's `user_facing_hint`.
+        review: String,
+    },
+    /// The review ended. Codex's.
+    #[serde(rename_all = "camelCase")]
+    ExitedReviewMode {
+        /// The item's id.
+        id: String,
+        /// The review as text, in Codex's words: the reviewer's verdict,
+        /// then each finding as `- [P1] Title — /path/file.rs:10-12` with
+        /// its explanation indented below; "Reviewer failed to output a
+        /// response." when it was interrupted or failed. The turn's
+        /// `agentMessage` that follows says the same.
+        review: String,
+    },
     /// Context compaction: old history summarized or dropped to make room.
     #[serde(rename_all = "camelCase")]
     ContextCompaction {
@@ -155,6 +177,8 @@ impl Item {
             | Self::AgentMessage { id, .. }
             | Self::Reasoning { id, .. }
             | Self::ToolCall { id, .. }
+            | Self::EnteredReviewMode { id, .. }
+            | Self::ExitedReviewMode { id, .. }
             | Self::ContextCompaction { id, .. } => id,
         }
     }

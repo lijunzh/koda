@@ -408,6 +408,13 @@ client_requests! {
         params: crate::turn::TurnStartParams,
         response: crate::turn::TurnStartResponse,
     },
+    /// Review the session's changes as a turn of its own, as Codex's
+    /// `review/start`. Answered at once with the turn in progress, as
+    /// `turn/start` is, and refused while a turn is running.
+    ReviewStart => "review/start" {
+        params: crate::review::ReviewStartParams,
+        response: crate::review::ReviewStartResponse,
+    },
     /// Stop the running turn. Answered once it has stopped, after its
     /// `turn/completed`.
     TurnInterrupt => "turn/interrupt" {

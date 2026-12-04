@@ -879,6 +879,96 @@ impl KodaSession {
         Ok(())
     }
 
+    /// Review `target` as a turn of its own (`review/start`), as Codex's
+    /// review task runs on the thread's turn ([`crate::review`]): say what
+    /// is reviewed, run the reviewer on `reviewer` (the session's config on
+    /// the review model; the rubric, Plan and the tools it lacks are added
+    /// here), then record the review in the history and send it as the
+    /// turn's answer. Stopped with `turn_cancel`, it records that the review
+    /// was interrupted, as Codex's does when its review task is aborted.
+    #[tracing::instrument(name = "turn", skip_all, fields(session_id = %self.id, turn_id = %turn_id))]
+    pub async fn review_as(
+        &mut self,
+        turn_id: String,
+        config: &KodaConfig,
+        reviewer: KodaConfig,
+        target: koda_protocol::review::ReviewTarget,
+        sink: &dyn EngineSink,
+        turn_cancel: Option<CancellationToken>,
+    ) -> Result<()> {
+        use crate::engine::EngineEvent;
+        use crate::engine::event::TurnEndReason;
+
+        sink.emit(EngineEvent::TurnStart {
+            turn_id: turn_id.clone(),
+        });
+        let started = std::time::Instant::now();
+        let meter = crate::engine::sink::TurnMeter::with_budget(sink, config.turn_token_budget);
+        let cancel = turn_cancel.unwrap_or_else(|| self.cancel_token());
+        let entered = uuid::Uuid::new_v4().to_string();
+        meter.emit(EngineEvent::ReviewEntered {
+            id: entered.clone(),
+            review: target.hint(),
+        });
+        let prompt = crate::review::review_prompt(&target, &self.agent.project_root).await;
+        let reviewer_sink = crate::review::ReviewerSink::new(&meter, entered);
+        let run = crate::sub_agent_dispatch::run_reviewer(
+            crate::sub_agent_dispatch::ReviewParent {
+                project_root: &self.agent.project_root,
+                db: &self.db,
+                session_id: &self.id,
+                turn_id: &turn_id,
+                tools: &self.agent.tools,
+                notes_vault: config.notes_vault.clone(),
+                bg_agents: &self.bg_agents,
+                sub_agent_cache: &self.sub_agent_cache,
+                session_allows: &self.session_allows,
+                cancel: cancel.clone(),
+            },
+            crate::review::reviewer_config(&reviewer),
+            &prompt,
+            &reviewer_sink,
+        )
+        .await;
+        // The review, when the reviewer finished; otherwise the turn ends
+        // as the reviewer's run did, and the history says it was
+        // interrupted, as Codex's does for any review without output.
+        let (output, reason) = match run {
+            _ if cancel.is_cancelled() => (None, TurnEndReason::Cancelled),
+            Ok((TurnOutcome::Finished { .. }, Some(answer))) => (
+                Some(crate::review::parse_review_output(&answer)),
+                TurnEndReason::Complete,
+            ),
+            Ok((TurnOutcome::Finished { .. }, None)) => (None, TurnEndReason::Complete),
+            Ok((TurnOutcome::Abandoned, _)) => (None, TurnEndReason::Cancelled),
+            Ok((TurnOutcome::Aborted(message), _)) => (None, TurnEndReason::Error { message }),
+            Ok((TurnOutcome::BudgetSpent(message), _)) => {
+                (None, TurnEndReason::BudgetSpent { message })
+            }
+            Err(e) => (
+                None,
+                TurnEndReason::Error {
+                    message: format!("{e:#}"),
+                },
+            ),
+        };
+        let recorded =
+            crate::review::exit_review_mode(&self.db, &self.id, output.as_ref(), &meter).await;
+        let reason = match recorded {
+            Ok(()) => reason,
+            Err(e) => TurnEndReason::Error {
+                message: format!("couldn't record the review: {e:#}"),
+            },
+        };
+        meter.emit(EngineEvent::TurnSummary {
+            turn_id: turn_id.clone(),
+            usage: meter.usage(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+        meter.emit(EngineEvent::TurnEnd { turn_id, reason });
+        Ok(())
+    }
+
     /// Take the steering text that didn't reach the model, oldest first.
     ///
     /// A client that sends [`EngineCommand::QueueNext`] calls this after each

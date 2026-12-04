@@ -383,7 +383,10 @@ function itemMs(item: ItemView): number | null {
 
 /** The rows of one turn, in the view asked for. */
 export function turnRows(turn: TurnView, view: View): Row[] {
-  const top = turn.items.filter((item) => !item.parentItemId);
+  // A review's calls are the turn's own work (Codex forwards them flat):
+  // shown as top-level calls, after the review's marker.
+  const reviews = new Set(turn.items.filter((item) => item.type === 'enteredReviewMode').map((item) => item.id));
+  const top = turn.items.filter((item) => !item.parentItemId || reviews.has(item.parentItemId));
   const children = (id: string) =>
     turn.items.filter((item): item is ToolCall => item.parentItemId === id && item.type === 'toolCall');
   const running = turn.status === 'inProgress';
@@ -444,7 +447,10 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
         rows.push({ kind: 'compaction', key: item.id, text: 'Context compacted' });
+      } else if (item.type === 'enteredReviewMode') {
+        rows.push({ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` });
       }
+      // `exitedReviewMode` repeats the findings the reply after it gives.
     }
     closeGroup();
   }
@@ -468,6 +474,11 @@ function verboseRows(item: ItemView, children: (id: string) => ToolCall[]): Row[
       return [{ kind: 'tool', key: item.id, call: item, children: children(item.id) }];
     case 'contextCompaction':
       return [{ kind: 'compaction', key: item.id, text: 'Context compacted' }];
+    case 'enteredReviewMode':
+      return [{ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` }];
+    case 'exitedReviewMode':
+      // The findings: the reply after it gives them.
+      return [];
   }
 }
 
@@ -564,7 +575,10 @@ export function callTitle(call: ToolCall): string {
 
 /** What a running turn is on, in the TUI's status-line words. */
 export function statusLine(turn: TurnView): string {
-  const top = turn.items.filter((item) => !item.parentItemId);
+  // A review's calls are the turn's own work (Codex forwards them flat):
+  // shown as top-level calls, after the review's marker.
+  const reviews = new Set(turn.items.filter((item) => item.type === 'enteredReviewMode').map((item) => item.id));
+  const top = turn.items.filter((item) => !item.parentItemId || reviews.has(item.parentItemId));
   const live = [...top].reverse().find((item) => !item.completedAtMs && item.type !== 'userMessage');
   if (!live) return 'Working…';
   if (live.type === 'reasoning') return 'Thinking…';

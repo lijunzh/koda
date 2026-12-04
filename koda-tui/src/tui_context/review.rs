@@ -1,9 +1,10 @@
 //! `/review`: a code review of the current changes, as Codex's `/review`
 //! runs one.
 //!
-//! The review runs in a session of its own, so the work's context stays
-//! clean: Codex's rubric is its `developer_instructions`, and the request
-//! is Codex's, for the target named:
+//! The TUI names the target and the host runs the review as a turn of the
+//! session (`review/start`), as Codex's app server runs it: the rubric, the
+//! reviewer's model (`review_model`, else the session's) and the merge base
+//! are the host's. What `/review` reviews:
 //!
 //! - `/review`: the uncommitted changes (staged, unstaged, untracked);
 //! - `/review <branch>`: the changes against that branch, from the merge
@@ -11,109 +12,19 @@
 //! - `/review <commit>`: the changes that commit made;
 //! - `/review <anything else>`: those words, as the reviewer's instructions.
 //!
-//! It runs on `review_model` when the config file names one, else on the
-//! session's own model. The TUI shows the review as it runs, then goes back
-//! to the main session, deletes the review's, and lists the findings. The
-//! main session's next prompt carries them, in Codex's words, so "fix the
-//! P1" works.
-//!
-//! # Provenance
-//!
-//! `prompts/review_rubric.md` is Codex's `prompts/templates/review/rubric.md`
-//! verbatim, and the request and results texts are Codex's
-//! (`prompts/src/review_request.rs`, `prompts/templates/review/*.xml`), at
-//! openai/codex `05ae1b0fdd5ab412d24248acc76c5d9f6f275440`, under the
-//! Apache License 2.0 (see `NOTICE`).
+//! The turn opens with an `enteredReviewMode` item, drawn as the review's
+//! banner, with the reviewer's tool calls folded under it as a sub-agent's
+//! are; its `exitedReviewMode` item carries the findings, listed here. The
+//! session's history then holds them, so "fix the P1" works.
 
 use std::path::Path;
 
-use koda_client::events::Outgoing;
-use koda_client::protocol::methods;
-use koda_client::protocol::turn::TurnStatus;
+use koda_client::protocol::review::ReviewTarget;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::side::SideState;
-use super::{CommandOutcome, TuiContext, TuiSession};
+use super::{CommandOutcome, TuiContext};
 use crate::tui_output;
-
-/// Codex's review rubric, verbatim.
-pub(crate) const REVIEW_RUBRIC: &str = include_str!("prompts/review_rubric.md");
-
-const UNCOMMITTED_PROMPT: &str = "Review the current code changes (staged, unstaged, and \
-untracked files) and provide prioritized findings.";
-
-/// What `/review` reviews.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReviewTarget {
-    /// The working tree's changes.
-    Uncommitted,
-    /// The changes against `branch`, from their merge base.
-    BaseBranch {
-        branch: String,
-        merge_base: Option<String>,
-    },
-    /// What one commit changed.
-    Commit { sha: String, title: Option<String> },
-    /// The reviewer's instructions, as typed.
-    Custom(String),
-}
-
-impl ReviewTarget {
-    /// The request the reviewer gets, in Codex's words.
-    pub(crate) fn prompt(&self) -> String {
-        match self {
-            Self::Uncommitted => UNCOMMITTED_PROMPT.to_string(),
-            Self::BaseBranch {
-                branch,
-                merge_base: Some(sha),
-            } => format!(
-                "Review the code changes against the base branch '{branch}'. The merge base \
-                 commit for this comparison is {sha}. Run `git diff {sha}` to inspect the \
-                 changes relative to {branch}. Provide prioritized, actionable findings."
-            ),
-            Self::BaseBranch {
-                branch,
-                merge_base: None,
-            } => format!(
-                "Review the code changes against the base branch '{branch}'. Start by finding \
-                 the merge diff between the current branch and {branch}'s upstream e.g. (`git \
-                 merge-base HEAD \"$(git rev-parse --abbrev-ref \"{branch}@{{upstream}}\")\"`), \
-                 then run `git diff` against that SHA to see what changes we would merge into \
-                 the {branch} branch. Provide prioritized, actionable findings."
-            ),
-            Self::Commit {
-                sha,
-                title: Some(title),
-            } => format!(
-                "Review the code changes introduced by commit {sha} (\"{title}\"). Provide \
-                 prioritized, actionable findings."
-            ),
-            Self::Commit { sha, title: None } => format!(
-                "Review the code changes introduced by commit {sha}. Provide prioritized, \
-                 actionable findings."
-            ),
-            Self::Custom(instructions) => instructions.clone(),
-        }
-    }
-
-    /// What the review is of, for the banner and the results, as Codex's
-    /// TUI names it.
-    pub(crate) fn label(&self) -> String {
-        match self {
-            Self::Uncommitted => "current changes".to_string(),
-            Self::BaseBranch { branch, .. } => format!("changes against '{branch}'"),
-            Self::Commit { sha, title } => {
-                let short = &sha[..7.min(sha.len())];
-                match title {
-                    Some(title) => format!("commit {short}: {title}"),
-                    None => format!("commit {short}"),
-                }
-            }
-            Self::Custom(instructions) => instructions.trim().to_string(),
-        }
-    }
-}
 
 /// Run git in `dir` for one line of output.
 fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
@@ -132,7 +43,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 pub(crate) fn resolve_target(dir: &Path, arg: &str) -> ReviewTarget {
     let arg = arg.trim();
     if arg.is_empty() {
-        return ReviewTarget::Uncommitted;
+        return ReviewTarget::UncommittedChanges;
     }
     let one_word = !arg.contains(char::is_whitespace);
     let is_branch = one_word
@@ -151,7 +62,6 @@ pub(crate) fn resolve_target(dir: &Path, arg: &str) -> ReviewTarget {
     if is_branch {
         return ReviewTarget::BaseBranch {
             branch: arg.to_string(),
-            merge_base: git_line(dir, &["merge-base", "HEAD", arg]),
         };
     }
     let commit = one_word
@@ -172,108 +82,94 @@ pub(crate) fn resolve_target(dir: &Path, arg: &str) -> ReviewTarget {
             title: git_line(dir, &["log", "-1", "--format=%s", &sha]),
             sha,
         },
-        None => ReviewTarget::Custom(arg.to_string()),
+        None => ReviewTarget::Custom {
+            instructions: arg.to_string(),
+        },
     }
 }
 
-/// The review's output, as Codex's rubric asks for it.
-#[derive(Debug, serde::Deserialize)]
-struct ReviewOutput {
-    #[serde(default)]
-    findings: Vec<Finding>,
-    overall_correctness: Option<String>,
-    overall_explanation: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct Finding {
-    title: String,
-    #[serde(default)]
-    body: String,
-    priority: Option<u8>,
-    code_location: Option<CodeLocation>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct CodeLocation {
-    absolute_file_path: String,
-    line_range: Option<LineRange>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct LineRange {
-    start: u64,
-    end: u64,
-}
-
-/// The JSON object in a reply, fenced or not.
-fn parse_output(reply: &str) -> Option<ReviewOutput> {
-    let start = reply.find('{')?;
-    let end = reply.rfind('}')?;
-    serde_json::from_str(reply.get(start..=end)?).ok()
-}
-
-/// The findings as lines for the scroll buffer: the verdict, then each
-/// finding with its place, paths relative to `root`. `None` when the reply
-/// isn't the JSON the rubric asks for.
-fn findings_lines(reply: &str, root: &Path) -> Option<Vec<Line<'static>>> {
-    let output = parse_output(reply)?;
-    let mut lines = Vec::new();
-    if output.findings.is_empty() {
-        lines.push(Line::from("  No findings."));
-    }
-    for finding in &output.findings {
-        let title = match finding.priority {
-            // The rubric puts the tag in the title; add it when it doesn't.
-            Some(p) if !finding.title.starts_with('[') => format!("[P{p}] {}", finding.title),
-            _ => finding.title.clone(),
-        };
-        let place = finding.code_location.as_ref().map(|location| {
-            let path = Path::new(&location.absolute_file_path);
-            let path = path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .display()
-                .to_string();
-            match &location.line_range {
-                Some(range) if range.end > range.start => {
-                    format!("{path}:{}-{}", range.start, range.end)
-                }
-                Some(range) => format!("{path}:{}", range.start),
-                None => path,
-            }
-        });
-        let mut spans = vec![Span::styled(
-            format!("  \u{2022} {title}"),
-            Style::default().fg(Color::Yellow),
-        )];
-        if let Some(place) = place {
-            spans.push(Span::styled(format!("  {place}"), tui_output::DIM));
-        }
-        lines.push(Line::from(spans));
-        for body in finding.body.lines().filter(|l| !l.trim().is_empty()) {
-            lines.push(Line::styled(format!("    {body}"), tui_output::DIM));
-        }
-    }
-    if let Some(verdict) = &output.overall_correctness {
-        let explanation = output.overall_explanation.as_deref().unwrap_or_default();
-        lines.push(Line::from(format!("  Verdict: {verdict}. {explanation}")));
-    }
-    Some(lines)
-}
-
-/// What the main session's next prompt carries after a review, in Codex's
-/// words (`exit_success.xml`).
-fn results_for_the_model(reply: &str) -> String {
-    format!(
-        "<user_action>\n  <context>User initiated a review task. Here's the full review output \
-         from reviewer model. User may select one or more comments to resolve.</context>\n  \
-         <action>review</action>\n  <results>\n  {reply}\n  </results>\n</user_action>"
+/// The review's banner, from its `enteredReviewMode` item.
+pub(crate) fn banner(review: &str) -> Line<'static> {
+    Line::styled(
+        format!("  \u{2500}\u{2500}\u{2500} review: {review} \u{2500}\u{2500}\u{2500}"),
+        tui_output::DIM,
     )
 }
 
+/// The review's findings, from its `exitedReviewMode` item's text, which is
+/// Codex's (`render_review_output_text`): the verdict's explanation, then,
+/// after `Review comment:` or `Full review comments:`, each finding as
+/// `- Title — /path:start-end` with its body indented below. Listed with
+/// the title marked and the place relative to `root`; `label` names what
+/// was reviewed.
+pub(crate) fn findings_lines(label: &str, review: &str, root: &Path) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::default(),
+        Line::styled(
+            format!("  Review of {label}"),
+            Style::default().fg(Color::Cyan),
+        ),
+    ];
+    let mut in_findings = false;
+    for line in review.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !in_findings && matches!(line, "Review comment:" | "Full review comments:") {
+            in_findings = true;
+            continue;
+        }
+        if !in_findings {
+            lines.push(Line::from(format!("  {line}")));
+            continue;
+        }
+        if let Some(finding) = line.strip_prefix("- ") {
+            let (title, place) = match finding.rsplit_once(" \u{2014} ") {
+                Some((title, place)) => (title, Some(relative_place(place, root))),
+                None => (finding, None),
+            };
+            let mut spans = vec![Span::styled(
+                format!("  \u{2022} {title}"),
+                Style::default().fg(Color::Yellow),
+            )];
+            if let Some(place) = place {
+                spans.push(Span::styled(format!("  {place}"), tui_output::DIM));
+            }
+            lines.push(Line::from(spans));
+        } else {
+            lines.push(Line::styled(
+                format!("    {}", line.trim_start()),
+                tui_output::DIM,
+            ));
+        }
+    }
+    lines
+}
+
+/// `/path/file.rs:10-12` with the path relative to `root`, and a single
+/// line as one number.
+fn relative_place(place: &str, root: &Path) -> String {
+    let (path, range) = match place.rsplit_once(':') {
+        Some((path, range)) if range.chars().all(|c| c.is_ascii_digit() || c == '-') => {
+            (path, Some(range))
+        }
+        _ => (place, None),
+    };
+    let path = Path::new(path);
+    let path = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    match range.map(|range| range.split_once('-').unwrap_or((range, range))) {
+        Some((start, end)) if start == end => format!("{path}:{start}"),
+        Some((start, end)) => format!("{path}:{start}-{end}"),
+        None => path,
+    }
+}
+
 impl TuiContext {
-    /// `/review [target]`: open a review session and run the review there.
+    /// `/review [target]`: what to review, for the host to review as a turn.
     pub(crate) async fn enter_review(&mut self, arg: &str) -> CommandOutcome {
         if self.side.is_some() {
             tui_output::warn_msg(
@@ -283,129 +179,7 @@ impl TuiContext {
             );
             return CommandOutcome::Handled;
         }
-        let target = resolve_target(&self.project_root, arg);
-        // `review_model`, else the session's own model.
-        let review_model = self
-            .client
-            .request::<methods::ConfigRead>(Default::default())
-            .await
-            .ok()
-            .and_then(|read| read.config.review_model);
-        let model = review_model.unwrap_or_else(|| {
-            self.settings
-                .alias
-                .clone()
-                .unwrap_or_else(|| self.settings.model.clone())
-        });
-        let config = std::collections::BTreeMap::from([(
-            "developer_instructions".to_string(),
-            serde_json::Value::String(REVIEW_RUBRIC.to_string()),
-        )]);
-        let started = self
-            .client
-            .request::<methods::SessionStart>(koda_client::protocol::session::SessionStartParams {
-                model_provider: Some(self.settings.model_provider.clone()),
-                base_url: Some(self.settings.base_url.clone()),
-                model: Some(model),
-                cwd: Some(self.client.project_root().display().to_string()),
-                config: Some(config),
-                // Its findings go back to the main session; it isn't kept.
-                ephemeral: Some(true),
-                ..Default::default()
-            })
-            .await;
-        let started = match started {
-            Ok(started) => started.session,
-            Err(e) => {
-                tui_output::err_msg(
-                    &mut self.scroll_buffer,
-                    format!("Couldn't start the review: {e}"),
-                );
-                return CommandOutcome::Handled;
-            }
-        };
-        let label = target.label();
-        let main = std::mem::replace(
-            &mut self.session,
-            TuiSession {
-                id: started.id.clone(),
-                instruction_sources: started.instruction_sources.clone().unwrap_or_default(),
-            },
-        );
-        self.host_session = started.id.clone();
-        self.side = Some(SideState::new(
-            main,
-            self.settings.clone(),
-            None,
-            Some(label.clone()),
-        ));
-        self.scroll_buffer.push_lines([
-            Line::default(),
-            Line::styled(
-                format!("  \u{2500}\u{2500}\u{2500} review: {label} \u{2500}\u{2500}\u{2500}"),
-                tui_output::DIM,
-            ),
-            Line::default(),
-        ]);
-        self.opened(started.settings.clone()).await;
-        self.prepare_inference_start(&target.prompt()).await
-    }
-
-    /// After a turn: if it was a review's, go back to the main session and
-    /// list the findings, which the next prompt there carries. Returns the
-    /// turn Koda started there meanwhile, on its goal say, for the caller to
-    /// follow, with what it asked.
-    pub(crate) async fn finish_review(&mut self) -> Option<(String, Vec<Outgoing>)> {
-        let label = self.side.as_ref().and_then(|side| side.review.clone())?;
-        let (status, reply) = self
-            .last_turn
-            .take()
-            .unwrap_or((TurnStatus::Interrupted, None));
-        // Started at the prompt, but Koda may have started a turn on the
-        // main session's goal since.
-        let running = self.leave_side().await;
-        let reply = reply.filter(|_| status == TurnStatus::Completed);
-        let Some(reply) = reply else {
-            tui_output::warn_msg(
-                &mut self.scroll_buffer,
-                "The review didn't finish. Run /review again and let it complete.".to_string(),
-            );
-            return running;
-        };
-        self.scroll_buffer.push_lines([
-            Line::default(),
-            Line::styled(
-                format!("  Review of {label}"),
-                Style::default().fg(Color::Cyan),
-            ),
-        ]);
-        match findings_lines(&reply, &self.project_root) {
-            Some(lines) => self.scroll_buffer.push_lines(lines),
-            None => self.scroll_buffer.push_lines(
-                reply
-                    .lines()
-                    .map(|l| Line::from(format!("  {l}")))
-                    .collect::<Vec<_>>(),
-            ),
-        }
-        tui_output::dim_msg(
-            &mut self.scroll_buffer,
-            "Your next message here comes with the review, so you can ask to fix findings."
-                .to_string(),
-        );
-        self.pending_review = Some(results_for_the_model(&reply));
-        running
-    }
-
-    /// The main session's next prompt, with the review's results ahead of it.
-    pub(crate) fn with_review_results(&mut self, message: String) -> String {
-        if self.side.is_some() {
-            return message;
-        }
-        match self.pending_review.take() {
-            Some(results) => format!("{results}\n\n{message}"),
-            None => message,
-        }
+        CommandOutcome::Review(resolve_target(&self.project_root, arg))
     }
 }
 
@@ -442,53 +216,50 @@ mod tests {
         std::fs::write(root.join("a.txt"), "b").unwrap();
         git(root, &["commit", "-q", "-am", "second commit"]);
 
-        assert_eq!(resolve_target(root, "  "), ReviewTarget::Uncommitted);
-        let ReviewTarget::BaseBranch { branch, merge_base } = resolve_target(root, "main") else {
-            panic!("main is a branch");
-        };
-        assert_eq!(branch, "main");
-        let base = merge_base.expect("a merge base");
-        assert!(
+        assert_eq!(resolve_target(root, "  "), ReviewTarget::UncommittedChanges);
+        assert_eq!(
+            resolve_target(root, "main"),
             ReviewTarget::BaseBranch {
-                branch,
-                merge_base: Some(base.clone())
+                branch: "main".into()
             }
-            .prompt()
-            .contains(&format!("git diff {base}"))
         );
         let ReviewTarget::Commit { sha, title } = resolve_target(root, "HEAD") else {
             panic!("HEAD is a commit");
         };
+        assert_eq!(sha.len(), 40, "{sha}");
         assert_eq!(title.as_deref(), Some("second commit"));
-        let commit = ReviewTarget::Commit { sha, title };
-        assert!(commit.label().starts_with("commit "), "{}", commit.label());
-        assert!(commit.prompt().contains("(\"second commit\")"));
         assert_eq!(
             resolve_target(root, "look at error handling"),
-            ReviewTarget::Custom("look at error handling".into())
+            ReviewTarget::Custom {
+                instructions: "look at error handling".into()
+            }
         );
     }
 
+    /// The host's review text (Codex's words) is listed as the findings:
+    /// titles marked, places relative to the project.
     #[test]
-    fn findings_read_from_the_rubrics_json() {
-        let reply = r#"```json
-{"findings": [{"title": "[P1] Off by one in the loop", "body": "The loop skips the last item.",
-  "confidence_score": 0.9, "priority": 1,
-  "code_location": {"absolute_file_path": "/repo/src/lib.rs", "line_range": {"start": 10, "end": 12}}}],
- "overall_correctness": "patch is incorrect", "overall_explanation": "It drops data.",
- "overall_confidence_score": 0.8}
-```"#;
-        let lines = findings_lines(reply, Path::new("/repo")).unwrap();
-        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-        assert!(text[0].contains("[P1] Off by one in the loop"), "{text:?}");
-        assert!(text[0].contains("src/lib.rs:10-12"), "{text:?}");
-        assert!(text[1].contains("skips the last item"), "{text:?}");
-        assert!(
-            text.last().unwrap().contains("patch is incorrect"),
-            "{text:?}"
+    fn findings_are_listed_from_the_reviews_text() {
+        let review = "It drops data.\n\nFull review comments:\n\n\
+                      - [P1] Off by one in the loop \u{2014} /repo/src/lib.rs:10-12\n  \
+                      The loop skips the last item.\n\n\
+                      - [P3] Name it better \u{2014} /repo/src/a.rs:4-4\n  Nit.";
+        let text: Vec<String> = findings_lines("current changes", review, Path::new("/repo"))
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(text[1], "  Review of current changes");
+        assert_eq!(text[2], "  It drops data.");
+        assert_eq!(
+            text[3],
+            "  \u{2022} [P1] Off by one in the loop  src/lib.rs:10-12"
         );
-        assert!(findings_lines("Looks fine to me.", Path::new("/")).is_none());
-        assert!(results_for_the_model("R").contains("<results>\n  R\n"));
-        assert!(REVIEW_RUBRIC.starts_with("# Review guidelines:"));
+        assert_eq!(text[4], "    The loop skips the last item.");
+        assert_eq!(text[5], "  \u{2022} [P3] Name it better  src/a.rs:4");
+        let none: Vec<String> = findings_lines("x", "Looks right.", Path::new("/"))
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(none[2..], ["  Looks right."]);
     }
 }

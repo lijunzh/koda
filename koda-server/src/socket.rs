@@ -596,7 +596,12 @@ impl RouterState {
 /// Requests that start a turn, which a server making way for a newer Koda
 /// refuses, as Codex's draining app-server refuses new turns. A goal set
 /// on an idle session starts one, and so does compaction.
-const TURN_ADMISSIONS: &[&str] = &["turn/start", "session/compact/start", "session/goal/set"];
+const TURN_ADMISSIONS: &[&str] = &[
+    "turn/start",
+    "review/start",
+    "session/compact/start",
+    "session/goal/set",
+];
 
 /// Sessions with a turn running or a request waiting: the work that stopping
 /// the server would cut short.

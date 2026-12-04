@@ -1006,6 +1006,20 @@ impl EventProjector {
                 })));
             }
 
+            // A review's start and end: items that start and complete at
+            // once, as Codex's do. The reviewer's items have the first as
+            // their parent.
+            EngineEvent::ReviewEntered { id, review } => {
+                let item = Item::EnteredReviewMode { id, review };
+                out.push(self.item_started(parent.clone(), item.clone()));
+                out.push(self.item_completed(parent, item));
+            }
+            EngineEvent::ReviewExited { id, review } => {
+                let item = Item::ExitedReviewMode { id, review };
+                out.push(self.item_started(parent.clone(), item.clone()));
+                out.push(self.item_completed(parent, item));
+            }
+
             // Not sent: whose usage a sub-agent's model calls are.
             EngineEvent::SubAgentStart { agent_name } => {
                 if let Some(call) = parent {

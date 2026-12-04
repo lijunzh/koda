@@ -443,6 +443,37 @@ turn ends, or at once after a `session/goal/set` (such as `status: "active"`).
 `turn/start` during one of Koda's own turns is refused as during any turn: send
 `turn/steer` instead.
 
+## Reviewing changes
+
+`review/start` reviews the session's changes as a turn of the session, as
+Codex's `review/start` does (with `sessionId` for `threadId`). `target` says
+what: `{"type": "uncommittedChanges"}`, `{"type": "baseBranch", "branch":
+"main"}` (Koda finds the merge base), `{"type": "commit", "sha": "a1b2c3d",
+"title": "Fix the parser"}` or `{"type": "custom", "instructions": "..."}`.
+`delivery` may be left out or `"inline"`, Codex's only value. An empty branch,
+sha or instructions is refused with Codex's errors (`"branch must not be
+empty"`), and so is a review while a turn runs (`"a turn is already
+running"`). The answer is the turn in progress and `reviewSessionId`, the
+session named:
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"review/start","params":{"sessionId":"S","target":{"type":"uncommittedChanges"}}}
+{"jsonrpc":"2.0","id":5,"result":{"turn":{"id":"T","status":"inProgress","error":null,"usage":null,"durationMs":null},"reviewSessionId":"S"}}
+```
+
+The turn opens with an `enteredReviewMode` item whose `review` names the
+target (`current changes`, `commit a1b2c3d: Fix the parser`). A reviewer runs
+Codex's rubric on `review_model` (else the session's model) without the
+session's conversation, in Plan mode with nothing that asks; its tool calls
+arrive as a sub-agent's do, with the `enteredReviewMode` item as their
+`parentItemId`, and its own text isn't sent. The turn ends with an
+`exitedReviewMode` item whose `review` is the findings as text, in Codex's
+words, then an `agentMessage` saying the same. The session's history keeps
+the review as Codex's does, a user message with the findings and that
+answer, so the next `turn/start` can ask to fix one. The turn can't be
+steered (`"cannot steer a review turn"`); `turn/interrupt` stops it, and the
+history then says the review was interrupted.
+
 ## Background commands
 
 A command the model starts with `Bash` `background: true` outlives its turn;
@@ -604,7 +635,7 @@ app (the desktop app included) follows the same rule:
   `serve/stop` with `forUpdate` and `afterTurns` to wait for those turns, or
   with `forUpdate` alone to stop them now (they end `interrupted`, stored).
   While it waits it answers `{"draining": true}` and refuses new turns
-  (`turn/start`, `session/compact/start`, `session/goal/set`) with Codex's
+  (`turn/start`, `review/start`, `session/compact/start`, `session/goal/set`) with Codex's
   error, `"Server is draining; retry after reconnecting"`,
   `data: {"reason": "serverShuttingDown"}`, and stops after the last one.
 - **A newer server means Koda was updated** while you were running. Don't use
@@ -686,8 +717,8 @@ it was waiting for is still there.
   session opens again where it was, and an approval it was waiting for comes
   back. A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
-  A side conversation or `/review` ends with the connection: the TUI returns
-  to the main session. Ctrl+C quits while it tries. If it gives up, your next
+  A side conversation ends with the connection: the TUI returns to the main
+  session. Ctrl+C quits while it tries. If it gives up, your next
   prompt tries again.
 - **After an update,** the first `koda` you run replaces the older server
   (see [One version, and updates](#one-version-and-updates)). Windows that are

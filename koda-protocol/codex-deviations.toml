@@ -54,10 +54,6 @@
 "exec/summary" = "koda exec's last line: the run as a whole"
 
 [fields]
-# Newer in Codex than the codex this check reads: its source has it
-# (app-server-protocol v2 fs.rs at 86581fdabe, "Older servers omit this
-# field"); drop this line once the installed codex has it.
-"FsGetMetadataResponse.sizeBytes" = "Codex's field, newer than the codex installed for this check"
 # initialize: the version check Koda's one-version rule needs. Codex
 # answers with codexHome, platform and userAgent.
 "InitializeResponse.serverInfo" = "Koda's server name and version, which every client compares with its own"

@@ -305,7 +305,6 @@ async fn a_background_agents_request_kept_in_a_side_conversation_outlives_the_tu
         main,
         settings,
         Some("main-turn".to_string()),
-        None,
     ));
     assert!(tui.ctx.note_main_session(&request));
     assert!(tui.ctx.note_main_session(&completed));

@@ -2231,6 +2231,52 @@
           "type": "object"
         },
         {
+          "description": "A review (`review/start`) began: the reviewer's tool calls follow,\neach with this item as its `parentItemId`. Codex's.",
+          "properties": {
+            "id": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "review": {
+              "description": "What is reviewed, in a few words (`current changes`, `commit\n1a2b3c4: Fix the parser`), as Codex's `user_facing_hint`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "enteredReviewMode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The review ended. Codex's.",
+          "properties": {
+            "id": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "review": {
+              "description": "The review as text, in Codex's words: the reviewer's verdict,\nthen each finding as `- [P1] Title — /path/file.rs:10-12` with\nits explanation indented below; \"Reviewer failed to output a\nresponse.\" when it was interrupted or failed. The turn's\n`agentMessage` that follows says the same.",
+              "type": "string"
+            },
+            "type": {
+              "const": "exitedReviewMode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Context compaction: old history summarized or dropped to make room.",
           "properties": {
             "contextPercent": {
@@ -3771,6 +3817,143 @@
           "const": "emptyResponse",
           "description": "The model returned nothing.",
           "type": "string"
+        }
+      ]
+    },
+    "ReviewDelivery": {
+      "description": "Where a review runs, as Codex's `ReviewDelivery`: only on the session\nnamed, as Codex now runs every review.",
+      "oneOf": [
+        {
+          "const": "inline",
+          "description": "On the session named, as one of its turns.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReviewStartParams": {
+      "additionalProperties": false,
+      "description": "`review/start`.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reviews run inline on the session named. Omit it or pass `inline`."
+        },
+        "sessionId": {
+          "description": "The session the review runs in.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ReviewTarget",
+          "description": "What to review."
+        }
+      },
+      "required": [
+        "sessionId",
+        "target"
+      ],
+      "type": "object"
+    },
+    "ReviewStartResponse": {
+      "description": "The answer to `review/start`.",
+      "properties": {
+        "reviewSessionId": {
+          "description": "The session the review runs in: the one `review/start` named.",
+          "type": "string"
+        },
+        "turn": {
+          "$ref": "#/$defs/Turn",
+          "description": "The review's turn, in progress. Its items come as notifications,\nas a `turn/start` turn's do."
+        }
+      },
+      "required": [
+        "turn",
+        "reviewSessionId"
+      ],
+      "type": "object"
+    },
+    "ReviewTarget": {
+      "description": "What a review looks at, as Codex's `ReviewTarget`.",
+      "oneOf": [
+        {
+          "description": "The working tree: staged, unstaged and untracked files.",
+          "properties": {
+            "type": {
+              "const": "uncommittedChanges",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The changes between the current branch and `branch`, from their\nmerge base, which Koda finds.",
+          "properties": {
+            "branch": {
+              "description": "The branch to compare with.",
+              "type": "string"
+            },
+            "type": {
+              "const": "baseBranch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "branch"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The changes one commit made.",
+          "properties": {
+            "sha": {
+              "description": "The commit.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Its subject, for the reviewer's request and for clients.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "commit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sha"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The reviewer's instructions, as the user wrote them.",
+          "properties": {
+            "instructions": {
+              "description": "The instructions.",
+              "type": "string"
+            },
+            "type": {
+              "const": "custom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "instructions"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -6585,6 +6768,52 @@
           "type": "object"
         },
         {
+          "description": "A review (`review/start`) began: the reviewer's tool calls follow,\neach with this item as its `parentItemId`. Codex's.",
+          "properties": {
+            "id": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "review": {
+              "description": "What is reviewed, in a few words (`current changes`, `commit\n1a2b3c4: Fix the parser`), as Codex's `user_facing_hint`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "enteredReviewMode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The review ended. Codex's.",
+          "properties": {
+            "id": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "review": {
+              "description": "The review as text, in Codex's words: the reviewer's verdict,\nthen each finding as `- [P1] Title — /path/file.rs:10-12` with\nits explanation indented below; \"Reviewer failed to output a\nresponse.\" when it was interrupted or failed. The turn's\n`agentMessage` that follows says the same.",
+              "type": "string"
+            },
+            "type": {
+              "const": "exitedReviewMode",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Context compaction: old history summarized or dropped to make room.",
           "properties": {
             "contextPercent": {
@@ -7382,6 +7611,14 @@
       },
       "result": {
         "$ref": "#/$defs/ModelProviderListResponse"
+      }
+    },
+    "review/start": {
+      "params": {
+        "$ref": "#/$defs/ReviewStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ReviewStartResponse"
       }
     },
     "serve/stop": {

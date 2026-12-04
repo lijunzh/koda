@@ -37,6 +37,7 @@ use koda_client::events::Outgoing;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::{Item, ToolCallStatus};
 use koda_client::protocol::methods;
+use koda_client::protocol::review::ReviewStartParams;
 use koda_client::protocol::session::SessionCompactStartParams;
 use koda_client::protocol::turn::{TurnStartParams, TurnSteerParams, UserInput};
 use tokio::sync::mpsc;
@@ -169,6 +170,8 @@ impl TuiContext {
         self.flush_paste_burst_before_modified_input();
         // The prompt, and what goes back to the input box if it can't start.
         let mut watch = None;
+        // `/review`'s target, for the host to review as a turn.
+        let mut review = None;
         let (prompt, restore) = match request {
             TurnRequest::Watch { turn_id, waiting } => {
                 watch = Some((turn_id, waiting));
@@ -186,6 +189,10 @@ impl TuiContext {
                 Some((typed, pastes, pasted_images)),
             ),
             TurnRequest::Compact => (None, None),
+            TurnRequest::Review(target) => {
+                review = Some(target);
+                (None, None)
+            }
         };
         // The host's own words say what went wrong.
         let host_error = |e: koda_client::RequestError| match e {
@@ -241,11 +248,29 @@ impl TuiContext {
                 self.absorb_idle_message(message);
             }
             let Some((message, images, mentions)) = prompt else {
-                // `/compact` waits for the turn running: the idle loop
-                // follows it.
+                // `/compact` and `/review` wait for the turn running: the
+                // idle loop follows it.
                 if let Some((_, sent)) = running {
                     self.hold_first(sent);
-                    anyhow::bail!("Koda started a turn; /compact once it ends");
+                    let command = if review.is_some() {
+                        "/review"
+                    } else {
+                        "/compact"
+                    };
+                    anyhow::bail!("Koda started a turn; {command} once it ends");
+                }
+                // The review's turn is named by the answer, as a prompt's.
+                if let Some(target) = review.take() {
+                    let response = self
+                        .client
+                        .request::<methods::ReviewStart>(ReviewStartParams {
+                            session_id: self.session.id.clone(),
+                            target,
+                            delivery: None,
+                        })
+                        .await
+                        .map_err(host_error)?;
+                    return anyhow::Ok(response.turn.id);
                 }
                 self.client
                     .request::<methods::SessionCompactStart>(SessionCompactStartParams {
@@ -270,7 +295,6 @@ impl TuiContext {
                     self.absorb_idle_message(message);
                 }
             };
-            let message = self.with_review_results(message);
             let input = self.side_boundary(message);
             // Text alone can join a running turn.
             let joinable = images.is_empty() && mentions.is_empty();
@@ -658,9 +682,6 @@ impl TuiContext {
             }
         }
 
-        self.last_turn = tracker
-            .completed()
-            .map(|turn| (turn.status, tracker.last_reply().map(str::to_string)));
         let unsent = tracker.take_unsent_steers();
         // A Plan turn that ended with a plan: implement it, or keep
         // planning, as Codex's TUI asks once the turn is done and nothing
