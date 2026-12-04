@@ -31,10 +31,7 @@ the notes; leave it there. A save that finds the lock held for five seconds
 fails and says so.
 
 **Older names.** A project `MEMORY.md` and a global `~/.config/koda/memory.md`
-are still read where nothing newer exists, with a warning to rename them to
-`AGENTS.md`. Notes Koda wrote into a project file before this stay there as
-part of that file, and are sent as instructions; move them if you'd rather
-they were private.
+are not read: rename one that holds instructions to `AGENTS.md`.
 
 ## Instructions and notes are sent apart
 

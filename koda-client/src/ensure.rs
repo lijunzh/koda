@@ -114,12 +114,6 @@ pub enum NotReady {
         /// Its version.
         version: String,
     },
-    /// A server from before 0.7.13, which refuses `forUpdate` while any
-    /// window is open.
-    Predates {
-        /// Its version.
-        version: String,
-    },
     /// It couldn't be reached, started or replaced; `retry` when trying
     /// again later may help.
     Failed {
@@ -144,7 +138,6 @@ impl NotReady {
             Self::Busy { .. } => "busy",
             Self::Newer { .. } => "newerServer",
             Self::OtherVersion { .. } => "otherVersion",
-            Self::Predates { .. } => "predatesUpdate",
             Self::Failed { .. } => "failed",
         }
     }
@@ -154,8 +147,7 @@ impl NotReady {
         match self {
             Self::Busy { version, .. }
             | Self::Newer { version }
-            | Self::OtherVersion { version }
-            | Self::Predates { version } => Some(version),
+            | Self::OtherVersion { version } => Some(version),
             Self::Failed { .. } => None,
         }
     }
@@ -185,10 +177,6 @@ impl NotReady {
                 "koda serve at {} is version {version}; this koda is {ours}. Run the same \
                  version, or leave out --remote.",
                 socket.display()
-            ),
-            Self::Predates { version } => format!(
-                "Koda's server {version} predates updating in place and has windows open. Run \
-                 `koda serve --stop` (it stops their turns), then koda again."
             ),
             Self::Failed { message, .. } => message.clone(),
         }
@@ -290,13 +278,6 @@ async fn make_way(
     if answer.stopped {
         connected.shutdown().await;
         return gone(Some(READY_WAIT)).await;
-    }
-    // A server that predates `forUpdate` refuses while any window is open.
-    if answer.working == 0 && !answer.draining {
-        connected.shutdown().await;
-        return Err(NotReady::Predates {
-            version: theirs.to_string(),
-        });
     }
     let busy = NotReady::Busy {
         version: theirs.to_string(),

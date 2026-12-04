@@ -486,11 +486,6 @@ pub enum InputModality {
 /// trust-mode type.
 pub use koda_protocol::state::TrustMode;
 
-/// The name this type had before it was shared with the engine and the
-/// protocol.
-#[deprecated(since = "0.7.1", note = "use `TrustMode`")]
-pub type Mode = TrustMode;
-
 /// One provider's settings: `[model_providers.<id>]`, in Codex's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelProviderToml {

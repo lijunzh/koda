@@ -67,7 +67,6 @@ export interface StartAnswer {
     | 'restarted'
     | 'busy'
     | 'newerServer'
-    | 'predatesUpdate'
     | 'failed';
   socketPath?: string;
   cliVersion?: string;

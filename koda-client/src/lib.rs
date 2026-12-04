@@ -147,9 +147,7 @@ fn first_party(client_info: ClientInfo) -> InitializeParams {
 
 impl InProcessClient {
     /// Start the host and run the `initialize` handshake. A config file
-    /// that can't be read or isn't valid stops it here, naming the line;
-    /// settings earlier versions kept in the database move into the file
-    /// first, once.
+    /// that can't be read or isn't valid stops it here, naming the line.
     ///
     /// What new sessions start with comes from the config file, with this
     /// run's `-c` values over it, as Codex's server builds its config from

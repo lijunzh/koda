@@ -133,10 +133,7 @@ pub async fn handle_slash_command(
             SlashAction::Continue
         }
 
-        "/agents" | "/agent" => {
-            if cmd == "/agent" {
-                tui_output::dim_msg(buffer, "/agent is now /agents.".into());
-            }
+        "/agents" => {
             crate::tui_context::background::show_agents(
                 &client.request_handle(),
                 &session.id,
@@ -158,10 +155,7 @@ pub async fn handle_slash_command(
             SlashAction::Continue
         }
 
-        "/resume" | "/sessions" => {
-            if cmd == "/sessions" {
-                tui_output::dim_msg(buffer, "/sessions is now /resume.".into());
-            }
+        "/resume" => {
             match arg {
                 Some(sub) if sub.starts_with("delete ") => {
                     let id = sub.strip_prefix("delete ").unwrap().trim().to_string();

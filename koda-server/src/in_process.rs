@@ -113,7 +113,6 @@ pub async fn launch(
     let db = Database::init(&args.home)
         .await
         .map_err(|e| RequestError::Database(format!("{e:#}")))?;
-    config_file::migrate(&db, &args.config_file).await;
     let loaded = args.config_file.load().map_err(RequestError::Config)?;
     let config = match config {
         Some(config) => config,

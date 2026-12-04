@@ -846,11 +846,6 @@ pub fn session_allow_key(
     Some(format!("{tool_name}\0{subject}"))
 }
 
-// ── Re-exports for backward compatibility ─────────────────
-
-/// Re-export settings types for provider persistence.
-pub use crate::last_provider::LastProvider;
-
 // ── Tests ─────────────────────────────────────────────────
 
 #[cfg(test)]

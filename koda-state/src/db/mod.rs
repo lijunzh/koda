@@ -86,9 +86,9 @@ fn folder_of(path: &Path) -> &Path {
 /// Codex's migrator ignores migrations it doesn't know. So a column that
 /// is no longer used is emptied and left in the file, not dropped
 /// (version 6).
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 6";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 7";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -197,14 +197,11 @@ impl Database {
         if found < 3 {
             Self::session_archive(&mut tx).await?;
         }
-        if found < 4 {
-            Self::session_confidential(&mut tx).await?;
-        }
-        if found < 5 {
-            Self::session_confidential_brief(&mut tx).await?;
-        }
-        if found < 6 {
-            Self::end_session_confidential(&mut tx).await?;
+        // Versions 4 to 6 added the confidential mark's columns and then
+        // emptied them; version 7 drops them. A file from before version 4
+        // never had them.
+        if found < 7 {
+            Self::drop_session_confidential(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
@@ -213,40 +210,24 @@ impl Database {
         Ok(())
     }
 
-    /// Version 6: the end of the confidential mark of versions 4 and 5,
-    /// which Koda 0.8.3 had and no later one does. The mark, the brief and
-    /// the brief's draft are emptied for every session, so a session that
-    /// was marked is a session like any other. The three columns stay in
-    /// the file, unread: dropping them would stop an older Koda from
-    /// opening it.
-    async fn end_session_confidential(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-        sqlx::query(
-            "UPDATE sessions
-                SET confidential = 0, confidential_brief = NULL, confidential_brief_draft = NULL
-              WHERE confidential != 0
-                 OR confidential_brief IS NOT NULL
-                 OR confidential_brief_draft IS NOT NULL",
-        )
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
-    }
-
-    /// Version 5: two columns for the confidential mark's brief
-    /// (`confidential_brief`, `confidential_brief_draft`). Nothing reads
-    /// them since version 6, which emptied them; they are still added, so
-    /// every file has the same columns whichever version it started at.
-    async fn session_confidential_brief(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-        // Checked, like version 4's: a file whose version was lost may
-        // have them already.
-        for (column, add) in [
-            (
-                "confidential_brief",
-                "ALTER TABLE sessions ADD COLUMN confidential_brief TEXT",
-            ),
+    /// Version 7: the confidential mark's columns, which Koda 0.8.3 added
+    /// (versions 4 and 5) and versions 6 on emptied and stopped reading, are
+    /// dropped. Koda runs one version, so no older Koda needs to open the
+    /// file. Each is dropped only if present: a file from before version 4
+    /// never had them.
+    async fn drop_session_confidential(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        for (column, drop) in [
             (
                 "confidential_brief_draft",
-                "ALTER TABLE sessions ADD COLUMN confidential_brief_draft TEXT",
+                "ALTER TABLE sessions DROP COLUMN confidential_brief_draft",
+            ),
+            (
+                "confidential_brief",
+                "ALTER TABLE sessions DROP COLUMN confidential_brief",
+            ),
+            (
+                "confidential",
+                "ALTER TABLE sessions DROP COLUMN confidential",
             ),
         ] {
             let present: Option<(String,)> =
@@ -254,28 +235,9 @@ impl Database {
                     .bind(column)
                     .fetch_optional(&mut *conn)
                     .await?;
-            if present.is_none() {
-                sqlx::query(add).execute(&mut *conn).await?;
+            if present.is_some() {
+                sqlx::query(drop).execute(&mut *conn).await?;
             }
-        }
-        Ok(())
-    }
-
-    /// Version 4: a column for the confidential mark Koda 0.8.3 had
-    /// (`confidential`). Nothing reads it since version 6, which set it
-    /// back to 0 for every session; it is still added, like version 5's.
-    async fn session_confidential(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-        // Checked, like version 3's: a file whose version was lost may
-        // have it already.
-        let present: Option<(String,)> = sqlx::query_as(
-            "SELECT name FROM pragma_table_info('sessions') WHERE name = 'confidential'",
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        if present.is_none() {
-            sqlx::query("ALTER TABLE sessions ADD COLUMN confidential INTEGER NOT NULL DEFAULT 0")
-                .execute(&mut *conn)
-                .await?;
         }
         Ok(())
     }

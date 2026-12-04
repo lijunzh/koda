@@ -12,9 +12,6 @@ use std::time::Duration;
 pub(super) enum OldServer {
     /// Nothing is running: it stops.
     Stops,
-    /// A server from before 0.7.13: it refuses while any window is open,
-    /// saying nothing of turns.
-    Refuses,
     /// A turn is running in one session: asked only if idle it says so;
     /// told to wait it drains for a moment; told to stop it stops.
     Busy,
@@ -72,9 +69,6 @@ pub(super) fn old_server(
                                 stop = Some(Duration::ZERO);
                                 serde_json::json!({"stopped": true})
                             }
-                            OldServer::Refuses => serde_json::json!(
-                                {"stopped": false, "reason": "session s1 is in use"}
-                            ),
                             OldServer::Busy if flag("ifIdle") => serde_json::json!(
                                 {"stopped": false, "working": 1, "reason": "1 session(s) working"}
                             ),

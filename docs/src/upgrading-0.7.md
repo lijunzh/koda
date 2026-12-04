@@ -34,8 +34,7 @@ model_thinking_budget=N`, or set them in `config.toml`.
 Koda no longer reads settings from environment variables, as Codex doesn't:
 they live in `~/.config/koda/config.toml`, with `-c key=value` for one run (see
 [Configuration](./configuration.md)). API keys such as `ANTHROPIC_API_KEY` are
-still read. A retired variable that is still set gets a warning at startup
-naming its replacement:
+still read. Each retired variable's replacement:
 
 | Variable | Use instead |
 |---|---|

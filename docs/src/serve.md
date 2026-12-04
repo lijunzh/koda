@@ -667,7 +667,6 @@ socket (or the one `--listen` names), then prints one JSON object and exits:
 | `restarted` | 0 | An older one was replaced |
 | `busy` | 1 | An older one has turns running in `working` sessions, and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. `draining: true` means it already waits for them, so only `wait` is left |
 | `newerServer` | 1 | Koda was updated since this `koda` was installed: start the updated one |
-| `predatesUpdate` | 1 | A server from before 0.7.13 with windows open: `koda serve --stop`, then start again |
 | `failed` | 1 | It couldn't be reached or started |
 
 Every answer has `socketPath` and `cliVersion`, `serverVersion` when a server

@@ -1,7 +1,6 @@
 //! The host's side of `~/.config/koda/config.toml` ([`koda_config`]):
 //! `config/read` and `config/batchWrite` in Codex's shapes, the warnings a
-//! client gets after `initialize`, and the one-time move of the settings
-//! earlier versions kept in the database.
+//! client gets after `initialize`.
 //!
 //! The file is read again for each `config/read`, `session/start` and MCP
 //! reload, so a hand edit reaches the next session without a restart.
@@ -13,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use koda_config::{ConfigError, ConfigFile, Edit, Loaded};
-use koda_core::config::{KodaConfig, ProviderType};
+use koda_core::config::KodaConfig;
 use koda_protocol::config::{
     ConfigBatchWriteParams, ConfigLayer, ConfigLayerMetadata, ConfigLayerSource, ConfigReadParams,
     ConfigReadResponse, ConfigWarningNotification, ConfigWriteErrorCode, ConfigWriteResponse, KEYS,
@@ -22,7 +21,6 @@ use koda_protocol::config::{
 };
 use koda_protocol::mcp::{McpServerConfigValue, SERVERS_KEY};
 use koda_protocol::rpc::{ErrorObject, codes};
-use koda_state::db::Database;
 use serde_json::{Value, json};
 
 use crate::session::internal;
@@ -274,15 +272,6 @@ fn fill<T>(slot: &mut Option<T>, value: Option<T>, wins: bool) {
     {
         *slot = Some(value);
     }
-}
-
-/// The endpoint the file gives provider `ptype`, if any.
-pub(crate) fn endpoint(loaded: &Loaded, ptype: ProviderType) -> Option<String> {
-    loaded
-        .config
-        .model_providers
-        .get(&ptype.to_string())
-        .and_then(|p| p.base_url.clone())
 }
 
 fn user_layer(file: &ConfigFile) -> ConfigLayerSource {
@@ -537,84 +526,6 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
     warnings
 }
 
-/// Move the settings earlier versions kept in the database into the file,
-/// once: the saved model choice (`setting:last_provider`) and the MCP
-/// servers (`mcp:<name>`). What the file already sets wins. The rows are
-/// deleted once the file has them; if the file can't be written they stay,
-/// and the next start tries again.
-pub(crate) async fn migrate(db: &Database, file: &ConfigFile) {
-    let choice = koda_core::last_provider::load_last_provider(db)
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("couldn't read the saved model choice: {e:#}");
-            None
-        });
-    let servers = load_legacy(db).await.unwrap_or_else(|e| {
-        tracing::warn!("couldn't read the stored MCP servers: {e:#}");
-        Default::default()
-    });
-    if choice.is_none() && servers.is_empty() {
-        return;
-    }
-    let loaded = match file.load() {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            tracing::warn!("not moving saved settings into the config file: {e}");
-            return;
-        }
-    };
-    let mut edits = Vec::new();
-    let set = |edits: &mut Vec<Edit>, key_path: String, value: Value| {
-        edits.push(Edit { key_path, value });
-    };
-    if let Some(choice) = &choice {
-        let ptype = ProviderType::from_url_or_name("", Some(&choice.provider_type));
-        let id = ptype.to_string();
-        if loaded.config.model_provider.is_none() && loaded.config.model.is_none() {
-            set(&mut edits, "model_provider".into(), json!(id));
-            let model = choice.alias.clone().unwrap_or_else(|| choice.model.clone());
-            set(&mut edits, "model".into(), json!(model));
-        }
-        if choice.base_url != ptype.default_base_url() && endpoint(&loaded, ptype).is_none() {
-            set(
-                &mut edits,
-                format!("{PROVIDERS_KEY}.{id}.base_url"),
-                json!(choice.base_url),
-            );
-        }
-    }
-    let mut names: Vec<_> = servers.keys().collect();
-    names.sort();
-    for name in names {
-        if !loaded.config.mcp_servers.contains_key(name) {
-            let value =
-                serde_json::to_value(crate::mcp::to_value(&servers[name])).unwrap_or_default();
-            set(&mut edits, format!("{SERVERS_KEY}.{name}"), value);
-        }
-    }
-    if !edits.is_empty()
-        && let Err(e) = file.edit(Some(&loaded.version), &edits)
-    {
-        tracing::warn!("couldn't move saved settings into the config file: {e}");
-        return;
-    }
-    if choice.is_some()
-        && let Err(e) = koda_core::last_provider::delete_last_provider(db).await
-    {
-        tracing::warn!("couldn't delete the moved model choice: {e:#}");
-    }
-    if !servers.is_empty()
-        && let Err(e) = delete_legacy(db).await
-    {
-        tracing::warn!("couldn't delete the moved MCP servers: {e:#}");
-    }
-    tracing::info!(
-        "moved the saved model choice and {} MCP server(s) into {}",
-        servers.len(),
-        file.path().display()
-    );
-}
-
 /// The servers in the file, in the protocol's shape.
 pub(crate) fn servers(loaded: &Loaded) -> BTreeMap<String, McpServerConfigValue> {
     loaded
@@ -634,75 +545,13 @@ pub(crate) fn servers(loaded: &Loaded) -> BTreeMap<String, McpServerConfigValue>
         .collect()
 }
 
-// The rows were moved here from `koda-mcp` when it was split out: only this
-// migration reads them, and the MCP crate needs no database.
-use anyhow::Context as _;
-use koda_core::mcp::config::McpServerConfig;
-use std::collections::HashMap;
-
-// ── MCP servers earlier versions stored in the database ───────────────────
-
-/// Key prefix for MCP server configs in the kv_store.
-const MCP_KEY_PREFIX: &str = "mcp:";
-
-/// The servers earlier versions stored in the database, to move them into
-/// the config file. A row that doesn't parse is skipped with a warning.
-async fn load_legacy(db: &Database) -> anyhow::Result<HashMap<String, McpServerConfig>> {
-    let rows = db
-        .kv_list_prefix(MCP_KEY_PREFIX)
-        .await
-        .context("failed to load MCP configs from kv_store")?;
-
-    let mut configs = HashMap::new();
-    for (key, value) in rows {
-        let server_name = key.strip_prefix(MCP_KEY_PREFIX).unwrap_or(&key).to_string();
-        if server_name.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<McpServerConfig>(&value) {
-            Ok(config) => {
-                if value.contains("\"bearer_token\"") {
-                    tracing::warn!(
-                        server = %server_name,
-                        "this MCP server has a stored bearer token, which Koda no longer \
-                         reads; put the token in an environment variable and name it with \
-                         `bearer_token_env_var`"
-                    );
-                }
-                configs.insert(server_name, config);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    server = %server_name,
-                    error = %e,
-                    "skipping MCP server with invalid config"
-                );
-            }
-        }
-    }
-    Ok(configs)
-}
-
-/// Delete every server row earlier versions stored, once they are in the
-/// config file.
-async fn delete_legacy(db: &Database) -> anyhow::Result<()> {
-    let rows = db
-        .kv_list_prefix(MCP_KEY_PREFIX)
-        .await
-        .context("failed to list MCP configs in kv_store")?;
-    for (key, _) in rows {
-        db.kv_delete(&key)
-            .await
-            .context("failed to delete an MCP config from kv_store")?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koda_core::config::ProviderType;
     use koda_protocol::config::ConfigEdit;
     use koda_protocol::config::MergeStrategy;
+    use koda_state::db::Database;
 
     async fn scratch() -> (tempfile::TempDir, Database, ConfigFile) {
         let dir = tempfile::tempdir().unwrap();
@@ -795,87 +644,6 @@ mod tests {
                 "{value}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn saved_settings_move_into_the_file_once() {
-        let (_dir, db, file) = scratch().await;
-        db.kv_set(
-            "setting:last_provider",
-            r#"{"provider_type":"lm-studio","base_url":"http://192.168.1.20:1234/v1","model":"qwen-coder","alias":null}"#,
-        )
-        .await
-        .unwrap();
-        db.kv_set(
-            "mcp:notes",
-            r#"{"transport":"stdio","command":"notes-mcp","args":["--quiet"]}"#,
-        )
-        .await
-        .unwrap();
-
-        migrate(&db, &file).await;
-        let config = file.load().unwrap().config;
-        assert_eq!(config.model_provider.as_deref(), Some("lm-studio"));
-        assert_eq!(config.model.as_deref(), Some("qwen-coder"));
-        assert_eq!(
-            config.model_providers["lm-studio"].base_url.as_deref(),
-            Some("http://192.168.1.20:1234/v1")
-        );
-        assert_eq!(
-            config.mcp_servers["notes"].command.as_deref(),
-            Some("notes-mcp")
-        );
-        assert_eq!(config.mcp_servers["notes"].args, ["--quiet"]);
-        // The rows are gone, so a second start moves nothing.
-        assert!(db.kv_get("setting:last_provider").await.unwrap().is_none());
-        assert!(db.kv_list_prefix("mcp:").await.unwrap().is_empty());
-        let before = std::fs::read_to_string(file.path()).unwrap();
-        migrate(&db, &file).await;
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), before);
-    }
-
-    #[tokio::test]
-    async fn what_the_file_sets_wins_and_an_alias_stays_an_alias() {
-        let (_dir, db, file) = scratch().await;
-        std::fs::write(file.path(), "# mine\nmodel = \"claude-sonnet\"\n").unwrap();
-        db.kv_set(
-            "setting:last_provider",
-            r#"{"provider_type":"anthropic","base_url":"https://api.anthropic.com","model":"claude-opus-5-5","alias":"claude-opus"}"#,
-        )
-        .await
-        .unwrap();
-        migrate(&db, &file).await;
-        // The file named a model, so the saved choice doesn't replace it, and
-        // the default endpoint isn't written.
-        assert_eq!(
-            std::fs::read_to_string(file.path()).unwrap(),
-            "# mine\nmodel = \"claude-sonnet\"\n"
-        );
-        assert!(db.kv_get("setting:last_provider").await.unwrap().is_none());
-
-        let (_dir, db, file) = scratch().await;
-        db.kv_set(
-            "setting:last_provider",
-            r#"{"provider_type":"anthropic","base_url":"https://api.anthropic.com","model":"claude-opus-5-5","alias":"claude-opus"}"#,
-        )
-        .await
-        .unwrap();
-        migrate(&db, &file).await;
-        assert_eq!(
-            std::fs::read_to_string(file.path()).unwrap(),
-            "model_provider = \"anthropic\"\nmodel = \"claude-opus\"\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_broken_file_keeps_the_rows_for_next_time() {
-        let (_dir, db, file) = scratch().await;
-        std::fs::write(file.path(), "model = \n").unwrap();
-        db.kv_set("mcp:notes", r#"{"transport":"stdio","command":"n"}"#)
-            .await
-            .unwrap();
-        migrate(&db, &file).await;
-        assert_eq!(db.kv_list_prefix("mcp:").await.unwrap().len(), 1);
     }
 
     #[tokio::test]
