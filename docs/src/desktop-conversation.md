@@ -293,6 +293,19 @@ answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
 you collapse it, and **Hide**.
 
+Arrange the panes as in Claude Code's app:
+
+- **Move a tab** by dragging it onto another tab: it takes that tab's place.
+- **Resize the panel** by dragging its left edge, or with the arrow keys
+  when the edge has the keyboard focus. The width is kept for the next time;
+  double-click the edge for the panel's first width.
+- **Minimize** the Terminal, the Browser or a side chat with the button at
+  the tab row's right. It stays small in a corner of the conversation, still
+  running, even with the panel hidden. Drag its header to another corner, or
+  drag the corner nearest the conversation's middle to resize it. **Expand**
+  in its header puts it back in the panel, in front. Minimizing another pane
+  puts the first one back in the tab row.
+
 **Background tasks** lists the session's background work and its
 sub-agents, as Claude Code's tasks pane does, in groups, **Running** and
 **Finished** with their counts: one row a command or sub-agent (one Koda

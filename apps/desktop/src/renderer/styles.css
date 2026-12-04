@@ -1989,6 +1989,94 @@ kbd {
   flex-direction: column;
   min-height: 0;
   border-left: 1px solid var(--border);
+  position: relative;
+}
+/* Its left edge, dragged to resize it, as Claude Code's pane edges */
+.side-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 3;
+  cursor: col-resize;
+}
+.side-resize:hover,
+.side-resize:focus-visible {
+  outline: none;
+  background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px);
+}
+.side-tab.dragging {
+  opacity: 0.5;
+}
+/* Hidden, drawn only for its minimized pane */
+.side-panel.collapsed {
+  display: contents;
+}
+.side-panel.collapsed > :not(.minimized) {
+  display: none;
+}
+/* A pane kept small in a corner of the conversation (Minimize) */
+.side-body.minimized {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.side-body.minimized[hidden] {
+  display: none;
+}
+.minimized-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+  user-select: none;
+}
+.minimized-head span {
+  flex: 1;
+}
+.minimized-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.minimized-grip {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  z-index: 1;
+}
+.minimized-grip.bottom-right {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+.minimized-grip.bottom-left {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+.minimized-grip.top-right {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+.minimized-grip.top-left {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
 }
 .side-tabs {
   display: flex;
