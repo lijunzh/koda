@@ -32,17 +32,9 @@ const EVALUATED_COMPLETION: &str = include_str!("goal_prompts/evaluated_completi
 /// blocked audits, which a goal under the evaluator leaves out.
 const AUDITS: &str = "Completion audit:";
 
-/// What the evaluator found after a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalVerdict {
-    /// The goal holds.
-    Met,
-    /// Not yet: work remains, or the evidence is missing.
-    NotYet,
-    /// It can never be satisfied.
-    Impossible,
-}
+/// The protocol's own enum (`koda_protocol::goal::GoalVerdict`), as [`TrustMode`](crate::trust::TrustMode) is:
+/// core and the wire use one type where the two were the same.
+pub use koda_protocol::goal::GoalVerdict;
 
 /// The model's goal tools, by name.
 pub const GOAL_TOOL_NAMES: [&str; 3] = ["GetGoal", "CreateGoal", "UpdateGoal"];

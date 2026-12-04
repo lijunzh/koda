@@ -18,9 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use koda_core::engine::event::{
-    CompactionStatus as EngineCompactionStatus, CompactionTrigger as EngineCompactionTrigger,
-    LoopGuardAction as EngineLoopGuardAction, Notice, RetryReason as EngineRetryReason,
-    ToolOutcome, UsageTotals,
+    CompactionStatus as EngineCompactionStatus, Notice, ToolOutcome, UsageTotals,
 };
 use koda_core::engine::{EngineEvent, TurnEndReason};
 use koda_core::preview::DiffPreview;
@@ -41,7 +39,7 @@ use koda_protocol::session::{
     SessionTokenUsageUpdatedNotification, TokenUsage, TokenUsageBreakdown,
 };
 use koda_protocol::turn::{
-    LoopCapParams, LoopGuardAction, PlanStep, PlanStepStatus, Turn, TurnCompletedNotification,
+    LoopCapParams, PlanStep, PlanStepStatus, Turn, TurnCompletedNotification,
     TurnDiffUpdatedNotification, TurnError, TurnLoopGuardNotification, TurnPlanUpdatedNotification,
     TurnStartedNotification, TurnStatus, Usage,
 };
@@ -831,17 +829,11 @@ impl EventProjector {
                 ));
             }
             EngineEvent::GoalJudged { verdict, reason } => {
-                use koda_core::goal::GoalVerdict;
-                use koda_protocol::goal::GoalVerdict as Wire;
                 out.push(notification(ServerNotification::SessionGoalJudged(
                     koda_protocol::goal::SessionGoalJudgedNotification {
                         session_id: self.session_id.clone(),
                         turn_id: self.turn(),
-                        verdict: match verdict {
-                            GoalVerdict::Met => Wire::Met,
-                            GoalVerdict::NotYet => Wire::NotYet,
-                            GoalVerdict::Impossible => Wire::Impossible,
-                        },
+                        verdict,
                         reason,
                     },
                 )));
@@ -882,7 +874,7 @@ impl EventProjector {
                 notice,
             } => {
                 // What was shown of a failed reply is gone; its item ends.
-                if reason == EngineRetryReason::StreamFailed {
+                if reason == RetryReason::StreamFailed {
                     self.close_text(&mut out, &parent, TextKind::Reasoning, None);
                     self.close_text(&mut out, &parent, TextKind::Message, None);
                 }
@@ -899,7 +891,7 @@ impl EventProjector {
                     },
                     will_retry: true,
                     retry: Some(Retry {
-                        reason: retry_reason_of(reason),
+                        reason,
                         attempt,
                         max_attempts,
                         delay_ms,
@@ -911,10 +903,7 @@ impl EventProjector {
                     TurnLoopGuardNotification {
                         session_id: self.session_id.clone(),
                         turn_id: self.turn(),
-                        action: match action {
-                            EngineLoopGuardAction::Feedback => LoopGuardAction::Feedback,
-                            EngineLoopGuardAction::Stop => LoopGuardAction::Stop,
-                        },
+                        action,
                         detail,
                     },
                 )));
@@ -1309,16 +1298,9 @@ impl EventProjector {
         &mut self,
         out: &mut Vec<Outgoing>,
         parent: Option<String>,
-        trigger: EngineCompactionTrigger,
+        trigger: CompactionTrigger,
         status: EngineCompactionStatus,
     ) {
-        let trigger = match trigger {
-            EngineCompactionTrigger::Threshold => CompactionTrigger::Threshold,
-            EngineCompactionTrigger::Overflow => CompactionTrigger::Overflow,
-            EngineCompactionTrigger::Window => CompactionTrigger::Window,
-            EngineCompactionTrigger::Manual => CompactionTrigger::Manual,
-            EngineCompactionTrigger::PostTurn => CompactionTrigger::PostTurn,
-        };
         let item =
             |open: &OpenCompaction, status, removed, tokens, reason| Item::ContextCompaction {
                 id: open.id.clone(),
@@ -1486,17 +1468,6 @@ fn effect_of(effect: koda_core::tools::ToolEffect) -> ToolEffect {
         E::RemoteAction => ToolEffect::RemoteAction,
         E::LocalMutation => ToolEffect::LocalMutation,
         E::Destructive => ToolEffect::Destructive,
-    }
-}
-
-fn retry_reason_of(reason: EngineRetryReason) -> RetryReason {
-    match reason {
-        EngineRetryReason::RateLimit => RetryReason::RateLimit,
-        EngineRetryReason::Network => RetryReason::Network,
-        EngineRetryReason::ServerError => RetryReason::ServerError,
-        EngineRetryReason::StreamFailed => RetryReason::StreamFailed,
-        EngineRetryReason::ContextOverflow => RetryReason::ContextOverflow,
-        EngineRetryReason::EmptyResponse => RetryReason::EmptyResponse,
     }
 }
 
@@ -2117,7 +2088,7 @@ mod tests {
                 (
                     None,
                     EngineEvent::Retry {
-                        reason: EngineRetryReason::RateLimit,
+                        reason: RetryReason::RateLimit,
                         attempt: 1,
                         max_attempts: 5,
                         delay_ms: 1000,
