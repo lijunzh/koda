@@ -498,6 +498,7 @@ impl TuiContext {
                             self.plan_shown,
                             std::time::Instant::now(),
                         );
+                        let side = self.side_placeholder();
                         let mut history_rect = None;
                         let _ = self.terminal.draw(|f| {
                             history_rect = Some(draw_viewport(
@@ -520,7 +521,7 @@ impl TuiContext {
                                 &child_activity_rows,
                                 child_activity_total,
                                 child_activity_hint,
-                                self.side.is_some(),
+                                side.clone(),
                                 &working,
                             ));
                         });
@@ -560,6 +561,15 @@ impl TuiContext {
                         )
                         .await;
                         self.frame_requester.schedule_frame();
+                    }
+                    SelectArm::Command(TurnCommand::OpenAgent { target }) => {
+                        // As `/side` mid-turn: the turn goes on without the
+                        // TUI, which follows it again on the way back.
+                        self.agent_from_turn = Some((target, tracker.turn_id().to_string()));
+                        break false;
+                    }
+                    SelectArm::Command(TurnCommand::StopAgent { target }) => {
+                        self.stop_target(target).await;
                     }
                     SelectArm::Command(TurnCommand::Side { question }) => {
                         // The turn goes on without the TUI, which opens a side
@@ -765,6 +775,9 @@ impl TuiContext {
                 .is_some_and(|session| session != self.session.id)
         {
             if let Some(call) = turn_of(notification) {
+                if let Some(session) = crate::tui_context::side::session_of(&message) {
+                    self.child_activity.agent_session(call, &session);
+                }
                 self.observe_sub_agent(call, notification);
                 self.renderer
                     .render_child(call, notification, &mut self.scroll_buffer);
@@ -902,11 +915,21 @@ impl TuiContext {
                 return;
             }
             // The loop takes it before it gets here.
-            TurnCommand::Side { .. } => return,
+            // Taken by the loop itself.
+            TurnCommand::Side { .. }
+            | TurnCommand::OpenAgent { .. }
+            | TurnCommand::StopAgent { .. } => return,
         };
         // Kept until the model receives it. If the turn has just ended the
         // host refuses it, and it comes back to the input box with the rest.
-        let client_user_message_id = tracker.steer_sent(text.clone());
+        // A sub-agent's session takes the text for its run, which reads it
+        // at its next step and shows it without the client's id: nothing
+        // to hand back if the turn ends first.
+        let client_user_message_id = if self.in_agent_view() {
+            None
+        } else {
+            Some(tracker.steer_sent(text.clone()))
+        };
         let turn = tracker.turn_id().to_string();
         let steered = self
             .client
@@ -914,11 +937,14 @@ impl TuiContext {
                 session_id: self.session.id.clone(),
                 expected_turn_id: turn,
                 input: vec![UserInput::text(text)],
-                client_user_message_id: Some(client_user_message_id),
+                client_user_message_id,
             })
             .await;
         if let Err(e) = steered {
             tracing::debug!("turn/steer: {e}");
+            if self.in_agent_view() {
+                crate::tui_output::warn_msg(&mut self.scroll_buffer, format!("Not sent: {e}"));
+            }
         }
     }
 }

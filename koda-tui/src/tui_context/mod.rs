@@ -6,6 +6,7 @@
 //! - **events.rs** — keyboard, mouse, paste, clipboard, history input handling
 //! - **menus.rs** — dropdown pickers, menu navigation, wizard state machines
 
+mod agent_view;
 pub(crate) mod background;
 mod context;
 mod events;
@@ -166,6 +167,9 @@ pub(crate) struct TuiContext {
     /// `/side` typed while a turn ran: its question and the turn left
     /// running.
     pub(crate) side_from_turn: Option<(String, String)>,
+    /// A sub-agent opened from the panel while a turn ran: its row, and
+    /// the turn to follow again on the way back.
+    pub(crate) agent_from_turn: Option<(crate::child_activity::PanelTarget, String)>,
     /// Ctrl+C on an empty prompt in a side conversation: go back.
     pub(crate) leave_side_requested: bool,
     /// The session's mode, as the host reports it.
@@ -681,6 +685,7 @@ impl TuiContext {
             side: None,
             archived: false,
             side_from_turn: None,
+            agent_from_turn: None,
             leave_side_requested: false,
             session,
             client,
@@ -761,7 +766,7 @@ impl TuiContext {
         // stops them.
         let (child_activity_rows, child_activity_total) = self.child_activity.build_rows();
         let child_activity_hint = self.child_activity.hint();
-        let side = self.side.is_some();
+        let side = self.side_placeholder();
 
         let mut history_rect = None;
         if let Err(e) = self.terminal.draw(|f| {
@@ -876,6 +881,23 @@ impl TuiContext {
             {
                 self.run_inference_turn(TurnRequest::Watch { turn_id, waiting }, cmd_tx, cmd_rx)
                     .await?;
+                continue;
+            }
+            // ── A sub-agent's session, opened from the panel mid-turn ──
+            if let Some((target, turn)) = self.agent_from_turn.take() {
+                let request = match self.enter_agent(target, Some(turn.clone())).await {
+                    Some(running) => TurnRequest::Watch {
+                        turn_id: running,
+                        waiting: Vec::new(),
+                    },
+                    // Not opened: back to the turn it left.
+                    None if self.side.is_none() => TurnRequest::Watch {
+                        turn_id: turn,
+                        waiting: Vec::new(),
+                    },
+                    None => continue,
+                };
+                self.run_inference_turn(request, cmd_tx, cmd_rx).await?;
                 continue;
             }
             if let Some((question, turn)) = self.side_from_turn.take() {
@@ -1061,6 +1083,19 @@ impl TuiContext {
         let input = raw.trim().to_string();
         if input.is_empty() {
             return CommandOutcome::NoInput;
+        }
+        // In a sub-agent's session no turn runs here now: nothing takes a
+        // prompt, and commands wait for the return.
+        if self.in_agent_view() {
+            if input.starts_with('/') {
+                crate::tui_output::warn_msg(
+                    &mut self.scroll_buffer,
+                    "Commands work in the main session: Ctrl+C on an empty prompt returns."
+                        .to_string(),
+                );
+                return CommandOutcome::Handled;
+            }
+            return self.agent_prompt();
         }
         if input.starts_with('/') {
             return self.dispatch_slash(&input).await;

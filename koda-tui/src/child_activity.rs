@@ -17,6 +17,11 @@
 //! The hint row says what stops what: Esc interrupts the turn and its
 //! sub-agents, `/stop` the background processes. Codex's TUI draws the
 //! same split.
+//!
+//! It is also a panel, as Claude Code's subagent panel below the prompt:
+//! `↓` on an empty prompt focuses its first row, `↑`/`↓` move, Enter opens
+//! a sub-agent's session ([`crate::tui_context::agent_view`]), `x` stops
+//! the row's agent or process, and Esc gives the prompt its keys back.
 
 use crate::widgets::child_activity_overlay::{ActivityRow, ActivityStatus, MAX_VISIBLE};
 use koda_client::protocol::background::{BackgroundAgent, BackgroundTerminal};
@@ -34,6 +39,36 @@ struct AgentRow {
     activity: Option<String>,
     /// Esc asked the turn to stop; the row goes red until its call ends.
     cancelling: bool,
+    /// Its own session, once its turn there has started.
+    session: Option<String>,
+}
+
+/// What a panel row is: what Enter opens and `x` stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelTarget {
+    /// A sub-agent: its name, its session once it has one, and a
+    /// background one's id.
+    Agent {
+        name: String,
+        session: Option<String>,
+        id: Option<String>,
+    },
+    /// A background process.
+    Process { id: String },
+}
+
+/// What a key did in the focused panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelKey {
+    /// The panel isn't focused, or the key gives the prompt its keys back
+    /// and is the prompt's.
+    NotMine,
+    /// It moved the focus, or gave the prompt its keys back.
+    Handled,
+    /// Enter on a sub-agent with a session: open it.
+    Open(PanelTarget),
+    /// `x`: stop the row's agent or process.
+    Stop(PanelTarget),
 }
 
 /// The overlay's state. Carry one on `TuiContext`.
@@ -49,6 +84,8 @@ pub struct ChildActivityTracker {
     background_agents: Vec<BackgroundAgent>,
     /// When the host last listed them.
     listed_at: Option<Instant>,
+    /// The row the panel's focus is on, in [`Self::targets`]' order.
+    focus: Option<usize>,
 }
 
 /// How often the TUI asks the host for its background processes.
@@ -66,7 +103,100 @@ impl ChildActivityTracker {
             started: Instant::now(),
             activity: None,
             cancelling: false,
+            session: None,
         });
+    }
+
+    /// The sub-agent of `call` runs in `session`: its turn there has
+    /// started.
+    pub fn agent_session(&mut self, call: &str, session: &str) {
+        if let Some(row) = self.agents.iter_mut().find(|a| a.call == call) {
+            row.session = Some(session.to_string());
+        }
+    }
+
+    /// What each row is, in the order [`Self::build_rows`] draws them.
+    pub fn targets(&self) -> Vec<PanelTarget> {
+        let agents = self.agents.iter().map(|a| PanelTarget::Agent {
+            name: a.name.clone(),
+            session: a.session.clone(),
+            id: None,
+        });
+        let background = self.background_agents.iter().map(|a| PanelTarget::Agent {
+            name: a.agent_name.clone(),
+            session: a.session_id.clone(),
+            id: Some(a.agent_id.clone()),
+        });
+        let processes = self.processes.iter().map(|p| PanelTarget::Process {
+            id: p.process_id.clone(),
+        });
+        agents.chain(background).chain(processes).collect()
+    }
+
+    /// Focus the panel's first row, as `↓` on an empty prompt does;
+    /// whether there was one.
+    pub fn focus_panel(&mut self) -> bool {
+        if self.targets().is_empty() {
+            return false;
+        }
+        self.focus = Some(0);
+        true
+    }
+
+    /// Whether the panel has the keys.
+    pub fn panel_focused(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    /// A key while the panel may have the focus, as Claude Code's subagent
+    /// panel takes them: `↑`/`↓` move, Enter opens a sub-agent, `x` stops
+    /// the row's work, Esc gives the prompt its keys back. `↑` on the first
+    /// row does too; any other key goes to the prompt.
+    pub fn panel_key(&mut self, key: crossterm::event::KeyEvent) -> PanelKey {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let Some(at) = self.focus else {
+            return PanelKey::NotMine;
+        };
+        let targets = self.targets();
+        if targets.is_empty() {
+            self.focus = None;
+            return PanelKey::NotMine;
+        }
+        let at = at.min(targets.len() - 1);
+        self.focus = Some(at);
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            self.focus = None;
+            return PanelKey::NotMine;
+        }
+        match key.code {
+            KeyCode::Down => {
+                self.focus = Some((at + 1).min(targets.len() - 1));
+                PanelKey::Handled
+            }
+            KeyCode::Up if at > 0 => {
+                self.focus = Some(at - 1);
+                PanelKey::Handled
+            }
+            KeyCode::Up | KeyCode::Esc => {
+                self.focus = None;
+                PanelKey::Handled
+            }
+            KeyCode::Enter => match &targets[at] {
+                target @ PanelTarget::Agent {
+                    session: Some(_), ..
+                } => {
+                    self.focus = None;
+                    PanelKey::Open(target.clone())
+                }
+                // Not started yet, or a process: nothing to open.
+                _ => PanelKey::Handled,
+            },
+            KeyCode::Char('x') => PanelKey::Stop(targets[at].clone()),
+            _ => {
+                self.focus = None;
+                PanelKey::NotMine
+            }
+        }
     }
 
     /// What the sub-agent of `call` does now: a tool call it started, a
@@ -142,6 +272,7 @@ impl ChildActivityTracker {
             } else {
                 ActivityStatus::Running
             },
+            selected: false,
         });
         let processes = self.processes.iter().map(|p| ActivityRow {
             icon: "\u{1f41a}", // 🐚
@@ -153,6 +284,7 @@ impl ChildActivityTracker {
             // `cargo build`s apart.
             activity: Some(p.command.clone()),
             status: ActivityStatus::Running,
+            selected: false,
         });
         let background_agents = self.background_agents.iter().map(|a| ActivityRow {
             icon: "\u{1f916}", // 🤖
@@ -167,15 +299,23 @@ impl ChildActivityTracker {
                 a.prompt.lines().next().unwrap_or_default().to_string()
             }),
             status: ActivityStatus::Running,
+            selected: false,
         });
         let mut all: Vec<ActivityRow> = agents.chain(background_agents).chain(processes).collect();
         let total = all.len();
+        if let Some(at) = self.focus.filter(|_| total > 0) {
+            all[at.min(total - 1)].selected = true;
+        }
         all.truncate(MAX_VISIBLE);
         (all, total)
     }
 
-    /// What the hint row says stops the rows shown.
+    /// What the hint row says stops the rows shown, or, with the panel
+    /// focused, what its keys do.
     pub fn hint(&self) -> &'static str {
+        if self.focus.is_some() {
+            return "\u{2191}\u{2193} to select \u{b7} Enter to open \u{b7} x to stop \u{b7} Esc to go back";
+        }
         match (!self.agents.is_empty(), self.has_processes()) {
             (true, true) => "Esc to interrupt \u{b7} /stop to stop background work",
             (true, false) => "Esc to interrupt",
@@ -465,5 +605,92 @@ mod tests {
                 "format_age({d:?}) = {s:?} exceeds 6-cell column width"
             );
         }
+    }
+
+    fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+    }
+
+    /// The panel takes keys as Claude Code's subagent panel does: focused,
+    /// `↑`/`↓` move, Enter opens a sub-agent with a session, `x` stops the
+    /// row's work, and Esc, `↑` on the first row or any other key gives
+    /// the prompt its keys back.
+    #[test]
+    fn the_panel_moves_opens_and_stops_its_rows() {
+        use crossterm::event::KeyCode;
+        let mut t = ChildActivityTracker::default();
+        assert_eq!(t.panel_key(key(KeyCode::Down)), PanelKey::NotMine);
+        assert!(!t.focus_panel(), "nothing to focus");
+        t.agent_started("call-1", "explore");
+        t.set_background(
+            vec![process(42, "cargo build", 8)],
+            vec![BackgroundAgent {
+                agent_id: "a1b2".into(),
+                agent_name: "task".into(),
+                prompt: "write the tests".into(),
+                started_at: 0,
+                waiting_for_approval: false,
+                session_id: Some("bg-session".into()),
+            }],
+        );
+        assert!(t.focus_panel());
+        assert!(t.build_rows().0[0].selected);
+        assert!(t.hint().contains("Enter to open"));
+        // Its session not known yet: nothing to open.
+        assert_eq!(t.panel_key(key(KeyCode::Enter)), PanelKey::Handled);
+        t.agent_session("call-1", "child");
+        let explore = PanelTarget::Agent {
+            name: "explore".into(),
+            session: Some("child".into()),
+            id: None,
+        };
+        assert_eq!(
+            t.panel_key(key(KeyCode::Char('x'))),
+            PanelKey::Stop(explore.clone())
+        );
+        assert_eq!(t.panel_key(key(KeyCode::Down)), PanelKey::Handled);
+        assert_eq!(t.panel_key(key(KeyCode::Down)), PanelKey::Handled);
+        assert_eq!(
+            t.panel_key(key(KeyCode::Down)),
+            PanelKey::Handled,
+            "stays on the last"
+        );
+        assert!(t.build_rows().0[2].selected);
+        assert_eq!(
+            t.panel_key(key(KeyCode::Char('x'))),
+            PanelKey::Stop(PanelTarget::Process { id: "42".into() })
+        );
+        assert_eq!(t.panel_key(key(KeyCode::Up)), PanelKey::Handled);
+        assert_eq!(
+            t.panel_key(key(KeyCode::Enter)),
+            PanelKey::Open(PanelTarget::Agent {
+                name: "task".into(),
+                session: Some("bg-session".into()),
+                id: Some("a1b2".into()),
+            })
+        );
+        assert!(!t.panel_focused(), "opening gives the keys back");
+        // Esc, `↑` on the first row, or typing give the prompt its keys back.
+        assert!(t.focus_panel());
+        assert_eq!(t.panel_key(key(KeyCode::Esc)), PanelKey::Handled);
+        assert!(!t.panel_focused());
+        assert!(t.focus_panel());
+        assert_eq!(t.panel_key(key(KeyCode::Up)), PanelKey::Handled);
+        assert!(!t.panel_focused());
+        assert!(t.focus_panel());
+        assert_eq!(t.panel_key(key(KeyCode::Char('h'))), PanelKey::NotMine);
+        assert!(!t.panel_focused());
+        assert!(!t.hint().contains("Enter to open"));
+        // A focused row that ended: the focus moves to what is left.
+        assert!(t.focus_panel());
+        t.agent_ended("call-1");
+        assert_eq!(
+            t.panel_key(key(KeyCode::Char('x'))),
+            PanelKey::Stop(PanelTarget::Agent {
+                name: "task".into(),
+                session: Some("bg-session".into()),
+                id: Some("a1b2".into()),
+            })
+        );
     }
 }

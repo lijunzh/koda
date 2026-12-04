@@ -10,6 +10,7 @@
 | `Alt+Up` | During a turn, with the input box empty: take the message queued last back into it |
 | `Shift+Tab` | Switch the mode: Auto ↔ Plan |
 | `↑ / ↓` | Cycle through input history |
+| `↓` | On an empty prompt, with sub-agents or background processes running: focus the panel above the status bar. Then `↑`/`↓` move, `Enter` opens a sub-agent's session (what you type goes to it; `Ctrl+C` on an empty prompt returns), `x` stops the row's work, `Esc` leaves; see [the activity overlay](./commands.md) |
 | `Ctrl+R` | Reverse history search |
 | `Ctrl+O` | Every step in full (each call, its output, the thinking), or folded again (works mid-turn); see [What a turn shows](./tui.md#what-a-turn-shows) |
 | `Ctrl+T` | During a turn: hide or show the plan under the status line |

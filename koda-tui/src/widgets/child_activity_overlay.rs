@@ -31,9 +31,10 @@
 //!
 //! ## What this widget does NOT do
 //!
-//! - Does NOT navigate / select / cancel rows. Its hint row says what
-//!   does: Esc interrupts the turn and its sub-agents, `/stop` stops the
-//!   background processes; to stop one process, ask the model.
+//! - Does NOT keep the panel's focus: [`crate::child_activity`] does,
+//!   as Claude Code's subagent panel below the prompt takes `↑`/`↓`,
+//!   Enter and `x`; a row says it is the one focused
+//!   ([`ActivityRow::selected`]).
 //! - Does NOT auto-refresh — caller drives a redraw on each
 //!   `ChildAgentActivity` / `ChildTaskUpdate` event (already wired via
 //!   `frame_requester`).
@@ -77,6 +78,8 @@ pub struct ActivityRow {
     /// Visual status — drives the icon color. Mirrors codex's
     /// `agent_picker_status_dot_spans` convention.
     pub status: ActivityStatus,
+    /// The row the panel's focus is on ([`crate::child_activity`]).
+    pub selected: bool,
 }
 
 /// Visual status of an activity row. Maps to icon color; the textual
@@ -155,7 +158,11 @@ impl Widget for ChildActivityOverlay<'_> {
             };
 
             let mut spans: Vec<Span<'static>> = vec![
-                Span::raw("  "),
+                if row.selected {
+                    Span::styled("\u{276f} ", Style::default().fg(Color::Cyan))
+                } else {
+                    Span::raw("  ")
+                },
                 Span::styled(format!("{} ", row.icon), Style::default().fg(icon_color)),
                 Span::styled(
                     format!("{:<10}", truncate_label(&row.label, 10)),
@@ -182,7 +189,13 @@ impl Widget for ChildActivityOverlay<'_> {
                 spans.push(Span::styled(preview, Style::default().fg(Color::Gray)));
             }
 
-            Line::from(spans).render(Rect::new(area.x, y, area.width, 1), buf);
+            let line = Line::from(spans);
+            let line = if row.selected {
+                line.style(Style::default().add_modifier(Modifier::REVERSED))
+            } else {
+                line
+            };
+            line.render(Rect::new(area.x, y, area.width, 1), buf);
         }
 
         // Hint / overflow row.
@@ -272,6 +285,7 @@ mod tests {
             age: age.into(),
             activity: activity.map(str::to_string),
             status: ActivityStatus::Running,
+            selected: false,
         }
     }
 
@@ -378,6 +392,7 @@ mod tests {
             age: " 8s".into(),
             activity: Some("cargo build".into()),
             status: ActivityStatus::Running,
+            selected: false,
         }];
         let lines = render(&rows, 1, 80);
         assert!(

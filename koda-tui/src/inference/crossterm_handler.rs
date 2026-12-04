@@ -163,6 +163,31 @@ async fn handle_inference_key_inline(
         return false;
     }
 
+    // The panel below the prompt, as Claude Code's subagent panel: `↓` on
+    // an empty prompt with no dialog open focuses it; focused, it takes
+    // `↑`/`↓`, Enter, `x` and Esc.
+    if menu.is_none()
+        && !child_activity.panel_focused()
+        && key.code == KeyCode::Down
+        && key.modifiers.is_empty()
+        && textarea.text().is_empty()
+        && child_activity.focus_panel()
+    {
+        return false;
+    }
+    match child_activity.panel_key(key) {
+        crate::child_activity::PanelKey::NotMine => {}
+        crate::child_activity::PanelKey::Handled => return false,
+        crate::child_activity::PanelKey::Open(target) => {
+            let _ = cmd_tx.send(TurnCommand::OpenAgent { target }).await;
+            return false;
+        }
+        crate::child_activity::PanelKey::Stop(target) => {
+            let _ = cmd_tx.send(TurnCommand::StopAgent { target }).await;
+            return false;
+        }
+    }
+
     // Esc and Ctrl+C stop the turn from any dialog, so they close it and fall
     // through to the cascade below. `n` is the way to reject and let the
     // model go on, and `f` the way to tell it why.

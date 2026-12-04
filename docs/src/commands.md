@@ -374,6 +374,16 @@ Its last row says what stops them.
   Esc to interrupt · /stop to stop background processes
 ```
 
+It is a panel too, as Claude Code's subagent panel below the prompt: `↓` on
+an empty prompt focuses its first row, `↑`/`↓` move, `x` stops the row's
+sub-agent or process (a stopped sub-agent's caller goes on, told it was
+stopped), and `Esc` gives the prompt its keys back. `Enter` on a sub-agent
+opens its own session: its prompt and what it does as it goes. What you type
+there goes to the sub-agent, which reads it at its next step, as Claude Code
+sends follow-up messages to an open sub-agent; `Esc` while it runs stops it;
+`Ctrl+C` on an empty prompt returns to the main session, whose turn went on
+meanwhile. Slash commands wait for the return.
+
 ## `/expand [<n>]`
 
 Shows the full output of one recent tool call again at the bottom. To see
