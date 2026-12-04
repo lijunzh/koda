@@ -31,6 +31,12 @@ struct Sent {
 #[derive(Default)]
 struct Recording {
     sent: Mutex<Vec<Sent>>,
+    /// The streamed call is refused as too long, as a server refuses a
+    /// request past its window.
+    overflows: bool,
+    /// The streamed reply stops at its cap before the summary, as a
+    /// reasoning model's does when it thinks past the room it was given.
+    cut_off: bool,
 }
 
 impl Recording {
@@ -77,9 +83,29 @@ impl LlmProvider for Recording {
     ) -> anyhow::Result<koda_core::providers::stream_collector::SseCollector> {
         use koda_core::providers::StreamChunk;
         self.record(messages, tools, settings, true);
+        if self.overflows {
+            return Err(koda_core::providers::error::ProviderError::from_response(
+                "recording",
+                400,
+                "400 Bad Request",
+                &reqwest::header::HeaderMap::new(),
+                r#"{"error":{"message":"prompt is too long: 120000 tokens > 100000 maximum"}}"#,
+            )
+            .into());
+        }
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        tx.send(StreamChunk::TextDelta(SUMMARY.into())).await?;
-        tx.send(StreamChunk::Done(TokenUsage::default())).await?;
+        if self.cut_off {
+            tx.send(StreamChunk::TextDelta("<analysis>The user asked".into()))
+                .await?;
+            tx.send(StreamChunk::Done(TokenUsage {
+                stop_reason: "max_tokens".into(),
+                ..TokenUsage::default()
+            }))
+            .await?;
+        } else {
+            tx.send(StreamChunk::TextDelta(SUMMARY.into())).await?;
+            tx.send(StreamChunk::Done(TokenUsage::default())).await?;
+        }
         Ok(koda_core::providers::stream_collector::SseCollector {
             rx,
             handle: tokio::spawn(async {}),
@@ -234,4 +260,117 @@ async fn a_request_with_no_room_left_falls_back_to_text() {
     let sent = provider.sent.lock().unwrap();
     assert_eq!(sent[0].messages.len(), 1, "the text, in one message");
     assert!(sent[0].tools.is_empty());
+}
+
+/// A summary cut off in a crowded window, with no room left to ask again
+/// there, is asked for as text, which keeps a quarter of the window for the
+/// reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
+    let env = env_with_history("high").await;
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    // About 32,000 tokens of a 40,000 window: some 8,000 left, under the
+    // 10,000 the text keeps for the reply.
+    let system = ChatMessage::text("system", &"You are Koda. ".repeat(8_000));
+    let messages =
+        koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
+    let provider = Recording {
+        cut_off: true,
+        ..Default::default()
+    };
+
+    let result = compact::compact_session_with_provider(
+        &env.db,
+        &env.session_id,
+        40_000,
+        &env.config.model_settings,
+        &provider,
+        Some(ConversationRequest {
+            messages: &messages,
+            tool_defs: &[tool("Read")],
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert!(!result.no_summary);
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2, "the conversation, then the text");
+    assert!(sent[0].streamed);
+    assert!(!sent[1].streamed);
+    assert_eq!(sent[1].messages.len(), 1, "the text, in one message");
+}
+
+/// A conversation the server refuses as too long, which the estimate let
+/// through, is summarized as text instead of failing the compaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_the_server_finds_too_long_goes_as_text() {
+    let env = env_with_history("high").await;
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let system = ChatMessage::text("system", "You are Koda.");
+    let messages =
+        koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
+    let provider = Recording {
+        overflows: true,
+        ..Default::default()
+    };
+
+    let result = compact::compact_session_with_provider(
+        &env.db,
+        &env.session_id,
+        env.config.max_context_tokens,
+        &env.config.model_settings,
+        &provider,
+        Some(ConversationRequest {
+            messages: &messages,
+            tool_defs: &[tool("Read")],
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert!(!result.no_summary);
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].streamed, "the conversation first");
+    assert!(!sent[1].streamed);
+    assert_eq!(sent[1].messages.len(), 1, "then the text, in one message");
+    assert!(sent[1].tools.is_empty());
+}
+
+/// The conversation's summary request says which messages stay word for
+/// word, so the summary needn't repeat them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_instruction_says_which_messages_stay() {
+    let env = env_with_history("high").await;
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let system = ChatMessage::text("system", "You are Koda.");
+    let messages =
+        koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
+    let provider = Recording::default();
+
+    compact::compact_session_with_provider(
+        &env.db,
+        &env.session_id,
+        env.config.max_context_tokens,
+        &env.config.model_settings,
+        &provider,
+        Some(ConversationRequest {
+            messages: &messages,
+            tool_defs: &[],
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let sent = provider.sent.lock().unwrap();
+    let instruction = sent[0].messages.last().unwrap();
+    let text = serde_json::to_string(instruction).unwrap();
+    assert!(
+        text.contains("messages of the conversation, from the one that begins"),
+        "{text}"
+    );
 }

@@ -260,8 +260,14 @@ pub async fn compact_session_with_provider(
     );
 
     // The conversation as the main loop sends it, with the instruction
-    // after it, when that leaves room for the reply.
-    let instruction = summary_instruction();
+    // after it, when that leaves room for the reply. Auto-compaction starts
+    // at 85% of the window, so that room is often less than the text shape
+    // keeps ([`reply_reserve`]); a summary cut off there goes as text.
+    let instruction = format!(
+        "{}{}",
+        summary_instruction(),
+        kept_note(&history[compact_count..])
+    );
     let as_conversation = request.and_then(|request| {
         let mut messages = request.messages.to_vec();
         messages.push(ChatMessage::text("user", &instruction));
@@ -270,62 +276,27 @@ pub async fn compact_session_with_provider(
         let room = max_context_tokens.saturating_sub(prompt_tokens);
         (room >= COMPACT_MIN_OUTPUT_TOKENS).then_some((messages, request.tool_defs, room))
     });
-    let shape = if as_conversation.is_some() {
+    let mut shape = if as_conversation.is_some() {
         "conversation"
     } else {
         "text"
     };
-    let (messages, tool_defs, room, prompt_chars, truncated) = match as_conversation {
-        Some((messages, tool_defs, room)) => (messages, tool_defs, room, instruction.len(), false),
-        None => {
-            // Only summarize the messages being compacted, not the ones
-            // we're keeping.
-            let conversation_text = build_conversation_text(to_compact);
-            // Check if the conversation text fits in the current model's
-            // context, leaving room for the summary (and any thinking
-            // before it).
-            let text_tokens = (conversation_text.len() as f64
-                / crate::inference_helpers::CHARS_PER_TOKEN) as usize
-                + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
-            let available = max_context_tokens
-                .saturating_sub((max_context_tokens / 4).clamp(4096, COMPACT_MAX_OUTPUT_TOKENS));
-            // If history fits, use it as-is. Otherwise, progressively
-            // truncate the oldest messages until it fits.
-            let final_text = if text_tokens <= available {
-                conversation_text
-            } else {
-                match truncate_until_fits(to_compact, available) {
-                    Some(text) => text,
-                    None => return Ok(Err(CompactSkip::HistoryTooLarge)),
-                }
-            };
-            let truncated = final_text.len() < conversation_chars;
-            let summary_prompt = build_summary_prompt(&final_text);
-            let prompt_tokens =
-                (summary_prompt.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN) as usize
-                    + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
-            // What the window has left for the reply: thinking plus the summary.
-            let room = max_context_tokens
-                .saturating_sub(prompt_tokens)
-                .max(COMPACT_MIN_OUTPUT_TOKENS);
-            // Debug only, like the stored summary: this is conversation text.
-            tracing::debug!("Compaction prompt:\n{summary_prompt}");
-            let len = summary_prompt.len();
-            (
-                vec![ChatMessage::text("user", &summary_prompt)],
-                &[][..],
-                room,
-                len,
-                truncated,
-            )
-        }
-    };
-    let first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
+    let (mut messages, mut tool_defs, mut room, mut prompt_chars, mut truncated) =
+        match as_conversation {
+            Some((messages, tool_defs, room)) => {
+                (messages, tool_defs, room, instruction.len(), false)
+            }
+            None => match text_request(to_compact, max_context_tokens, conversation_chars) {
+                Some(text) => text,
+                None => return Ok(Err(CompactSkip::HistoryTooLarge)),
+            },
+        };
+    let mut first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
     // A reply cut off before the summary is complete gets one retry with
     // twice the room, as long as the window has it. The Claude API's
     // compaction guidance is the same: a `max_tokens` stop means the summary
     // was cut off, resend with a larger cap.
-    let retry_cap = room.min(first_cap * 2);
+    let mut retry_cap = room.min(first_cap * 2);
 
     // Same model, settings and effort as the session, as Codex summarizes,
     // except the output cap and the temperature.
@@ -354,12 +325,40 @@ pub async fn compact_session_with_provider(
         // the earlier thinking blocks that `chat_stream` replays, and the
         // request would part from the cached one at the first of them.
         let response = if shape == "conversation" {
-            let reply = crate::inference_helpers::read_whole_reply(
+            let reply = match crate::inference_helpers::read_whole_reply(
                 provider.chat_stream(&messages, tool_defs, &compact_settings),
                 &tokio_util::sync::CancellationToken::new(),
             )
-            .await?
-            .unwrap_or_default();
+            .await
+            {
+                Ok(reply) => reply.unwrap_or_default(),
+                // The estimate let through a conversation the server finds
+                // too long. Codex drops its oldest item and resends; Koda's
+                // text shape already drops the oldest messages until the
+                // text fits, and keeps each tool call with its result, so it
+                // goes to that instead of cutting the conversation itself.
+                Err(e)
+                    if crate::providers::error::ProviderError::kind_of(&e)
+                        == crate::providers::error::ProviderErrorKind::ContextOverflow =>
+                {
+                    tracing::warn!(
+                        "The summary request overflowed the window; summarizing the older \
+                         history as text instead: {e:#}"
+                    );
+                    let Some(text) =
+                        text_request(to_compact, max_context_tokens, conversation_chars)
+                    else {
+                        return Ok(Err(CompactSkip::HistoryTooLarge));
+                    };
+                    (messages, tool_defs, room, prompt_chars, truncated) = text;
+                    shape = "text";
+                    first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
+                    retry_cap = room.min(first_cap * 2);
+                    cap = first_cap;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             crate::providers::LlmResponse {
                 content: Some(reply.text),
                 tool_calls: Vec::new(),
@@ -426,6 +425,25 @@ pub async fn compact_session_with_provider(
         let reply = |branch| (branch, content.len(), stop_reason);
         if !cut_off && !summary.is_empty() {
             break (Some(summary), reply(branch));
+        }
+        // Cut off with no more room in the conversation's window: the
+        // text shape keeps a quarter of the window for the reply.
+        if cut_off
+            && retry_cap <= cap
+            && shape == "conversation"
+            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
+            && text.2 > cap
+        {
+            tracing::warn!(
+                "Compact summary was cut off at the {cap}-token cap, all the room the \
+                 conversation left; summarizing the older history as text instead"
+            );
+            (messages, tool_defs, room, prompt_chars, truncated) = text;
+            shape = "text";
+            first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
+            retry_cap = room.min(first_cap * 2);
+            cap = first_cap;
+            continue;
         }
         if cut_off && retry_cap > cap {
             tracing::warn!(
@@ -715,6 +733,97 @@ fn preserve_count(history: &[koda_state::db::Message]) -> usize {
         })
         .count();
     rows.max(COMPACT_PRESERVE_COUNT).min(history.len())
+}
+
+/// What the conversation-shaped summary request adds to the instruction:
+/// which of the messages it sees stay as they are after it, so the summary
+/// needn't repeat them. On a local model, writing the summary is most of
+/// what compaction costs. (The text shape sends only the older messages.)
+fn kept_note(kept: &[koda_state::db::Message]) -> String {
+    let Some(first) = kept.first() else {
+        return String::new();
+    };
+    let words: Vec<&str> = first
+        .content
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(12)
+        .collect();
+    let from = if words.is_empty() {
+        String::new()
+    } else {
+        format!(", from the one that begins \"{}\",", words.join(" "))
+    };
+    let (which, stay, them) = match kept.len() {
+        1 => ("last message".to_string(), "stays", "it"),
+        n => (format!("last {n} messages"), "stay", "them"),
+    };
+    format!(
+        "\n\nThe {which} of the conversation{from} {stay} in it word for word after your \
+         summary. Summarize what comes before in full; mention {them} only as far as the \
+         summary needs to make sense."
+    )
+}
+
+/// The text shape of the summary request ([`text_request`]): its messages,
+/// no tools, the room for the reply, the prompt's length and whether
+/// anything was dropped.
+type TextRequest<'a> = (
+    Vec<ChatMessage>,
+    &'a [crate::providers::ToolDefinition],
+    usize,
+    usize,
+    bool,
+);
+
+/// What the summary's reply keeps of the window, thinking included: a
+/// quarter of it, 4K to 32K.
+fn reply_reserve(max_context_tokens: usize) -> usize {
+    (max_context_tokens / 4).clamp(4096, COMPACT_MAX_OUTPUT_TOKENS)
+}
+
+/// The text shape of the summary request: the older history as one block
+/// of text, its oldest messages dropped until it fits beside the reply's
+/// [`reply_reserve`]. The messages, no tools, the room for the reply, the
+/// prompt's length and whether anything was dropped; `None` when even the
+/// newest of them doesn't fit.
+fn text_request<'a>(
+    to_compact: &[koda_state::db::Message],
+    max_context_tokens: usize,
+    conversation_chars: usize,
+) -> Option<TextRequest<'a>> {
+    let conversation_text = build_conversation_text(to_compact);
+    let text_tokens = (conversation_text.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN)
+        as usize
+        + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
+    let available = max_context_tokens.saturating_sub(reply_reserve(max_context_tokens));
+    // If history fits, use it as-is. Otherwise, progressively truncate the
+    // oldest messages until it fits.
+    let final_text = if text_tokens <= available {
+        conversation_text
+    } else {
+        truncate_until_fits(to_compact, available)?
+    };
+    let truncated = final_text.len() < conversation_chars;
+    let summary_prompt = build_summary_prompt(&final_text);
+    let prompt_tokens = (summary_prompt.len() as f64 / crate::inference_helpers::CHARS_PER_TOKEN)
+        as usize
+        + crate::inference_helpers::SYSTEM_PROMPT_OVERHEAD;
+    // What the window has left for the reply: thinking plus the summary.
+    let room = max_context_tokens
+        .saturating_sub(prompt_tokens)
+        .max(COMPACT_MIN_OUTPUT_TOKENS);
+    // Debug only, like the stored summary: this is conversation text.
+    tracing::debug!("Compaction prompt:\n{summary_prompt}");
+    let len = summary_prompt.len();
+    Some((
+        vec![ChatMessage::text("user", &summary_prompt)],
+        &[],
+        room,
+        len,
+        truncated,
+    ))
 }
 
 /// The summary prompt with `conversation_text`, the older history as text,
@@ -1111,6 +1220,30 @@ mod tests {
             "another's success reset it"
         );
         reset_compact_failures(tripped);
+    }
+
+    #[test]
+    fn the_note_says_which_messages_stay() {
+        assert_eq!(kept_note(&[]), "");
+        let kept = [
+            make_msg(
+                "user",
+                Some("Now fix the parser in src/parse.rs please"),
+                None,
+            ),
+            make_msg("assistant", Some("Done."), None),
+        ];
+        let note = kept_note(&kept);
+        assert!(note.contains("The last 2 messages"), "{note}");
+        assert!(
+            note.contains("from the one that begins \"Now fix the parser in src/parse.rs please\""),
+            "{note}"
+        );
+        let note = kept_note(&[make_msg("assistant", None, Some("[]"))]);
+        assert!(
+            note.contains("The last message of the conversation stays"),
+            "{note}"
+        );
     }
 
     #[test]
