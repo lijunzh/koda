@@ -45,7 +45,10 @@ space) opens a menu above it:
   name closes it too. A path such as `/usr/bin` opens nothing.
 
 A picked command goes into the box as `/name`; Enter runs it, with whatever
-you typed after it. The app runs these itself, the way the TUI does:
+you typed after it. The commands are the TUI's, from one table both read
+(`koda-protocol/src/slash_commands.json`), as Claude Code's terminal and
+desktop app share one set: a command means the same in both. The app runs
+these itself:
 
 | Command | What it does in the app |
 |---|---|
@@ -56,19 +59,19 @@ you typed after it. The app runs these itself, the way the TUI does:
 | `/rename` `[name]` | Renames the session, or starts editing its title |
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
-| `/status`, `/context`, `/mcp` | Shows the Activity panel |
-| `/goal` `[objective \| pause \| resume \| clear]` | Sets or changes the goal; alone, shows the Activity panel |
-| `/copy` | Copies Koda's last reply |
+| `/status`, `/context`, `/mcp` | Shows the Activity panel (`/mcp reconnect` isn't in the app yet) |
+| `/goal` `[objective \| pause \| resume \| clear \| budget]` | Sets or changes the goal (its budget is set on the Activity panel's Goal card); alone, shows the Activity panel |
+| `/copy` `[n]` | Copies Koda's last reply, or the nth from last |
 | `/stop` | Stops the background commands |
-| `/verbose` | Switches between the Normal and Verbose views |
+| `/verbose` `[on \| off]` | Switches between the Normal and Verbose views, or sets one |
 | `/new`, `/key` | Starts a session, or opens Settings |
-| `/skills`, `/help` | Lists every skill, or every command |
+| `/skills` `[query]`, `/help` | Lists the skills (searched for the query), or every command |
 
 A command typed with nothing else runs; a word that isn't a command, or a
 command in the middle of a message, goes to Koda as text. TUI commands about
-the terminal (`/vim`, `/expand`, `/focus`, `/exit`) say they only work in Koda
-in a terminal, and `/init`, `/review`, `/rewind`, `/resume`, `/memory`,
-`/agents` and `/feedback` say they aren't in the app yet.
+the terminal (`/vim`, `/expand`, `/exit`) say they only work in Koda in a
+terminal, and `/init`, `/review`, `/rewind`, `/resume`, `/memory`, `/agents`,
+`/feedback` and `/focus` say they aren't in the app yet.
 
 **`$`** lists the skills alone, as in the TUI and Codex. A picked skill goes
 into the box as `$name`, and Koda sends the model its instructions with your

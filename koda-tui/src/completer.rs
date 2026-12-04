@@ -15,11 +15,6 @@ use crate::file_search::FileSearch;
 /// How long Tab waits for the host's file search.
 const TAB_SEARCH_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// Re-export so existing call sites (and external doc-tests) can keep
-/// referring to `crate::completer::SLASH_COMMANDS`. The canonical
-/// definition moved to [`crate::composer::slash_popup`] in #1187.
-pub use crate::composer::slash_popup::SLASH_COMMANDS;
-
 /// Unified Tab-completion for slash commands and @file paths.
 #[derive(Default)]
 pub struct InputCompleter {

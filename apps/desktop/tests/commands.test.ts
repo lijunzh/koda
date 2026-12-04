@@ -1,5 +1,7 @@
 // The `/` and `$` menu's list (`renderer/commands.ts`): what a word opens,
 // how it ranks, the sections Claude's menu shows, and a typed command.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   COMMANDS,
@@ -89,6 +91,7 @@ describe('commandOf', () => {
   it('finds a command and what follows it, by name or alias', () => {
     expect(commandOf('/rename  Release notes ', COMMANDS)).toMatchObject({ command: { name: 'rename' }, args: 'Release notes' });
     expect(commandOf('/clear', COMMANDS)?.command.name).toBe('new');
+    expect(commandOf('/btw why?', COMMANDS)).toMatchObject({ command: { name: 'side' }, args: 'why?' });
   });
 
   it('leaves other text alone', () => {
@@ -126,5 +129,22 @@ describe('replaceWord', () => {
   it('puts the pick where the word was, with a space', () => {
     expect(replaceWord('/com', 0, 4, '/compact')).toEqual({ text: '/compact ', cursor: 9 });
     expect(replaceWord('read $p now', 5, 7, '$pdf')).toEqual({ text: 'read $pdf now', cursor: 10 });
+  });
+});
+
+describe('the shared table', () => {
+  // The TUI reads the same table (koda-protocol/src/slash_commands.json).
+  it('has every command the app runs handled by the app', () => {
+    const renderer = join(__dirname, '../src/renderer');
+    const code = ['SessionView.tsx', 'Composer.tsx'].map((f) => readFileSync(join(renderer, f), 'utf8')).join('\n');
+    for (const command of COMMANDS.filter((c) => c.where === 'app')) {
+      expect(code, `/${command.name} is marked for the app but nothing runs it`).toContain(`'${command.name}'`);
+    }
+  });
+
+  it('gives /focus its TUI meaning, not yet in the app', () => {
+    const focus = COMMANDS.find((c) => c.name === 'focus');
+    expect(focus?.where).toBe('later');
+    expect(focus?.description).toMatch(/finished turn/);
   });
 });

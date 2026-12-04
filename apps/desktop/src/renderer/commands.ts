@@ -1,10 +1,12 @@
 // What `/` and `$` offer in the prompt box, as Claude Code's desktop app
 // offers them: `/` opens a menu of your skills and the app's commands, and
 // a command typed at the start of a prompt runs in the app instead of going
-// to the model. Codex keeps its commands in the client too (its protocol has
-// no list of them), so the table is here, each command doing what the TUI's
-// does through the same server methods. `$` lists the skills alone, as in
-// Codex and Koda's TUI; a skill goes as `$name`, which the server reads.
+// to the model. The commands are the TUI's, from the one table both clients
+// read (koda-protocol/src/slash_commands.json), as Claude Code's terminal and
+// desktop app run one set: a command means the same in both, and one the app
+// can't run says so. `$` lists the skills alone, as in Codex and Koda's TUI;
+// a skill goes as `$name`, which the server reads.
+import { SLASH_COMMANDS } from '../protocol/commands.gen';
 import type { SkillMetadata, UserInput } from '../protocol/types.gen';
 
 /**
@@ -23,46 +25,17 @@ export interface Command {
   where: Where;
 }
 
-/** The TUI's commands, in its order, with where each works. */
-export const COMMANDS: readonly Command[] = [
-  { name: 'agents', description: 'List the sub-agents Koda can invoke', where: 'later' },
-  { name: 'archive', description: 'Archive this session', where: 'app' },
-  { name: 'btw', description: 'Ask a quick question in a side chat', argumentHint: '[question]', where: 'app' },
-  { name: 'compact', description: 'Summarize the conversation to free context', where: 'app' },
-  { name: 'context', description: 'Show what fills the context window', where: 'app' },
-  { name: 'copy', description: "Copy Koda's last reply", where: 'app' },
-  { name: 'diff', description: 'Show the changes, in Changes', where: 'app' },
-  { name: 'exit', aliases: ['quit'], description: 'Quit the session', where: 'terminal' },
-  { name: 'expand', description: 'Show full output of last tool call', where: 'terminal' },
-  { name: 'feedback', description: 'Send feedback with logs', where: 'later' },
-  { name: 'focus', description: 'Focus on one part of the screen', where: 'terminal' },
-  { name: 'fork', description: 'Fork this session into a new one', where: 'app' },
-  {
-    name: 'goal',
-    description: 'Set, pause, resume or clear the goal',
-    argumentHint: '[objective | pause | resume | clear]',
-    where: 'app',
-  },
-  { name: 'help', description: 'Show the commands', where: 'app' },
-  { name: 'init', description: 'Write an AGENTS.md for this project', where: 'later' },
-  { name: 'key', aliases: ['keys'], description: 'Manage API keys, in Settings', where: 'app' },
-  { name: 'mcp', description: 'Show the MCP servers', where: 'app' },
-  { name: 'memory', description: 'View or save project and global memory', where: 'later' },
-  { name: 'model', description: 'Pick a model and its effort', where: 'app' },
-  { name: 'new', aliases: ['clear'], description: 'Start a new session', where: 'app' },
-  { name: 'plan', description: 'Switch to Plan mode, and ask', argumentHint: '[prompt]', where: 'app' },
-  { name: 'provider', description: "Pick another provider's model", where: 'app' },
-  { name: 'rename', description: 'Rename this session', argumentHint: '[name]', where: 'app' },
-  { name: 'resume', aliases: ['sessions'], description: 'Open an earlier session', where: 'later' },
-  { name: 'review', description: 'Review the changes in a separate session', where: 'later' },
-  { name: 'rewind', description: 'Take the last turns out of the conversation', where: 'later' },
-  { name: 'side', description: 'Ask a quick question in a side chat', argumentHint: '[question]', where: 'app' },
-  { name: 'skills', description: 'List the skills', where: 'app' },
-  { name: 'status', description: 'Show the session, model, mode and context', where: 'app' },
-  { name: 'stop', aliases: ['clean'], description: 'Stop all background commands', where: 'app' },
-  { name: 'verbose', description: 'Every step in full, or folded', where: 'app' },
-  { name: 'vim', description: 'Toggle vim-mode editing in the input', where: 'terminal' },
-];
+/** Where the table says each command runs, in the app's terms. */
+const WHERE = { yes: 'app', no: 'terminal', later: 'later' } as const;
+
+/** Every command, in the table's order, with where each works. */
+export const COMMANDS: readonly Command[] = SLASH_COMMANDS.map((c) => ({
+  name: c.name,
+  aliases: c.aliases,
+  description: c.description,
+  argumentHint: c.argumentHint,
+  where: WHERE[c.app],
+}));
 
 /** The commands the `/` menu shows first, as Claude's shows Model, Mode and Compact. */
 export const FEATURED = ['model', 'plan', 'compact'];

@@ -3,8 +3,8 @@
 //! Closes the loop opened by epic #1116 (composer port). Consolidates
 //! everything that the user sees when they type `/` into one module:
 //!
-//! 1. **`SLASH_COMMANDS`** — the canonical (command, description, arg-hint)
-//!    table. Single source of truth, formerly in `crate::completer`.
+//! 1. **[`terminal_commands`]** — the commands of the table both clients
+//!    share (`koda_protocol::slash_commands`) that the TUI runs.
 //! 2. **`SlashCommand`** — the dropdown item type. Implements
 //!    [`DropdownItem`](crate::widgets::dropdown::DropdownItem) so the
 //!    generic dropdown widget can render and filter it.
@@ -31,137 +31,41 @@
 //! See #1187 for the refactor RFC.
 
 use crate::widgets::dropdown::{self, DropdownItem, DropdownState};
+use koda_client::protocol::slash_commands::{SlashCommand as Def, slash_commands};
 use ratatui::text::Line;
 
-/// All known slash commands with `(command, description, arg_hint)`.
-///
-/// `arg_hint` is `Some("<placeholder>")` for commands that take an
-/// argument, `None` for self-contained commands and picker-openers.
-/// Single source of truth — used by both Tab-completion
-/// ([`crate::completer::InputCompleter`]) and the auto-dropdown
-/// ([`from_input`]).
-pub const SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
-    ("/agents", "List the sub-agents Koda can invoke", None),
-    (
-        "/archive",
-        "Archive this session and quit (koda unarchive brings it back)",
-        None,
-    ),
-    (
-        "/compact",
-        "Summarize conversation to reclaim context",
-        None,
-    ),
-    // No arg hint, as for `/mcp`: with one, Enter on a bare `/copy`
-    // completed it instead of copying.
-    (
-        "/context",
-        "Show what fills the context window (/context all lists every MCP tool)",
-        None,
-    ),
-    (
-        "/copy",
-        "Copy last response to clipboard (/copy 2 for 2nd-last)",
-        None,
-    ),
-    ("/diff", "Show git diff (review, commit)", None),
-    ("/exit", "Quit the session (also /quit)", None),
-    (
-        "/feedback",
-        "Save a report, with logs if you agree, to attach to an issue",
-        None,
-    ),
-    ("/expand", "Show full output of last tool call", None),
-    (
-        "/fork",
-        "Copy this session into a new one and switch to it",
-        None,
-    ),
-    // No arg hint: a bare `/goal` shows the goal.
-    (
-        "/goal",
-        "Set a goal Koda works on until it's done (pause, resume, clear, budget)",
-        None,
-    ),
-    ("/help", "Show commands and shortcuts", None),
-    (
-        "/init",
-        "Have the model write AGENTS.md for this project",
-        None,
-    ),
-    ("/key", "Manage API keys", None),
-    // No arg hint: with one, Enter on a bare `/mcp` completes instead of
-    // running it, as it did for `/resume`.
-    (
-        "/mcp",
-        "List MCP servers (/mcp verbose, /mcp reconnect)",
-        None,
-    ),
-    ("/memory", "View/save project & global memory", None),
-    ("/model", "Pick a model (aliases + local)", None),
-    (
-        "/new",
-        "Start a new session on the same model (also /clear)",
-        None,
-    ),
-    (
-        "/plan",
-        "Plan with the model before it changes anything (Shift+Tab)",
-        None,
-    ),
-    ("/provider", "Browse all models from a provider", None),
-    ("/rename", "Name this session, for /resume", None),
-    (
-        "/rewind",
-        "Take the last turn (or last N) out of the conversation; files stay as they are",
-        None,
-    ),
-    (
-        "/review",
-        "Review the current changes, or a branch, commit or instructions you name",
-        None,
-    ),
-    (
-        "/resume",
-        "Resume or delete a session (picker, an id, delete <id>)",
-        None,
-    ),
-    (
-        "/side",
-        "Ask a side question in a fork while the main session goes on (also /btw)",
-        None,
-    ),
-    ("/skills", "List available skills (search with query)", None),
-    ("/status", "Show the session, model, mode and context", None),
-    ("/stop", "Stop all background processes (also /clean)", None),
-    ("/verbose", "Every step in full, or folded (Ctrl+O)", None),
-    (
-        "/focus",
-        "Finished turns as prompt, one line and answer",
-        None,
-    ),
-    ("/vim", "Toggle vim-mode editing in the input", None),
-];
+/// The shared table's commands the TUI runs, in its order.
+pub fn terminal_commands() -> Vec<&'static Def> {
+    slash_commands().iter().filter(|c| c.terminal).collect()
+}
+
+/// A command's description as the TUI shows it: with its other names.
+pub fn described(command: &Def) -> String {
+    if command.aliases.is_empty() {
+        return command.description.clone();
+    }
+    let others: Vec<String> = command.aliases.iter().map(|a| format!("/{a}")).collect();
+    format!("{} (also {})", command.description, others.join(", "))
+}
 
 // ── Dropdown overlay (used by the auto-popup) ──────────────────────────────
 
-/// A slash command, in the shape the dropdown widget consumes.
+/// A slash command, in the shape the dropdown widget consumes. Enter runs
+/// it as typed; a bare command that takes an argument does its no-argument
+/// thing (`/goal` shows the goal), so the menu never stops to ask for one.
 #[derive(Clone, Debug)]
 pub struct SlashCommand {
-    pub command: &'static str,
-    pub description: &'static str,
-    /// Argument placeholder shown when the command needs user input
-    /// (e.g. `Some("<name>")`). `None` for self-contained commands and
-    /// picker-openers.
-    pub arg_hint: Option<&'static str>,
+    /// `/name`.
+    pub command: String,
+    pub description: String,
 }
 
 impl DropdownItem for SlashCommand {
     fn label(&self) -> &str {
-        self.command
+        &self.command
     }
     fn description(&self) -> String {
-        self.description.to_string()
+        self.description.clone()
     }
     fn matches_filter(&self, filter: &str) -> bool {
         self.command.starts_with(filter)
@@ -172,19 +76,14 @@ impl DropdownItem for SlashCommand {
 /// composer input. Returns `None` if no commands match the filter.
 ///
 /// Caller passes `commands` explicitly (rather than reading
-/// [`SLASH_COMMANDS`] directly) so tests can supply a deterministic
-/// fixture without bloating the assertions with the real ~22-command
-/// table.
-pub fn from_input(
-    commands: &'static [(&'static str, &'static str, Option<&'static str>)],
-    input: &str,
-) -> Option<DropdownState<SlashCommand>> {
+/// [`terminal_commands`] directly) so tests can supply a deterministic
+/// fixture without the real table.
+pub fn from_input(commands: &[&Def], input: &str) -> Option<DropdownState<SlashCommand>> {
     let items: Vec<SlashCommand> = commands
         .iter()
-        .map(|(cmd, desc, arg_hint)| SlashCommand {
-            command: cmd,
-            description: desc,
-            arg_hint: *arg_hint,
+        .map(|c| SlashCommand {
+            command: format!("/{}", c.name),
+            description: described(c),
         })
         .collect();
     let mut dd = DropdownState::new(items, "Commands");
@@ -217,10 +116,10 @@ pub fn build_menu_lines(state: &DropdownState<SlashCommand>) -> Vec<Line<'static
 /// [`crate::completer::InputCompleter::complete`] for how this slots
 /// into Tab-cycling.
 pub fn matches_for(trimmed: &str) -> Vec<String> {
-    SLASH_COMMANDS
-        .iter()
-        .filter(|(cmd, _, _)| cmd.starts_with(trimmed) && *cmd != trimmed)
-        .map(|(cmd, _, _)| cmd.to_string())
+    terminal_commands()
+        .into_iter()
+        .map(|c| format!("/{}", c.name))
+        .filter(|cmd| cmd.starts_with(trimmed) && cmd != trimmed)
         .collect()
 }
 
@@ -228,44 +127,51 @@ pub fn matches_for(trimmed: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const TEST_COMMANDS: &[(&str, &str, Option<&str>)] = &[
-        ("/agent", "Agents", Some("<name>")),
-        ("/compact", "Compact", None),
-        ("/diff", "Diff", None),
-        ("/exit", "Quit", None),
-        ("/expand", "Expand", None),
-        ("/model", "Pick model", None),
-    ];
+    fn test_commands() -> Vec<&'static Def> {
+        ["agent", "compact", "diff", "exit", "expand", "model"]
+            .into_iter()
+            .map(|name| {
+                &*Box::leak(Box::new(Def {
+                    name: name.to_string(),
+                    aliases: Vec::new(),
+                    description: name.to_string(),
+                    argument_hint: None,
+                    terminal: true,
+                    app: koda_client::protocol::slash_commands::InApp::Yes,
+                }))
+            })
+            .collect()
+    }
 
     // ── Dropdown construction ──
 
     #[test]
     fn from_input_all() {
-        let state = from_input(TEST_COMMANDS, "/").unwrap();
+        let state = from_input(&test_commands(), "/").unwrap();
         assert_eq!(state.filtered.len(), 6);
     }
 
     #[test]
     fn from_input_filtered() {
-        let state = from_input(TEST_COMMANDS, "/m").unwrap();
+        let state = from_input(&test_commands(), "/m").unwrap();
         assert_eq!(state.filtered.len(), 1);
         assert_eq!(state.filtered[0].command, "/model");
     }
 
     #[test]
     fn from_input_no_match() {
-        assert!(from_input(TEST_COMMANDS, "/z").is_none());
+        assert!(from_input(&test_commands(), "/z").is_none());
     }
 
     #[test]
     fn selected_command() {
-        let state = from_input(TEST_COMMANDS, "/").unwrap();
+        let state = from_input(&test_commands(), "/").unwrap();
         assert_eq!(state.selected_item().unwrap().command, "/agent");
     }
 
     // ── Tab-completion matching ──
     //
-    // These use the real SLASH_COMMANDS table (not TEST_COMMANDS) so the
+    // These use the real table (not test_commands) so the
     // assertions double as a smoke test that the production table still
     // contains the commands users expect.
 
@@ -299,6 +205,19 @@ mod tests {
         assert!(
             m.iter().all(|s| s.starts_with("/a")),
             "matches must all share the queried prefix"
+        );
+    }
+
+    #[test]
+    fn aliases_show_in_the_description() {
+        let new = terminal_commands()
+            .into_iter()
+            .find(|c| c.name == "new")
+            .unwrap();
+        assert!(
+            described(new).ends_with("(also /clear)"),
+            "{}",
+            described(new)
         );
     }
 }
