@@ -192,6 +192,25 @@ pub struct SandboxConfigValue {
     /// started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_local_binding: Option<bool>,
+    /// `[sandbox.network]`: which hosts sandboxed commands reach.
+    #[serde(default, skip_serializing_if = "SandboxNetworkConfigValue::is_empty")]
+    pub network: SandboxNetworkConfigValue,
+}
+
+/// `[sandbox.network]`, as Codex's permission profiles' `network` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxNetworkConfigValue {
+    /// A host pattern (`github.com`, `*.example.com`) to `"allow"`, reached
+    /// without asking, or `"deny"`, refused without asking, as Codex's
+    /// `network.domains`. Deny wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub domains: BTreeMap<String, String>,
+}
+
+impl SandboxNetworkConfigValue {
+    fn is_empty(&self) -> bool {
+        self.domains.is_empty()
+    }
 }
 
 impl SandboxConfigValue {

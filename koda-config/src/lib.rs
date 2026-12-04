@@ -601,6 +601,48 @@ pub struct SandboxToml {
     /// the same switch in its permission profiles' `network` table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_local_binding: Option<bool>,
+    /// `[sandbox.network]`: which hosts sandboxed commands reach.
+    #[serde(default, skip_serializing_if = "SandboxNetworkToml::is_empty")]
+    pub network: SandboxNetworkToml,
+}
+
+/// `[sandbox.network]`, as Codex's permission profiles' `network` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxNetworkToml {
+    /// `[sandbox.network.domains]`: a host pattern (`github.com`,
+    /// `*.example.com`) to `"allow"`, reached without asking, or `"deny"`,
+    /// refused without asking, as Codex's `network.domains`. Deny wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub domains: BTreeMap<String, DomainPermission>,
+}
+
+impl SandboxNetworkToml {
+    fn is_empty(&self) -> bool {
+        self.domains.is_empty()
+    }
+
+    /// The patterns set to `"allow"`, and those set to `"deny"`.
+    pub fn split(&self) -> (Vec<String>, Vec<String>) {
+        let pick = |want: DomainPermission| {
+            self.domains
+                .iter()
+                .filter(|(_, permission)| **permission == want)
+                .map(|(pattern, _)| pattern.clone())
+                .collect()
+        };
+        (pick(DomainPermission::Allow), pick(DomainPermission::Deny))
+    }
+}
+
+/// What `[sandbox.network.domains]` says about a host, as Codex's
+/// `NetworkDomainPermission`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DomainPermission {
+    /// Reached without asking.
+    Allow,
+    /// Refused without asking.
+    Deny,
 }
 
 impl SandboxToml {

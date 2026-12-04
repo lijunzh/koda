@@ -3783,6 +3783,23 @@
             "boolean",
             "null"
           ]
+        },
+        "network": {
+          "$ref": "#/$defs/SandboxNetworkConfigValue",
+          "description": "`[sandbox.network]`: which hosts sandboxed commands reach."
+        }
+      },
+      "type": "object"
+    },
+    "SandboxNetworkConfigValue": {
+      "description": "`[sandbox.network]`, as Codex's permission profiles' `network` table.",
+      "properties": {
+        "domains": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "A host pattern (`github.com`, `*.example.com`) to `\"allow\"`, reached\nwithout asking, or `\"deny\"`, refused without asking, as Codex's\n`network.domains`. Deny wins.",
+          "type": "object"
         }
       },
       "type": "object"

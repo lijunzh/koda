@@ -398,9 +398,9 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
             .fs
             .deny_write_within_allow
             .push(canonical_root.into());
-        // No network either, as Codex's read-only policy: allowed hosts
-        // include GitHub, and a `gh` or `git push` there changes things
-        // as surely as a write does.
+        // No network either, as Codex's read-only policy: a host the user
+        // allowed may be GitHub, and a `gh` or `git push` there changes
+        // things as surely as a write does.
         policy.net.offline = true;
     }
 
@@ -449,6 +449,29 @@ pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolic
 /// use.
 static LOCAL_BINDING_CONFIGURED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// `[sandbox.network.domains]` from the user's config file: the hosts set
+/// to `"allow"` and to `"deny"`, which each new session's proxy adds to its
+/// list. Only the host sets them, from the user's own file, never a
+/// project's, as with [`LOCAL_BINDING_CONFIGURED`].
+static NETWORK_DOMAINS: std::sync::RwLock<(Vec<String>, Vec<String>)> =
+    std::sync::RwLock::new((Vec::new(), Vec::new()));
+
+/// Take `[sandbox.network.domains]` from the user's config file for the
+/// sessions opened from now on.
+pub fn set_network_domains(allowed: Vec<String>, denied: Vec<String>) {
+    *NETWORK_DOMAINS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = (allowed, denied);
+}
+
+/// The hosts `[sandbox.network.domains]` allows and denies.
+pub fn network_domains() -> (Vec<String>, Vec<String>) {
+    NETWORK_DOMAINS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 
 /// Take `[sandbox] allow_local_binding` from the user's config file for the
 /// commands started from now on.

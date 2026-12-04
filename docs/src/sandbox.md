@@ -252,8 +252,31 @@ run in the host's sandbox.
 ## When a command needs to leave the sandbox
 
 Bash commands reach the network only through Koda's proxy, which lets
-through GitHub and the main package registries. Servers on your local
-network and on `localhost` are unreachable from inside the sandbox.
+through the main package registries and GitHub's file downloads
+(`*.githubusercontent.com`). GitHub itself (`github.com`, its API, its
+archive downloads) asks the first time a session's command reaches it, as
+Claude Code's proxy asks for a new domain: a command there acts with your
+credentials (`git push`, `gh`). Servers on your local network and on
+`localhost` are unreachable from inside the sandbox.
+
+### Allowing or denying hosts in your config
+
+`[sandbox.network.domains]` in your config file allows a host without
+asking, or refuses it without asking, as Codex's `network.domains` does.
+A pattern is a host or `*.` and a domain (one label). Deny wins, even over
+the built-in list:
+
+```toml
+# ~/.config/koda/config.toml
+[sandbox.network.domains]
+"github.com" = "allow"
+"api.github.com" = "allow"
+"registry-1.docker.io" = "deny"
+```
+
+A run with nobody to answer (`koda exec`) refuses a host that isn't
+allowed, so an unattended run that pushes or calls `gh` needs GitHub
+allowed here. Only your own config file sets this, not a project's.
 
 ### A host that isn't on the list
 

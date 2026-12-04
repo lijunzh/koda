@@ -40,24 +40,28 @@
 //!
 //! ## Default allowlist
 //!
-//! [`DEFAULT_DEV_ALLOWLIST`] ships a tiny set of dev-ecosystem hosts
-//! (GitHub, npmjs, PyPI, crates.io, Docker Hub) that almost every
-//! engineering session needs. Used by `koda-core` when user config is
-//! silent. Empty if the user explicitly sets `net.allowlist = []`.
+//! [`DEFAULT_DEV_ALLOWLIST`] ships a tiny set of hosts a dependency
+//! download needs (GitHub's raw-content CDN, npmjs, PyPI, crates.io, Docker
+//! Hub). GitHub itself isn't on it: a command that reaches `github.com` or
+//! its API asks first ([`HostAsker`]). The user's config can allow or deny
+//! more hosts ([`Filter::with_domains`]).
 
 use anyhow::{Result, bail};
 
-/// Tiny dev-ecosystem allowlist used as the default seed by `koda-core`
-/// when the user hasn't configured `net.allowlist`.
+/// The hosts a sandboxed command reaches without asking, before the user's
+/// config adds or denies any.
 ///
-/// Intentionally small — anything beyond these gets configured per-project.
-/// No corporate / vendor domains baked in (those belong in user config).
+/// Download hosts only. GitHub (`github.com`, `api.github.com`,
+/// `codeload.github.com`) asks, as Claude Code's proxy asks the first time
+/// a command reaches a new domain and Codex's sandbox has no network
+/// without approval: there a command acts with the user's credentials (a
+/// `git push`, a `gh` call, the API), and an allowed host let it do so
+/// without a prompt. "This session" in the question covers the host after
+/// that. `*.githubusercontent.com` stays: it serves files (raw content,
+/// release downloads), and nothing there acts for the user.
 pub const DEFAULT_DEV_ALLOWLIST: &[&str] = &[
-    // Source code
-    "github.com",
+    // GitHub's file CDN (raw content, release assets)
     "*.githubusercontent.com",
-    "api.github.com",
-    "codeload.github.com",
     // Package registries
     "*.npmjs.org",
     "registry.npmjs.org",
@@ -119,6 +123,8 @@ pub trait HostAsker: Send + Sync {
 #[derive(Clone, Default)]
 pub struct Filter {
     patterns: Vec<Pattern>,
+    /// Hosts refused without asking, even if `patterns` lists them.
+    denied: Vec<Pattern>,
     /// Who decides about a host off the list; `None` refuses it.
     asker: Option<std::sync::Arc<dyn HostAsker>>,
 }
@@ -127,6 +133,7 @@ impl std::fmt::Debug for Filter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Filter")
             .field("patterns", &self.patterns)
+            .field("denied", &self.denied)
             .field("asks", &self.asker.is_some())
             .finish()
     }
@@ -148,8 +155,23 @@ impl Filter {
         }
         Ok(Self {
             patterns: out,
+            denied: Vec::new(),
             asker: None,
         })
+    }
+
+    /// The same list with the user's own domains: `allowed` reached without
+    /// asking, `denied` refused without asking, even a host the list or
+    /// `allowed` has, as Codex's `network.domains` (`"host" = "allow"` or
+    /// `"deny"`; deny wins). An error names a pattern that isn't valid.
+    pub fn with_domains<S: AsRef<str>>(mut self, allowed: &[S], denied: &[S]) -> Result<Self> {
+        for raw in allowed {
+            self.patterns.push(parse_pattern(raw.as_ref())?);
+        }
+        for raw in denied {
+            self.denied.push(parse_pattern(raw.as_ref())?);
+        }
+        Ok(self)
     }
 
     /// The same list, asking `asker` about a host that isn't on it.
@@ -162,6 +184,9 @@ impl Filter {
     /// goes through: on the list, or allowed by the asker. May wait for a
     /// person's answer, so call it outside any handshake timeout.
     pub async fn decide(&self, host: &str, port: u16, protocol: NetworkProtocol) -> bool {
+        if self.denies(host) {
+            return false;
+        }
         if self.allows(host) {
             return true;
         }
@@ -179,26 +204,12 @@ impl Filter {
     /// `host` may include a `:port` suffix — it's stripped before
     /// matching. Hosts are lowercased for the comparison.
     pub fn allows(&self, host: &str) -> bool {
-        let host = strip_port(host).to_ascii_lowercase();
-        for p in &self.patterns {
-            match p {
-                Pattern::Exact(want) => {
-                    if host == *want {
-                        return true;
-                    }
-                }
-                Pattern::Wildcard(suffix) => {
-                    if let Some(prefix) = host.strip_suffix(suffix) {
-                        // Single-label rule: the prefix must be non-empty
-                        // and contain no dots.
-                        if !prefix.is_empty() && !prefix.contains('.') {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
+        !self.denies(host) && matches_any(&self.patterns, host)
+    }
+
+    /// `true` iff the user's config denies `host`.
+    pub fn denies(&self, host: &str) -> bool {
+        matches_any(&self.denied, host)
     }
 
     /// Number of patterns. Useful for `tracing` and tests.
@@ -210,6 +221,19 @@ impl Filter {
     pub fn is_empty(&self) -> bool {
         self.patterns.is_empty()
     }
+}
+
+/// Whether `host` (which may end in `:port`) matches one of `patterns`.
+fn matches_any(patterns: &[Pattern], host: &str) -> bool {
+    let host = strip_port(host).to_ascii_lowercase();
+    patterns.iter().any(|p| match p {
+        Pattern::Exact(want) => host == *want,
+        // Single-label rule: the prefix must be non-empty and contain no
+        // dots.
+        Pattern::Wildcard(suffix) => host
+            .strip_suffix(suffix.as_str())
+            .is_some_and(|prefix| !prefix.is_empty() && !prefix.contains('.')),
+    })
 }
 
 /// Strip a `:port` suffix if present. Loopback IPv6 (`[::1]:443`) is
@@ -460,14 +484,22 @@ mod tests {
     #[test]
     fn default_dev_allowlist_covers_common_cases() {
         let f = Filter::new(DEFAULT_DEV_ALLOWLIST).unwrap();
-        // The hosts every dev tool reaches for.
-        assert!(f.allows("github.com"));
-        assert!(f.allows("api.github.com"));
+        // The hosts a dependency download reaches for.
+        assert!(f.allows("raw.githubusercontent.com"));
         assert!(f.allows("registry.npmjs.org"));
         assert!(f.allows("pypi.org"));
         assert!(f.allows("files.pythonhosted.org"));
         assert!(f.allows("crates.io"));
         assert!(f.allows("registry-1.docker.io"));
+        // GitHub acts with the user's credentials there: it asks.
+        for host in [
+            "github.com",
+            "api.github.com",
+            "codeload.github.com",
+            "uploads.github.com",
+        ] {
+            assert!(!f.allows(host), "{host}");
+        }
         // And the obvious negatives.
         assert!(!f.allows("evil.example.com"));
         assert!(!f.allows("nation-state.adversary.io"));
@@ -494,5 +526,47 @@ mod tests {
     #[test]
     fn strip_port_handles_port() {
         assert_eq!(strip_port("github.com:443"), "github.com");
+    }
+
+    /// The user's domains: an allowed host passes without asking, a denied
+    /// one is refused without asking, even one the list has, as Codex's
+    /// `network.domains` decide (deny wins).
+    #[tokio::test]
+    async fn the_users_domains_allow_and_deny_without_asking() {
+        struct Yes;
+        #[async_trait::async_trait]
+        impl HostAsker for Yes {
+            async fn allow(&self, _: &str, _: u16, _: NetworkProtocol) -> bool {
+                true
+            }
+        }
+        let f = Filter::new(DEFAULT_DEV_ALLOWLIST)
+            .unwrap()
+            .with_domains(
+                &["github.com", "*.example.org"],
+                &["pypi.org", "evil.example.org"],
+            )
+            .unwrap()
+            .with_asker(std::sync::Arc::new(Yes));
+        assert!(f.allows("github.com"));
+        assert!(f.allows("docs.example.org"));
+        assert!(!f.allows("pypi.org"), "deny wins over the list");
+        assert!(!f.allows("evil.example.org"), "deny wins over an allow");
+        let https = NetworkProtocol::Https;
+        assert!(
+            !f.decide("pypi.org:443", 443, https).await,
+            "a denied host isn't asked about"
+        );
+        assert!(
+            f.decide("api.github.com", 443, https).await,
+            "an unlisted host is asked about"
+        );
+        assert!(
+            Filter::new(["a.com"])
+                .unwrap()
+                .with_domains(&["*bad"], &[])
+                .is_err(),
+            "a bad pattern is refused"
+        );
     }
 }

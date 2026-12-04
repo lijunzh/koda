@@ -85,6 +85,21 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         },
         sandbox: SandboxConfigValue {
             allow_local_binding: config.sandbox.allow_local_binding,
+            network: koda_protocol::config::SandboxNetworkConfigValue {
+                domains: config
+                    .sandbox
+                    .network
+                    .domains
+                    .iter()
+                    .map(|(host, permission)| {
+                        let word = match permission {
+                            koda_config::DomainPermission::Allow => "allow",
+                            koda_config::DomainPermission::Deny => "deny",
+                        };
+                        (host.clone(), word.to_string())
+                    })
+                    .collect(),
+            },
         },
     }
 }
@@ -214,6 +229,8 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     koda_core::sandbox::set_local_binding_configured(
         file.sandbox.allow_local_binding.unwrap_or(false),
     );
+    let (allowed, denied) = file.sandbox.network.split();
+    koda_core::sandbox::set_network_domains(allowed, denied);
 }
 
 /// The notes vault the file names (`notes_vault`), resolved through
@@ -506,6 +523,16 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
                 path: path.clone(),
             });
         }
+    }
+    let (allowed, denied) = loaded.config.sandbox.network.split();
+    if let Err(e) =
+        koda_sandbox::Filter::new::<_, &str>([]).and_then(|f| f.with_domains(&allowed, &denied))
+    {
+        warnings.push(ConfigWarningNotification {
+            summary: format!("[sandbox.network.domains] is left out: {e:#}"),
+            details: None,
+            path: path.clone(),
+        });
     }
     warnings
 }
