@@ -269,7 +269,6 @@ export function SessionView({
     const id = selected.id;
     const shown = (p: Promise<unknown>) => void p.catch(failed);
     switch (command.name) {
-      case 'btw':
       case 'side':
         // As Claude Code's `/btw` and Codex's `/side`: with a question, it is asked there.
         openSideChat(args || undefined);
@@ -305,9 +304,12 @@ export function SessionView({
       case 'diff':
         showChanges();
         return null;
+      case 'mcp':
+        if (args === 'reconnect') return "Reconnecting MCP servers isn't in the app yet. It works in Koda in a terminal.";
+        showDetails();
+        return null;
       case 'status':
       case 'context':
-      case 'mcp':
         showDetails();
         return null;
       case 'goal': {
@@ -321,19 +323,24 @@ export function SessionView({
         return null;
       }
       case 'copy': {
-        const last = transcript?.turns
+        // `/copy 2` is the reply before the last, as the TUI's.
+        const back = args ? Number(args) : 1;
+        if (!Number.isInteger(back) || back < 1) return 'Give /copy a number: /copy 2 copies the reply before the last.';
+        const reply = transcript?.turns
           .flatMap((turn) => turn.items)
           .filter((item) => item.type === 'agentMessage')
-          .at(-1);
-        if (last?.type !== 'agentMessage' || !last.text) return 'Koda has no reply to copy yet.';
-        shown(navigator.clipboard.writeText(last.text));
+          .at(-back);
+        if (reply?.type !== 'agentMessage' || !reply.text) return back === 1 ? 'Koda has no reply to copy yet.' : `Koda has no reply ${back} back.`;
+        shown(navigator.clipboard.writeText(reply.text));
         return null;
       }
       case 'stop':
         shown(call('session/backgroundTerminals/clean', { sessionId: id }));
         return null;
       case 'verbose':
-        onView(view === 'verbose' ? 'normal' : 'verbose');
+        // `on` and `off` set it, as the TUI's; alone, it switches.
+        if (args && args !== 'on' && args !== 'off') return 'Use /verbose, /verbose on or /verbose off.';
+        onView(args === 'on' || (!args && view !== 'verbose') ? 'verbose' : 'normal');
         return null;
       case 'new':
         appAction('new');

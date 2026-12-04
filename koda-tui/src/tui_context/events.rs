@@ -165,7 +165,7 @@ impl TuiContext {
                 if trimmed.starts_with('/')
                     && !trimmed.contains(' ')
                     && let Some(dd) = crate::composer::slash_popup::from_input(
-                        crate::composer::slash_popup::SLASH_COMMANDS,
+                        &crate::composer::slash_popup::terminal_commands(),
                         trimmed,
                     )
                 {
@@ -552,7 +552,7 @@ impl TuiContext {
 
         if trimmed.starts_with('/') && !trimmed.contains(' ') {
             if let Some(dd) = crate::composer::slash_popup::from_input(
-                crate::composer::slash_popup::SLASH_COMMANDS,
+                &crate::composer::slash_popup::terminal_commands(),
                 trimmed,
             ) {
                 self.menu = MenuContent::Slash(dd);

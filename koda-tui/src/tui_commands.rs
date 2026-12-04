@@ -420,42 +420,39 @@ async fn handle_resume_session(
     }
 }
 
-/// Print help output generated from the `SLASH_COMMANDS` registry.
-///
-/// Single source of truth: `completer::SLASH_COMMANDS` drives both
-/// Tab completion and this help screen.
+/// Print help output generated from the slash-command table both clients
+/// share (`koda_protocol::slash_commands`), which also drives the `/` menu
+/// and Tab completion.
 ///
 /// Sections:
-/// 1. Commands — slash commands from the registry
+/// 1. Commands — the slash commands the TUI runs
 /// 2. Input — text entry and file attachment
 /// 3. Navigation — scroll and history search
 /// 4. Session control — cancel, quit, clipboard
 /// 5. Approval — keys shown when the engine requests tool approval
 fn show_help(buffer: &mut ScrollBuffer) {
-    use crate::completer::SLASH_COMMANDS;
+    use crate::composer::slash_popup::{described, terminal_commands};
 
-    // Column width: longest command label (cmd + arg_hint) + padding
-    let max_cmd_len = SLASH_COMMANDS
-        .iter()
-        .map(|(cmd, _, hint)| cmd.len() + hint.map(|h| h.len() + 1).unwrap_or(0))
-        .max()
-        .unwrap_or(10);
+    let commands = terminal_commands();
+    let label = |c: &koda_client::protocol::slash_commands::SlashCommand| match &c.argument_hint {
+        Some(hint) => format!("/{} {hint}", c.name),
+        None => format!("/{}", c.name),
+    };
+    // Column width: longest command label + padding
+    let max_cmd_len = commands.iter().map(|c| label(c).len()).max().unwrap_or(10);
     let col = max_cmd_len.max(16) + 4; // at least 20 chars wide
 
     // ── Commands ───────────────────────────────────────────────
     tui_output::blank(buffer);
     tui_output::emit_line(buffer, Line::styled("  Commands", BOLD));
     tui_output::blank(buffer);
-    for &(cmd, desc, arg_hint) in SLASH_COMMANDS {
-        let label = match arg_hint {
-            Some(hint) => format!("{cmd} {hint}"),
-            None => cmd.to_string(),
-        };
+    for command in commands {
+        let label = label(command);
         tui_output::emit_line(
             buffer,
             Line::from(vec![
                 Span::styled(format!("  {label:<col$}"), CYAN),
-                Span::styled(desc, DIM),
+                Span::styled(described(command), DIM),
             ]),
         );
     }
@@ -640,5 +637,28 @@ mod tests {
         assert!(resolve("cccc").unwrap_err().contains("No session"));
         assert!(resolve("bbbb").unwrap_err().contains("Ambiguous"));
         assert!(resolve("").unwrap_err().contains("Ambiguous"));
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    /// Every name and alias the shared table gives the TUI has a handler:
+    /// the dispatch here or in `tui_context/mod.rs` names it. A text check,
+    /// since running each command would quit, archive or fork.
+    #[test]
+    fn every_command_in_the_table_is_dispatched() {
+        let dispatch = [
+            include_str!("tui_commands.rs"),
+            include_str!("tui_context/mod.rs"),
+        ]
+        .concat();
+        for command in crate::composer::slash_popup::terminal_commands() {
+            for name in std::iter::once(&command.name).chain(&command.aliases) {
+                assert!(
+                    dispatch.contains(&format!("\"/{name}\"")),
+                    "/{name} is in the table but nothing runs it"
+                );
+            }
+        }
     }
 }

@@ -1,0 +1,184 @@
+[
+  {
+    "name": "agents",
+    "description": "List the sub-agents Koda can invoke",
+    "app": "later"
+  },
+  {
+    "name": "archive",
+    "description": "Archive this session",
+    "app": "yes"
+  },
+  {
+    "name": "compact",
+    "description": "Summarize the conversation to free context",
+    "app": "yes"
+  },
+  {
+    "name": "context",
+    "description": "Show what fills the context window",
+    "argumentHint": "[all]",
+    "app": "yes"
+  },
+  {
+    "name": "copy",
+    "description": "Copy Koda's last reply, or the nth from last",
+    "argumentHint": "[n]",
+    "app": "yes"
+  },
+  {
+    "name": "diff",
+    "description": "Show the changes",
+    "app": "yes"
+  },
+  {
+    "name": "exit",
+    "aliases": [
+      "quit"
+    ],
+    "description": "Quit Koda",
+    "app": "no"
+  },
+  {
+    "name": "feedback",
+    "description": "Save a report, with logs if you agree, to attach to an issue",
+    "app": "later"
+  },
+  {
+    "name": "expand",
+    "description": "Show the full output of the last tool call",
+    "app": "no"
+  },
+  {
+    "name": "fork",
+    "description": "Copy this session into a new one and switch to it",
+    "app": "yes"
+  },
+  {
+    "name": "goal",
+    "description": "Set a goal Koda works on until it's done",
+    "argumentHint": "[objective | pause | resume | clear | budget]",
+    "app": "yes"
+  },
+  {
+    "name": "help",
+    "description": "Show the commands",
+    "app": "yes"
+  },
+  {
+    "name": "init",
+    "description": "Have the model write AGENTS.md for this project",
+    "app": "later"
+  },
+  {
+    "name": "key",
+    "aliases": [
+      "keys"
+    ],
+    "description": "Manage API keys",
+    "app": "yes"
+  },
+  {
+    "name": "mcp",
+    "description": "Show the MCP servers",
+    "argumentHint": "[verbose | reconnect]",
+    "app": "yes"
+  },
+  {
+    "name": "memory",
+    "description": "View or save project and global memory",
+    "app": "later"
+  },
+  {
+    "name": "model",
+    "description": "Pick a model",
+    "app": "yes"
+  },
+  {
+    "name": "new",
+    "aliases": [
+      "clear"
+    ],
+    "description": "Start a new session",
+    "app": "yes"
+  },
+  {
+    "name": "plan",
+    "description": "Plan with the model before it changes anything",
+    "argumentHint": "[prompt]",
+    "app": "yes"
+  },
+  {
+    "name": "provider",
+    "description": "Pick a model from another provider",
+    "app": "yes"
+  },
+  {
+    "name": "rename",
+    "description": "Name this session",
+    "argumentHint": "[name]",
+    "app": "yes"
+  },
+  {
+    "name": "rewind",
+    "description": "Take the last turns out of the conversation; files stay as they are",
+    "argumentHint": "[n]",
+    "app": "later"
+  },
+  {
+    "name": "review",
+    "description": "Review the current changes, or a branch, commit or instructions you name",
+    "app": "later"
+  },
+  {
+    "name": "resume",
+    "description": "Open or delete an earlier session",
+    "argumentHint": "[id | delete <id>]",
+    "app": "later"
+  },
+  {
+    "name": "side",
+    "aliases": [
+      "btw"
+    ],
+    "description": "Ask a side question in a fork while the main session goes on",
+    "argumentHint": "[question]",
+    "app": "yes"
+  },
+  {
+    "name": "skills",
+    "description": "List the skills",
+    "argumentHint": "[query]",
+    "app": "yes"
+  },
+  {
+    "name": "status",
+    "description": "Show the session, model, mode and context",
+    "app": "yes"
+  },
+  {
+    "name": "stop",
+    "aliases": [
+      "clean"
+    ],
+    "description": "Stop all background processes",
+    "app": "yes"
+  },
+  {
+    "name": "verbose",
+    "description": "Show every step in full, or folded",
+    "argumentHint": "[on | off]",
+    "app": "yes"
+  },
+  {
+    "name": "focus",
+    "description": "Show a finished turn as its prompt, one line and its answer",
+    "argumentHint": "[on | off]",
+    "app": "later"
+  },
+  {
+    "name": "vim",
+    "description": "Toggle vim-mode editing in the input",
+    "app": "no"
+  }
+]

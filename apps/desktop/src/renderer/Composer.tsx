@@ -142,9 +142,11 @@ export function Composer({
     const typed = attach.any ? null : commandOf(prompt, commands);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.
+      // `/skills query` opens the list already searched for it.
       const sign = typed.command.name === 'help' ? '/' : '$';
-      setText(sign);
-      setCursorAt(1);
+      const query = typed.command.name === 'skills' ? typed.args.replace(/\s+/g, '-') : '';
+      setText(sign + query);
+      setCursorAt(1 + query.length);
       menu.show(sign, typed.command.name === 'help' ? 'commands' : 'skills');
       setError(null);
       return;

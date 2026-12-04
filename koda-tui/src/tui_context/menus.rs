@@ -751,24 +751,14 @@ impl TuiContext {
     pub(crate) async fn handle_menu_select(&mut self) {
         match &self.menu {
             MenuContent::Slash(dd) => {
-                // Extract owned/static data before dropping the borrow on self.menu.
-                let action = dd
-                    .selected_item()
-                    .map(|item| (item.command.to_string(), item.arg_hint));
-                // Borrow on self.menu is released here — item.command and
-                // item.arg_hint are both &'static, so they don't extend it.
-                if let Some((cmd, arg_hint)) = action {
+                // Owned, so the borrow on self.menu ends here.
+                let picked = dd.selected_item().map(|item| item.command.clone());
+                if let Some(cmd) = picked {
                     self.menu = MenuContent::None;
                     self.textarea.set_text_clearing_elements("");
-                    if arg_hint.is_some() {
-                        // Command needs an argument: put "/cmd " in the box
-                        // so the user can type the argument and press Enter.
-                        self.textarea.insert_str(&format!("{cmd} "));
-                    } else {
-                        // Self-contained / picker-opener: the event loop runs
-                        // it next, as if typed, and acts on its outcome.
-                        self.pending_command = Some(cmd);
-                    }
+                    // The event loop runs it next, as if typed, and acts on
+                    // its outcome.
+                    self.pending_command = Some(cmd);
                 }
                 return; // skip the trailing self.menu = None
             }
