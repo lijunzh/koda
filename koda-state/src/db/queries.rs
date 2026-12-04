@@ -1459,6 +1459,15 @@ impl SessionStore for Database {
         Ok(())
     }
 
+    async fn set_session_project_root(&self, session_id: &str, project_root: &str) -> Result<()> {
+        sqlx::query("UPDATE sessions SET project_root = ? WHERE id = ?")
+            .bind(project_root)
+            .bind(session_id)
+            .execute_write(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<()> {
         sqlx::query("UPDATE sessions SET mode = ? WHERE id = ?")
             .bind(mode)

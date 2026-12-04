@@ -1179,12 +1179,13 @@ impl WorktreeSession {
         })
     }
 
-    /// Where the checkout stays, and how to remove it. Koda doesn't remove
-    /// it, as Codex's CLI doesn't: the work in it is the user's.
+    /// Where the checkout stays, and how it goes. Leaving keeps it, as
+    /// Codex's CLI does: the work in it is the user's. Archiving the session
+    /// removes it, as Claude Code's desktop app does.
     fn kept_notice(&self) {
         eprintln!(
-            "The worktree stays at {}. To remove it once you're done with it: \
-             git -C {} worktree remove {}",
+            "The worktree stays at {}. Archiving the session (koda archive) removes it, \
+             once its changes are committed; or: git -C {} worktree remove {}",
             self.checkout.root.display(),
             self.checkout.source_root.display(),
             self.checkout.root.display()
@@ -1336,6 +1337,7 @@ async fn archive_session(
             client
                 .request::<methods::SessionArchive>(SessionArchiveParams {
                     session_id: session_id.clone(),
+                    discard_worktree_changes: None,
                 })
                 .await
                 .map_err(host_error)?;

@@ -30,7 +30,11 @@ interface KodaBridge {
   droppedFiles(files: File[]): Promise<Attachment[]>;
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;
   searchFiles(search: { sessionId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
-  startSession(options: { folder: string; provider?: string; model?: string }): Promise<Session>;
+  startSession(options: { folder: string; provider?: string; model?: string; worktree?: boolean }): Promise<Session>;
+  /** Whether a folder a session may start in is in a git repository. */
+  isRepository(folder: string): Promise<boolean>;
+  /** Archive a session, asking first when its worktree has uncommitted changes; whether it was archived. */
+  archiveSession(id: string): Promise<boolean>;
   deleteSession(id: string): Promise<boolean>;
   startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
   closeSideChat(target: { sessionId: string }): Promise<void>;

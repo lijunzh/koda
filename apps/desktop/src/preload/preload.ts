@@ -47,8 +47,12 @@ contextBridge.exposeInMainWorld('koda', {
   searchFiles: (search: { sessionId?: string; folder?: string; query: string; box?: string }) =>
     ipcRenderer.invoke('koda:searchFiles', search),
   /** A new session in a folder the user picked or that has a session, on a provider the server lists. */
-  startSession: (options: { folder: string; provider?: string; model?: string }) =>
+  startSession: (options: { folder: string; provider?: string; model?: string; worktree?: boolean }) =>
     ipcRenderer.invoke('koda:startSession', options),
+  /** Whether a folder a session may start in is in a git repository, for the Worktree toggle. */
+  isRepository: (folder: string) => ipcRenderer.invoke('koda:isRepository', folder),
+  /** Archive a session; one whose worktree has changes asks first (`main/sessions.ts`). */
+  archiveSession: (id: string) => ipcRenderer.invoke('koda:archiveSession', id),
   /** Delete a session once the user confirms; resolves with whether it was deleted. */
   deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
   /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */

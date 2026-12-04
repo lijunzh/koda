@@ -48,6 +48,13 @@ the box, pick the folder Koda works in (one you've used before, or
 **Open folder…**), the model and the mode. The session starts with your
 first prompt. A session always works in the folder it started in.
 
+In a git repository, **Worktree** sits beside the folder, off at first, as
+Claude Code's toggle does. Turned on, the session works in a checkout of its
+own, so the folder's files stay as they are: a detached copy of the
+repository's `HEAD` in Koda's worktrees folder (`~/.config/koda/worktrees`),
+as `koda --worktree` makes one. Make a branch there before you commit; Koda
+or you can.
+
 The model menu also lists other providers' models under **More models**, so
 a new session can start on any provider you've set up.
 
@@ -68,6 +75,12 @@ session away without deleting it. It leaves the session list, here and in
 the TUI, and its pane closes. Archiving doesn't wait: a turn running in the
 session stops, saved as interrupted. The sessions of its sub-agents go with
 it.
+
+A session with a worktree of its own loses it when archived, as in Claude
+Code's app: one with no uncommitted changes is removed at once (files git
+ignores don't count); one with changes asks first, in a system dialog, and
+**Archive anyway** removes it with them. Commit what you want to keep. Brought
+back, the session works in the repository's folder.
 
 **Archived**, under Search, shows the sessions put away, the most recent
 hundred. Click one to read it: its conversation and changes show, with

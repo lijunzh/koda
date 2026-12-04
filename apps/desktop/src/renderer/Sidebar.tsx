@@ -190,7 +190,8 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
       type: 'item',
       id: 'archive',
       label: 'Archive',
-      onPick: () => void call('session/archive', { sessionId: session.id }).catch(failed),
+      // Through the main process: a worktree with changes asks first.
+      onPick: () => void window.koda.archiveSession(session.id).catch(failed),
     },
     { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteSession(session.id) },
   ];

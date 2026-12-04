@@ -1,7 +1,15 @@
 // Starting and deleting sessions, which the main process does with the
 // system's dialogs.
 import { describe, expect, it } from 'vitest';
-import { deleteSession, pickFolder, type SessionActionDeps, setMode, startSession } from '../src/main/sessions';
+import {
+  archiveSession,
+  deleteSession,
+  folderIsRepository,
+  pickFolder,
+  type SessionActionDeps,
+  setMode,
+  startSession,
+} from '../src/main/sessions';
 
 function deps(over: Partial<SessionActionDeps> = {}) {
   const sent: Array<[string, unknown]> = [];
@@ -15,12 +23,55 @@ function deps(over: Partial<SessionActionDeps> = {}) {
     pickFolder: async () => '/work/project',
     confirmDelete: async () => true,
     confirmAuto: async () => true,
+    isRepository: async (folder) => folder === '/work/project',
+    confirmArchiveAnyway: async () => true,
     ...over,
   };
   return { all, sent };
 }
 
 describe('session actions', () => {
+  it('starts a session in a worktree of its own when asked, and tells which folders can have one', async () => {
+    const { all, sent } = deps();
+    const picked = new Set<string>(['/work/project', '/work/notes']);
+    await startSession(all, picked, { folder: '/work/project', worktree: true });
+    expect(sent).toEqual([['session/start', { cwd: '/work/project', worktree: true }]]);
+    await expect(startSession(all, picked, { folder: '/work/project', worktree: 'yes' })).rejects.toThrow(/worktree/);
+    expect(await folderIsRepository(all, picked, '/work/project')).toBe(true);
+    expect(await folderIsRepository(all, picked, '/work/notes')).toBe(false);
+    // Only a folder a session may start in.
+    await expect(folderIsRepository(all, new Set(), '/elsewhere')).rejects.toThrow(/refused/);
+  });
+
+  it("archives a session, asking first when its worktree's changes would go with it", async () => {
+    let refuse = true;
+    const asked: string[] = [];
+    const run = (answer: boolean) =>
+      deps({
+        request: async (method, params) => {
+          if (method === 'session/read') return { session: { id: 's1', name: 'Fix it', preview: '' } };
+          const p = params as { discardWorktreeChanges?: boolean };
+          if (method === 'session/archive' && refuse && !p.discardWorktreeChanges) {
+            throw Object.assign(new Error('uncommitted changes'), { data: { worktreeChanges: true, worktree: '/wt/proj' } });
+          }
+          sent.push([method, params]);
+          return {};
+        },
+        confirmArchiveAnyway: async (label, worktree) => (asked.push(`${label} ${worktree}`), answer),
+      });
+    const sent: Array<[string, unknown]> = [];
+    expect(await archiveSession(run(false).all, 's1')).toBe(false);
+    expect(sent).toEqual([]);
+    expect(await archiveSession(run(true).all, 's1')).toBe(true);
+    expect(sent).toEqual([['session/archive', { sessionId: 's1', discardWorktreeChanges: true }]]);
+    expect(asked).toEqual(['Fix it /wt/proj', 'Fix it /wt/proj']);
+    // Nothing to lose: archived at once.
+    refuse = false;
+    sent.length = 0;
+    expect(await archiveSession(run(false).all, 's1')).toBe(true);
+    expect(sent).toEqual([['session/archive', { sessionId: 's1' }]]);
+  });
+
   it('starts a session in a folder the user picked in the dialog', async () => {
     const { all, sent } = deps();
     const picked = new Set<string>();

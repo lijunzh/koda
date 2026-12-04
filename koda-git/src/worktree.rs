@@ -214,6 +214,73 @@ pub fn owner(checkout: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// The managed worktree `folder` is in, when it is one Koda made under
+/// `root` (its worktrees folder) for session `session_id`, as the record
+/// in its git metadata says: what [`remove`] takes. `None` for any other
+/// folder, a checkout of the user's own among them.
+pub fn of_session(root: &Path, folder: &Path, session_id: &str) -> Option<ManagedWorktree> {
+    let root = root.canonicalize().ok()?;
+    let folder = folder.canonicalize().ok()?;
+    if !folder.starts_with(&root) {
+        return None;
+    }
+    let checkout = PathBuf::from(
+        stdout(
+            &folder,
+            Operation::Metadata,
+            ["rev-parse", "--show-toplevel"],
+        )
+        .ok()?,
+    )
+    .canonicalize()
+    .ok()?;
+    if !checkout.starts_with(&root) || owner(&checkout).ok()?.as_deref() != Some(session_id) {
+        return None;
+    }
+    // The repository it was added from: its common git folder's parent.
+    let common = stdout(
+        &checkout,
+        Operation::Metadata,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()?;
+    let source_root = PathBuf::from(common).parent()?.canonicalize().ok()?;
+    let head_sha = stdout(&checkout, Operation::Metadata, ["rev-parse", "HEAD"]).ok()?;
+    Some(ManagedWorktree {
+        root: checkout,
+        cwd: folder,
+        source_root,
+        head_sha,
+    })
+}
+
+/// Whether `checkout` has work git would lose on removal: changes to
+/// tracked files, or untracked files that aren't ignored. Ignored files
+/// (build output, `.env`) don't count, as Claude Code's desktop app doesn't
+/// count them before deleting a session's worktree.
+pub fn has_changes(checkout: &Path) -> io::Result<bool> {
+    let status = stdout(
+        checkout,
+        Operation::Metadata,
+        ["status", "--porcelain", "--untracked-files=normal"],
+    )?;
+    Ok(!status.is_empty())
+}
+
+/// Remove `worktree`: its checkout, and git's record of it in the source
+/// repository. `force` discards what [`has_changes`] reports; without it,
+/// git refuses a checkout with changes.
+pub fn remove(worktree: &ManagedWorktree, force: bool) -> io::Result<()> {
+    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
+    if force {
+        args.push(OsStr::new("--force"));
+    }
+    args.push(worktree.root.as_os_str());
+    run(&worktree.source_root, Operation::WorkingTree, args)?;
+    remove_empty_bucket(&worktree.root);
+    Ok(())
+}
+
 /// `checkout`'s own git metadata folder, where its record goes.
 fn owner_path(checkout: &Path) -> io::Result<PathBuf> {
     let dir = stdout(
@@ -359,6 +426,48 @@ mod tests {
         assert!(!git(&repo, &["config", "--list", "--local"]).contains("core.worktree"));
         #[cfg(target_os = "macos")]
         assert!(root.join(".metadata_never_index").exists());
+    }
+
+    /// A session's worktree is found by its folder and owner; one with
+    /// changes says so, ignored files don't count, and removal takes the
+    /// checkout and git's record of it.
+    #[test]
+    fn a_sessions_worktree_is_found_checked_and_removed() {
+        let (_tmp, repo, root) = setup();
+        let wt = create(&root, &repo.join("sub")).unwrap();
+        assert_eq!(of_session(&root, &wt.cwd, "s1"), None, "no owner yet");
+        bind_session(&wt.root, "s1").unwrap();
+        let found = of_session(&root, &wt.cwd, "s1").expect("its worktree");
+        assert_eq!(
+            (found.root.clone(), found.source_root.clone()),
+            (wt.root.clone(), repo.clone())
+        );
+        assert_eq!(found.cwd, wt.cwd);
+        assert_eq!(of_session(&root, &wt.cwd, "s2"), None, "another session's");
+        assert_eq!(
+            of_session(&root, &repo, "s1"),
+            None,
+            "the user's own checkout"
+        );
+
+        assert!(!has_changes(&wt.root).unwrap());
+        fs::write(wt.root.join(".gitignore"), "build/\n").unwrap();
+        assert!(has_changes(&wt.root).unwrap(), "an untracked file counts");
+        git(&wt.root, &["add", ".gitignore"]);
+        git(&wt.root, &["commit", "-q", "-m", "ignore"]);
+        fs::create_dir_all(wt.root.join("build")).unwrap();
+        fs::write(wt.root.join("build/out"), "x").unwrap();
+        assert!(!has_changes(&wt.root).unwrap(), "an ignored file doesn't");
+        fs::write(wt.cwd.join("a.txt"), "two\n").unwrap();
+        assert!(has_changes(&wt.root).unwrap());
+
+        assert!(
+            remove(&found, false).is_err(),
+            "git keeps changes without force"
+        );
+        remove(&found, true).unwrap();
+        assert!(!wt.root.exists());
+        assert!(!git(&repo, &["worktree", "list"]).contains(&*wt.root.to_string_lossy()));
     }
 
     #[test]

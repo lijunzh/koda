@@ -358,7 +358,8 @@ export function SessionView({
           id: 'archive',
           label: 'Archive',
           description: 'Put it away; a running turn stops',
-          onPick: () => void call('session/archive', { sessionId: selected.id }).catch(failed),
+          // Through the main process: a worktree with changes asks first.
+          onPick: () => void window.koda.archiveSession(selected.id).catch(failed),
         },
     { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteSession(selected.id) },
   ];
@@ -457,7 +458,7 @@ export function SessionView({
         shown(call('session/fork', { sessionId: id }).then((answer) => onOpen(answer.session)));
         return null;
       case 'archive':
-        shown(call('session/archive', { sessionId: id }));
+        shown(window.koda.archiveSession(id));
         return null;
       case 'diff':
         showChanges();

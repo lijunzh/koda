@@ -165,6 +165,13 @@ pub struct SessionStartParams {
     /// Ignored when resuming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ephemeral: Option<bool>,
+    /// Work in a new worktree of `cwd`'s repository, as `koda --worktree`
+    /// does: a detached checkout of its `HEAD` in Koda's worktrees folder,
+    /// as Codex's worktrees are, the session recorded as its owner. Codex
+    /// makes its worktrees in its clients; Koda's app has its server make
+    /// them. Ignored when resuming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
 }
 
 /// `session/settings/update`: what the session's next turns run with, as
@@ -607,6 +614,13 @@ pub struct SessionDeleteResponse {}
 pub struct SessionArchiveParams {
     /// The session, by its full id.
     pub session_id: String,
+    /// Remove the session's own worktree even though it has uncommitted
+    /// changes, discarding them, as Claude Code's desktop app's "Archive
+    /// anyway" does. Without it, archiving such a session is refused, the
+    /// error's data saying so (`{"worktreeChanges": true, "worktree":
+    /// path}`); a worktree without changes is removed either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_worktree_changes: Option<bool>,
 }
 
 /// The answer to `session/archive`.
