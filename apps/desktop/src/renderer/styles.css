@@ -2872,3 +2872,38 @@ button.link {
 .goal-details p {
   margin: 0 0 4px;
 }
+
+/* `/rewind`'s picker above the prompt box: the session's prompts, newest first. */
+.rewind {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.rewind-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.rewind-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.rewind-list button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 4px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rewind-list button:hover,
+.rewind-list button.picked {
+  background: var(--selected);
+}

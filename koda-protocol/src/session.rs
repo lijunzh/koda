@@ -852,6 +852,16 @@ pub struct SessionNameSetParams {
 #[serde(rename_all = "camelCase")]
 pub struct SessionNameSetResponse {}
 
+/// `session/reverted`: turns were taken out of a session's history
+/// (`session/revert`), sent to every client of it after the answer, so each
+/// reads the session again. Codex's `thread/reverted`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRevertedNotification {
+    /// The session.
+    pub session_id: String,
+}
+
 /// `session/name/updated`: a session was named. Codex's
 /// `thread/name/updated`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

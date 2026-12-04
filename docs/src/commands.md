@@ -293,7 +293,9 @@ use git to undo the changes. A rewind is refused while a turn runs, for a
 turn from before Koda recorded where turns start (sessions before 0.7.8),
 and across a compaction, whose summary replaced the history it would bring
 back. Over the protocol it is `session/revert`, Codex's `thread/revert`, with
-the first turn to take out.
+the first turn to take out; every client of the session then hears
+`session/reverted` (Codex's `thread/reverted`) and reads it again. In the
+desktop app, `/rewind` alone lists the session's prompts to pick from.
 
 ## `/status`
 

@@ -13,7 +13,7 @@ import { forSession, type Pending } from './requests';
 import type { ListedSession } from './sessions';
 import { SessionView } from './SessionView';
 import { useSideChat } from './sideChat';
-import { fromSession, type TranscriptState, type View, withEvents } from './transcript';
+import { fromSession, rewoundText, type TranscriptState, type View, withEvents } from './transcript';
 
 export type Listener = (batch: readonly RpcMessage[]) => void;
 
@@ -59,6 +59,21 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
   useEffect(
     () =>
       subscribe((batch) => {
+        // Turns were taken out (`session/revert`, from here or another
+        // window): the session is read again, as Codex's clients do on
+        // `thread/reverted`, and says how many went.
+        if (batch.some((m) => m.method === 'session/reverted' && (m.params as { sessionId?: string })?.sessionId === id)) {
+          void call('session/read', { sessionId: id, includeTurns: true }).then(
+            (answer) =>
+              setTranscript((before) => {
+                const after = fromSession(answer.session);
+                const gone = (before?.turns.length ?? 0) - after.turns.length;
+                const text = gone > 0 ? rewoundText(gone) : 'Turns were taken out of the conversation. Files they changed are as they were.';
+                return { ...after, notices: [{ key: `rewound-${Date.now()}`, tone: 'ok', text, afterItems: 0, afterTurns: after.turns.length }] };
+              }),
+            () => {},
+          );
+        }
         setControls((state) => (state ? withControls(state, batch) : state));
         setDiffs((state) => withDiffs(state, id, batch));
         setTranscript((state) => {

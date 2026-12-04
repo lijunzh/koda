@@ -268,6 +268,35 @@ export function lastGoalCheck(state: TranscriptState | null): Notice | null {
   return null;
 }
 
+/** A turn's prompt as it was typed: its text and skills, without a side chat's boundary. */
+export function promptOf(turn: TurnView): string {
+  const user = turn.items.find((item): item is Extract<ItemView, { type: 'userMessage' }> => item.type === 'userMessage');
+  return user ? userRow(user).text : '';
+}
+
+/**
+ * The turn `/rewind N` takes out with every turn after it, as the TUI's:
+ * the Nth from the end. An error in the TUI's words when N isn't 1 to 100
+ * or the session has fewer turns.
+ */
+export function rewindTarget(turns: readonly TurnView[], given: string): TurnView | string {
+  const n = given.trim() === '' ? 1 : Number(given.trim());
+  if (!Number.isInteger(n) || n < 1 || n > 100) {
+    return 'Usage: /rewind [N]: take the last turn, or the last N (up to 100), out of the conversation.';
+  }
+  const target = turns[turns.length - n];
+  if (!target) {
+    return `This session has ${turns.length} turn${turns.length === 1 ? '' : 's'}; nothing to rewind that far.`;
+  }
+  return target;
+}
+
+/** What a rewind says once it's done, in the TUI's words. */
+export function rewoundText(turns: number): string {
+  const what = turns === 1 ? 'the last turn' : `the last ${turns} turns`;
+  return `Took ${what} out of the conversation. Files they changed are as they were.`;
+}
+
 /** The turn running now, if one is. */
 export function runningTurn(state: TranscriptState): TurnView | undefined {
   const last = state.turns.at(-1);

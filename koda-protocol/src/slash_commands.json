@@ -123,7 +123,7 @@
     "name": "rewind",
     "description": "Take the last turns out of the conversation; files stay as they are",
     "argumentHint": "[n]",
-    "app": "later"
+    "app": "yes"
   },
   {
     "name": "review",

@@ -726,10 +726,21 @@ impl SessionTask {
                     before_turn_id,
                     reply,
                 } => {
+                    let done = self.rewind(&before_turn_id).await;
+                    let reverted = done.is_ok();
                     let _ =
-                        reply.send(self.rewind(&before_turn_id).await.and_then(|()| {
+                        reply.send(done.and_then(|()| {
                             to_json(koda_protocol::session::SessionRevertResponse {})
                         }));
+                    // After the answer, to every client of the session, as
+                    // Codex sends `thread/reverted`.
+                    if reverted {
+                        self.sink.notify(ServerNotification::SessionReverted(
+                            koda_protocol::session::SessionRevertedNotification {
+                                session_id: self.session.id.clone(),
+                            },
+                        ));
+                    }
                     Next::Idle
                 }
                 // A stop for the turn that has just ended, which ended as
