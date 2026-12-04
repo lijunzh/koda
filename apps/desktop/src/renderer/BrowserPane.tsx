@@ -100,7 +100,7 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
     const resize = new ResizeObserver(report);
     resize.observe(el);
     const dom = new MutationObserver(report);
-    dom.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
+    dom.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
     window.addEventListener('resize', report);
     report();
     return () => {

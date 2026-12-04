@@ -670,10 +670,16 @@ export function SessionView({
           </div>
           )}
         </div>
-        {sideShown && transcript && (
+        {(sideShown || side.minimized) && transcript && (
           <SidePanel
+            collapsed={!sideShown}
             state={side}
-            onState={setSide}
+            onState={(next) => {
+              // Expand on a minimized pane brings the hidden panel back with it.
+              const back = side.minimized && !next.minimized && next.tabs.includes(side.minimized.kind);
+              if (back && !sideShown) setSideShown(true);
+              setSide(next);
+            }}
             onOpen={openPane}
             expanded={expanded}
             onExpand={setExpanded}

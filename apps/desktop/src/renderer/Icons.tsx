@@ -77,6 +77,12 @@ export const ExpandIcon = () => (
     <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
   </Icon>
 );
+/** Keep a pane small in a corner: a line at the bottom. */
+export const MinimizeIcon = () => (
+  <Icon>
+    <path d="M3.5 12.5h9" />
+  </Icon>
+);
 /** Give the conversation its room back: arrows in from two corners. */
 export const CollapseIcon = () => (
   <Icon>

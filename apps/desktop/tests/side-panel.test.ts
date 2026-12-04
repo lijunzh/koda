@@ -1,6 +1,17 @@
 // The side panel's panes: opened once, and the tab before takes a closed one's place.
 import { describe, expect, it } from 'vitest';
-import { type SideState, withoutPane, withPane } from '../src/renderer/SidePanel';
+import {
+  MINIMIZED_SIZE,
+  minimizedPane,
+  movedPane,
+  nearestCorner,
+  savedWidth,
+  saveWidth,
+  type SideState,
+  shownTabs,
+  withoutPane,
+  withPane,
+} from '../src/renderer/SidePanel';
 
 describe('side panel', () => {
   const empty: SideState = { tabs: [], active: null };
@@ -18,5 +29,61 @@ describe('side panel', () => {
     expect(withoutPane(withoutPane(two, 'background'), 'changes')).toEqual(empty);
     // Closing a tab that isn't in front leaves the front one.
     expect(withoutPane(two, 'changes')).toEqual({ tabs: ['background'], active: 'background' });
+  });
+
+  it('moves a dragged tab to where it was dropped', () => {
+    const three: SideState = { tabs: ['changes', 'terminal', 'browser'], active: 'terminal' };
+    expect(movedPane(three, 'browser', 'changes').tabs).toEqual(['browser', 'changes', 'terminal']);
+    expect(movedPane(three, 'changes', 'browser').tabs).toEqual(['terminal', 'browser', 'changes']);
+    expect(movedPane(three, 'terminal', 'terminal')).toBe(three);
+    expect(movedPane(three, 'files', 'changes')).toBe(three);
+    // The tab in front stays in front.
+    expect(movedPane(three, 'browser', 'changes').active).toBe('terminal');
+  });
+
+  it('minimizes the Terminal, Browser or side chat to a corner, and brings it back', () => {
+    const open: SideState = { tabs: ['changes', 'terminal'], active: 'terminal' };
+    const small = minimizedPane(open, 'terminal');
+    expect(small).toEqual({ tabs: ['changes', 'terminal'], active: 'changes', minimized: { kind: 'terminal', corner: 'bottom-right', ...MINIMIZED_SIZE } });
+    expect(shownTabs(small)).toEqual(['changes']);
+    // Only those three.
+    expect(minimizedPane(open, 'changes')).toBe(open);
+    // Opening it again (its shortcut, the "+") brings it back to the panel.
+    expect(withPane(small, 'terminal')).toEqual({ tabs: ['changes', 'terminal'], active: 'terminal', minimized: null });
+    // Minimizing another sends the first back to the tab row, in the same corner.
+    const moved = { ...small, minimized: { ...small.minimized!, corner: 'top-left' as const } };
+    const browser = minimizedPane(withPane(moved, 'browser'), 'browser');
+    expect(browser.minimized).toEqual({ kind: 'browser', corner: 'top-left', ...MINIMIZED_SIZE });
+    expect(shownTabs(browser)).toEqual(['changes', 'terminal']);
+    // Closing it ends it.
+    expect(withoutPane(small, 'terminal')).toEqual({ tabs: ['changes'], active: 'changes', minimized: null });
+    // The only pane minimized: nothing in front.
+    expect(minimizedPane({ tabs: ['side'], active: 'side' }, 'side').active).toBeNull();
+  });
+
+  it('puts a dropped pane in the nearest corner', () => {
+    const box = { left: 100, top: 50, width: 400, height: 300 };
+    expect(nearestCorner(120, 60, box)).toBe('top-left');
+    expect(nearestCorner(480, 60, box)).toBe('top-right');
+    expect(nearestCorner(120, 340, box)).toBe('bottom-left');
+    expect(nearestCorner(480, 340, box)).toBe('bottom-right');
+  });
+
+  it("keeps the panel's width from one run to the next", () => {
+    const kept = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => void kept.set(k, v),
+      removeItem: (k: string) => void kept.delete(k),
+    };
+    expect(savedWidth(storage)).toBeNull();
+    saveWidth(storage, 512.4);
+    expect(savedWidth(storage)).toBe(512);
+    saveWidth(storage, null);
+    expect(savedWidth(storage)).toBeNull();
+    kept.set('koda.sidePanelWidth', '12');
+    expect(savedWidth(storage)).toBeNull();
+    kept.set('koda.sidePanelWidth', 'wide');
+    expect(savedWidth(storage)).toBeNull();
   });
 });
