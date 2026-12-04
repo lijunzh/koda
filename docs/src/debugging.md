@@ -177,7 +177,7 @@ One line per compaction that changed the history. Written in
 |---|---|
 | `branch` | What happened to the reply, below |
 | `rows_summarized`, `rows_kept`, `rows_archived` | Rows replaced, rows kept verbatim, rows marked `compacted_at` |
-| `shape` | `conversation`: the summary was asked for after the conversation's own request; `text`: the older history went as text, after a context overflow or when the request left too little room |
+| `shape` | `conversation`: the summary was asked for after the conversation's own request; `text`: the older history went as text, after a context overflow, when the request left too little room, when the server refused the summary request as too long, or when the conversation's summary was cut off with no room to ask again |
 | `conversation_chars`, `prompt_chars` | Text to summarize, and the prompt: the instruction alone for `conversation`, the instruction with the text for `text` |
 | `truncated` | `text` only: the oldest messages were dropped to fit the summary call |
 | `clipped_chars` | `text` only: characters the summarizer didn't see: each tool result is cut to 2,000 characters and each message's tool calls to 500; user and assistant messages and an earlier summary go whole |
