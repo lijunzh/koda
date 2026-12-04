@@ -35,8 +35,12 @@ pub type Inbox = tokio::sync::mpsc::Sender<crate::engine::EngineCommand>;
 /// its loop.
 pub type Mailbox = Arc<Mutex<Option<tokio::sync::mpsc::Receiver<crate::engine::EngineCommand>>>>;
 
+/// What a run's loop read from its mailbox but didn't get to, for the
+/// table to hand on when the run ends.
+pub type Unread = Arc<Mutex<Vec<String>>>;
+
 /// Messages a run can hold before its loop reads them.
-const INBOX_SIZE: usize = 64;
+pub const INBOX_SIZE: usize = 64;
 
 /// A new run's command channel: the table's half and the run's.
 fn channel() -> (Inbox, Mailbox) {
@@ -139,12 +143,30 @@ pub struct Run {
     pub session: SessionSlot,
     /// Set while it waits for an approval.
     pub waiting: Waiting,
+    /// Messages its loop read but didn't get to before it ended; with
+    /// what is still in its mailbox, the table starts a new run on them.
+    pub unread: Unread,
+}
+
+/// A run that ended with messages it hadn't read: the agent takes them up
+/// in `run`, a new run on its session ([`BgAgents::finish`]).
+pub struct Continue {
+    /// Which agent it is.
+    pub agent_name: String,
+    /// The new run.
+    pub run: Run,
+    /// The messages, in the order they were sent.
+    pub message: String,
 }
 
 /// What `SendMessage` found.
 pub enum Delivery {
-    /// The agent is running; it reads the message at its next step.
+    /// The agent is running; it reads the message at its next step, or, if
+    /// it has taken its last, in a new run as soon as it ends.
     Queued,
+    /// The agent is running and already holds [`INBOX_SIZE`] messages it
+    /// hasn't read; this one wasn't taken.
+    Backlog,
     /// The agent had finished: run it again on its session.
     Resume {
         /// Which agent it is.
@@ -233,6 +255,7 @@ impl BgAgents {
             mailbox,
             session: SessionSlot::default(),
             waiting: Waiting::default(),
+            unread: Unread::default(),
         };
         inner.insert(
             id,
@@ -264,23 +287,48 @@ impl BgAgents {
 
     /// The run of `id` ended with `result`. A stopped agent sends no
     /// notice: the model stopped it, or the user did.
-    pub fn finish(&self, run: &Run, result: anyhow::Result<String>) {
+    ///
+    /// A message that reached it after its last step (its loop ended before
+    /// reading it) isn't dropped: the agent takes it up in a new run on its
+    /// session, returned for the caller to run, as a Codex agent starts a
+    /// new turn for mail that arrives as one ends. Its answer comes then.
+    pub fn finish(&self, run: &Run, result: anyhow::Result<String>) -> Option<Continue> {
         let id = run.id.as_str();
         let mut inner = self.inner.lock();
-        let Some(entry) = inner.get_mut(id) else {
-            return;
-        };
+        let entry = inner.get_mut(id)?;
         if entry.generation != run.generation {
-            return;
+            return None;
+        }
+        if entry.state == AgentState::Running && !entry.cancel.is_cancelled() {
+            // Under the table's lock, so no message slips in between: one
+            // sent from now on finds the agent finished, or the new run.
+            let mut unread = std::mem::take(&mut *run.unread.lock());
+            if let Some(mailbox) = run.mailbox.lock().as_mut() {
+                while let Ok(command) = mailbox.try_recv() {
+                    if let crate::engine::EngineCommand::QueueNext { text } = command {
+                        unread.push(text);
+                    }
+                }
+            }
+            if !unread.is_empty() && entry.session.lock().is_some() {
+                let message = unread.join("\n\n");
+                // The task goes on with the new run, so its handle stays.
+                let run = resume(entry, id, &message);
+                return Some(Continue {
+                    agent_name: entry.agent_name.clone(),
+                    run,
+                    message,
+                });
+            }
         }
         // The task is ending on its own; dropping its handle aborts nothing.
         entry.task = None;
         if entry.state != AgentState::Running {
-            return;
+            return None;
         }
         if entry.cancel.is_cancelled() {
             entry.state = AgentState::Stopped;
-            return;
+            return None;
         }
         let (state, text) = match result {
             Ok(text) => (AgentState::Completed, text),
@@ -293,6 +341,7 @@ impl BgAgents {
             state,
             result: text,
         });
+        None
     }
 
     /// Hand `message` to `id`: queued for a running agent, or a new run of
@@ -307,17 +356,24 @@ impl BgAgents {
             return Delivery::Unknown;
         };
         if entry.state == AgentState::Running {
-            // Full means 64 messages its loop hasn't read: one more is
-            // dropped rather than waited for.
-            if let Err(e) = entry
+            // The run's mailbox outlives its loop until the run is
+            // finished, which then takes up what it didn't read.
+            return match entry
                 .inbox
                 .try_send(crate::engine::EngineCommand::QueueNext {
                     text: message.to_string(),
-                })
-            {
-                tracing::warn!("SendMessage to {id}: {e}");
-            }
-            return Delivery::Queued;
+                }) {
+                Ok(()) => Delivery::Queued,
+                // Full means INBOX_SIZE messages it hasn't read: one more
+                // is refused rather than waited for.
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => Delivery::Backlog,
+                // Its mailbox is gone only if its run is ending some other
+                // way than through `finish`; the message would be lost.
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    tracing::warn!("SendMessage to {id}: its run's mailbox is closed");
+                    Delivery::Backlog
+                }
+            };
         }
         let Some(session) = entry.session.lock().clone() else {
             return Delivery::NoSession;
@@ -325,24 +381,7 @@ impl BgAgents {
         if running >= MAX_RUNNING {
             return Delivery::Full;
         }
-        entry.generation += 1;
-        let (inbox, mailbox) = channel();
-        let run = Run {
-            id: id.to_string(),
-            generation: entry.generation,
-            cancel: CancellationToken::new(),
-            mailbox,
-            session: Arc::clone(&entry.session),
-            waiting: Waiting::default(),
-        };
-        entry.state = AgentState::Running;
-        entry.prompt = message.to_string();
-        entry.started = SystemTime::now();
-        entry.inbox = inbox;
-        entry.waiting = Arc::clone(&run.waiting);
-        entry.cancel = run.cancel.clone();
-        // A notice not yet read is superseded by the new run's.
-        entry.notice = None;
+        let run = resume(entry, id, message);
         Delivery::Resume {
             agent_name: entry.agent_name.clone(),
             session,
@@ -513,6 +552,32 @@ impl crate::tools::Tool for SendMessageTool {
     }
 }
 
+/// Start a new run of `entry`'s agent on its session, with `message` as
+/// its task: what `SendMessage` to a finished agent does, and what a run
+/// that ended with messages unread goes on with.
+fn resume(entry: &mut Entry, id: &str, message: &str) -> Run {
+    entry.generation += 1;
+    let (inbox, mailbox) = channel();
+    let run = Run {
+        id: id.to_string(),
+        generation: entry.generation,
+        cancel: CancellationToken::new(),
+        mailbox,
+        session: Arc::clone(&entry.session),
+        waiting: Waiting::default(),
+        unread: Unread::default(),
+    };
+    entry.state = AgentState::Running;
+    entry.prompt = message.to_string();
+    entry.started = SystemTime::now();
+    entry.inbox = inbox;
+    entry.waiting = Arc::clone(&run.waiting);
+    entry.cancel = run.cancel.clone();
+    // A notice not yet read is superseded by the new run's.
+    entry.notice = None;
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +652,79 @@ mod tests {
             Ok(crate::engine::EngineCommand::QueueNext { text }) if text == "also X"
         ));
         assert!(matches!(table.deliver("a999", "hi"), Delivery::Unknown));
+    }
+
+    /// A message its loop never read, because the loop had taken its last
+    /// step, isn't dropped: the agent goes on with it in a new run, as a
+    /// Codex agent starts a new turn for mail that arrives as one ends.
+    #[test]
+    fn a_message_after_the_last_step_starts_a_new_run() {
+        let table = BgAgents::new();
+        let run = table.start("explore", "look").unwrap();
+        *run.session.lock() = Some("s1".into());
+        // The loop takes its mailbox, reads one message it doesn't get to,
+        // and ends; another arrives after its last step.
+        let mut mailbox = run.mailbox.lock().take().unwrap();
+        assert!(matches!(table.deliver(&run.id, "first"), Delivery::Queued));
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(crate::engine::EngineCommand::QueueNext { text }) if text == "first"
+        ));
+        run.unread.lock().push("first".into());
+        assert!(matches!(table.deliver(&run.id, "second"), Delivery::Queued));
+        *run.mailbox.lock() = Some(mailbox);
+
+        let next = table
+            .finish(&run, Ok("looked".into()))
+            .expect("it goes on with the messages");
+        assert_eq!(next.agent_name, "explore");
+        assert_eq!(next.message, "first\n\nsecond");
+        assert_eq!(next.run.generation, run.generation + 1);
+        assert_eq!(table.running(), 1);
+        assert!(!table.has_notices(), "its answer comes from the new run");
+
+        // The new run takes new messages; ending with none, it reports.
+        assert!(matches!(table.deliver(&run.id, "third"), Delivery::Queued));
+        assert!(next.run.mailbox.lock().as_mut().unwrap().try_recv().is_ok());
+        assert!(
+            table
+                .finish(&next.run, Ok("looked at all".into()))
+                .is_none()
+        );
+        let notices = table.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].result, "looked at all");
+        assert_eq!(table.running(), 0);
+    }
+
+    /// A stopped agent doesn't go on with messages it hadn't read.
+    #[test]
+    fn a_stopped_agent_drops_what_it_had_not_read() {
+        let table = BgAgents::new();
+        let run = table.start("explore", "look").unwrap();
+        *run.session.lock() = Some("s1".into());
+        assert!(matches!(table.deliver(&run.id, "more"), Delivery::Queued));
+        assert_eq!(table.stop(&run.id), Stop::Stopped);
+        assert!(table.finish(&run, Ok("[cancelled]".into())).is_none());
+        assert_eq!(table.running(), 0);
+    }
+
+    /// A full mailbox refuses the message rather than dropping it
+    /// unannounced.
+    #[test]
+    fn a_full_mailbox_refuses_a_message() {
+        let table = BgAgents::new();
+        let run = table.start("explore", "look").unwrap();
+        for i in 0..INBOX_SIZE {
+            assert!(matches!(
+                table.deliver(&run.id, &format!("m{i}")),
+                Delivery::Queued
+            ));
+        }
+        assert!(matches!(
+            table.deliver(&run.id, "one more"),
+            Delivery::Backlog
+        ));
     }
 
     #[test]

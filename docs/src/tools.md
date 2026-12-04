@@ -157,8 +157,11 @@ project's instructions ask for delegation, as with any sub-agent.
   its next step, quoted as data. A session waiting for you starts a turn for
   it, and `koda exec` waits for running agents before it exits.
 - **`SendMessage`** to the agent's ID: a running agent reads the message at
-  its next step; a finished one continues in the background with its whole
-  conversation plus the message, and reports again.
+  its next step (if it has taken its last, it goes on with the message right
+  after, and its answer comes then); a finished one continues in the
+  background with its whole conversation plus the message, and reports
+  again. A running agent holds up to 64 messages it hasn't read; one more is
+  refused.
 - **Limits, Codex's:** at most 6 run at once; sub-agents can't start
   sub-agents, nor message background agents.
 - **What it may do:** the same as a blocking sub-agent: the session's rules,

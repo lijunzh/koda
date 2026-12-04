@@ -1124,7 +1124,11 @@ pub async fn inference_loop(ctx: InferenceContext<'_>) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
     /// The loop ran to its normal end (or was cancelled by the user).
-    Finished,
+    Finished {
+        /// It stopped at its step limit, the model's work not done: a
+        /// sub-agent's answer is then partial.
+        at_limit: bool,
+    },
     /// The turn stopped early after a warning the user can read (provider
     /// server error, image rejection, dropped connection). No reply was
     /// produced. The TUI shows the warning and carries on; headless
@@ -1255,7 +1259,9 @@ pub async fn inference_loop_outcome(ctx: InferenceContext<'_>) -> Result<TurnOut
     let result = until_abandoned(inference_loop_inner(ctx, &mut stats), &cancel).await;
     stats.log(session_id, stats.outcome(&result, cancel.is_cancelled()));
     match result {
-        Ok(()) => Ok(TurnOutcome::Finished),
+        Ok(()) => Ok(TurnOutcome::Finished {
+            at_limit: stats.limit == Some("iteration_cap"),
+        }),
         Err(e) if e.is::<TurnAbandoned>() => Ok(TurnOutcome::Abandoned),
         Err(e) if e.is::<TurnBudgetSpent>() => match e.downcast::<TurnBudgetSpent>() {
             Ok(TurnBudgetSpent(message)) => Ok(TurnOutcome::BudgetSpent(message)),
