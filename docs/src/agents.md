@@ -154,9 +154,10 @@ koda --agent testgen     ← run the session as a named agent
 
 The main model dispatches to sub-agents via the `InvokeAgent` tool. Each
 sub-agent gets its own model, tools, and session. Its tools include the
-session's MCP servers' tools, with each server's instructions, as Codex's and
-Claude Code's sub-agents have them; `allowed_tools` and `disallowed_tools`
-apply to them too. Write-capable sub-agents
+session's MCP servers' tools, with each server's instructions in its system
+prompt, as Codex's and Claude Code's sub-agents have them; `allowed_tools`
+and `disallowed_tools` apply to them too. On a Claude model that searches for
+tools, it finds them on demand, as the main session does. Write-capable sub-agents
 write in the project unless they ask for a worktree: see [Where sub-agents write](./sandbox.md#where-sub-agents-write).
 
 ## Built-in agents

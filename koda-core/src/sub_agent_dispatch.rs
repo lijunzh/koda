@@ -320,6 +320,8 @@ pub(crate) struct Prepared {
     pub effective_root: std::path::PathBuf,
     pub tools: ToolRegistry,
     pub tool_defs: Vec<crate::providers::ToolDefinition>,
+    /// The MCP tools its model finds through tool search, as a turn's.
+    pub deferred_tools: Vec<String>,
     pub system_prompt: String,
 }
 
@@ -679,13 +681,13 @@ pub(crate) async fn prepare(
         registry.set_notes_vault(notes_vault.clone());
         // The session's MCP servers, as Codex's and Claude Code's
         // sub-agents have them: their tools, with each server's
-        // instructions in its tools' descriptions.
+        // instructions in the system prompt.
         if let Some(mcp) = mcp {
             registry.set_mcp_manager(mcp);
         }
         registry
     };
-    let tool_defs = {
+    let (tool_defs, deferred_tools, mcp_instructions, deferred_note) = {
         let mut denied = sub_config.disallowed_tools.clone();
         // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
         // Period. Originally only `is_fork` blocked `InvokeAgent`,
@@ -768,11 +770,23 @@ pub(crate) async fn prepare(
         let takes = sub_config.input_modalities();
         tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
         tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
-        let mut defs = tools.get_definitions(&sub_config.allowed_tools, &denied);
+        // The MCP tools as a turn reads them: the manager waited for, the
+        // instructions in the system prompt, deferred behind tool search
+        // for a Claude model that searches.
+        let mcp =
+            crate::tools::catalog::mcp_request(tools.mcp_manager().as_ref(), &sub_config, &denied)
+                .await;
+        let mut defs = tools.builtin_definitions(&sub_config.allowed_tools, &denied);
+        defs.extend(mcp.tool_defs);
         if sub_config.shell_search {
             crate::shell_search::adapt_tool_defs(&mut defs);
         }
-        defs
+        (
+            defs,
+            mcp.deferred_tools,
+            mcp.instructions,
+            mcp.deferred_note,
+        )
     };
     let env = crate::prompt::EnvironmentInfo {
         project_root: effective_root_ref,
@@ -787,6 +801,8 @@ pub(crate) async fn prepare(
         sink.can_ask(),
         &tools.skill_registry,
     );
+    system_prompt.push_str(&mcp_instructions);
+    system_prompt.push_str(&deferred_note);
     if sub_config.shell_search {
         system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
     }
@@ -800,6 +816,7 @@ pub(crate) async fn prepare(
         effective_root,
         tools,
         tool_defs,
+        deferred_tools,
         system_prompt,
     })))
 }
@@ -983,6 +1000,7 @@ fn run_sub_agent<'a>(
             effective_root,
             tools,
             tool_defs,
+            deferred_tools,
             system_prompt,
         } = match setup {
             Setup::Ready(prepared) => *prepared,
@@ -1105,7 +1123,7 @@ fn run_sub_agent<'a>(
                     provider: provider.as_ref(),
                     tools: &tools,
                     tool_defs: &tool_defs,
-                    deferred_tools: &[],
+                    deferred_tools: &deferred_tools,
                     prompt_parts: None,
                     pending_images: None,
                     mode,

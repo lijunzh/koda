@@ -165,9 +165,9 @@ impl KodaAgent {
                 refills,
             ),
         ));
-        let mut tool_defs = tools.get_definitions(&config.allowed_tools, &config.disallowed_tools);
         // Built-ins only: `turn_tool_defs` adds the MCP tools each turn.
-        tool_defs.retain(|d| !crate::mcp::is_mcp_tool_name(&d.name));
+        let mut tool_defs =
+            tools.builtin_definitions(&config.allowed_tools, &config.disallowed_tools);
         // The next-step box is for a person: a headless run has nobody to
         // show it to, and the call would cost a request.
         if !interactive {
@@ -198,9 +198,9 @@ impl KodaAgent {
     /// Call this after injecting additional skills (e.g. `inject_builtin_skills`)
     /// so the rebuilt prompt includes all available skills in the `## Skills` section.
     ///
-    /// Note: MCP server instructions are not in the system prompt; they follow
-    /// each of the server's tools' descriptions, as in Codex
-    /// ([`crate::mcp::McpManager::all_tool_definitions`]).
+    /// Note: MCP server instructions are not in this prompt: each turn adds
+    /// them as the servers stand then ([`crate::tools::catalog::mcp_request`]),
+    /// because servers connect after it is built.
     pub fn rebuild_system_prompt(&mut self, config: &KodaConfig) {
         // Reuse cached memory loaded in `new()` — avoids duplicate disk read
         // and duplicate `Loaded project memory from CLAUDE.md` log line (#1136).
@@ -248,7 +248,7 @@ impl KodaAgent {
 
     /// The tools a turn offers the model: the built-ins plus `mcp`, what the
     /// connected MCP servers expose right now under the same allow/deny
-    /// lists ([`crate::tools::catalog::mcp_definitions_from`]).
+    /// lists ([`crate::tools::catalog::mcp_request`]).
     pub fn turn_tool_defs(
         &self,
         config: &KodaConfig,

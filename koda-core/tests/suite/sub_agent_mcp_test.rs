@@ -1,6 +1,6 @@
 //! A sub-agent has the session's MCP servers, as Codex's and Claude Code's
-//! sub-agents do: their tools are offered to it, each with its server's
-//! instructions in the description.
+//! sub-agents do: their tools are offered to it, with the servers'
+//! instructions in its system prompt, as a turn's are.
 
 use koda_core::mcp::McpManager;
 use koda_core::mcp::config::{McpServerConfig, McpTransport};
@@ -109,7 +109,58 @@ async fn a_sub_agent_is_offered_the_sessions_mcp_tools() {
         .unwrap_or_else(|| panic!("no MCP tool among {tools:#?}"));
     let description = lookup["function"]["description"].as_str().unwrap();
     assert!(
-        description.ends_with("Look something up.\n\nLook things up politely."),
+        description.ends_with("] Look something up."),
         "{description}"
+    );
+    let system = calls[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        system.contains("# MCP Server Instructions")
+            && system.contains("## docs\nLook things up politely.\n"),
+        "{system}"
+    );
+}
+
+/// What a turn and a sub-agent both build their MCP part of a request from:
+/// for a Claude model that searches, the tools are found on demand and the
+/// system prompt says whose; for any other, they are listed up front. The
+/// instructions are in the system prompt either way.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_model_that_searches_finds_the_mcp_tools_on_demand() {
+    let mut env = Env::builder().build().await;
+    let mut manager = McpManager::new();
+    manager
+        .add_server("docs".into(), stdio_server())
+        .await
+        .expect("the server connects");
+    let mcp = Arc::new(RwLock::new(manager));
+
+    env.config.provider_type = koda_core::config::ProviderType::Anthropic;
+    env.config.model = "claude-sonnet-5-5".into();
+    let request = koda_core::tools::catalog::mcp_request(Some(&mcp), &env.config, &[]).await;
+    assert_eq!(request.deferred_tools, vec!["docs__lookup".to_string()]);
+    assert!(
+        request.deferred_note.contains("docs"),
+        "{}",
+        request.deferred_note
+    );
+    assert!(request.tool_defs.iter().any(|d| d.name == "docs__lookup"));
+    assert!(
+        request
+            .instructions
+            .contains("## docs\nLook things up politely.\n")
+    );
+
+    env.config.provider_type = koda_core::config::ProviderType::LMStudio;
+    env.config.model = "qwen".into();
+    let request = koda_core::tools::catalog::mcp_request(Some(&mcp), &env.config, &[]).await;
+    assert!(request.deferred_tools.is_empty());
+    assert_eq!(request.deferred_note, "");
+    assert!(
+        request
+            .instructions
+            .contains("## docs\nLook things up politely.\n")
     );
 }
