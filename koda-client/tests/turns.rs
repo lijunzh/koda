@@ -4193,6 +4193,10 @@ async fn a_rewind_takes_turns_out_of_the_history() {
     let unknown = server_error(rewind("no-such-turn").await);
     assert!(unknown.message.contains("no turn"), "{unknown:?}");
     rewind(&second).await.unwrap();
+    // Every client of the session hears of it, as Codex's `thread/reverted`.
+    let heard = koda.until("session/reverted").await;
+    let reverted = wire(heard.last().unwrap());
+    assert_eq!(reverted["params"]["sessionId"], koda.session.as_str());
 
     let turns = koda
         .client

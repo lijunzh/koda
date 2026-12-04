@@ -69,6 +69,7 @@ these itself:
 | `/plan` `[prompt]` | Switches to Plan, and sends the prompt if there is one |
 | `/compact` | Compacts the conversation |
 | `/rename` `[name]` | Renames the session, or starts editing its title |
+| `/rewind` `[n]` | Takes the last turn (or the last n) out of the conversation; alone, lists the session's prompts to pick the one to go back before. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
 | `/status`, `/context`, `/mcp` | Shows the Activity panel (`/mcp reconnect` isn't in the app yet) |
@@ -82,7 +83,7 @@ these itself:
 A command typed with nothing else runs; a word that isn't a command, or a
 command in the middle of a message, goes to Koda as text. TUI commands about
 the terminal (`/vim`, `/expand`, `/exit`) say they only work in Koda in a
-terminal, and `/init`, `/review`, `/rewind`, `/resume`, `/memory`, `/agents`,
+terminal, and `/init`, `/review`, `/resume`, `/memory`, `/agents`,
 `/feedback` and `/focus` say they aren't in the app yet.
 
 **`$`** lists the skills alone, as in the TUI and Codex. A picked skill goes

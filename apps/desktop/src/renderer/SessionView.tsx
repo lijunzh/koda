@@ -26,7 +26,18 @@ import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
-import { lastGoalCheck, nextStep, runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
+import { RewindPicker } from './Rewind';
+import {
+  lastGoalCheck,
+  nextStep,
+  promptOf,
+  rewindTarget,
+  runningTurn,
+  type TranscriptState,
+  type TurnView,
+  type View,
+  VIEWS,
+} from './transcript';
 import { useWorkingTree } from './workingTree';
 
 /** Claude Code's names for its desktop views. */
@@ -89,6 +100,16 @@ export function SessionView({
   onClose,
 }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
+  // `/rewind` alone: the picker of the session's prompts.
+  const [rewinding, setRewinding] = useState(false);
+  // A prompt that goes back into the box, as after a rewind.
+  const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
+  /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
+  const rewind = (turn: TurnView) =>
+    call('session/revert', { sessionId: selected.id, beforeTurnId: turn.id }).then(() => {
+      const prompt = promptOf(turn);
+      if (prompt) setRefill({ text: prompt, at: Date.now() });
+    });
   // The side panel: whether it shows, and the panes open in it.
   const [sideShown, setSideShown] = useState(false);
   // The side panel with the session's width, the conversation set aside (Expand).
@@ -292,6 +313,21 @@ export function SessionView({
       case 'compact':
         shown(call('session/compact/start', { sessionId: id }));
         return null;
+      case 'rewind': {
+        // As the TUI's: `/rewind N` takes the last N turns out; alone, it
+        // opens the picker.
+        if (running) return "A turn is running: stop it before rewinding.";
+        const turns = transcript?.turns ?? [];
+        if (!args) {
+          if (!turns.length) return 'This session has no turns to rewind.';
+          setRewinding(true);
+          return null;
+        }
+        const target = rewindTarget(turns, args);
+        if (typeof target === 'string') return target;
+        shown(rewind(target));
+        return null;
+      }
       case 'rename':
         if (args) shown(call('session/name/set', { sessionId: id, name: args }));
         else setRenaming(listed?.name ?? session?.name ?? '');
@@ -452,6 +488,9 @@ export function SessionView({
           <div className="bottom">
             {controls && <GoalIndicator sessionId={selected.id} goal={controls.goal} lastCheck={lastGoalCheck(transcript)} />}
             {controls && <PlanPanel controls={controls} shown={planShown} />}
+            {rewinding && (
+              <RewindPicker turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(false)} />
+            )}
             <Requests requests={requests} onAnswer={onAnswer} />
             <Composer
               sessionId={selected.id}
@@ -463,6 +502,7 @@ export function SessionView({
               folder={folder}
               commands={COMMANDS}
               onCommand={runCommand}
+              refill={refill}
               foot={
                 controls && (
                   <SessionControls

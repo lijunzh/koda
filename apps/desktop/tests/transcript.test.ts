@@ -12,6 +12,9 @@ import {
   loopGuardText,
   nextStep,
   plain,
+  promptOf,
+  rewindTarget,
+  rewoundText,
   type Row,
   shownOutput,
   statusLine,
@@ -344,6 +347,25 @@ describe('what the server says about the session', () => {
     ]);
     expect(state.mcp).toEqual({ docs: { status: 'failed', error: 'spawn ENOENT' } });
     expect(state.notices).toBeUndefined();
+  });
+});
+
+describe('rewind', () => {
+  const t = (id: string, prompt: string): TurnView => ({ ...turn([user(prompt), say('ok')]), id });
+  const turns = [t('a', 'first'), t('b', 'second'), t('c', 'third')];
+
+  it('takes the last turn, or the last N, as the TUI does', () => {
+    expect(rewindTarget(turns, '')).toMatchObject({ id: 'c' });
+    expect(rewindTarget(turns, '2')).toMatchObject({ id: 'b' });
+    expect(rewindTarget(turns, '4')).toBe('This session has 3 turns; nothing to rewind that far.');
+    expect(rewindTarget(turns, 'x')).toMatch(/^Usage: \/rewind \[N\]/);
+    expect(rewindTarget(turns, '101')).toMatch(/^Usage/);
+  });
+
+  it("gives back the turn's prompt, and says what went in the TUI's words", () => {
+    expect(promptOf(turns[1])).toBe('second');
+    expect(rewoundText(1)).toBe('Took the last turn out of the conversation. Files they changed are as they were.');
+    expect(rewoundText(2)).toBe('Took the last 2 turns out of the conversation. Files they changed are as they were.');
   });
 });
 

@@ -44,6 +44,8 @@ interface Props {
    * name; returns why it couldn't, or null.
    */
   onCommand?(command: Command, args: string): string | null;
+  /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
+  refill?: { text: string; at: number } | null;
 }
 
 const NO_COMMANDS: readonly Command[] = [];
@@ -76,8 +78,13 @@ export function Composer({
   folder,
   commands = NO_COMMANDS,
   onCommand,
+  refill,
 }: Props) {
   const [text, setText] = useState('');
+  // A rewound turn's prompt comes back to an empty box, to edit or send again.
+  useEffect(() => {
+    if (refill) setText((draft) => (draft.trim() ? draft : refill.text));
+  }, [refill]);
   const [error, setError] = useState<string | null>(null);
   // Enter came while the session was opening: the prompt goes once it is open.
   const [pending, setPending] = useState(false);

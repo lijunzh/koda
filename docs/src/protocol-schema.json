@@ -5078,6 +5078,19 @@
       "description": "The answer to `session/revert`.",
       "type": "object"
     },
+    "SessionRevertedNotification": {
+      "description": "`session/reverted`: turns were taken out of a session's history\n(`session/revert`), sent to every client of it after the answer, so each\nreads the session again. Codex's `thread/reverted`.",
+      "properties": {
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
     "SessionSearchMatch": {
       "description": "The text of an item that `session/search` matched.",
       "oneOf": [
@@ -8010,6 +8023,11 @@
     "session/name/updated": {
       "params": {
         "$ref": "#/$defs/SessionNameUpdatedNotification"
+      }
+    },
+    "session/reverted": {
+      "params": {
+        "$ref": "#/$defs/SessionRevertedNotification"
       }
     },
     "session/settings/updated": {
