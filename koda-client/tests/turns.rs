@@ -216,7 +216,9 @@ impl Koda {
                 .await
                 .unwrap_or_else(|_| panic!("no {method} within {WAIT:?}; saw {}", names(&seen)))
                 .expect("the host stopped");
-            let done = name(&message) == method;
+            // The session's own: a sub-agent's session sends its turns too.
+            let done = name(&message) == method
+                && session_of(&message).is_none_or(|session| session == self.session);
             seen.push(message);
             if done {
                 return seen;
@@ -250,6 +252,12 @@ fn name(message: &ServerEvent) -> &'static str {
         ServerEvent::Notification(n) => n.method(),
         ServerEvent::Request(r) => r.method(),
     }
+}
+
+/// The session a message is about, as its `sessionId` names it.
+fn session_of(message: &ServerEvent) -> Option<String> {
+    let line: Value = serde_json::from_str(&message.to_json().ok()?).ok()?;
+    line["params"]["sessionId"].as_str().map(str::to_string)
 }
 
 fn names(messages: &[ServerEvent]) -> String {
@@ -3771,9 +3779,10 @@ fn whole(message: Value) -> ResponseTemplate {
     koda_test_utils::openai::sse_message(&message, 50, 5)
 }
 
-/// A resumed session returns its turns exactly as they were sent, a
-/// sub-agent's tool calls under its call; `session/read` returns them
-/// without opening it.
+/// A resumed session returns its turns exactly as they were sent;
+/// `session/read` returns them without opening it. A sub-agent's turn is
+/// its own session's, as a Codex child thread's: sent under that session's
+/// id with its call's id, and read back from that session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
     use koda_client::protocol::session::SessionReadParams;
@@ -3807,8 +3816,30 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
     let first = koda.until("turn/completed").await;
     koda.turn("Sure?").await;
     let second = koda.until("turn/completed").await;
-    // Each turn as the client saw it: the turn as it completed, and its
-    // completed items with their parents.
+    // The sub-agent's turn: its own session's, with its call's id, its
+    // call there and not in the session's turn.
+    let child_items: Vec<(String, Item)> = first
+        .iter()
+        .filter_map(|m| match m {
+            ServerEvent::Notification(ServerNotification::ItemCompleted(n))
+                if n.session_id != koda.session =>
+            {
+                assert_eq!(n.turn_id, "call_agent");
+                Some((n.session_id.clone(), n.item.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        child_items
+            .iter()
+            .any(|(_, item)| matches!(item, Item::ToolCall { id, .. } if id == "call_read")),
+        "{child_items:#?}"
+    );
+    let child = child_items[0].0.clone();
+    // Each turn as the client saw it: the turn as it completed, and the
+    // session's own completed items.
+    let own = |m: &&ServerEvent| session_of(m).as_deref() == Some(koda.session.as_str());
     let live: Vec<koda_client::protocol::turn::Turn> = [first, second]
         .iter()
         .map(|messages| {
@@ -3816,6 +3847,7 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
             // When each item started, from its `item/started`.
             let started: std::collections::HashMap<String, i64> = messages
                 .iter()
+                .filter(own)
                 .filter_map(|m| match m {
                     ServerEvent::Notification(ServerNotification::ItemStarted(n)) => {
                         Some((n.item.id().to_string(), n.started_at_ms))
@@ -3825,10 +3857,10 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
                 .collect();
             turn.items = messages
                 .iter()
+                .filter(own)
                 .filter_map(|m| match m {
                     ServerEvent::Notification(ServerNotification::ItemCompleted(n)) => {
                         Some(TurnItem {
-                            parent_item_id: n.parent_item_id.clone(),
                             item: n.item.clone(),
                             started_at_ms: started.get(n.item.id()).copied(),
                             completed_at_ms: Some(n.completed_at_ms),
@@ -3840,12 +3872,21 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
             turn
         })
         .collect();
-    // The sub-agent's call and text are under its InvokeAgent call.
+    // The call names the sub-agent's session, as Codex's collab item names
+    // its receiver threads; the session's turn has none of its steps.
     assert!(
-        live[0].items.iter().any(|i| {
-            i.parent_item_id.as_deref() == Some("call_agent")
-                && matches!(&i.item, Item::ToolCall { id, .. } if id == "call_read")
-        }),
+        live[0].items.iter().any(|i| matches!(
+            &i.item,
+            Item::ToolCall { id, receiver_session_ids, .. }
+                if id == "call_agent" && *receiver_session_ids == vec![child.clone()]
+        )),
+        "{live:#?}"
+    );
+    assert!(
+        !live[0]
+            .items
+            .iter()
+            .any(|i| matches!(&i.item, Item::ToolCall { id, .. } if id == "call_read")),
         "{live:#?}"
     );
     assert_eq!(
@@ -4920,21 +4961,9 @@ impl Koda {
     }
 }
 
-/// The items a turn completed, with their parents.
-fn completed_with_parents(messages: &[ServerEvent]) -> Vec<(Option<&str>, &Item)> {
-    messages
-        .iter()
-        .filter_map(|m| match m {
-            ServerEvent::Notification(ServerNotification::ItemCompleted(n)) => {
-                Some((n.parent_item_id.as_deref(), &n.item))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// `review/start` runs Codex's review as a turn of the session: an
-/// `enteredReviewMode` item, the reviewer's calls under it, its findings in
+/// `enteredReviewMode` item, the reviewer's calls in the turn after it (as
+/// Codex forwards them), its findings in
 /// `exitedReviewMode` and as the turn's answer, and none of its own text.
 /// The reviewer runs on the rubric without the session's conversation, and
 /// the session's next request carries the review in Codex's words.
@@ -4979,30 +5008,22 @@ async fn a_review_runs_as_a_turn_and_the_history_keeps_its_findings() {
     assert_eq!(turn.id, started.turn.id);
     assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
 
-    let items = completed_with_parents(&messages);
-    let Some((
-        None,
-        Item::EnteredReviewMode {
-            id: entered,
-            review,
-        },
-    )) = items.first()
-    else {
+    let items = completed(&messages);
+    let Some(Item::EnteredReviewMode { review, .. }) = items.first() else {
         panic!("the review opens with enteredReviewMode: {items:?}");
     };
     assert_eq!(review, "current changes");
-    assert!(
-        items
-            .iter()
-            .any(|(parent, item)| *parent == Some(entered.as_str())
-                && matches!(item, Item::ToolCall { tool, .. } if tool == "Read")),
-        "the reviewer's call is under the review: {items:?}"
-    );
     let exited = items
         .iter()
-        .position(|(_, item)| matches!(item, Item::ExitedReviewMode { .. }))
+        .position(|item| matches!(item, Item::ExitedReviewMode { .. }))
         .expect("exitedReviewMode");
-    let Item::ExitedReviewMode { review, .. } = items[exited].1 else {
+    assert!(
+        items[..exited]
+            .iter()
+            .any(|item| matches!(item, Item::ToolCall { tool, .. } if tool == "Read")),
+        "the reviewer's call is in the review's turn: {items:?}"
+    );
+    let Item::ExitedReviewMode { review, .. } = items[exited] else {
         unreachable!()
     };
     assert!(
@@ -5011,11 +5032,11 @@ async fn a_review_runs_as_a_turn_and_the_history_keeps_its_findings() {
     );
     // The answer repeats it; the reviewer's own text (the JSON) isn't sent.
     assert!(
-        matches!(items[exited + 1], (None, Item::AgentMessage { text, .. }) if text == review),
+        matches!(items[exited + 1], Item::AgentMessage { text, .. } if text == review),
         "{items:?}"
     );
     assert!(
-        !items.iter().any(|(_, item)| matches!(item,
+        !items.iter().any(|item| matches!(item,
             Item::AgentMessage { text, .. } if text.contains("overall_correctness"))),
         "{items:?}"
     );

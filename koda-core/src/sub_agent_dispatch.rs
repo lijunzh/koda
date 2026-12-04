@@ -261,6 +261,9 @@ pub(crate) fn execute_sub_agent<'a>(
     // registers nothing and sends nothing.
     let cancel = parent.cancel.clone();
     let ended: EndedSlot = Default::default();
+    // Whether the run reached its own session, whose turn then ends here.
+    let session_started: SessionStarted = Default::default();
+    let sink = parent.sink;
     let run = run_sub_agent(
         parent,
         arguments,
@@ -268,6 +271,7 @@ pub(crate) fn execute_sub_agent<'a>(
         parent_sandbox_policy,
         parent_tool_call_id,
         ended.clone(),
+        session_started.clone(),
         background,
     );
     async move {
@@ -293,6 +297,20 @@ pub(crate) fn execute_sub_agent<'a>(
                 },
             });
         }
+        if *session_started.lock() {
+            sink.emit_from(
+                parent_tool_call_id,
+                EngineEvent::SubAgentEnd {
+                    reason: match &result {
+                        _ if cancel.is_cancelled() => crate::engine::TurnEndReason::Cancelled,
+                        Ok(_) => crate::engine::TurnEndReason::Complete,
+                        Err(e) => crate::engine::TurnEndReason::Error {
+                            message: format!("{e:#}"),
+                        },
+                    },
+                },
+            );
+        }
         result
     }
 }
@@ -306,6 +324,9 @@ const STOPPED: &str =
 
 /// Where [`run_sub_agent`] leaves its status emitter once it registers.
 type EndedSlot = std::sync::Arc<parking_lot::Mutex<Option<crate::child_agent::ChildStatusEmitter>>>;
+
+/// Set once a sub-agent's run has its own session ([`EngineEvent::SubAgentSession`]).
+type SessionStarted = std::sync::Arc<parking_lot::Mutex<bool>>;
 
 /// How much of a sub-agent's output its final `ChildTaskUpdate` carries.
 const ENDED_SUMMARY_CHARS: usize = 200;
@@ -856,6 +877,7 @@ fn run_sub_agent<'a>(
     // them under the parent's `InvokeAgent` tool result.
     parent_tool_call_id: Option<&'a str>,
     ended: EndedSlot,
+    session_started: SessionStarted,
     background: Option<&'a Background>,
 ) -> impl std::future::Future<Output = Result<String>> + Send + 'a {
     async move {
@@ -1027,6 +1049,15 @@ fn run_sub_agent<'a>(
             Setup::Ready(prepared) => *prepared,
             Setup::Failed(marker) => return Ok(marker),
         };
+        // From here the run is a turn of its own session, which its
+        // clients see under that session's id, as Codex's child threads.
+        sink.emit(EngineEvent::SubAgentSession {
+            session_id: sub_session.clone(),
+            agent_name: agent_name.to_string(),
+            prompt: prompt.to_string(),
+            call_id: parent_tool_call_id.map(str::to_string),
+        });
+        *session_started.lock() = true;
         let effective_root_ref = effective_root.as_path();
         // What this run uses, stored in the sub-agent's own session, as a
         // Codex sub-agent's thread records its own context: its model,
@@ -1118,6 +1149,7 @@ fn run_sub_agent<'a>(
             tools.set_asking_agent(crate::approval_flow::AskingAgent {
                 name: agent_name.to_string(),
                 id: background.map(|b| b.id.clone()),
+                session_id: Some(sub_session.clone()),
                 waiting: background.map(|b| b.waiting.clone()),
             });
             let quiet = crate::engine::sink::SubAgentSink::new(sink);
@@ -1304,6 +1336,7 @@ pub(crate) async fn run_reviewer(
     tools.set_asking_agent(crate::approval_flow::AskingAgent {
         name: name.to_string(),
         id: None,
+        session_id: Some(sub_session.clone()),
         waiting: None,
     });
     let quiet = crate::engine::sink::SubAgentSink::new(sink);
@@ -1569,23 +1602,19 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
     }
 }
 
-/// A background agent's sink: of its events only which agent it is and the
-/// tokens each model call used reach the session's sink, as a sub-agent's of
-/// `parent`, so the session's usage and its breakdown by agent count them, as
-/// Claude Code counts a background agent's. The rest is dropped: its report
-/// arrives as a notice.
-struct UsageSink {
+/// A background agent's sink: its events reach the session's sink as a
+/// sub-agent's of `parent`, live, as a Codex child's notifications reach its
+/// parent's clients: its steps as its own session's turn, and its usage in
+/// the session's totals and breakdown by agent, as Claude Code counts a
+/// background agent's. Its report arrives in the conversation as a notice.
+struct ChildSink {
     session: Option<std::sync::Arc<dyn crate::engine::EngineSink>>,
     parent: String,
 }
 
-impl crate::engine::EngineSink for UsageSink {
+impl crate::engine::EngineSink for ChildSink {
     fn emit(&self, event: EngineEvent) {
-        if matches!(
-            event,
-            EngineEvent::SubAgentStart { .. } | EngineEvent::ModelUsage { .. }
-        ) && let Some(session) = &self.session
-        {
+        if let Some(session) = &self.session {
             session.emit_child(&self.parent, event);
         }
     }
@@ -1645,10 +1674,10 @@ fn spawn_run(
                 waiting: std::sync::Arc::clone(&run.waiting),
                 unread: std::sync::Arc::clone(&run.unread),
             };
-            // Its steps don't go to the conversation, whose turns it
-            // outlives; what it spends does, to the session's totals under
-            // its name.
-            let sink = UsageSink {
+            // Its steps go to its own session's turn, which the session's
+            // clients hear of live; what it spends goes to the session's
+            // totals under its name too.
+            let sink = ChildSink {
                 session: session_sink.clone(),
                 parent: format!("agent-{}", run.id),
             };

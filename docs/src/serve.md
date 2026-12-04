@@ -226,6 +226,9 @@ text.
   recorded). Without it, the ones a person started: `cli`, `appServer` and
   `unknown`. A session started with `ephemeral`, such as the TUI's side
   conversations and reviews, is never listed.
+- **`parentSessionId`** lists the sub-agents' sessions that session
+  started, as Codex's `parentThreadId`, whatever their source unless
+  `sourceKinds` narrows them.
 - **`modelProviders`** keeps the sessions of those providers.
 - **`archived`**, when `true`, gives only archived sessions. Without it, or
   with `false`, only the ones that aren't, as Codex's `thread/list`.
@@ -388,7 +391,8 @@ with `session/turns/list`, as Codex's `thread/turns/list` does:
 The answer's `data` has up to `limit` turns (25 without one, at most 100),
 newest first, each with its items. An item is flat, as Codex's `ThreadItem`:
 the item's own fields (`type`, `id`, …) with `startedAtMs` and `completedAtMs`
-beside them, and `parentItemId` on a sub-agent's. A turn still running is `inProgress`, with
+beside them. A sub-agent's steps aren't among them: they are its own session's
+turns ([Sub-agents](#sub-agents)). A turn still running is `inProgress`, with
 the items it has so far as its clients were told of them: those that
 completed, and those still open, a message with its text so far and a tool
 call still running, as a client joining the session gets it and as Codex's
@@ -397,6 +401,31 @@ it is absent on the last. `"sortDirection": "asc"` pages from the oldest
 instead. `backwardsCursor`, with the other direction, reads back from a page's
 first turn, that turn included, to catch what changed in a turn that was
 running. Cursors are opaque, and one whose turn is gone is refused.
+
+## Sub-agents
+
+A sub-agent (`InvokeAgent`, or a background agent) runs in a session of its
+own, as a Codex sub-agent runs in a thread of its own. Each run is a turn of
+that session, sent under the session's own `sessionId` to every client of
+the session that started it: no client subscribes to it, as Codex subscribes
+a parent's connections to a new child thread.
+
+- **Its turn** opens with `turn/started` and the prompt it was given as a
+  `userMessage`, then its items as any turn's, its usage
+  (`session/tokenUsage/updated` for its session), and `turn/completed`. A
+  blocking sub-agent's turn has the id of the `InvokeAgent` call that started
+  it, so a client can show its steps under that call; a background agent's
+  runs outlive their call and have ids of their own.
+- **The `InvokeAgent` call** completes with `receiverSessionIds`, the
+  sessions of the sub-agents it ran, as Codex's `collabAgentToolCall` names
+  its receiver threads. A background agent's session is on its entry in
+  `session/backgroundTerminals/list` (`sessionId`), once its run has one.
+- **Its approvals** are asked in the session that started it, naming it:
+  `agent` has its `name`, a background agent's `id`, and its `sessionId`.
+- **Its usage** also counts in the starting session's `total` and `byAgent`.
+- **Read back:** `session/read` of its session gives its turns;
+  `session/list` with `parentSessionId` lists a session's sub-agents. The
+  session they started keeps only its calls.
 
 ## A session's goal
 
@@ -465,8 +494,8 @@ The turn opens with an `enteredReviewMode` item whose `review` names the
 target (`current changes`, `commit a1b2c3d: Fix the parser`). A reviewer runs
 Codex's rubric on `review_model` (else the session's model) without the
 session's conversation, in Plan mode with nothing that asks; its tool calls
-arrive as a sub-agent's do, with the `enteredReviewMode` item as their
-`parentItemId`, and its own text isn't sent. The turn ends with an
+arrive in the turn after the `enteredReviewMode` item, as Codex forwards its
+reviewer's, and its own text isn't sent. The turn ends with an
 `exitedReviewMode` item whose `review` is the findings as text, in Codex's
 words, then an `agentMessage` saying the same. The session's history keeps
 the review as Codex's does, a user message with the findings and that

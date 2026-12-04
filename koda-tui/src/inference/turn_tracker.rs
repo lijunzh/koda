@@ -49,9 +49,7 @@ impl TurnTracker {
             ServerEvent::Notification(ServerNotification::ItemCompleted(done))
                 if done.turn_id == self.turn_id =>
             {
-                if let Item::AgentMessage { text, .. } = &done.item
-                    && done.parent_item_id.is_none()
-                {
+                if let Item::AgentMessage { text, .. } = &done.item {
                     if crate::widgets::plan_menu::proposes_plan(text) {
                         self.proposed_plan = true;
                     }
@@ -121,7 +119,6 @@ mod tests {
             ItemCompletedNotification {
                 session_id: "s".into(),
                 turn_id: turn.into(),
-                parent_item_id: None,
                 item: Item::UserMessage {
                     id: "user-2".into(),
                     content: vec![koda_client::protocol::turn::UserInput::text("joined")],
@@ -132,12 +129,11 @@ mod tests {
         ))
     }
 
-    fn reply(turn: &str, parent: Option<&str>, text: &str) -> ServerEvent {
+    fn reply(turn: &str, text: &str) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
                 session_id: "s".into(),
                 turn_id: turn.into(),
-                parent_item_id: parent.map(str::to_string),
                 item: Item::AgentMessage {
                     id: "m".into(),
                     text: text.into(),
@@ -152,11 +148,12 @@ mod tests {
     fn a_plan_is_the_model_s_own_in_this_turn() {
         let plan = "<proposed_plan>\n# Plan\n</proposed_plan>";
         let mut tracker = TurnTracker::new("t1".into());
-        tracker.observe_message(&reply("t1", None, "Which database?"));
-        tracker.observe_message(&reply("t1", Some("agent-call"), plan));
-        tracker.observe_message(&reply("t0", None, plan));
+        tracker.observe_message(&reply("t1", "Which database?"));
+        // A sub-agent's turn, in its own session, has its call's id.
+        tracker.observe_message(&reply("agent-call", plan));
+        tracker.observe_message(&reply("t0", plan));
         assert!(!tracker.proposed_plan());
-        tracker.observe_message(&reply("t1", None, plan));
+        tracker.observe_message(&reply("t1", plan));
         assert!(tracker.proposed_plan());
     }
 

@@ -388,6 +388,10 @@ pub struct SessionListParams {
     /// said in a session is searched with `session/search`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_term: Option<String>,
+    /// Only the sub-agent sessions this session started, as Codex's
+    /// `parentThreadId`. They are listed whatever `sourceKinds` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// `session/list`'s `cwd`: one folder or several. Codex's

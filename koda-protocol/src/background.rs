@@ -71,6 +71,10 @@ pub struct BackgroundAgent {
     /// Whether it waits for the person to approve one of its calls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_approval: bool,
+    /// Its own session, where its runs are turns; absent until its first
+    /// run has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// `session/backgroundTerminals/terminate`: stop one, and whatever it

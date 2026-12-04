@@ -932,7 +932,6 @@ fn evidence(turns: &[Turn]) -> Vec<Evidence> {
     let mut question: Option<(&str, String)> = None;
     for row in &rows {
         let item = items.get(&(row.turn_id, row.item_id)).copied();
-        let sub_agent = item.is_some_and(|item| item.parent_item_id.is_some());
         let asked = question
             .take()
             .filter(|(item_id, _)| *item_id == row.item_id && row.kind == RowKind::ToolOutput);
@@ -945,9 +944,6 @@ fn evidence(turns: &[Turn]) -> Vec<Evidence> {
             continue;
         }
         let (kind, text) = match (row.kind, item.map(|item| &item.item)) {
-            (RowKind::User | RowKind::Assistant, _) if sub_agent => {
-                (EvidenceKind::OtherAgent, row.text.to_string())
-            }
             (RowKind::User, _) => (EvidenceKind::Human, row.text.to_string()),
             (
                 RowKind::Assistant,
@@ -965,8 +961,7 @@ fn evidence(turns: &[Turn]) -> Vec<Evidence> {
                     output: Some(output),
                     ..
                 }),
-            ) if !sub_agent
-                && tool == "AskUser"
+            ) if tool == "AskUser"
                 && !output.trim().is_empty()
                 && output != koda_core::tools::ask_user::NO_ANSWER =>
             {

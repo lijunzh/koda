@@ -18,6 +18,8 @@ pub struct AgentApproval {
     pub agent_name: String,
     /// A background agent's id; `None` for one its turn is waiting on.
     pub agent_id: Option<String>,
+    /// The sub-agent's own session, where its turn runs.
+    pub session_id: Option<String>,
     /// The sub-agent's tool call.
     pub tool_call_id: String,
     /// The tool.
@@ -65,6 +67,8 @@ pub struct AskingAgent {
     pub name: String,
     /// A background agent's id; `None` for one its caller's turn is waiting on.
     pub id: Option<String>,
+    /// The sub-agent's own session.
+    pub session_id: Option<String>,
     /// Set while it waits for an answer, for the background list.
     pub waiting: Option<crate::tools::bg_agents::Waiting>,
 }

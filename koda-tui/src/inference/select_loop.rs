@@ -758,6 +758,19 @@ impl TuiContext {
         if self.note_main_session(&message) {
             return;
         }
+        // A sub-agent's turn, in its own session: a blocking one's has its
+        // `InvokeAgent` call's id, and goes under that call.
+        if let ServerEvent::Notification(notification) = &message
+            && crate::tui_context::side::session_of(&message)
+                .is_some_and(|session| session != self.session.id)
+        {
+            if let Some(call) = turn_of(notification) {
+                self.observe_sub_agent(call, notification);
+                self.renderer
+                    .render_child(call, notification, &mut self.scroll_buffer);
+            }
+            return;
+        }
         if self.mirror_settings(&message) {
             return;
         }
@@ -817,37 +830,48 @@ impl TuiContext {
                     arguments,
                     ..
                 } = &started.item
+                    && tool == "InvokeAgent"
                 {
-                    if tool == "InvokeAgent" {
-                        let name = arguments["agent_name"].as_str().unwrap_or("agent");
-                        self.child_activity.agent_started(id, name);
-                    }
-                    if let Some(parent) = &started.parent_item_id {
-                        self.child_activity
-                            .agent_activity(parent, activity_of(tool, arguments));
-                    }
+                    let name = arguments["agent_name"].as_str().unwrap_or("agent");
+                    self.child_activity.agent_started(id, name);
                 }
             }
             ServerNotification::ItemCompleted(done) => {
-                if let Item::ToolCall {
-                    id, tool, status, ..
-                } = &done.item
+                if let Item::ToolCall { id, tool, .. } = &done.item
+                    && tool == "InvokeAgent"
                 {
-                    if tool == "InvokeAgent" {
-                        self.child_activity.agent_ended(id);
-                    }
-                    // A failure shows without waiting for the end.
-                    if let Some(parent) = &done.parent_item_id
-                        && *status == ToolCallStatus::Failed
-                    {
-                        self.child_activity
-                            .agent_activity(parent, format!("{tool} \u{2717}"));
-                    }
+                    self.child_activity.agent_ended(id);
                 }
             }
             ServerNotification::ToolCallProgress(progress) => {
                 self.child_activity
                     .agent_activity(&progress.item_id, progress.message.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+
+    /// The overlay's row for the blocking sub-agent of call `call`, from
+    /// its own session's turn: what its latest call does, and a failure
+    /// without waiting for the end.
+    fn observe_sub_agent(&mut self, call: &str, notification: &ServerNotification) {
+        match notification {
+            ServerNotification::ItemStarted(started) => {
+                if let Item::ToolCall {
+                    tool, arguments, ..
+                } = &started.item
+                {
+                    self.child_activity
+                        .agent_activity(call, activity_of(tool, arguments));
+                }
+            }
+            ServerNotification::ItemCompleted(done) => {
+                if let Item::ToolCall { tool, status, .. } = &done.item
+                    && *status == ToolCallStatus::Failed
+                {
+                    self.child_activity
+                        .agent_activity(call, format!("{tool} \u{2717}"));
+                }
             }
             _ => {}
         }

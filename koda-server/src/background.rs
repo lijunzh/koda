@@ -56,6 +56,7 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
         .filter(|a| a.state == koda_core::tools::bg_agents::AgentState::Running)
         .map(|a| BackgroundAgent {
             waiting_for_approval: a.waiting,
+            session_id: a.session_id,
             agent_id: a.id,
             agent_name: a.agent_name,
             prompt: a.prompt,

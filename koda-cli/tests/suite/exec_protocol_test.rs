@@ -68,11 +68,42 @@ struct Run {
 }
 
 impl Run {
-    /// Messages with this method.
+    /// The run's session's messages with this method: a sub-agent's turn
+    /// comes in its own session ([`Self::sub_agents`]).
     fn of(&self, method: &str) -> Vec<&Value> {
+        let own = self.session();
         self.lines
             .iter()
             .filter(|l| l["method"] == method)
+            .filter(|l| {
+                own.is_none()
+                    || l["params"]["sessionId"]
+                        .as_str()
+                        .is_none_or(|s| Some(s) == own)
+            })
+            .collect()
+    }
+
+    /// The run's session, from its summary.
+    fn session(&self) -> Option<&str> {
+        self.lines
+            .iter()
+            .rev()
+            .find(|l| l["method"] == "exec/summary")
+            .and_then(|l| l["params"]["sessionId"].as_str())
+    }
+
+    /// Sub-agents' sessions' messages with this method.
+    fn sub_agents(&self, method: &str) -> Vec<&Value> {
+        let own = self.session();
+        self.lines
+            .iter()
+            .filter(|l| l["method"] == method)
+            .filter(|l| {
+                l["params"]["sessionId"]
+                    .as_str()
+                    .is_some_and(|s| Some(s) != own)
+            })
             .collect()
     }
 
@@ -397,14 +428,43 @@ async fn sub_agent_items_name_the_call_that_started_them() {
     std::fs::write(tmp.path().join("beta.txt"), "b").unwrap();
     let run = finish(command(&server, tmp.path())).await;
 
-    let parent_of = |id: &str| run.call(id).get("parentItemId").and_then(Value::as_str);
-    assert_eq!(parent_of("read-alpha"), Some("agent-1"), "{}", run.stdout);
-    assert_eq!(parent_of("read-beta"), Some("agent-2"), "{}", run.stdout);
-    assert_eq!(run.call("read-alpha")["item"]["status"], "completed");
-    // The delegation itself is the top-level agent's own call.
-    assert_eq!(parent_of("agent-1"), None, "{}", run.stdout);
-    // A sub-agent's turn is not a turn of the session.
+    // Each sub-agent's turn is its own session's, as a Codex child
+    // thread's: its turn has the call's id, and the call names the session.
+    let child = |read: &str| {
+        let done = run
+            .sub_agents("item/completed")
+            .into_iter()
+            .find(|l| l["params"]["item"]["id"] == read)
+            .unwrap_or_else(|| panic!("no {read} in a sub-agent's session: {}", run.stdout));
+        assert_eq!(done["params"]["item"]["status"], "completed");
+        (
+            done["params"]["sessionId"].as_str().unwrap().to_string(),
+            done["params"]["turnId"].as_str().unwrap().to_string(),
+        )
+    };
+    let (alpha, alpha_turn) = child("read-alpha");
+    let (beta, beta_turn) = child("read-beta");
+    assert_ne!(alpha, beta);
+    assert_eq!(
+        (alpha_turn.as_str(), beta_turn.as_str()),
+        ("agent-1", "agent-2")
+    );
+    assert_eq!(
+        run.call("agent-1")["item"]["receiverSessionIds"],
+        json!([alpha])
+    );
+    assert_eq!(
+        run.call("agent-2")["item"]["receiverSessionIds"],
+        json!([beta])
+    );
+    // Neither is a turn of the run's session, nor its calls the session's.
     assert_eq!(run.of("turn/started").len(), 1, "{}", run.stdout);
+    assert_eq!(run.sub_agents("turn/completed").len(), 2, "{}", run.stdout);
+    assert!(
+        run.completed("toolCall")
+            .iter()
+            .all(|c| c["item"]["tool"] != "Read")
+    );
 
     // Their tokens count toward the turn: 2 stream calls and 4 from children.
     let usage = &run.turn()["usage"];

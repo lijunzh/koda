@@ -547,6 +547,10 @@ impl Database {
             }
             sql.push("))");
         }
+        if let Some(parent) = &query.parent_session_id {
+            sql.push(" AND s.parent_session_id = ");
+            sql.push_bind(parent.clone());
+        }
         if let Some(providers) = &query.providers {
             sql.push(" AND s.provider IN (");
             let mut list = sql.separated(", ");

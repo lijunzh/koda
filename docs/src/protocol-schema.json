@@ -86,6 +86,13 @@
         "name": {
           "description": "Which agent it is (`explore`, `task`, ...).",
           "type": "string"
+        },
+        "sessionId": {
+          "description": "The sub-agent's own session, where its turn runs.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -169,6 +176,13 @@
         "prompt": {
           "description": "The task it was last given.",
           "type": "string"
+        },
+        "sessionId": {
+          "description": "Its own session, where its runs are turns; absent until its first\nrun has one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "startedAt": {
           "description": "When its latest run started, in Unix milliseconds.",
@@ -2208,6 +2222,13 @@
               },
               "type": "array"
             },
+            "receiverSessionIds": {
+              "description": "The sessions of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its session has the call's id.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "status": {
               "$ref": "#/$defs/ToolCallStatus",
               "description": "Where it stands."
@@ -2357,13 +2378,6 @@
           "$ref": "#/$defs/Item",
           "description": "The item, complete."
         },
-        "parentItemId": {
-          "description": "On a sub-agent's items: the tool call that started the sub-agent.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "sessionId": {
           "description": "The session.",
           "type": "string"
@@ -2387,13 +2401,6 @@
         "item": {
           "$ref": "#/$defs/Item",
           "description": "The item as it starts."
-        },
-        "parentItemId": {
-          "description": "On a sub-agent's items: the tool call that started the sub-agent.",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "sessionId": {
           "description": "The session.",
@@ -4776,6 +4783,13 @@
             "null"
           ]
         },
+        "parentSessionId": {
+          "description": "Only the sub-agent sessions this session started, as Codex's\n`parentThreadId`. They are listed whatever `sourceKinds` says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "searchTerm": {
           "description": "Only sessions whose name or preview contains this text, as Codex's\n`thread/list` takes `searchTerm`. ASCII letters match in either\ncase, other letters only as written (Codex's match case exactly).\nSpaces around it are dropped; empty is as without one. What was\nsaid in a session is searched with `session/search`.",
           "type": [
@@ -6800,6 +6814,13 @@
               },
               "type": "array"
             },
+            "receiverSessionIds": {
+              "description": "The sessions of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its session has the call's id.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "status": {
               "$ref": "#/$defs/ToolCallStatus",
               "description": "Where it stands."
@@ -6942,13 +6963,6 @@
           "format": "int64",
           "type": [
             "integer",
-            "null"
-          ]
-        },
-        "parentItemId": {
-          "description": "On a sub-agent's items: the tool call that started the sub-agent.\nKoda's own: Codex's sub-agents are threads of their own.",
-          "type": [
-            "string",
             "null"
           ]
         },

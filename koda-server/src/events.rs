@@ -55,6 +55,17 @@ pub enum Outgoing {
     Notification(ServerNotification),
     /// Koda needs an answer.
     Request(ServerRequest),
+    /// Koda's own, never sent to a client: a sub-agent's session is about
+    /// to send its turn, which goes to the clients of the session that
+    /// started it, as Codex subscribes a parent's connections to a new
+    /// child thread. Sent before the child's first message.
+    #[doc(hidden)]
+    ChildSession {
+        /// The sub-agent's session.
+        session_id: String,
+        /// The session that started it.
+        parent_session_id: String,
+    },
     /// Koda's own, never sent to a client: a session's answer to a client
     /// that asked to join it while it was open. It travels with the
     /// session's messages, so the client is subscribed at exactly this
@@ -81,6 +92,9 @@ impl Outgoing {
             Self::Request(r) => serde_json::to_string(&r.to_rpc()?),
             Self::Joined { .. } => Err(serde::ser::Error::custom(
                 "a join's answer isn't a message for a client",
+            )),
+            Self::ChildSession { .. } => Err(serde::ser::Error::custom(
+                "a sub-agent's session's parent isn't a message for a client",
             )),
         }
     }
@@ -214,6 +228,9 @@ pub struct EventProjector {
     /// under, from its `SubAgentStart`: parallel calls start after their
     /// sub-agents have run, so the call can't say whose usage it is.
     agent_names: HashMap<String, String>,
+    /// The sessions of the sub-agents each `InvokeAgent` call ran, for
+    /// its item's `receiverSessionIds` once it completes.
+    agent_sessions: HashMap<String, Vec<String>>,
     /// The session's agent, whose tools (MCP ones included) classify each
     /// call's effect; without one, the built-in tools'.
     agent: Option<SessionAgent>,
@@ -260,6 +277,7 @@ impl EventProjector {
             shared_request_ids: None,
             tokens: TokenUsage::default(),
             agent_names: HashMap::new(),
+            agent_sessions: HashMap::new(),
             agent: None,
             turn_diff: TurnDiff::new(),
             context: None,
@@ -295,6 +313,24 @@ impl EventProjector {
             "session/context/read"
         );
         Some(context)
+    }
+
+    /// A sub-agent's session's projector, for one run: its items' ids are
+    /// scoped to the run, as its session's other runs count from one too.
+    pub fn for_sub_agent(session_id: &str) -> Self {
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        Self {
+            item_scope: run[..8].to_string(),
+            ..Self::new(session_id)
+        }
+    }
+
+    /// The `InvokeAgent` call `call` ran its sub-agent in session `session`.
+    pub fn agent_session(&mut self, call: &str, session: &str) {
+        self.agent_sessions
+            .entry(call.to_string())
+            .or_default()
+            .push(session.to_string());
     }
 
     /// A projector whose server requests take their ids from `ids`, which
@@ -419,10 +455,7 @@ impl EventProjector {
             content,
             client_user_message_ids,
         };
-        vec![
-            self.item_started(None, item.clone()),
-            self.item_completed(None, item),
-        ]
+        vec![self.item_started(item.clone()), self.item_completed(item)]
     }
 
     /// The session's id.
@@ -604,6 +637,7 @@ impl EventProjector {
                     detail: None,
                     changes: changes.clone(),
                     progress: Vec::new(),
+                    receiver_session_ids: Vec::new(),
                 };
                 self.calls.insert(
                     id,
@@ -619,7 +653,7 @@ impl EventProjector {
                         deltas: 0,
                     },
                 );
-                out.push(self.item_started(parent, item));
+                out.push(self.item_started(item));
             }
             EngineEvent::ToolOutputLine {
                 id,
@@ -667,6 +701,7 @@ impl EventProjector {
                 duration_ms,
             } => {
                 self.agent_names.remove(&id);
+                let receiver_session_ids = self.agent_sessions.remove(&id).unwrap_or_default();
                 let call = self.calls.remove(&id);
                 let (tool, arguments, effect, call_parent, detail, changes, progress, applied) =
                     match call {
@@ -708,8 +743,9 @@ impl EventProjector {
                     detail,
                     changes,
                     progress,
+                    receiver_session_ids,
                 };
-                out.push(self.item_completed(call_parent, item));
+                out.push(self.item_completed(item));
                 if tracked {
                     self.track_edit(&mut out, applied);
                 }
@@ -865,7 +901,7 @@ impl EventProjector {
             }
             EngineEvent::Compaction {
                 trigger, status, ..
-            } => self.compaction(&mut out, parent, trigger, status),
+            } => self.compaction(&mut out, trigger, status),
             EngineEvent::Retry {
                 reason,
                 attempt,
@@ -1002,13 +1038,13 @@ impl EventProjector {
             // their parent.
             EngineEvent::ReviewEntered { id, review } => {
                 let item = Item::EnteredReviewMode { id, review };
-                out.push(self.item_started(parent.clone(), item.clone()));
-                out.push(self.item_completed(parent, item));
+                out.push(self.item_started(item.clone()));
+                out.push(self.item_completed(item));
             }
             EngineEvent::ReviewExited { id, review } => {
                 let item = Item::ExitedReviewMode { id, review };
-                out.push(self.item_started(parent.clone(), item.clone()));
-                out.push(self.item_completed(parent, item));
+                out.push(self.item_started(item.clone()));
+                out.push(self.item_completed(item));
             }
 
             // Not sent: whose usage a sub-agent's model calls are.
@@ -1131,6 +1167,7 @@ impl EventProjector {
             agent: Some(koda_protocol::item::ApprovalAgent {
                 name: request.agent_name,
                 id: request.agent_id,
+                session_id: request.session_id,
             }),
             session_prefix: None,
             grant_root: grant_root_of(request.allow_for_session, request.grant_root),
@@ -1229,22 +1266,20 @@ impl EventProjector {
         }
     }
 
-    fn item_started(&self, parent: Option<String>, item: Item) -> Outgoing {
+    fn item_started(&self, item: Item) -> Outgoing {
         notification(ServerNotification::ItemStarted(ItemStartedNotification {
             session_id: self.session_id.clone(),
             turn_id: self.turn(),
-            parent_item_id: parent,
             item,
             started_at_ms: now_ms(),
         }))
     }
 
-    fn item_completed(&self, parent: Option<String>, item: Item) -> Outgoing {
+    fn item_completed(&self, item: Item) -> Outgoing {
         notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
                 session_id: self.session_id.clone(),
                 turn_id: self.turn(),
-                parent_item_id: parent,
                 item,
                 completed_at_ms: now_ms(),
             },
@@ -1262,7 +1297,7 @@ impl EventProjector {
             return open.id.clone();
         }
         let id = self.new_item_id(kind.prefix());
-        out.push(self.item_started(parent.clone(), kind.item(id.clone(), String::new(), None)));
+        out.push(self.item_started(kind.item(id.clone(), String::new(), None)));
         self.texts(kind).insert(
             parent.clone(),
             OpenText {
@@ -1283,7 +1318,7 @@ impl EventProjector {
         phase: Option<MessagePhase>,
     ) {
         if let Some(open) = self.texts(kind).remove(parent) {
-            out.push(self.item_completed(parent.clone(), kind.item(open.id, open.text, phase)));
+            out.push(self.item_completed(kind.item(open.id, open.text, phase)));
         }
     }
 
@@ -1297,7 +1332,6 @@ impl EventProjector {
     fn compaction(
         &mut self,
         out: &mut Vec<Outgoing>,
-        parent: Option<String>,
         trigger: CompactionTrigger,
         status: EngineCompactionStatus,
     ) {
@@ -1317,10 +1351,13 @@ impl EventProjector {
                 trigger,
                 context_percent: context_percent.map(|p| p as u64),
             };
-            out.push(self.item_started(
-                parent,
-                item(&open, CompactionStatus::InProgress, None, None, None),
-            ));
+            out.push(self.item_started(item(
+                &open,
+                CompactionStatus::InProgress,
+                None,
+                None,
+                None,
+            )));
             self.compaction = Some(open);
             return;
         }
@@ -1333,10 +1370,13 @@ impl EventProjector {
                     trigger,
                     context_percent: None,
                 };
-                out.push(self.item_started(
-                    parent.clone(),
-                    item(&open, CompactionStatus::InProgress, None, None, None),
-                ));
+                out.push(self.item_started(item(
+                    &open,
+                    CompactionStatus::InProgress,
+                    None,
+                    None,
+                    None,
+                )));
                 open
             }
         };
@@ -1359,7 +1399,7 @@ impl EventProjector {
             }
             EngineCompactionStatus::Started { .. } => unreachable!("handled above"),
         };
-        out.push(self.item_completed(parent, done));
+        out.push(self.item_completed(done));
     }
 
     /// Complete every open item: the turn ended.
@@ -1392,22 +1432,20 @@ impl EventProjector {
                 detail: call.detail,
                 changes: call.changes,
                 progress: call.progress,
+                receiver_session_ids: Vec::new(),
             };
-            out.push(self.item_completed(call.parent, item));
+            out.push(self.item_completed(item));
         }
         if let Some(open) = self.compaction.take() {
-            out.push(self.item_completed(
-                None,
-                Item::ContextCompaction {
-                    id: open.id,
-                    trigger: open.trigger,
-                    status: CompactionStatus::Failed,
-                    context_percent: open.context_percent,
-                    messages_removed: None,
-                    summary_tokens: None,
-                    reason: Some("the turn ended first".into()),
-                },
-            ));
+            out.push(self.item_completed(Item::ContextCompaction {
+                id: open.id,
+                trigger: open.trigger,
+                status: CompactionStatus::Failed,
+                context_percent: open.context_percent,
+                messages_removed: None,
+                summary_tokens: None,
+                reason: Some("the turn ended first".into()),
+            }));
         }
     }
 }
@@ -1967,7 +2005,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_agent_s_items_name_their_parent_and_its_turn_is_not_one() {
+    /// A sub-agent's events with no session of their own (a review's
+    /// reviewer, a cached answer) go out in the session's turn, flat, as
+    /// Codex forwards its reviewer's: no turn of their own, no parent mark.
+    /// A sub-agent with a session has its own turn there (the host sink's).
+    fn a_sub_agent_s_events_without_a_session_are_the_turn_s_own_items() {
         let mut p = EventProjector::new("s1");
         let lines = run(
             &mut p,
@@ -1999,17 +2041,13 @@ mod tests {
             .filter(|l| l["method"] == "turn/started")
             .count();
         assert_eq!(turns, 1);
-        let read = lines
-            .iter()
-            .find(|l| l["params"]["item"]["id"] == "c1")
-            .unwrap();
-        assert_eq!(read["params"]["parentItemId"], "agent");
-        let message = lines
-            .iter()
-            .find(|l| l["params"]["item"]["type"] == "agentMessage")
-            .unwrap();
-        assert_eq!(message["params"]["parentItemId"], "agent");
-        assert!(lines[1]["params"].get("parentItemId").is_none());
+        assert!(lines.iter().any(|l| l["params"]["item"]["id"] == "c1"));
+        assert!(
+            lines
+                .iter()
+                .all(|l| l["params"].get("parentItemId").is_none()),
+            "{lines:#?}"
+        );
     }
 
     #[test]
