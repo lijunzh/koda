@@ -11,7 +11,7 @@ import { ServerLine, UpdateBanner } from './ServerLine';
 import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './serverNotes';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewSession } from './NewSession';
-import { EMPTY, type SessionsState, withMessages, withPage, withSession } from './sessions';
+import { EMPTY, type SessionsState, title, withMessages, withPage, withSession } from './sessions';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
 import { Sidebar } from './Sidebar';
@@ -301,6 +301,14 @@ export function App() {
   const toggleSidebar = useCallback(() => setPrefs((p) => ({ ...p, sidebar: !p.sidebar })), []);
 
   // `/new` and `/key` in a prompt box, as Cmd+N and Cmd+, below.
+  // Notifications, as Claude Code's: about a listed session not on screen;
+  // a click opens it.
+  useEffect(() => {
+    const listed = [...sessions.byId.values()].map((s) => ({ id: s.id, title: title(s) }));
+    const viewing = panes.flatMap((p) => (p.id ? [p.id] : []));
+    void window.koda.setAttention({ sessions: listed, viewing }).catch(() => {});
+  }, [sessions, panes]);
+  useEffect(() => window.koda.onOpenSession((id) => open(id)), [open]);
   useEffect(() => onAppAction((action) => (action === 'new' ? start() : openSettings(action === 'keys' ? 'keys' : undefined))), [start]);
 
   // Cmd+N starts a session and Cmd+Ctrl+W takes the focused one out of

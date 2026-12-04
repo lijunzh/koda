@@ -41,6 +41,7 @@ import {
   setMode,
 } from './sessions';
 import { removeApiKey, setApiKey } from './keys';
+import { attention, NO_ATTENTION, notification } from './attention';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
 import { findKoda, type RunningTurns } from './server';
@@ -98,7 +99,7 @@ function notice(message: { method?: string; id?: unknown; params?: Record<string
     case 'mcpServer/elicitation/request':
       return `${String(p.serverName ?? 'An MCP server')} needs your input.`;
     case 'turn/completed':
-      return 'Koda finished.';
+      return 'Finished.';
     default:
       return null;
   }
@@ -213,11 +214,31 @@ async function main() {
       awake.set(prefs.keepAwake);
     }),
   );
+  // As Claude Code's: about a session of the list you aren't viewing, named
+  // by it; clicked, it opens that session.
+  let watched = NO_ATTENTION;
+  ipcMain.handle(
+    'koda:attention',
+    guarded((sent: unknown) => {
+      watched = attention(sent);
+    }),
+  );
   conn.on('messages', (batch: Array<{ method?: string; id?: unknown; params?: Record<string, unknown> }>) => {
-    if (!prefs.notifications || !win || win.isFocused() || !Notification.isSupported()) return;
+    if (!prefs.notifications || !win || !Notification.isSupported()) return;
+    const focused = win.isFocused();
     for (const message of batch) {
-      const said = notice(message);
-      if (said) new Notification({ title: 'Koda', body: said }).show();
+      const session = message.params?.sessionId;
+      const shown = notification(watched, session, notice(message), focused);
+      if (!shown) continue;
+      const note = new Notification(shown);
+      note.on('click', () => {
+        if (!win) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send('koda:openSession', session);
+      });
+      note.show();
     }
   });
   // The user's answers about the server, from the window's banners.

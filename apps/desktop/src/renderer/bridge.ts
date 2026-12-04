@@ -19,6 +19,10 @@ export interface RpcMessage {
 interface KodaBridge {
   platform: string;
   onFullScreen(listener: (full: boolean) => void): () => void;
+  /** Which sessions a notification may be about: those listed, and not those on screen. */
+  setAttention(sent: { sessions: Array<{ id: string; title: string }>; viewing: string[] }): Promise<void>;
+  /** A notification about session `id` was clicked. */
+  onOpenSession(listener: (id: string) => void): () => void;
   status(): Promise<ServerStatus>;
   onStatus(listener: (status: ServerStatus) => void): () => void;
   request(method: string, params: unknown): Promise<unknown>;

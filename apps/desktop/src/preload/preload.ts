@@ -14,6 +14,15 @@ contextBridge.exposeInMainWorld('koda', {
   },
   /** Where the server is and whether it runs this app's version. */
   status: () => ipcRenderer.invoke('koda:status'),
+  /** The sessions listed, with their titles, and those on screen: which a notification may be about. */
+  setAttention: (sent: { sessions: Array<{ id: string; title: string }>; viewing: string[] }) =>
+    ipcRenderer.invoke('koda:attention', sent),
+  /** Called when a notification about a session is clicked. Returns a function that stops it. */
+  onOpenSession: (listener: (id: string) => void) => {
+    const handler = (_event: IpcRendererEvent, id: unknown) => typeof id === 'string' && listener(id);
+    ipcRenderer.on('koda:openSession', handler);
+    return () => ipcRenderer.removeListener('koda:openSession', handler);
+  },
   /** Called with the server status whenever it changes. Returns a function that stops it. */
   onStatus: (listener: (status: unknown) => void) => {
     const handler = (_event: IpcRendererEvent, status: unknown) => listener(status);
