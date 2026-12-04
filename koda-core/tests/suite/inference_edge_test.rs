@@ -273,22 +273,22 @@ async fn empty_response_after_tool_use_retries_once() {
     assert!(last.contains("Done!"), "DB: {last}");
 }
 
-fn footer_tokens(events: &[EngineEvent]) -> (i64, i64) {
+/// What the turn's model calls used, summed from their `ModelUsage`
+/// events: (context tokens, completion tokens).
+fn turn_usage(events: &[EngineEvent]) -> (i64, i64) {
     events
         .iter()
-        .find_map(|e| match e {
-            EngineEvent::Footer {
-                prompt_tokens,
-                completion_tokens,
-                ..
-            } => Some((*prompt_tokens, *completion_tokens)),
+        .filter_map(|e| match e {
+            EngineEvent::ModelUsage { usage } => {
+                Some((usage.context_tokens, usage.completion_tokens))
+            }
             _ => None,
         })
-        .expect("Footer event must be emitted")
+        .fold((0, 0), |(p, c), (dp, dc)| (p + dp, c + dc))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_reply_counts_in_the_footer_and_the_db() {
+async fn an_empty_reply_counts_in_the_usage_and_the_db() {
     let env = Env::new().await;
     env.insert_user_message("do something").await;
 
@@ -299,7 +299,7 @@ async fn an_empty_reply_counts_in_the_footer_and_the_db() {
     ]);
     let events = env.run_inference(&provider).await;
 
-    assert_eq!(footer_tokens(&events), (30, 6), "{events:?}");
+    assert_eq!(turn_usage(&events), (30, 6), "{events:?}");
     let usage = env.db.session_token_usage(&env.session_id).await.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (30, 6));
 }
@@ -359,7 +359,7 @@ async fn max_tokens_continues_loop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_truncated_reply_counts_in_the_footer() {
+async fn a_truncated_reply_counts_in_the_usage() {
     let env = Env::new().await;
     env.insert_user_message("write a long essay").await;
 
@@ -369,7 +369,7 @@ async fn a_truncated_reply_counts_in_the_footer() {
     ]);
     let events = env.run_inference(&provider).await;
 
-    assert_eq!(footer_tokens(&events), (20, 101), "{events:?}");
+    assert_eq!(turn_usage(&events), (20, 101), "{events:?}");
     let usage = env.db.session_token_usage(&env.session_id).await.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (20, 101));
 }

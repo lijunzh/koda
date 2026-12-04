@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::agent::{AgentListParams, AgentSource};
 use koda_client::protocol::background::{
     BackgroundTerminalsCleanParams, BackgroundTerminalsListParams,
@@ -116,19 +116,19 @@ impl Koda {
         let mut warned = Vec::new();
         loop {
             warned.extend(koda.until("warning").await);
-            if matches!(warned.last(), Some(Outgoing::Notification(ServerNotification::Warning(w)))
+            if matches!(warned.last(), Some(ServerEvent::Notification(ServerNotification::Warning(w)))
                 if w.session_id.as_deref() == Some(koda.session.as_str()))
             {
                 break;
             }
         }
         warned.retain(|m| {
-            !matches!(m, Outgoing::Notification(ServerNotification::Warning(w))
+            !matches!(m, ServerEvent::Notification(ServerNotification::Warning(w))
                 if w.session_id.is_none())
         });
         assert_eq!(names(&warned), "warning");
         match &warned[0] {
-            Outgoing::Notification(ServerNotification::Warning(w)) => {
+            ServerEvent::Notification(ServerNotification::Warning(w)) => {
                 assert!(
                     w.message.contains("didn't report its context window"),
                     "{w:?}"
@@ -209,7 +209,7 @@ impl Koda {
     }
 
     /// Every message up to and including the first named `method`.
-    async fn until(&mut self, method: &str) -> Vec<Outgoing> {
+    async fn until(&mut self, method: &str) -> Vec<ServerEvent> {
         let mut seen = Vec::new();
         loop {
             let message = tokio::time::timeout(WAIT, self.client.next_event())
@@ -231,7 +231,7 @@ impl Koda {
                 .await
                 .expect("no server request")
                 .expect("the host stopped");
-            if let Outgoing::Request(request) = message {
+            if let ServerEvent::Request(request) = message {
                 return request;
             }
         }
@@ -245,32 +245,31 @@ impl Koda {
     }
 }
 
-fn name(message: &Outgoing) -> &'static str {
+fn name(message: &ServerEvent) -> &'static str {
     match message {
-        Outgoing::Notification(n) => n.method(),
-        Outgoing::Request(r) => r.method(),
-        _ => "",
+        ServerEvent::Notification(n) => n.method(),
+        ServerEvent::Request(r) => r.method(),
     }
 }
 
-fn names(messages: &[Outgoing]) -> String {
+fn names(messages: &[ServerEvent]) -> String {
     messages.iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
 /// The completed items, in order.
-fn completed(messages: &[Outgoing]) -> Vec<&Item> {
+fn completed(messages: &[ServerEvent]) -> Vec<&Item> {
     messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::ItemCompleted(n)) => Some(&n.item),
+            ServerEvent::Notification(ServerNotification::ItemCompleted(n)) => Some(&n.item),
             _ => None,
         })
         .collect()
 }
 
-fn turn_completed(messages: &[Outgoing]) -> &koda_client::protocol::turn::Turn {
+fn turn_completed(messages: &[ServerEvent]) -> &koda_client::protocol::turn::Turn {
     match messages.last() {
-        Some(Outgoing::Notification(ServerNotification::TurnCompleted(n))) => &n.turn,
+        Some(ServerEvent::Notification(ServerNotification::TurnCompleted(n))) => &n.turn,
         other => panic!("expected turn/completed last, got {other:?}"),
     }
 }
@@ -294,7 +293,7 @@ async fn a_turn_runs_from_start_to_finish() {
 
     // The response came first, then the turn's notifications in order.
     match &messages[0] {
-        Outgoing::Notification(ServerNotification::TurnStarted(n)) => {
+        ServerEvent::Notification(ServerNotification::TurnStarted(n)) => {
             assert_eq!(n.turn.id, turn_id);
             assert_eq!(n.session_id, koda.session);
         }
@@ -716,7 +715,7 @@ async fn an_interrupt_at_an_approval_closes_what_the_turn_left_open() {
     let resolved: Vec<_> = messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::ServerRequestResolved(n)) => {
+            ServerEvent::Notification(ServerNotification::ServerRequestResolved(n)) => {
                 Some(&n.request_id)
             }
             _ => None,
@@ -1645,10 +1644,10 @@ async fn the_host_enforces_the_mode_rules() {
         {
             // The session's own: one with no session is the host's (a new
             // Claude model, with a key in the environment), not about a mode.
-            Outgoing::Notification(ServerNotification::Warning(w)) if w.session_id.is_some() => {
+            ServerEvent::Notification(ServerNotification::Warning(w)) if w.session_id.is_some() => {
                 panic!("warned: {}", w.message);
             }
-            Outgoing::Notification(ServerNotification::SessionSettingsUpdated(n)) => {
+            ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(n)) => {
                 break n.session_settings.mode;
             }
             _ => {}
@@ -1743,7 +1742,7 @@ async fn a_named_session_keeps_its_name_over_the_first_prompt() {
         .unwrap();
     let seen = koda.until("session/name/updated").await;
     assert!(
-        matches!(seen.last(), Some(Outgoing::Notification(ServerNotification::SessionNameUpdated(n))) if n.session_name == "Parser work"),
+        matches!(seen.last(), Some(ServerEvent::Notification(ServerNotification::SessionNameUpdated(n))) if n.session_name == "Parser work"),
         "{seen:?}"
     );
     koda.turn("fix the parser please").await;
@@ -1864,7 +1863,7 @@ impl Koda {
     /// The id of the next turn to start.
     async fn next_turn(&mut self) -> String {
         match self.until("turn/started").await.pop() {
-            Some(Outgoing::Notification(ServerNotification::TurnStarted(started))) => {
+            Some(ServerEvent::Notification(ServerNotification::TurnStarted(started))) => {
                 started.turn.id
             }
             other => panic!("expected turn/started, got {other:?}"),
@@ -1902,7 +1901,7 @@ async fn model_holding(
 }
 
 /// The turn's compaction item, as it completed.
-fn compaction(messages: &[Outgoing]) -> (CompactionTrigger, CompactionStatus, Option<String>) {
+fn compaction(messages: &[ServerEvent]) -> (CompactionTrigger, CompactionStatus, Option<String>) {
     let found = completed(messages).into_iter().find_map(|item| match item {
         Item::ContextCompaction {
             trigger,
@@ -2044,11 +2043,11 @@ async fn a_full_context_compacts_after_the_reply_when_turned_on() {
             // The reply came first; the compaction ran before the turn ended.
             let reply = seen
                 .iter()
-                .position(|m| matches!(m, Outgoing::Notification(ServerNotification::ItemCompleted(n)) if matches!(n.item, Item::AgentMessage { .. })))
+                .position(|m| matches!(m, ServerEvent::Notification(ServerNotification::ItemCompleted(n)) if matches!(n.item, Item::AgentMessage { .. })))
                 .unwrap();
             let compaction_at = seen
                 .iter()
-                .position(|m| matches!(m, Outgoing::Notification(ServerNotification::ItemStarted(n)) if matches!(n.item, Item::ContextCompaction { .. })))
+                .position(|m| matches!(m, ServerEvent::Notification(ServerNotification::ItemStarted(n)) if matches!(n.item, Item::ContextCompaction { .. })))
                 .unwrap();
             assert!(reply < compaction_at, "{}", names(&seen));
             assert_eq!(chat_requests(&server).await.len(), 5);
@@ -2147,7 +2146,7 @@ impl Koda {
     /// The settings `session/settings/updated` reported.
     async fn settings_updated(&mut self) -> SessionSettings {
         match self.until("session/settings/updated").await.pop() {
-            Some(Outgoing::Notification(ServerNotification::SessionSettingsUpdated(n))) => {
+            Some(ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(n))) => {
                 assert_eq!(n.session_id, self.session);
                 n.session_settings
             }
@@ -2819,7 +2818,7 @@ impl Koda {
                 .await
                 .unwrap_or_else(|_| panic!("{server} not {status:?} within {WAIT:?}"))
                 .expect("the host stopped");
-            if let Outgoing::Notification(ServerNotification::McpServerStatusUpdated(update)) =
+            if let ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(update)) =
                 message
                 && update.session_id == self.session
                 && update.name == server
@@ -3547,7 +3546,9 @@ async fn an_edits_item_carries_its_diff() {
     let messages = koda.until("turn/completed").await;
     assert_eq!(turn_completed(&messages).status, TurnStatus::Completed);
     assert!(
-        !messages.iter().any(|m| matches!(m, Outgoing::Request(_))),
+        !messages
+            .iter()
+            .any(|m| matches!(m, ServerEvent::Request(_))),
         "{}",
         names(&messages)
     );
@@ -3582,11 +3583,11 @@ async fn an_edits_item_carries_its_diff() {
     koda.client.shutdown().await;
 }
 
-fn token_usage(messages: &[Outgoing]) -> Vec<&koda_client::protocol::session::TokenUsage> {
+fn token_usage(messages: &[ServerEvent]) -> Vec<&koda_client::protocol::session::TokenUsage> {
     messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(n)) => {
+            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(n)) => {
                 Some(&n.token_usage)
             }
             _ => None,
@@ -3610,7 +3611,7 @@ async fn token_usage_is_sent_after_each_model_call() {
     let effects: Vec<_> = messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::ItemStarted(n)) => match &n.item {
+            ServerEvent::Notification(ServerNotification::ItemStarted(n)) => match &n.item {
                 Item::ToolCall { tool, effect, .. } => Some((tool.clone(), *effect)),
                 _ => None,
             },
@@ -3722,7 +3723,7 @@ async fn usage_is_split_by_agent_and_restored_on_resume() {
         .unwrap();
     let opened = koda.until("session/tokenUsage/updated").await;
     let restored = match opened.last() {
-        Some(Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(n))) => n,
+        Some(ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(n))) => n,
         other => panic!("expected the restored usage, got {other:?}"),
     };
     assert_eq!(
@@ -3793,7 +3794,7 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
             let started: std::collections::HashMap<String, i64> = messages
                 .iter()
                 .filter_map(|m| match m {
-                    Outgoing::Notification(ServerNotification::ItemStarted(n)) => {
+                    ServerEvent::Notification(ServerNotification::ItemStarted(n)) => {
                         Some((n.item.id().to_string(), n.started_at_ms))
                     }
                     _ => None,
@@ -3802,7 +3803,7 @@ async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
             turn.items = messages
                 .iter()
                 .filter_map(|m| match m {
-                    Outgoing::Notification(ServerNotification::ItemCompleted(n)) => {
+                    ServerEvent::Notification(ServerNotification::ItemCompleted(n)) => {
                         Some(TurnItem {
                             parent_item_id: n.parent_item_id.clone(),
                             item: n.item.clone(),
@@ -4231,8 +4232,8 @@ impl Koda {
     async fn until_matching(
         &mut self,
         what: &str,
-        done: impl Fn(&Outgoing) -> bool,
-    ) -> Vec<Outgoing> {
+        done: impl Fn(&ServerEvent) -> bool,
+    ) -> Vec<ServerEvent> {
         let mut seen = Vec::new();
         loop {
             let message = tokio::time::timeout(WAIT, self.client.next_event())
@@ -4248,15 +4249,15 @@ impl Koda {
     }
 
     /// Every message up to and including the next server request.
-    async fn until_request(&mut self) -> Vec<Outgoing> {
-        self.until_matching("server request", |m| matches!(m, Outgoing::Request(_)))
+    async fn until_request(&mut self) -> Vec<ServerEvent> {
+        self.until_matching("server request", |m| matches!(m, ServerEvent::Request(_)))
             .await
     }
 
     /// Every message up to and including turn `turn_id`'s `turn/completed`.
-    async fn until_turn_completed(&mut self, turn_id: &str) -> Vec<Outgoing> {
+    async fn until_turn_completed(&mut self, turn_id: &str) -> Vec<ServerEvent> {
         self.until_matching("turn/completed", |m| {
-            matches!(m, Outgoing::Notification(ServerNotification::TurnCompleted(n))
+            matches!(m, ServerEvent::Notification(ServerNotification::TurnCompleted(n))
                 if n.turn.id == turn_id)
         })
         .await
@@ -4289,28 +4290,27 @@ impl Koda {
 }
 
 /// `message` as it goes on the wire: `method` and `params`.
-fn wire(message: &Outgoing) -> Value {
+fn wire(message: &ServerEvent) -> Value {
     match message {
-        Outgoing::Notification(n) => serde_json::to_value(n).unwrap(),
-        Outgoing::Request(r) => serde_json::to_value(r).unwrap(),
-        _ => Value::Null,
+        ServerEvent::Notification(n) => serde_json::to_value(n).unwrap(),
+        ServerEvent::Request(r) => serde_json::to_value(r).unwrap(),
     }
 }
 
 /// The server request last in `messages`.
-fn last_request(messages: &[Outgoing]) -> &ServerRequest {
+fn last_request(messages: &[ServerEvent]) -> &ServerRequest {
     match messages.last() {
-        Some(Outgoing::Request(request)) => request,
+        Some(ServerEvent::Request(request)) => request,
         other => panic!("expected a server request last, got {other:?}"),
     }
 }
 
 /// The ids of the requests `messages` say were resolved, in order.
-fn resolved_ids(messages: &[Outgoing]) -> Vec<&RequestId> {
+fn resolved_ids(messages: &[ServerEvent]) -> Vec<&RequestId> {
     messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::ServerRequestResolved(n)) => {
+            ServerEvent::Notification(ServerNotification::ServerRequestResolved(n)) => {
                 Some(&n.request_id)
             }
             _ => None,
@@ -4356,7 +4356,7 @@ async fn a_cleared_goal_is_said_to_the_session() {
     let messages = koda.until("session/goal/cleared").await;
     assert_eq!(
         messages.last(),
-        Some(&Outgoing::Notification(
+        Some(&ServerEvent::Notification(
             ServerNotification::SessionGoalCleared(SessionGoalClearedNotification {
                 session_id: koda.session.clone(),
             })
@@ -4426,7 +4426,7 @@ async fn two_sessions_run_turns_at_once_and_each_hears_only_its_own() {
     assert_ne!(a, b);
     let mut seen = koda
         .until_matching("B's session/started", |m| {
-            matches!(m, Outgoing::Notification(ServerNotification::SessionStarted(n))
+            matches!(m, ServerEvent::Notification(ServerNotification::SessionStarted(n))
                 if n.session.id == b)
         })
         .await;
@@ -4463,7 +4463,7 @@ async fn two_sessions_run_turns_at_once_and_each_hears_only_its_own() {
     assert!(!koda.project.join("a.txt").exists(), "A's call waits");
     assert!(
         !seen.iter().any(
-            |m| matches!(m, Outgoing::Notification(ServerNotification::TurnCompleted(n))
+            |m| matches!(m, ServerEvent::Notification(ServerNotification::TurnCompleted(n))
                 if n.turn.id == a_turn)
         ),
         "{}",
@@ -4620,7 +4620,7 @@ async fn a_todo_write_is_sent_as_the_turns_plan() {
     let plans: Vec<_> = messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::TurnPlanUpdated(n)) => Some(n.clone()),
+            ServerEvent::Notification(ServerNotification::TurnPlanUpdated(n)) => Some(n.clone()),
             _ => None,
         })
         .collect();
@@ -4894,11 +4894,11 @@ impl Koda {
 }
 
 /// The items a turn completed, with their parents.
-fn completed_with_parents(messages: &[Outgoing]) -> Vec<(Option<&str>, &Item)> {
+fn completed_with_parents(messages: &[ServerEvent]) -> Vec<(Option<&str>, &Item)> {
     messages
         .iter()
         .filter_map(|m| match m {
-            Outgoing::Notification(ServerNotification::ItemCompleted(n)) => {
+            ServerEvent::Notification(ServerNotification::ItemCompleted(n)) => {
                 Some((n.parent_item_id.as_deref(), &n.item))
             }
             _ => None,

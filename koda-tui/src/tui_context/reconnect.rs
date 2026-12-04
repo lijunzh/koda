@@ -184,8 +184,8 @@ impl TuiContext {
 impl TuiContext {
     /// Take note of `serve/updating`, saying what it means for this window.
     /// True when `message` was it.
-    pub(crate) fn note_update(&mut self, message: &koda_client::events::Outgoing) -> bool {
-        let koda_client::events::Outgoing::Notification(
+    pub(crate) fn note_update(&mut self, message: &koda_client::ServerEvent) -> bool {
+        let koda_client::ServerEvent::Notification(
             koda_client::protocol::ServerNotification::ServeUpdating(update),
         ) = message
         else {

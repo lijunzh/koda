@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::config::{ConfigLayerSource, ConfigReadParams, ConfigReadResponse};
 use koda_client::protocol::mcp::{
@@ -69,8 +69,8 @@ impl McpView {
 
     /// Follow a startup report for session `session_id`. True when a server
     /// became ready, whose tools and resources are then worth listing.
-    pub(crate) fn observe(&mut self, session_id: &str, message: &Outgoing) -> bool {
-        let Outgoing::Notification(ServerNotification::McpServerStatusUpdated(update)) = message
+    pub(crate) fn observe(&mut self, session_id: &str, message: &ServerEvent) -> bool {
+        let ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(update)) = message
         else {
             return false;
         };
@@ -276,8 +276,8 @@ mod tests {
     use super::*;
     use koda_client::protocol::mcp::McpServerStatusUpdatedNotification;
 
-    fn update(session: &str, name: &str, status: McpServerStartupState) -> Outgoing {
-        Outgoing::Notification(ServerNotification::McpServerStatusUpdated(
+    fn update(session: &str, name: &str, status: McpServerStartupState) -> ServerEvent {
+        ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(
             McpServerStatusUpdatedNotification {
                 session_id: session.into(),
                 name: name.into(),

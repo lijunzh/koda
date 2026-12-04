@@ -6,7 +6,7 @@
 //! [`TuiContext::queued_requests`]. A background agent may ask while no turn
 //! runs, so the idle loop shows and answers requests too.
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::{ApprovalDecision, ToolCallApprovalResponse};
 
@@ -17,16 +17,16 @@ impl TuiContext {
     /// Take `message` if it is a request or a request's withdrawal: show it
     /// now when nothing else is asking, or queue it. Returns whether it was
     /// taken.
-    pub(crate) fn take_request(&mut self, message: &Outgoing) -> bool {
+    pub(crate) fn take_request(&mut self, message: &ServerEvent) -> bool {
         match message {
-            Outgoing::Request(request) => {
+            ServerEvent::Request(request) => {
                 self.queued_requests.push_back(request.clone());
                 self.show_next_request();
                 true
             }
             // The host withdrew it (its sub-agent stopped, or the turn it
             // belonged to ended): drop it, from the screen too.
-            Outgoing::Notification(ServerNotification::ServerRequestResolved(resolved)) => {
+            ServerEvent::Notification(ServerNotification::ServerRequestResolved(resolved)) => {
                 self.queued_requests
                     .retain(|request| request.id() != &resolved.request_id);
                 if self.shown_request() == Some(&resolved.request_id) {

@@ -140,8 +140,6 @@ struct StreamResult {
     thinking_blocks: Vec<serde_json::Value>,
     /// Token usage statistics.
     usage: TokenUsage,
-    /// Total character count of text deltas.
-    char_count: usize,
     /// Whether the stream was interrupted by user cancellation (Ctrl+C).
     interrupted: bool,
     /// Whether the stream ended due to a network error.
@@ -217,7 +215,6 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
         duplicate_read_tokens = analysis.total_duplicate_waste(),
         "context assembled"
     );
-    crate::context::update(context_used, turn.max_context_tokens);
     turn.sink.emit(EngineEvent::ContextUsage {
         used: context_used,
         max: turn.max_context_tokens,
@@ -807,7 +804,6 @@ async fn collect_stream(
     let mut usage = TokenUsage::default();
     let mut first_token = true;
     let mut first_chunk_at = None;
-    let mut char_count: usize = 0;
     // Permanent accumulator — never cleared, flows into StreamResult.
     let mut thinking_content = String::new();
     let mut thinking_blocks = Vec::new();
@@ -844,7 +840,6 @@ async fn collect_stream(
                 tool_calls,
                 eager_results,
                 usage,
-                char_count,
                 interrupted: true,
                 network_error: None,
                 repeated: None,
@@ -873,7 +868,6 @@ async fn collect_stream(
                 }
 
                 full_text.push_str(&delta);
-                char_count += delta.len();
                 sink.emit(EngineEvent::TextDelta {
                     text: delta.clone(),
                 });
@@ -986,7 +980,6 @@ async fn collect_stream(
                     tool_calls,
                     eager_results,
                     usage,
-                    char_count,
                     interrupted: false,
                     network_error: Some(err),
                     repeated: None,
@@ -1012,7 +1005,6 @@ async fn collect_stream(
                 tool_calls,
                 eager_results,
                 usage,
-                char_count,
                 interrupted: false,
                 network_error: None,
                 repeated,
@@ -1036,7 +1028,6 @@ async fn collect_stream(
         tool_calls,
         eager_results,
         usage,
-        char_count,
         interrupted: false,
         network_error: None,
         repeated: None,
@@ -1389,12 +1380,6 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // that completed during the idle gap.
     let mut skill_scope = SkillToolScope::new();
     let context_correction = AtomicUsize::new(0);
-    let mut total_prompt_tokens: i64 = 0;
-    let mut total_completion_tokens: i64 = 0;
-    let mut total_cache_read_tokens: i64 = 0;
-    let mut total_thinking_tokens: i64 = 0;
-    let mut total_char_count: usize = 0;
-    let loop_start = Instant::now();
 
     // A Claude model that takes the API's task budget sees it count down,
     // and needs no wrap-up message of Koda's.
@@ -1978,17 +1963,6 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         // canonical names.
         let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
         let usage = stream_result.usage;
-        let char_count = stream_result.char_count;
-
-        // Every reply is billed, including the ones retried below.
-        // The whole input, cached tokens included: Anthropic's `prompt_tokens`
-        // leaves out what the cache served, so the TUI's cache share
-        // (`cache_read / prompt`) came out in the hundreds of thousands.
-        total_prompt_tokens += provider.context_tokens(&usage);
-        total_completion_tokens += usage.completion_tokens;
-        total_cache_read_tokens += usage.cache_read_tokens;
-        total_thinking_tokens += usage.thinking_tokens;
-        total_char_count += char_count;
 
         // Empty response after tool use — retry once before giving up.
         if tool_calls.is_empty()
@@ -2182,25 +2156,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
 
             // `last_prompt_tokens` (this iteration's prompt size) drives the
             // context-window % meter: it reflects current context occupancy.
-            // `total_prompt_tokens` (cumulative across iterations) drives the
-            // Footer billing line. Conflating them caused #946 — see below.
             let last_prompt_tokens = provider.context_tokens(&usage);
-
-            let display_tokens = if total_completion_tokens > 0 {
-                total_completion_tokens
-            } else {
-                (total_char_count / 4) as i64
-            };
-
-            let total_elapsed = loop_start.elapsed();
-            let total_secs = total_elapsed.as_secs_f64();
-            let rate = if total_secs > 0.0 && display_tokens > 0 {
-                display_tokens as f64 / total_secs
-            } else {
-                0.0
-            };
-
-            let context = crate::context::format_footer();
 
             // Correct the heuristic context estimate with the actual
             // prompt_tokens reported by the provider.  The estimate emitted
@@ -2210,26 +2166,14 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             // tool calls resolve, so the status bar reflects real usage.
             //
             // We use `last_prompt_tokens` (most recent iteration) rather than
-            // `total_prompt_tokens` (cumulative across iterations) because the
+            // the turn's cumulative prompt tokens because the
             // meter measures *current context-window occupancy*, not cumulative
             // billing. Summing iterations would double-count the shared history
             // and let the meter exceed 100% on multi-tool-call turns (#946).
             let max_context = learned_context.unwrap_or(config.max_context_tokens);
-            crate::context::update(last_prompt_tokens as usize, max_context);
             sink.emit(EngineEvent::ContextUsage {
                 used: last_prompt_tokens as usize,
                 max: max_context,
-            });
-
-            sink.emit(EngineEvent::Footer {
-                prompt_tokens: total_prompt_tokens,
-                completion_tokens: total_completion_tokens,
-                cache_read_tokens: total_cache_read_tokens,
-                thinking_tokens: total_thinking_tokens,
-                total_chars: total_char_count,
-                elapsed_ms: total_elapsed.as_millis() as u64,
-                rate,
-                context,
             });
 
             // Compact now if the reply left the context past the after-turn
@@ -2612,7 +2556,6 @@ mod tests {
         assert!(!result.interrupted);
         assert!(result.network_error.is_none());
         assert!(result.tool_calls.is_empty());
-        assert_eq!(result.char_count, 12);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

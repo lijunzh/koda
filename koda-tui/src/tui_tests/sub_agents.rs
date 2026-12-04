@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{text, tool_calls};
 use serde_json::{Value, json};
@@ -201,8 +201,8 @@ async fn esc_during_a_sub_agent_starts_no_other_turn() {
 }
 
 /// Whether `message` is a request of the host's, an approval say.
-fn is_request(message: &Outgoing) -> bool {
-    matches!(message, Outgoing::Request(_))
+fn is_request(message: &ServerEvent) -> bool {
+    matches!(message, ServerEvent::Request(_))
 }
 
 /// A background agent's request that the TUI hasn't read when a prompt
@@ -276,10 +276,10 @@ async fn a_background_agents_request_while_joining_a_turn_is_shown() {
 }
 
 /// Whether `message` is a `turn/completed`.
-fn is_turn_completed(message: &Outgoing) -> bool {
+fn is_turn_completed(message: &ServerEvent) -> bool {
     matches!(
         message,
-        Outgoing::Notification(koda_client::protocol::ServerNotification::TurnCompleted(_))
+        ServerEvent::Notification(koda_client::protocol::ServerNotification::TurnCompleted(_))
     )
 }
 

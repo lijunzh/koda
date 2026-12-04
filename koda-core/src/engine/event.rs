@@ -468,26 +468,6 @@ pub enum EngineEvent {
         elapsed_ms: u64,
     },
 
-    /// Inference completion footer with timing and token stats.
-    Footer {
-        /// Input tokens used, the cached ones included, for every provider.
-        prompt_tokens: i64,
-        /// Output tokens generated.
-        completion_tokens: i64,
-        /// Tokens read from cache.
-        cache_read_tokens: i64,
-        /// Tokens used for reasoning.
-        thinking_tokens: i64,
-        /// Total response characters.
-        total_chars: usize,
-        /// Wall-clock time in milliseconds.
-        elapsed_ms: u64,
-        /// Characters per second.
-        rate: f64,
-        /// Human-readable context usage string.
-        context: String,
-    },
-
     /// Spinner/progress indicator (presentational hint).
     ///
     /// Clients may render this as a terminal spinner, a status bar update,
@@ -1088,29 +1068,6 @@ mod tests {
         assert!(matches!(
             deserialized,
             EngineEvent::ApprovalRequest { tool_name, .. } if tool_name == "Bash"
-        ));
-    }
-
-    #[test]
-    fn test_engine_event_footer_roundtrip() {
-        let event = EngineEvent::Footer {
-            prompt_tokens: 4400,
-            completion_tokens: 251,
-            cache_read_tokens: 0,
-            thinking_tokens: 0,
-            total_chars: 1000,
-            elapsed_ms: 43200,
-            rate: 5.8,
-            context: "1.9k/32k (5%)".into(),
-        };
-        let json = serde_json::to_string(&event).unwrap();
-        let deserialized: EngineEvent = serde_json::from_str(&json).unwrap();
-        assert!(matches!(
-            deserialized,
-            EngineEvent::Footer {
-                prompt_tokens: 4400,
-                ..
-            }
         ));
     }
 

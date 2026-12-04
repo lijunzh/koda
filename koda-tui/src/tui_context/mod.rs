@@ -145,7 +145,7 @@ pub(crate) struct TuiContext {
     pub client: koda_client::InProcessClient,
     /// The host's messages a wait set aside, oldest first: every reader
     /// takes these before the client's next ([`host_messages`]).
-    pub(crate) held: std::collections::VecDeque<koda_client::events::Outgoing>,
+    pub(crate) held: std::collections::VecDeque<koda_client::ServerEvent>,
     /// A turn running in the session when the TUI opened it, on the
     /// shared server: followed before anything else.
     pub(crate) follow_first: Option<String>,
@@ -430,7 +430,7 @@ pub(crate) enum TurnRequest {
     /// the requests it made meanwhile.
     Watch {
         turn_id: String,
-        waiting: Vec<koda_client::events::Outgoing>,
+        waiting: Vec<koda_client::ServerEvent>,
     },
 }
 
@@ -533,12 +533,12 @@ impl TuiContext {
         while let Some(message) = client.try_next_event() {
             use koda_client::protocol::ServerNotification;
             match message {
-                koda_client::events::Outgoing::Notification(ServerNotification::Warning(w)) => {
+                koda_client::ServerEvent::Notification(ServerNotification::Warning(w)) => {
                     host_warnings.push(w.message);
                 }
-                koda_client::events::Outgoing::Notification(ServerNotification::ConfigWarning(
-                    w,
-                )) => host_warnings.push(w.summary),
+                koda_client::ServerEvent::Notification(ServerNotification::ConfigWarning(w)) => {
+                    host_warnings.push(w.summary)
+                }
                 other => held.push_back(other),
             }
         }

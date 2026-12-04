@@ -119,8 +119,8 @@ async fn start_turn(ctx: &crate::tui_context::TuiContext, prompt: &str) {
 /// `last` matches: what the test then hands the TUI as not read yet.
 async fn read_until(
     ctx: &mut crate::tui_context::TuiContext,
-    last: impl Fn(&koda_client::events::Outgoing) -> bool,
-) -> Vec<koda_client::events::Outgoing> {
+    last: impl Fn(&koda_client::ServerEvent) -> bool,
+) -> Vec<koda_client::ServerEvent> {
     let mut read = Vec::new();
     loop {
         let message = tokio::time::timeout(Duration::from_secs(20), ctx.client.next_event())
@@ -136,10 +136,10 @@ async fn read_until(
 }
 
 /// The session's `turn/started`.
-fn is_turn_started(message: &koda_client::events::Outgoing) -> bool {
+fn is_turn_started(message: &koda_client::ServerEvent) -> bool {
     matches!(
         message,
-        koda_client::events::Outgoing::Notification(
+        koda_client::ServerEvent::Notification(
             koda_client::protocol::ServerNotification::TurnStarted(_)
         )
     )

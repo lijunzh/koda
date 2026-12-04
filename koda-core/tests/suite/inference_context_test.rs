@@ -62,8 +62,8 @@ async fn corrective_context_usage_uses_actual_prompt_tokens() {
     );
 }
 
-/// The corrective event must also update the global context atomic so that
-/// `context::percentage()` reflects real usage after the turn.
+/// The corrective event reports what the provider counted for the turn's
+/// last call.
 #[tokio::test]
 async fn context_percentage_reflects_actual_tokens_after_turn() {
     let env = Env::builder().max_context_tokens(100_000).build().await;
@@ -74,14 +74,9 @@ async fn context_percentage_reflects_actual_tokens_after_turn() {
     let (result, events) = env.run_inference_result(&provider).await;
     assert!(result.is_ok());
 
-    // Confirm Footer also reports the same actual token count.
-    let footer = events.iter().find_map(|e| match e {
-        EngineEvent::Footer { prompt_tokens, .. } => Some(*prompt_tokens),
-        _ => None,
-    });
-    assert!(footer.is_some(), "Footer event must be emitted");
-
-    let footer_tokens = footer.unwrap();
+    // One call, so what it used is the turn's usage.
+    let (billed_tokens, _) = turn_usage(&events);
+    assert!(billed_tokens > 0, "ModelUsage must be emitted: {events:?}");
     let last_context_used = events
         .iter()
         .filter_map(|e| match e {
@@ -92,9 +87,9 @@ async fn context_percentage_reflects_actual_tokens_after_turn() {
         .expect("at least one ContextUsage event required");
 
     assert_eq!(
-        last_context_used as i64, footer_tokens,
+        last_context_used as i64, billed_tokens,
         "last ContextUsage.used ({last_context_used}) must match \
-         Footer.prompt_tokens ({footer_tokens})"
+         the summed ModelUsage ({billed_tokens})"
     );
 }
 
@@ -103,12 +98,12 @@ async fn context_percentage_reflects_actual_tokens_after_turn() {
 /// full prompt size (not a delta), so summing across iterations double-counts
 /// the shared history. The corrective `ContextUsage` must reflect the *last*
 /// iteration's `prompt_tokens` (current context-window occupancy), while the
-/// `Footer` keeps the cumulative sum (billing/telemetry).
+/// turn's `ModelUsage` events add up to the cumulative sum (billing).
 ///
 /// Three-iteration turn (tool_call → tool_call → text), MockProvider reports
 /// `prompt_tokens: 10` per iteration:
 ///   - last_prompt_tokens = 10 — single prompt's footprint  → ContextUsage
-///   - total_prompt_tokens = 30 — cumulative billing for the turn → Footer
+///   - total_prompt_tokens = 30 — cumulative billing for the turn → ModelUsage
 ///
 /// Pre-fix bug: ContextUsage.used was 30, exceeding `max_context_tokens = 25`
 /// and rendering as 120% in the status bar. Post-fix: 10/25 = 40%.
@@ -136,13 +131,7 @@ async fn context_meter_uses_last_iteration_not_sum() {
         .next_back()
         .expect("at least one ContextUsage event required");
 
-    let footer_tokens = events
-        .iter()
-        .find_map(|e| match e {
-            EngineEvent::Footer { prompt_tokens, .. } => Some(*prompt_tokens),
-            _ => None,
-        })
-        .expect("Footer event must be emitted");
+    let (billed_tokens, _) = turn_usage(&events);
 
     // The corrective meter must reflect the LAST iteration's prompt size.
     assert_eq!(
@@ -151,18 +140,18 @@ async fn context_meter_uses_last_iteration_not_sum() {
          not the cumulative sum — got {last_context_used} (#946)"
     );
 
-    // The Footer must still report the cumulative sum (3 iterations × 10 = 30).
+    // The calls' usage must still add up to the cumulative sum (3 iterations × 10 = 30).
     assert_eq!(
-        footer_tokens, 30,
-        "Footer.prompt_tokens must remain the cumulative sum across iterations \
-         (3 iterations × 10 = 30), got {footer_tokens}"
+        billed_tokens, 30,
+        "the summed ModelUsage must remain the cumulative sum across iterations \
+         (3 iterations × 10 = 30), got {billed_tokens}"
     );
 
     // The two values MUST diverge for multi-iteration turns — that's the whole
     // point of the fix. If they're equal, the meter is still summing.
     assert_ne!(
-        last_context_used as i64, footer_tokens,
-        "ContextUsage.used and Footer.prompt_tokens must diverge on \
+        last_context_used as i64, billed_tokens,
+        "ContextUsage.used and the summed ModelUsage must diverge on \
          multi-iteration turns (they're measuring different things)"
     );
 
@@ -173,4 +162,18 @@ async fn context_meter_uses_last_iteration_not_sum() {
         "context meter must never exceed max_context_tokens — \
          got {last_context_used}/25 (#946 regression)"
     );
+}
+
+/// What the turn's model calls used, summed from their `ModelUsage`
+/// events: (context tokens, completion tokens).
+fn turn_usage(events: &[EngineEvent]) -> (i64, i64) {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ModelUsage { usage } => {
+                Some((usage.context_tokens, usage.completion_tokens))
+            }
+            _ => None,
+        })
+        .fold((0, 0), |(p, c), (dp, dc)| (p + dp, c + dc))
 }

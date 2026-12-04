@@ -319,18 +319,6 @@ async fn text_typed_before_a_final_reply_reaches_the_model_in_the_same_turn() {
         .filter(|e| matches!(e, EngineEvent::TurnEnd { .. }))
         .count();
     assert_eq!(ends, 1, "continuing must not start a second turn");
-    let footers: Vec<usize> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::Footer { total_chars, .. } => Some(*total_chars),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        footers,
-        vec!["first".len() + "second".len()],
-        "one footer, counting both replies"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

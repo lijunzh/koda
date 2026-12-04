@@ -237,7 +237,7 @@ async fn remove(client: &InProcessClient, args: RemoveArgs) -> Result<()> {
 /// Sign in: the page to open, opened if a browser can be, then the wait for
 /// the host to say the sign-in finished.
 async fn login(client: &mut InProcessClient, args: LoginArgs) -> Result<()> {
-    use koda_client::events::Outgoing;
+    use koda_client::ServerEvent;
     use koda_client::protocol::ServerNotification;
     use koda_client::protocol::mcp::McpServerOauthLoginParams;
     let name = args.name;
@@ -252,7 +252,7 @@ async fn login(client: &mut InProcessClient, args: LoginArgs) -> Result<()> {
     println!("Sign in to '{name}' in your browser. If it doesn't open, go to:\n\n  {url}\n");
     open_browser(&url);
     while let Some(message) = client.next_event().await {
-        if let Outgoing::Notification(ServerNotification::McpServerOauthLoginCompleted(done)) =
+        if let ServerEvent::Notification(ServerNotification::McpServerOauthLoginCompleted(done)) =
             message
             && done.name == name
         {

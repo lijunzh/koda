@@ -910,7 +910,8 @@ pub(crate) async fn run() -> Result<()> {
                 eprintln!("error: koda fork --worktree needs a session id");
                 std::process::exit(2);
             };
-            let (id, root) = fork_source(&config_dir, typed, &project_root).await?;
+            let backend = tui_backend(&session, run_overrides, &config_dir)?;
+            let (id, root) = fork_source(&backend, &config_dir, typed, &project_root).await?;
             resume = Some(koda_tui::session_id::Resume::Id(id));
             if project_root_given {
                 project_root.clone()
@@ -1116,30 +1117,41 @@ pub(crate) async fn run() -> Result<()> {
 }
 
 /// The session `typed` names for `koda fork <id> --worktree`, by its full
-/// id, and the folder it worked in, read from the session database before
-/// the checkout is made. A shorter id is matched against `project_root`'s
-/// sessions, as `koda fork` matches one; a full id may be any project's.
+/// id, and the folder it worked in, asked of the host before the checkout
+/// is made, as Codex's TUI reads a thread with `thread/read`. A shorter id
+/// is matched against `project_root`'s sessions, as `koda fork` matches
+/// one; a full id may be any project's.
 async fn fork_source(
-    config_dir: &std::path::Path,
+    backend: &koda_tui::backend::Backend,
+    home: &Path,
     typed: &str,
-    project_root: &std::path::Path,
-) -> anyhow::Result<(String, std::path::PathBuf)> {
-    use koda_state::session_store::SessionStore;
-    let db = koda_state::db::Database::init(config_dir).await?;
-    let typed = typed.trim();
-    let id = if koda_tui::session_id::is_full_id(typed) {
-        typed.to_string()
-    } else {
-        let sessions = db.list_sessions(i64::MAX, project_root).await?;
-        koda_tui::session_id::pick(typed, sessions.iter().map(|s| s.id.as_str()))?.to_string()
-    };
-    let stored = db
-        .get_session(&id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("no session '{typed}'. Run `koda resume` to pick one."))?;
-    let root = stored
-        .project_root
-        .map(std::path::PathBuf::from)
+    project_root: &Path,
+) -> anyhow::Result<(String, PathBuf)> {
+    use koda_client::protocol::methods;
+    use koda_client::protocol::session::SessionReadParams;
+    let client = one_off_client(backend, project_root, home, "koda-fork").await?;
+    let found = async {
+        let resume = koda_tui::session_id::Resume::Id(typed.to_string());
+        let id = koda_tui::session_id::resolve_target(&client, &resume).await?;
+        let read = client
+            .request::<methods::SessionRead>(SessionReadParams {
+                session_id: id.clone(),
+                include_turns: false,
+            })
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "no session '{}'. Run `koda resume` to pick one.",
+                    typed.trim()
+                )
+            })?;
+        anyhow::Ok((id, read.session.cwd))
+    }
+    .await;
+    client.shutdown().await;
+    let (id, cwd) = found?;
+    let root = cwd
+        .map(PathBuf::from)
         .unwrap_or_else(|| project_root.to_path_buf());
     anyhow::ensure!(
         root.is_dir(),
@@ -1302,43 +1314,12 @@ async fn archive_session(
 ) -> Result<()> {
     use koda_client::protocol::methods;
     use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
-    let client_info = koda_client::protocol::initialize::ClientInfo {
-        name: if unarchive {
-            "koda-unarchive"
-        } else {
-            "koda-archive"
-        }
-        .to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        title: None,
+    let name = if unarchive {
+        "koda-unarchive"
+    } else {
+        "koda-archive"
     };
-    let client = match backend {
-        koda_tui::backend::Backend::InProcess => {
-            koda_client::InProcessClient::start(koda_client::StartArgs {
-                config_file: koda_tui::user_config::file()?,
-                home: home.to_path_buf(),
-                project_root: project_root.to_path_buf(),
-                client_info,
-            })
-            .await?
-        }
-        koda_tui::backend::Backend::Shared { socket, start } => {
-            let how = koda_client::ensure::Ensure {
-                socket,
-                project_root,
-                koda: std::env::current_exe().context("couldn't find koda to start koda serve")?,
-                manage: *start,
-                running_turns: None,
-                client_info,
-            };
-            match koda_client::ensure::ensure(&how).await {
-                Ok((client, _)) => client,
-                Err(not_ready) => {
-                    anyhow::bail!("{}", not_ready.message(env!("CARGO_PKG_VERSION"), socket))
-                }
-            }
-        }
-    };
+    let client = one_off_client(backend, project_root, home, name).await?;
     // The host's own words say what went wrong.
     let host_error = |e: koda_client::RequestError| match e {
         koda_client::RequestError::Server { error, .. } => anyhow::anyhow!(error.message),
@@ -1372,6 +1353,50 @@ async fn archive_session(
     client.shutdown().await;
     println!("{}", done?);
     Ok(())
+}
+
+/// A client of the host the TUI would use, for one request and then exit:
+/// `koda archive`, `koda unarchive`, and the session lookup of `koda fork
+/// --worktree`. On the shared server it starts the server if it isn't up,
+/// as the TUI would.
+async fn one_off_client(
+    backend: &koda_tui::backend::Backend,
+    project_root: &Path,
+    home: &Path,
+    name: &str,
+) -> Result<koda_client::InProcessClient> {
+    let client_info = koda_client::protocol::initialize::ClientInfo {
+        name: name.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        title: None,
+    };
+    Ok(match backend {
+        koda_tui::backend::Backend::InProcess => {
+            koda_client::InProcessClient::start(koda_client::StartArgs {
+                config_file: koda_tui::user_config::file()?,
+                home: home.to_path_buf(),
+                project_root: project_root.to_path_buf(),
+                client_info,
+            })
+            .await?
+        }
+        koda_tui::backend::Backend::Shared { socket, start } => {
+            let how = koda_client::ensure::Ensure {
+                socket,
+                project_root,
+                koda: std::env::current_exe().context("couldn't find koda to start koda serve")?,
+                manage: *start,
+                running_turns: None,
+                client_info,
+            };
+            match koda_client::ensure::ensure(&how).await {
+                Ok((client, _)) => client,
+                Err(not_ready) => {
+                    anyhow::bail!("{}", not_ready.message(env!("CARGO_PKG_VERSION"), socket))
+                }
+            }
+        }
+    })
 }
 
 /// Where the TUI's host is, as Codex's TUI picks: Koda's shared server by
