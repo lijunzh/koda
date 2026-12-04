@@ -156,6 +156,9 @@ pub(crate) struct Parent<'a> {
     pub cancel: CancellationToken,
     pub sub_agent_cache: &'a crate::sub_agent_cache::SubAgentCache,
     pub bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
+    /// The session's agents table, where a blocking run's mailbox and stop
+    /// are held for a client ([`crate::tools::bg_agents::BgAgents::hold_blocking`]).
+    pub agents: std::sync::Arc<crate::tools::bg_agents::BgAgents>,
     pub mode: TrustMode,
     pub session_allows: &'a crate::trust::SessionAllows,
     /// Every agent in the session draws on one `WebSearch` budget, as in
@@ -212,6 +215,7 @@ impl<'a> Parent<'a> {
             cancel: turn.cancel.clone(),
             sub_agent_cache: turn.sub_agent_cache,
             bg_agents: turn.bg_agents,
+            agents: std::sync::Arc::clone(turn.tools.bg_registry.agents()),
             mode: turn.mode,
             session_allows: turn.session_allows,
             web_search_budget: turn.tools.web_search_budget(),
@@ -318,9 +322,9 @@ pub(crate) fn execute_sub_agent<'a>(
 /// What a sub-agent returns when it was stopped with the turn that called it.
 const CANCELLED_BY_PARENT: &str = "[cancelled by parent]";
 
-/// What it returns when it alone was stopped, at one of its approvals.
-const STOPPED: &str =
-    "[stopped: the user stopped this agent when it asked for approval; it did not finish]";
+/// What it returns when it alone was stopped: at one of its approvals, or
+/// by a client (`turn/interrupt` to its session).
+const STOPPED: &str = "[stopped: the user stopped this agent (at one of its approvals, or from its session's view); it did not finish]";
 
 /// Where [`run_sub_agent`] leaves its status emitter once it registers.
 type EndedSlot = std::sync::Arc<parking_lot::Mutex<Option<crate::child_agent::ChildStatusEmitter>>>;
@@ -893,6 +897,7 @@ fn run_sub_agent<'a>(
             cancel,
             sub_agent_cache,
             bg_agents,
+            agents,
             mode,
             session_allows,
             web_search_budget,
@@ -1049,6 +1054,15 @@ fn run_sub_agent<'a>(
             Setup::Ready(prepared) => *prepared,
             Setup::Failed(marker) => return Ok(marker),
         };
+        // A blocking run's mailbox and stop, held for a client from before
+        // its session is announced, so one that answers the announcement
+        // at once finds them (a background run's are its table entry's).
+        let mut blocking_inbox = None;
+        let _held = background.is_none().then(|| {
+            let (inbox, rx) = tokio::sync::mpsc::channel(crate::tools::bg_agents::INBOX_SIZE);
+            blocking_inbox = Some(rx);
+            agents.hold_blocking(&sub_session, inbox, cancel.clone())
+        });
         // From here the run is a turn of its own session, which its
         // clients see under that session's id, as Codex's child threads.
         sink.emit(EngineEvent::SubAgentSession {
@@ -1155,10 +1169,13 @@ fn run_sub_agent<'a>(
             let quiet = crate::engine::sink::SubAgentSink::new(sink);
             // A background agent's command channel carries `SendMessage`'s
             // messages, read as steering text between model calls; a
-            // blocking one has nobody to send it anything.
+            // blocking one's carries what a client sends to its session
+            // (`turn/steer`), until it ends.
             let mut cmd_rx = match background.and_then(|b| b.mailbox.lock().take()) {
                 Some(rx) => rx,
-                None => tokio::sync::mpsc::channel(1).1,
+                None => blocking_inbox
+                    .take()
+                    .unwrap_or_else(|| tokio::sync::mpsc::channel(1).1),
             };
             let mut steers = Vec::new();
             let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
@@ -1684,7 +1701,11 @@ fn spawn_run(
             // A background agent is never answered from the result cache:
             // continued or messaged, it isn't the same call twice.
             let cache = crate::sub_agent_cache::SubAgentCache::new();
+            let Some(agents) = table.upgrade() else {
+                return;
+            };
             let parent = Parent {
+                agents,
                 project_root: &project_root,
                 config: &config,
                 db: &db,

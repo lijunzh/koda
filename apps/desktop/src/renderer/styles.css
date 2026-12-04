@@ -3102,3 +3102,31 @@ button.link {
 .review-finding-away {
   border-bottom: 1px solid var(--border);
 }
+
+/* The sub-agent pane: its name and state with Stop, its turns, and a box
+   whose text goes to it. */
+.sub-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.sub-agent-head .spacer {
+  flex: 1;
+}
+.sub-agent-box {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.sub-agent-box textarea {
+  flex: 1;
+  font: inherit;
+  resize: none;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: inherit;
+}

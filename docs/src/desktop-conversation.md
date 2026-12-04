@@ -285,13 +285,22 @@ answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
 you collapse it, and **Hide**.
 
-**Background tasks** lists the session's background work in groups,
-**Running** and **Finished** with their counts: one row a command or
-sub-agent, with how long it ran, or **Failed** in red. A row opens to show
-the whole command and its folder, with **Stop** while it runs; ten finished
-show at first, then **Show more**, and the trash at the tab row's right
-clears them. Koda's server lists only what still runs, so the app keeps what
-finished while it is open.
+**Background tasks** lists the session's background work and its
+sub-agents, as Claude Code's tasks pane does, in groups, **Running** and
+**Finished** with their counts: one row a command or sub-agent (one Koda
+waits on, or one in the background), with how long it ran, or **Failed** in
+red. A command's row opens to show the whole command and its folder, with
+**Stop** while it runs; ten finished show at first, then **Show more**, and
+the trash at the tab row's right clears them. Koda's server lists only what
+still runs, so the app keeps what finished while it is open.
+
+A sub-agent's row opens it in the **Sub-agent** pane, as Claude Code opens
+one: its own session, its prompt and what it does as it goes, drawn as the
+conversation is, with **Stop** while it runs. Stop ends the sub-agent alone:
+Koda's turn goes on, told the agent was stopped. What you type in its box
+goes to the agent, which reads it at its next step, as Claude Code sends
+what you type in a sub-agent's view to it; once it has finished, the box is
+off.
 
 The
 **Activity panel** is the session's details, as Claude Code's is. With the

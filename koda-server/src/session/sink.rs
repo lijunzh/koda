@@ -510,6 +510,19 @@ impl HostSink {
                 None
             }
             event @ (EngineEvent::SubAgentStart { .. } | EngineEvent::Info { .. }) => Some(event),
+            // Text a client sent to its session (`turn/steer`), as it
+            // reaches the sub-agent: a user message of its turn, as a
+            // session's steering text is one of its own.
+            EngineEvent::SteerDelivered { texts } => {
+                if let Some(mut run) = state.children.remove(key) {
+                    let out = run
+                        .projector
+                        .user_message(vec![UserInput::text(texts.join("\n\n"))], Vec::new());
+                    Self::send_child(state, &run, out, &self.events);
+                    state.children.insert(key.to_string(), run);
+                }
+                None
+            }
             EngineEvent::ModelUsage { usage } => {
                 if let Some(mut run) = state.children.remove(key) {
                     let out = run.projector.project(

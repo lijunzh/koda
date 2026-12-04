@@ -198,10 +198,48 @@ pub enum Stop {
     Unknown,
 }
 
-/// The session's background agents.
+/// The session's background agents, and its blocking ones' runs by their
+/// sessions, which a client may message or stop.
 #[derive(Default)]
 pub struct BgAgents {
     inner: Mutex<HashMap<String, Entry>>,
+    /// Blocking sub-agents' runs going on, by their sessions: each one's
+    /// mailbox and its stop.
+    blocking: Mutex<
+        HashMap<
+            String,
+            (
+                tokio::sync::mpsc::Sender<crate::engine::EngineCommand>,
+                CancellationToken,
+            ),
+        >,
+    >,
+}
+
+/// How a message to a sub-agent's session went
+/// ([`BgAgents::steer_session`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionSteer {
+    /// Its run reads it at its next step.
+    Queued,
+    /// Its run already holds [`INBOX_SIZE`] messages it hasn't read.
+    Backlog,
+    /// No run of that session is going on.
+    NotRunning,
+}
+
+/// A blocking run's place in [`BgAgents`], given up when the run ends.
+pub struct BlockingRun {
+    table: std::sync::Weak<BgAgents>,
+    session: String,
+}
+
+impl Drop for BlockingRun {
+    fn drop(&mut self) {
+        if let Some(table) = self.table.upgrade() {
+            table.blocking.lock().remove(&self.session);
+        }
+    }
 }
 
 impl std::fmt::Debug for BgAgents {
@@ -407,6 +445,81 @@ impl BgAgents {
         entry.state = AgentState::Stopped;
         entry.notice = None;
         Stop::Stopped
+    }
+
+    /// A blocking sub-agent's run in `session`: a client's messages go to
+    /// `inbox`, and stopping it cancels `cancel`, until the guard drops.
+    pub fn hold_blocking(
+        self: &Arc<Self>,
+        session: &str,
+        inbox: tokio::sync::mpsc::Sender<crate::engine::EngineCommand>,
+        cancel: CancellationToken,
+    ) -> BlockingRun {
+        self.blocking
+            .lock()
+            .insert(session.to_string(), (inbox, cancel));
+        BlockingRun {
+            table: Arc::downgrade(self),
+            session: session.to_string(),
+        }
+    }
+
+    /// Hand a client's `message` to the sub-agent whose run goes on in
+    /// `session`, blocking or in the background, as its next step reads
+    /// steering text; as Codex's `turn/steer` reaches a child thread.
+    pub fn steer_session(&self, session: &str, message: &str) -> SessionSteer {
+        let command = crate::engine::EngineCommand::QueueNext {
+            text: message.to_string(),
+        };
+        let blocking = self
+            .blocking
+            .lock()
+            .get(session)
+            .map(|(inbox, _)| inbox.clone());
+        let inbox = blocking.or_else(|| {
+            self.inner
+                .lock()
+                .values()
+                .find(|e| {
+                    e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+                })
+                .map(|e| e.inbox.clone())
+        });
+        match inbox.map(|inbox| inbox.try_send(command)) {
+            Some(Ok(())) => SessionSteer::Queued,
+            Some(Err(tokio::sync::mpsc::error::TrySendError::Full(_))) => SessionSteer::Backlog,
+            Some(Err(tokio::sync::mpsc::error::TrySendError::Closed(_))) | None => {
+                SessionSteer::NotRunning
+            }
+        }
+    }
+
+    /// Whether a sub-agent's run goes on in `session`, blocking or in the
+    /// background.
+    pub fn session_running(&self, session: &str) -> bool {
+        self.blocking.lock().contains_key(session)
+            || self.inner.lock().values().any(|e| {
+                e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+            })
+    }
+
+    /// Stop the sub-agent whose run goes on in `session`; whether one was.
+    /// A blocking one's caller goes on with "stopped", as when it is
+    /// stopped at one of its approvals.
+    pub fn stop_session(&self, session: &str) -> bool {
+        if let Some((_, cancel)) = self.blocking.lock().get(session) {
+            cancel.cancel();
+            return true;
+        }
+        let id = self
+            .inner
+            .lock()
+            .iter()
+            .find(|(_, e)| {
+                e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+            })
+            .map(|(id, _)| id.clone());
+        id.is_some_and(|id| self.stop(&id) == Stop::Stopped)
     }
 
     /// Stop every running agent, as `/stop` does; how many there were.

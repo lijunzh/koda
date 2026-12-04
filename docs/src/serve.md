@@ -423,7 +423,15 @@ a parent's connections to a new child thread.
 - **Its approvals** are asked in the session that started it, naming it:
   `agent` has its `name`, a background agent's `id`, and its `sessionId`.
 - **Its usage** also counts in the starting session's `total` and `byAgent`.
-- **Read back:** `session/read` of its session gives its turns;
+- **Steering and stopping it,** as Codex's `turn/steer` and `turn/interrupt`
+  reach a child thread: `turn/steer` to its session hands the text to its
+  run, which reads it at its next step (a `userMessage` in its turn shows
+  it arrived); `turn/interrupt` to its session stops it alone, and the call
+  that started a blocking one answers that it was stopped. Both are refused
+  (`-32600`) once no run goes on in that session. Its session isn't opened
+  for them: it runs in the session that started it, which has to be open.
+- **Read back:** `session/read` of its session gives its turns, its last
+  one still `inProgress` while its run goes on;
   `session/list` with `parentSessionId` lists a session's sub-agents. The
   session they started keeps only its calls.
 

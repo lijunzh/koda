@@ -2,12 +2,59 @@
 // finished, ending as the server or this window said, newest first; a
 // non-zero exit or a signal reads "Failed".
 import { describe, expect, it } from 'vitest';
-import { clearFinished, endLabel, failed, type FinishedTask, runningTasks, type Task, tasksOf, update } from '../src/renderer/BackgroundTasks';
+import {
+  clearFinished,
+  endLabel,
+  failed,
+  type FinishedTask,
+  runningTasks,
+  type Task,
+  tasksOf,
+  update,
+  updateBlocking,
+} from '../src/renderer/BackgroundTasks';
 import { addEntries } from '../src/renderer/SidePanel';
 
 const task = (id: string, startedAt = 0): Task => ({ id, title: id, kind: 'command', detail: id, startedAt });
 
 describe('background tasks', () => {
+  it("lists blocking sub-agents with the server's list, each finishing when its call does", () => {
+    const s = 'session-blocking';
+    const agent = (id: string, sessionId: string | null): Task => ({
+      id,
+      title: `explore: ${id}`,
+      kind: 'agent',
+      detail: id,
+      agentName: 'explore',
+      startedAt: 1000,
+      sessionId,
+      blocking: true,
+    });
+    update(s, [task('cmd', 500)], new Map(), 1000);
+    updateBlocking(s, [agent('call-1', null)], 2000);
+    expect(tasksOf(s).running.map((t) => t.id)).toEqual(['call-1', 'cmd']);
+    // Its session, once its turn there has started; the same list otherwise.
+    updateBlocking(s, [agent('call-1', 'child')], 3000);
+    expect(tasksOf(s).running[0].sessionId).toBe('child');
+    const before = tasksOf(s);
+    updateBlocking(s, [agent('call-1', 'child')], 3500);
+    expect(tasksOf(s)).toBe(before);
+    // The server's list doesn't drop it, nor it the server's.
+    update(s, [task('cmd', 500)], new Map(), 4000);
+    expect(tasksOf(s).running.map((t) => t.id)).toEqual(['call-1', 'cmd']);
+    updateBlocking(s, [], 11_000);
+    expect(tasksOf(s).running.map((t) => t.id)).toEqual(['cmd']);
+    expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])).toEqual([['call-1', '10s']]);
+  });
+
+  it("names a background agent's session", () => {
+    const [agent] = runningTasks({
+      data: [],
+      agents: [{ agentId: 'a1', agentName: 'task', prompt: 'Do it', startedAt: 5, sessionId: 'child' }],
+    });
+    expect(agent).toMatchObject({ kind: 'agent', sessionId: 'child' });
+  });
+
   it('moves what left the list to Finished, with how it ended', () => {
     const s = 'session-a';
     update(s, [task('a', 1000), task('b', 2000), task('c', 3000)], new Map(), 4000);

@@ -924,6 +924,22 @@ impl Host {
                 let _ = reply.send(to_json(SessionUnsubscribeResponse { status }));
                 return;
             }
+            // A sub-agent's session isn't open here: its run goes on in the
+            // session that started it, which hands it the text or stops it,
+            // as Codex's `turn/steer` and `turn/interrupt` reach a child
+            // thread.
+            ClientRequest::TurnSteer { params, .. } if !self.is_open(&params.session_id) => {
+                let _ = reply.send(self.steer_sub_agent(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::TurnInterrupt { params, .. } if !self.is_open(&params.session_id) => {
+                let _ = reply.send(
+                    self.stop_sub_agent(&params.session_id)
+                        .await
+                        .and_then(to_json),
+                );
+                return;
+            }
             // The session's task answers these, a turn's start before its
             // first notification and an interrupt once the turn has stopped.
             ClientRequest::TurnStart { params, .. } => (
@@ -1010,6 +1026,80 @@ impl Host {
     /// The agent an open session runs.
     fn agent(&self, id: &str) -> Result<Arc<koda_core::agent::KodaAgent>, ErrorObject> {
         self.open_handles(id).map(|handles| handles.agent)
+    }
+
+    /// Whether session `id` is open here.
+    fn is_open(&self, id: &str) -> bool {
+        self.handles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id)
+    }
+
+    /// The agents table of the open session that started sub-agent session
+    /// `id`, where its run's mailbox and stop are.
+    async fn sub_agents_of(
+        &self,
+        id: &str,
+    ) -> Result<Arc<koda_core::tools::bg_agents::BgAgents>, ErrorObject> {
+        use koda_state::session_store::SessionStore;
+        let parent = self
+            .context
+            .db
+            .get_session(id)
+            .await
+            .map_err(|e| internal(format!("couldn't read session {id}: {e:#}")))?
+            .and_then(|session| session.parent_session_id)
+            .ok_or_else(|| invalid(format!("no open session {id:?}")))?;
+        let agent = self.agent(&parent).map_err(|_| {
+            invalid(format!(
+                "sub-agent session {id:?} isn't running: its parent isn't open"
+            ))
+        })?;
+        Ok(Arc::clone(agent.tools.bg_registry.agents()))
+    }
+
+    /// `turn/steer` to a sub-agent's session: its run reads the text at its
+    /// next step, as `SendMessage` reaches a background agent. Its turn's
+    /// id is the one answered: a blocking run's is its call's.
+    async fn steer_sub_agent(
+        &self,
+        params: koda_protocol::turn::TurnSteerParams,
+    ) -> Result<koda_protocol::turn::TurnSteerResponse, ErrorObject> {
+        use koda_core::tools::bg_agents::SessionSteer;
+        let text = koda_protocol::turn::text_of(&params.input);
+        if text.trim().is_empty() {
+            return Err(invalid("turn/steer needs text"));
+        }
+        let agents = self.sub_agents_of(&params.session_id).await?;
+        match agents.steer_session(&params.session_id, &text) {
+            SessionSteer::Queued => Ok(koda_protocol::turn::TurnSteerResponse {
+                turn_id: params.expected_turn_id,
+            }),
+            SessionSteer::Backlog => Err(invalid(
+                "the sub-agent holds as many messages as it takes; wait for it to read them",
+            )),
+            SessionSteer::NotRunning => Err(invalid(format!(
+                "no turn is running in sub-agent session {:?}",
+                params.session_id
+            ))),
+        }
+    }
+
+    /// `turn/interrupt` to a sub-agent's session: its run stops, and the
+    /// turn that called a blocking one goes on with "stopped".
+    async fn stop_sub_agent(
+        &self,
+        session: &str,
+    ) -> Result<koda_protocol::turn::TurnInterruptResponse, ErrorObject> {
+        let agents = self.sub_agents_of(session).await?;
+        if agents.stop_session(session) {
+            Ok(koda_protocol::turn::TurnInterruptResponse {})
+        } else {
+            Err(invalid(format!(
+                "no turn is running in sub-agent session {session:?}"
+            )))
+        }
     }
 
     fn open_handles(&self, id: &str) -> Result<crate::session::SessionHandles, ErrorObject> {
@@ -1469,7 +1559,14 @@ impl Host {
     /// or still open: laid over the stored turns as a join gets them, as
     /// Codex's `thread/read` merges a thread's active turn.
     async fn session_turns(&self, id: &str) -> Result<Vec<koda_protocol::turn::Turn>, ErrorObject> {
-        let (running, live) = self.settle(id).await;
+        let (open, live) = self.settle(id).await;
+        // A sub-agent's session isn't open here, but its run's turn may
+        // still be going on in the session that started it.
+        let running = open
+            || self
+                .sub_agents_of(id)
+                .await
+                .is_ok_and(|agents| agents.session_running(id));
         let mut turns = crate::history::turns(&self.context.db, id, running)
             .await
             .map_err(history_error)?;
