@@ -22,6 +22,11 @@ describe('relay', () => {
     expect(refusal('session/unarchive', { sessionId: 's' })).toBeNull();
     // Koda's notes, edited in the Memory window: the server picks the file.
     expect(refusal('session/memory/write', { sessionId: 's', scope: 'project', text: '## Build' })).toBeNull();
+    // The `/mcp` dialog's Reconnect and Sign out.
+    expect(refusal('config/mcpServer/reload', {})).toBeNull();
+    expect(refusal('mcpServer/oauth/logout', { name: 'linear' })).toBeNull();
+    // Sign-in goes through the main process, which opens the page itself.
+    expect(refusal('mcpServer/oauth/login', { name: 'linear' })).not.toBeNull();
     expect(refusal('session/delete', { sessionId: 's' })).toMatch(/isn't open to the page/);
   });
 

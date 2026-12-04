@@ -114,6 +114,8 @@ contextBridge.exposeInMainWorld('koda', {
   /** Forget the notes vault; resolves with null. */
   clearNotesVault: () => ipcRenderer.invoke('koda:clearNotesVault'),
   /** Show a session's folder in Finder: where it works, or the notes vault. */
+  /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
+  mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),
   revealFolder: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
     ipcRenderer.invoke('koda:revealFolder', target),
   /** Open a terminal in a session's folder: where it works, or the notes vault. */

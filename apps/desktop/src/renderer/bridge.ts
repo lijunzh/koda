@@ -73,6 +73,8 @@ interface KodaBridge {
   notesVault(): Promise<string | null>;
   pickNotesVault(): Promise<string | null>;
   clearNotesVault(): Promise<string | null>;
+  /** Sign in to MCP server `name`: its page opens in the browser. */
+  mcpSignIn(name: string): Promise<void>;
   revealFolder(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   openTerminal(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;

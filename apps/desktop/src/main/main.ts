@@ -31,6 +31,7 @@ import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
+import { mcpSignIn } from './mcp';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
@@ -295,6 +296,8 @@ async function main() {
       }),
   };
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
+  const mcpDeps = { request: (method: string, params: unknown) => conn.request(method, params), openExternal: (url: string) => shell.openExternal(url) };
+  ipcMain.handle('koda:mcpSignIn', guarded((name: unknown) => mcpSignIn(mcpDeps, name)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
   // Files attached to a prompt: picked, dropped, pasted or found by `@`.
   const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');

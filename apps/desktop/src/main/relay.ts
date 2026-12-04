@@ -34,6 +34,10 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'turn/interrupt',
   'modelProvider/list',
   'mcpServerStatus/list',
+  // The `/mcp` dialog: start the configured servers again (from the user's
+  // own config), and forget a server's sign-in.
+  'config/mcpServer/reload',
+  'mcpServer/oauth/logout',
   'agent/list',
   'skills/list',
 ]);
