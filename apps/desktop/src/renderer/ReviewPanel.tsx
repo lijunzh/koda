@@ -209,15 +209,17 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
       // Behind another tab of the side panel: not this pane's keys.
       if (!root.current || root.current.offsetParent === null) return;
       // Cmd+F with the keyboard in the conversation finds there instead.
-      if (find && document.activeElement?.closest('.conversation-column')) return;
+      if (find && root.current.ownerDocument.activeElement?.closest('.conversation-column')) return;
       const pane = root.current.closest('.pane');
       if (pane && !pane.classList.contains('focused') && document.querySelectorAll('.pane').length > 1) return;
       e.preventDefault();
       if (find) openSearch();
       else change({ files: !listShown });
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // The window the pane is in: its own, popped out.
+    const there = root.current?.ownerDocument.defaultView ?? window;
+    there.addEventListener('keydown', onKey);
+    return () => there.removeEventListener('keydown', onKey);
   });
 
   const send = async (all: LineComment[]) => {
@@ -256,8 +258,9 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
         void send(all);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const there = root.current?.ownerDocument.defaultView ?? window;
+    there.addEventListener('keydown', onKey);
+    return () => there.removeEventListener('keydown', onKey);
   });
 
   const views: Entry[] = [

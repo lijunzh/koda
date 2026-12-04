@@ -1,10 +1,12 @@
 // The side panel's panes: opened once, and the tab before takes a closed one's place.
 import { describe, expect, it } from 'vitest';
 import {
+  dockedPane,
   MINIMIZED_SIZE,
   minimizedPane,
   movedPane,
   nearestCorner,
+  poppedPane,
   savedWidth,
   saveWidth,
   type SideState,
@@ -85,5 +87,26 @@ describe('side panel', () => {
     expect(savedWidth(storage)).toBeNull();
     kept.set('koda.sidePanelWidth', 'wide');
     expect(savedWidth(storage)).toBeNull();
+  });
+
+  it('pops Changes, Files or the Terminal out of the tab row, and docks them back in front', () => {
+    const open: SideState = { tabs: ['changes', 'terminal', 'side'], active: 'terminal' };
+    const out = poppedPane(open, 'terminal');
+    expect(out.popped).toEqual(['terminal']);
+    expect(out.active).toBe('side');
+    expect(shownTabs(out)).toEqual(['changes', 'side']);
+    // Only those three; one popped out already stays as it is.
+    expect(poppedPane(open, 'side')).toBe(open);
+    expect(poppedPane(out, 'terminal')).toBe(out);
+    // Two at once.
+    const both = poppedPane(out, 'changes');
+    expect(both.popped).toEqual(['terminal', 'changes']);
+    expect(shownTabs(both)).toEqual(['side']);
+    // Dock: back in the row, in front.
+    expect(dockedPane(both, 'terminal')).toMatchObject({ popped: ['changes'], active: 'terminal' });
+    expect(dockedPane(open, 'terminal')).toBe(open);
+    // Its shortcut (or the "+") docks it too; closing it ends it.
+    expect(withPane(both, 'changes')).toMatchObject({ popped: ['terminal'], active: 'changes' });
+    expect(withoutPane(both, 'changes')).toMatchObject({ tabs: ['terminal', 'side'], popped: ['terminal'], active: 'side' });
   });
 });

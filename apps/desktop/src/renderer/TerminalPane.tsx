@@ -59,6 +59,101 @@ export function outputFor(message: RpcMessage, processId: string): Uint8Array | 
   return Uint8Array.from(atob(p.deltaBase64), (c) => c.charCodeAt(0));
 }
 
+/**
+ * A shell the pane started, kept while the pane moves: popping the pane out
+ * to a window of its own, or docking it back, draws it again there, and
+ * the new drawing takes the shell over, with what it printed so far.
+ */
+interface Shell {
+  processId: string | null;
+  /** The first line the pane writes: which shell, and where. */
+  intro: string;
+  /** What it printed, the last [`BACKLOG_BYTES`] of it, for a pane that takes it over. */
+  backlog: Uint8Array[];
+  size: number;
+  /** The line written when it ended, once it has. */
+  ended: string | null;
+  /** The drawing it prints to now, if any. */
+  sink: ((bytes: Uint8Array | string) => void) | null;
+  /** Closing it, if no drawing takes it over first. */
+  closing: ReturnType<typeof setTimeout> | null;
+  /** Stop hearing its output and its end. */
+  stop(): void;
+}
+
+/** The shells by session: one Terminal pane each. */
+const shells = new Map<string, Shell>();
+const BACKLOG_BYTES = 512 * 1024;
+/** How long a shell waits for its pane to be drawn again before it is closed. */
+const HANDOVER_MS = 1_000;
+
+function keep(shell: Shell, bytes: Uint8Array) {
+  shell.backlog.push(bytes);
+  shell.size += bytes.length;
+  while (shell.size > BACKLOG_BYTES && shell.backlog.length > 1) shell.size -= shell.backlog.shift()!.length;
+  shell.sink?.(bytes);
+}
+
+function close(sessionId: string, shell: Shell) {
+  if (shell.closing) clearTimeout(shell.closing);
+  shell.stop();
+  if (shells.get(sessionId) === shell) shells.delete(sessionId);
+  if (shell.processId && !shell.ended) void window.koda.terminalClose({ processId: shell.processId }).catch(() => {});
+}
+
+/** Start a shell for `sessionId`, its output kept as it comes. */
+function startShell(sessionId: string, unsandboxed: boolean, size: { rows: number; cols: number }): Shell {
+  // Output that comes before the page knows the shell's id waits for it.
+  const early: RpcMessage[] = [];
+  const shell: Shell = { processId: null, intro: '', backlog: [], size: 0, ended: null, sink: null, closing: null, stop: () => {} };
+  const say = (line: string) => {
+    shell.intro += line;
+    shell.sink?.(line);
+  };
+  const stopMessages = window.koda.onMessages((batch: RpcMessage[]) => {
+    for (const m of batch) {
+      if (!shell.processId) {
+        if (m.method === 'command/exec/outputDelta') early.push(m);
+        continue;
+      }
+      const bytes = outputFor(m, shell.processId);
+      if (bytes) keep(shell, bytes);
+    }
+  });
+  const stopExit = window.koda.onTerminalExited((exit) => {
+    if (exit.processId !== shell.processId) return;
+    shell.ended = `\r\n\x1b[2m[The shell ended${exit.exitCode === null ? '' : ` (${exit.exitCode})`}. ⋯ › Restart starts another.]\x1b[0m\r\n`;
+    shell.sink?.(shell.ended);
+  });
+  shell.stop = () => {
+    stopMessages();
+    stopExit();
+  };
+  shells.set(sessionId, shell);
+  void window.koda.terminalStart({ sessionId, unsandboxed, size }).then(
+    (opened) => {
+      if (!opened) {
+        say('\x1b[2mNot opened: the shell stays in the sandbox. ⋯ › Restart opens one there.\x1b[0m\r\n');
+        return;
+      }
+      shell.processId = opened.processId;
+      say(
+        opened.sandboxed
+          ? `\x1b[2mIn Koda's sandbox: writes only in ${opened.folder} and temporary folders; no network.\x1b[0m\r\n`
+          : `\x1b[33mOutside Koda's sandbox: this shell runs as you.\x1b[0m\r\n`,
+      );
+      for (const m of early.splice(0)) {
+        const bytes = outputFor(m, opened.processId);
+        if (bytes) keep(shell, bytes);
+      }
+      // A pane that closed meanwhile closes the shell it asked for.
+      if (shells.get(sessionId) !== shell) close(sessionId, shell);
+    },
+    (e: Error) => say(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
+  );
+  return shell;
+}
+
 /** The theme from the app's own colours. */
 function theme() {
   const css = getComputedStyle(document.documentElement);
@@ -81,6 +176,12 @@ export function TerminalPane({ sessionId, onActions }: Props) {
   const [finding, setFinding] = useState<string | null>(null);
   // Starting again: a new shell, sandboxed unless asked.
   const [run, setRun] = useState<{ n: number; unsandboxed: boolean }>({ n: 0, unsandboxed: false });
+  // Restart asks for a new shell; drawn again (popped out or docked), the pane takes its shell over.
+  const restarting = useRef(false);
+  const restart = (unsandboxed: boolean) => {
+    restarting.current = true;
+    setRun((r) => ({ n: r.n + 1, unsandboxed }));
+  };
 
   const change = (next: Partial<TerminalPrefs>) =>
     setPrefs((now) => {
@@ -144,71 +245,64 @@ export function TerminalPane({ sessionId, onActions }: Props) {
     fit.fit();
     term.current = t;
     search.current = find;
-    let processId: string | null = null;
-    let ended = false;
-    // Output that comes before the page knows the shell's id waits for it.
-    const early: RpcMessage[] = [];
-    const stopMessages = window.koda.onMessages((batch: RpcMessage[]) => {
-      for (const m of batch) {
-        if (!processId) {
-          if (m.method === 'command/exec/outputDelta') early.push(m);
-          continue;
-        }
-        const bytes = outputFor(m, processId);
-        if (bytes) t.write(bytes);
-      }
-    });
-    const stopExit = window.koda.onTerminalExited((exit) => {
-      if (exit.processId !== processId) return;
-      ended = true;
-      t.write(`\r\n\x1b[2m[The shell ended${exit.exitCode === null ? '' : ` (${exit.exitCode})`}. ⋯ › Restart starts another.]\x1b[0m\r\n`);
-    });
+    // The session's shell: the one this pane had, drawn again, or a new one.
+    let shell = shells.get(sessionId);
+    if (shell && restarting.current) {
+      close(sessionId, shell);
+      shell = undefined;
+    }
+    restarting.current = false;
+    const adopted = Boolean(shell);
+    if (shell) {
+      if (shell.closing) clearTimeout(shell.closing);
+      shell.closing = null;
+      t.write(shell.intro);
+      for (const bytes of shell.backlog) t.write(bytes);
+      if (shell.ended) t.write(shell.ended);
+    } else {
+      shell = startShell(sessionId, run.unsandboxed, { rows: t.rows, cols: t.cols });
+    }
+    const mine = shell;
+    mine.sink = (bytes) => t.write(bytes);
     lostShell.current = () => {
-      if (!processId || ended) return;
-      ended = true;
-      t.write("\r\n\x1b[2m[The shell ended with the connection to Koda's server. ⋯ › Restart starts another.]\x1b[0m\r\n");
+      if (!mine.processId || mine.ended) return;
+      mine.ended = "\r\n\x1b[2m[The shell ended with the connection to Koda's server. ⋯ › Restart starts another.]\x1b[0m\r\n";
+      t.write(mine.ended);
     };
     const typed = t.onData((data) => {
-      if (processId && !ended) void window.koda.terminalWrite({ processId, data }).catch(() => {});
+      if (mine.processId && !mine.ended) void window.koda.terminalWrite({ processId: mine.processId, data }).catch(() => {});
     });
     const selected = t.onSelectionChange(() => {
       if (copyOnSelect.current && t.hasSelection()) void navigator.clipboard.writeText(t.getSelection()).catch(() => {});
     });
-    const observer = new ResizeObserver(() => {
+    // The observer of the window the pane is in: a popped-out pane's own.
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver ?? ResizeObserver;
+    const observer = new Observer(() => {
       fit.fit();
-      if (processId && !ended) void window.koda.terminalResize({ processId, size: { rows: t.rows, cols: t.cols } }).catch(() => {});
+      if (mine.processId && !mine.ended) void window.koda.terminalResize({ processId: mine.processId, size: { rows: t.rows, cols: t.cols } }).catch(() => {});
     });
     observer.observe(el);
-    void window.koda
-      .terminalStart({ sessionId, unsandboxed: run.unsandboxed, size: { rows: t.rows, cols: t.cols } })
-      .then(
-        (opened) => {
-          if (!opened) {
-            t.write('\x1b[2mNot opened: the shell stays in the sandbox. ⋯ › Restart opens one there.\x1b[0m\r\n');
-            return;
-          }
-          processId = opened.processId;
-          t.write(
-            opened.sandboxed
-              ? `\x1b[2mIn Koda's sandbox: writes only in ${opened.folder} and temporary folders; no network.\x1b[0m\r\n`
-              : `\x1b[33mOutside Koda's sandbox: this shell runs as you.\x1b[0m\r\n`,
-          );
-          for (const m of early.splice(0)) {
-            const bytes = outputFor(m, opened.processId);
-            if (bytes) t.write(bytes);
-          }
+    if (adopted) t.focus();
+    else {
+      // Focus once the shell has said where it runs.
+      const first = mine.sink;
+      mine.sink = (bytes) => {
+        first(bytes);
+        if (mine.processId) {
+          mine.sink = first;
           t.focus();
-        },
-        (e: Error) => t.write(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
-      );
+        }
+      };
+    }
     return () => {
       lostShell.current = null;
       observer.disconnect();
       typed.dispose();
       selected.dispose();
-      stopMessages();
-      stopExit();
-      if (processId && !ended) void window.koda.terminalClose({ processId }).catch(() => {});
+      mine.sink = null;
+      // Drawn again elsewhere (popped out, docked), the pane takes the shell
+      // over; otherwise it closes.
+      mine.closing = setTimeout(() => close(sessionId, mine), HANDOVER_MS);
       t.dispose();
       term.current = null;
     };
@@ -271,13 +365,13 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       ),
     },
     { type: 'separator' },
-    { type: 'item', id: 'restart', label: 'Restart', description: "A new shell in Koda's sandbox", onPick: () => setRun((r) => ({ n: r.n + 1, unsandboxed: false })) },
+    { type: 'item', id: 'restart', label: 'Restart', description: "A new shell in Koda's sandbox", onPick: () => restart(false) },
     {
       type: 'item',
       id: 'outside',
       label: 'Open outside the sandbox…',
       description: 'A new shell that runs as you, after you confirm',
-      onPick: () => setRun((r) => ({ n: r.n + 1, unsandboxed: true })),
+      onPick: () => restart(true),
     },
   ];
 

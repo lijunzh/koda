@@ -305,6 +305,14 @@ Arrange the panes as in Claude Code's app:
   drag the corner nearest the conversation's middle to resize it. **Expand**
   in its header puts it back in the panel, in front. Minimizing another pane
   puts the first one back in the tab row.
+- **Pop out** Changes, Files or the Terminal with the button at the tab
+  row's right, to work across screens: the pane opens in a window of its
+  own, titled with the pane and the session, and leaves the tab row. The
+  conversation goes on in the main window. The Terminal keeps its shell,
+  and what it printed, as it moves. **Dock** in the window's header, or
+  closing the window, puts the pane back in the panel, in front; so does
+  its shortcut. The windows close with the app's window, or when you open
+  another session in it.
 
 **Background tasks** lists the session's background work and its
 sub-agents, as Claude Code's tasks pane does, in groups, **Running** and

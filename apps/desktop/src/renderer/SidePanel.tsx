@@ -9,7 +9,8 @@
 // shell or a side chat goes on while another tab is in front. Koda's
 // panes, in Claude's order: Changes, Browser, Files, Terminal; Side chat,
 // Background tasks, Plan.
-import { type PointerEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { type PointerEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChangesIcon,
   ChatIcon,
@@ -20,12 +21,15 @@ import {
   GlobeIcon,
   ListIcon,
   MinimizeIcon,
+  PopOutIcon,
+  DockIcon,
   PanelIcon,
   PlusIcon,
   TasksIcon,
   TerminalIcon,
 } from './Icons';
 import { type Entry, MenuButton } from './Menu';
+import { openPaneWindow, type PaneWindow, paneWindowName } from './paneWindow';
 
 export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'plan' | 'agent';
 
@@ -45,6 +49,8 @@ export interface SideState {
   active: PaneKind | null;
   /** A pane kept small in a corner of the conversation (Minimize), out of the tab row. */
   minimized?: Minimized | null;
+  /** The panes in windows of their own (Pop out), out of the tab row. */
+  popped?: PaneKind[];
 }
 
 /** The corners of the conversation a minimized pane may sit in. */
@@ -65,9 +71,26 @@ export const MINIMIZABLE: readonly PaneKind[] = ['terminal', 'browser', 'side'];
 export const MINIMIZED_SIZE = { width: 380, height: 240 };
 export const MINIMIZED_LEAST = { width: 240, height: 140 };
 
-/** The tabs the row shows: the open panes but the minimized one. */
+/** The panes Pop out puts in a window of their own, as Claude Code's diff and terminal. */
+export const POPPABLE: readonly PaneKind[] = ['changes', 'files', 'terminal'];
+
+/** The tabs the row shows: the open panes but the minimized one and those popped out. */
 export function shownTabs(state: SideState): PaneKind[] {
-  return state.tabs.filter((t) => t !== state.minimized?.kind);
+  return state.tabs.filter((t) => t !== state.minimized?.kind && !state.popped?.includes(t));
+}
+
+/** Put `kind` in a window of its own; the tab before it comes to the front. */
+export function poppedPane(state: SideState, kind: PaneKind): SideState {
+  if (!state.tabs.includes(kind) || !POPPABLE.includes(kind) || state.popped?.includes(kind)) return state;
+  const next = { ...state, popped: [...(state.popped ?? []), kind] };
+  const shown = shownTabs(next);
+  return { ...next, active: state.active === kind ? (shown.at(-1) ?? null) : state.active };
+}
+
+/** Dock a popped-out pane back in the panel, in front. */
+export function dockedPane(state: SideState, kind: PaneKind): SideState {
+  if (!state.popped?.includes(kind)) return state;
+  return { ...state, popped: state.popped.filter((k) => k !== kind), active: kind };
 }
 
 /** The sub-agent pane: opened from Background tasks, so neither listed nor in the "+". */
@@ -84,6 +107,7 @@ export function withPane(state: SideState, kind: PaneKind): SideState {
     tabs: state.tabs.includes(kind) ? state.tabs : [...state.tabs, kind],
     active: kind,
     minimized: state.minimized?.kind === kind ? null : state.minimized,
+    popped: state.popped?.filter((k) => k !== kind),
   };
 }
 
@@ -91,8 +115,9 @@ export function withPane(state: SideState, kind: PaneKind): SideState {
 export function withoutPane(state: SideState, kind: PaneKind): SideState {
   const tabs = state.tabs.filter((t) => t !== kind);
   const minimized = state.minimized?.kind === kind ? null : state.minimized;
-  const shown = tabs.filter((t) => t !== minimized?.kind);
-  return { tabs, active: state.active === kind ? (shown.at(-1) ?? null) : state.active, minimized };
+  const popped = state.popped?.filter((k) => k !== kind);
+  const shown = tabs.filter((t) => t !== minimized?.kind && !popped?.includes(t));
+  return { tabs, active: state.active === kind ? (shown.at(-1) ?? null) : state.active, minimized, popped };
 }
 
 /** Move tab `kind` to where tab `to` is, as a drag of its tab drops it there. */
@@ -111,7 +136,7 @@ export function movedPane(state: SideState, kind: PaneKind, to: PaneKind): SideS
  */
 export function minimizedPane(state: SideState, kind: PaneKind): SideState {
   if (!state.tabs.includes(kind) || !MINIMIZABLE.includes(kind)) return state;
-  const shown = state.tabs.filter((t) => t !== kind);
+  const shown = state.tabs.filter((t) => t !== kind && !state.popped?.includes(t));
   return {
     ...state,
     active: state.active === kind ? (shown.at(-1) ?? null) : state.active,
@@ -160,8 +185,11 @@ interface Props {
   onExpand(expanded: boolean): void;
   /** Hide the panel (Cmd+.). */
   onHide(): void;
-  /** Whether the panel is hidden, drawn only for its minimized pane. */
+  /** Whether the panel is hidden, drawn only for its minimized or popped-out panes. */
   collapsed?: boolean;
+  /** The session's id and title, for a popped-out pane's window. */
+  sessionId?: string;
+  title?: string;
   /** What a pane shows. */
   render(kind: PaneKind): ReactNode;
   /** The buttons the pane in front offers, at the right of the tabs. */
@@ -214,8 +242,24 @@ function placed(m: Minimized, box: Box) {
   return { left, top, width, height };
 }
 
-export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, render, actions }: Props) {
+export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, sessionId, title, render, actions }: Props) {
   const panel = useRef<HTMLElement>(null);
+  // The popped-out panes' windows, and the state as it is now, for a window
+  // the user closes (it docks its pane back).
+  const windows = useRef(new Map<PaneKind, PaneWindow>());
+  const latest = useRef({ state, onState });
+  latest.current = { state, onState };
+  const popOut = (kind: PaneKind) => {
+    const label = paneOf(kind).label;
+    const opened = openPaneWindow(paneWindowName(sessionId ?? 'session', kind), title ? `${label} — ${title}` : label, () => {
+      windows.current.delete(kind);
+      latest.current.onState(dockedPane(latest.current.state, kind));
+    });
+    if (!opened) return;
+    windows.current.set(kind, opened);
+    onState(poppedPane(state, kind));
+  };
+  const dock = (kind: PaneKind) => onState(dockedPane(state, kind));
   const [width, setWidth] = useState<number | null>(() => savedWidth(localStorage));
   const [dragging, setDragging] = useState<PaneKind | null>(null);
   const minimized = state.minimized ?? null;
@@ -384,6 +428,16 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
               <MinimizeIcon />
             </button>
           )}
+          {active && POPPABLE.includes(active) && (
+            <button
+              className="icon-button"
+              aria-label={`Pop out ${paneOf(active).label}`}
+              title="Pop out into its own window"
+              onClick={() => popOut(active)}
+            >
+              <PopOutIcon />
+            </button>
+          )}
           {tabs.length > 0 && (
             <button
               className="icon-button"
@@ -402,6 +456,14 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
       </div>
       {/* Every open pane stays drawn, the minimized one in its corner. */}
       {state.tabs.map((kind) => {
+        const popped = state.popped?.includes(kind) ? windows.current.get(kind) : undefined;
+        if (popped) {
+          return (
+            <PoppedOut key={kind} kind={kind} window={popped} onDock={() => dock(kind)} actions={actions?.(kind)}>
+              {render(kind)}
+            </PoppedOut>
+          );
+        }
         if (kind === minimized?.kind) {
           const pane = paneOf(kind);
           const at = box ? placed(minimized, box) : null;
@@ -454,5 +516,45 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
         </div>
       )}
     </aside>
+  );
+}
+
+/**
+ * A pane in its own window: its header names it, with the pane's own
+ * buttons and Dock, which puts it back in the side panel. The window closes
+ * when the pane leaves it.
+ */
+function PoppedOut({
+  kind,
+  window: popped,
+  onDock,
+  actions,
+  children,
+}: {
+  kind: PaneKind;
+  window: PaneWindow;
+  onDock(): void;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  useEffect(() => () => popped.close(), [popped]);
+  const pane = paneOf(kind);
+  return createPortal(
+    <div className="pane-window-pane" data-testid="popped-out-pane" data-pane={kind}>
+      <div className="side-tabs pane-window-head">
+        <span className="pane-window-title">
+          {pane.icon}
+          {pane.label}
+        </span>
+        <div className="side-actions">
+          {actions}
+          <button className="icon-button" aria-label={`Dock ${pane.label}`} title="Dock in the side panel" onClick={onDock}>
+            <DockIcon />
+          </button>
+        </div>
+      </div>
+      <div className="side-body">{children}</div>
+    </div>,
+    popped.root,
   );
 }

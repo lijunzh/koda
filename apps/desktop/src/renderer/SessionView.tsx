@@ -670,13 +670,18 @@ export function SessionView({
           </div>
           )}
         </div>
-        {(sideShown || side.minimized) && transcript && (
+        {(sideShown || side.minimized || Boolean(side.popped?.length)) && transcript && (
           <SidePanel
             collapsed={!sideShown}
+            sessionId={selected.id}
+            title={name}
             state={side}
             onState={(next) => {
               // Expand on a minimized pane brings the hidden panel back with it.
-              const back = side.minimized && !next.minimized && next.tabs.includes(side.minimized.kind);
+              // So does Dock on a popped-out pane, or closing its window.
+              const back =
+                (side.minimized && !next.minimized && next.tabs.includes(side.minimized.kind)) ||
+                (side.popped ?? []).some((kind) => !next.popped?.includes(kind) && next.tabs.includes(kind));
               if (back && !sideShown) setSideShown(true);
               setSide(next);
             }}

@@ -157,6 +157,8 @@ export function MenuButton({ label, children, entries, up, right, hotkey, classN
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hotkey]);
+  // The window the menu is in: a popped-out pane's has its own clicks and keys.
+  const view = () => anchor.current?.ownerDocument.defaultView ?? window;
   useEffect(() => {
     if (!open) return;
     const outside = (e: MouseEvent) => {
@@ -176,13 +178,14 @@ export function MenuButton({ label, children, entries, up, right, hotkey, classN
       }
     };
     const away = () => setOpen(false);
-    window.addEventListener('mousedown', outside);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('blur', away);
+    const there = view();
+    there.addEventListener('mousedown', outside);
+    there.addEventListener('keydown', onKey);
+    there.addEventListener('blur', away);
     return () => {
-      window.removeEventListener('mousedown', outside);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', away);
+      there.removeEventListener('mousedown', outside);
+      there.removeEventListener('keydown', onKey);
+      there.removeEventListener('blur', away);
     };
   }, [open, entries]);
   return (
