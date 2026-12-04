@@ -62,9 +62,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
           components: rustfmt
       # No rust-cache — fmt doesn't compile anything. Skipping cache saves
       # the ~10s setup overhead and keeps the job at ~30s end-to-end.
@@ -90,10 +93,14 @@ jobs:
         run: scripts/check_crate_keywords.sh
 
       # Toolchain pin guard: every dtolnay/rust-toolchain step in every
-      # workflow must install exactly the channel pinned in
-      # rust-toolchain.toml. A step without a `toolchain:` input falls
-      # back to floating `stable`, which is how rustc 1.99's new clippy
-      # lints turned CI red with no code change. Pure text scan, ~50ms.
+      # workflow must install the channel pinned in rust-toolchain.toml,
+      # read by the step before it (`id: pin`), and the workspace's
+      # `rust-version` must be that channel too. A step without a
+      # `toolchain:` input falls back to floating `stable`, which is how
+      # rustc 1.99's new clippy lints turned CI red with no code change.
+      # Reading the pin, a bump touches only rust-toolchain.toml and
+      # Cargo.toml, which the scheduled bump (rust-bump.yml) can push with
+      # the workflow's own token. Pure text scan, ~50ms.
       - name: Check toolchain pin
         run: |
           pinned=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
@@ -101,7 +108,14 @@ jobs:
             echo "::error::rust-toolchain.toml has no channel line."
             exit 1
           fi
-          drift=$(awk -v want="$pinned" '
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$msrv" != "$pinned" ]; then
+            echo "::error::Cargo.toml's rust-version ($msrv) isn't rust-toolchain.toml's channel ($pinned)."
+            exit 1
+          fi
+          # Split so Actions doesn't read it as an expression of its own.
+          want='$''{{ steps.pin.outputs.channel }}'
+          drift=$(awk -v want="$want" '
             function report() {
               if (got != want) print loc " installs " (got == "" ? "floating stable (no toolchain input)" : got)
               open = 0
@@ -109,15 +123,14 @@ jobs:
             FNR == 1 && open { report() }
             /uses: dtolnay\/rust-toolchain@/ { if (open) report(); open = 1; got = ""; loc = FILENAME ":" FNR; next }
             open && /^ *- / { report() }
-            open && /^ *toolchain:/ { got = $2; gsub(/"/, "", got) }
+            open && /^ *toolchain:/ { got = $0; sub(/^ *toolchain: */, "", got); sub(/ *#.*/, "", got) }
             END { if (open) report() }
           ' .github/workflows/*.yml)
           if [ -n "$drift" ]; then
-            echo "::error::Workflow toolchain drifts from rust-toolchain.toml ($pinned):"
+            echo "::error::A workflow installs another toolchain than rust-toolchain.toml's ($pinned): use the pin step's output."
             echo "$drift"
             exit 1
           fi
-
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -132,10 +145,13 @@ jobs:
         run: scripts/ci_rust_scope.sh
         env:
           EVENT: ${{ github.event_name }}
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
           components: clippy
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         if: steps.scope.outputs.run == 'true'
@@ -162,10 +178,13 @@ jobs:
         run: scripts/ci_rust_scope.sh
         env:
           EVENT: ${{ github.event_name }}
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
@@ -203,10 +222,13 @@ jobs:
         run: scripts/ci_rust_scope.sh
         env:
           EVENT: ${{ github.event_name }}
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
@@ -387,10 +409,13 @@ jobs:
         run: scripts/ci_rust_scope.sh
         env:
           EVENT: ${{ github.event_name }}
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
@@ -461,10 +486,13 @@ jobs:
             echo "::notice title=Security Audit skipped::No Cargo.lock, Cargo.toml or .cargo/audit.toml change in this PR. main is audited weekly by audit.yml."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Read the toolchain pin
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
       # A prebuilt cargo-audit: `cargo install` compiled it from source each
       # time a cache missed. It reads Cargo.lock and builds nothing, so the
       # job needs no Rust cache.
@@ -530,10 +558,14 @@ jobs:
             echo "::notice title=Desktop app::No change the koda serve test exercises; it runs on main and nightly."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Read the toolchain pin
+        id: pin
+        working-directory: .  # this job's steps run in apps/desktop
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
         with:
-          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:

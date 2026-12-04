@@ -1,0 +1,65 @@
+name: Rust bump
+
+# Once a week, move the toolchain pin to the newest stable Rust in a pull
+# request of its own ("Toolchain: Rust X.Y.Z"), as the pin's comment in
+# rust-toolchain.toml asks a bump to be: one deliberate change that CI
+# checks (fmt, clippy with -D warnings, the tests) on the new release. It
+# merges itself once CI is green (Lijun, 2026-12-04: "Auto-merge on
+# green"); when a new release's lints fail it, it stays open for the fix,
+# pushed to its branch. Every workflow reads the pin from
+# rust-toolchain.toml, so the bump touches only that file and Cargo.toml's
+# rust-version, which this workflow's own token may push.
+
+on:
+  schedule:
+    # Mondays, off-peak. Rust releases every six weeks, on a Thursday.
+    - cron: '23 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write       # push the bump's branch
+  pull-requests: write  # open the pull request and turn on auto-merge
+  actions: write        # start CI on it (see below)
+
+concurrency:
+  group: rust-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump the Rust toolchain
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Move the pin to the newest stable Rust
+        id: bump
+        run: echo "version=$(scripts/rust_bump.sh)" >> "$GITHUB_OUTPUT"
+      - name: Open the pull request
+        if: steps.bump.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          branch="rust-$VERSION"
+          # Opened already, by an earlier run: leave it to its CI.
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch exists; nothing to do."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -qam "Toolchain: Rust $VERSION"
+          git push -q origin "$branch"
+          gh pr create --base main --head "$branch" --title "Toolchain: Rust $VERSION" --body "$(cat <<BODY
+          Moves the toolchain pin to Rust $VERSION, the newest stable: \`channel\` in rust-toolchain.toml and the workspace's \`rust-version\`, which every workflow reads.
+
+          Opened by the weekly Rust bump (\`.github/workflows/rust-bump.yml\`). It merges itself once CI is green; if the new release's lints fail it, push the fixes to this branch.
+          BODY
+          )"
+          gh pr merge "$branch" --auto --squash
+          # A pull request this token opens starts no workflow, so CI is
+          # started by hand; its checks land on the branch's commit, where
+          # the ruleset's "CI required" reads them.
+          gh workflow run ci.yml --ref "$branch"
