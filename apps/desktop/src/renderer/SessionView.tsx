@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
@@ -7,7 +7,8 @@ import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
-import { Conversation, ShowChange } from './Conversation';
+import { CodeReview, Conversation, type ReviewActions, ShowChange } from './Conversation';
+import { type Finding, fixMessage, loadDismissed, parseReview, saveDismissed, sendText } from './codeReview';
 import type { TurnDiffs } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { NextStepBox } from './NextStep';
@@ -15,7 +16,7 @@ import { PlanPanel } from './Plan';
 import { Requests } from './RequestCards';
 import type { Pending } from './requests';
 import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
-import { ReviewPanel } from './ReviewPanel';
+import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
@@ -231,6 +232,59 @@ export function SessionView({
     setSideShown(true);
   };
   /** `/init`'s prompt, the TUI's words; null, or why it couldn't start. */
+  // Code reviews' cards and their walk through Changes, as Claude Code's:
+  // the findings dismissed (kept by review), and the review being walked.
+  const [dismissed, setDismissed] = useState<Record<string, number[]>>({});
+  const dismissedOf = useCallback(
+    (itemId: string) => new Set(dismissed[itemId] ?? loadDismissed(localStorage, itemId)),
+    [dismissed],
+  );
+  const [walking, setWalking] = useState<{ itemId: string; findings: Finding[]; at: number } | null>(null);
+  useEffect(() => setWalking(null), [selected.id]);
+  const fix = (findings: Finding[]) =>
+    void sendText(selected.id, transcript ?? null, fixMessage(findings, folder)).catch(failed);
+  const reviewActions = useMemo<ReviewActions | null>(
+    () =>
+      archived
+        ? null
+        : {
+            cwd: folder,
+            dismissed: dismissedOf,
+            walk: (itemId, text) => {
+              const findings = parseReview(text).findings;
+              const gone = dismissedOf(itemId);
+              const first = findings.find((f) => !gone.has(f.index)) ?? findings[0];
+              if (!first) return;
+              setWalking({ itemId, findings, at: first.index });
+              showChanges();
+            },
+            apply: (itemId, text) => {
+              const gone = dismissedOf(itemId);
+              const open = parseReview(text).findings.filter((f) => !gone.has(f.index));
+              if (open.length) fix(open);
+            },
+          },
+    // `fix` and `showChanges` are this render's; what they use is listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [archived, folder, dismissedOf, selected.id, transcript],
+  );
+  const walk: Walk | null = walking && {
+    findings: walking.findings,
+    dismissed: dismissedOf(walking.itemId),
+    at: walking.at,
+    onStep: (at) => setWalking((w) => (w ? { ...w, at } : w)),
+    onFix: (finding) => fix([finding]),
+    onDismiss: (finding) => {
+      const now = [...dismissedOf(walking.itemId), finding.index];
+      saveDismissed(localStorage, walking.itemId, now);
+      setDismissed((d) => ({ ...d, [walking.itemId]: now }));
+      // On to the next finding still open, as stepping through them goes.
+      const next = walking.findings.find((f) => f.index > finding.index && !now.includes(f.index));
+      if (next) setWalking((w) => (w ? { ...w, at: next.index } : w));
+    },
+    onClose: () => setWalking(null),
+  };
+
   const draftInstructions = (): string | null => {
     if (running) return 'A turn is running: draft the instructions when it ends.';
     void call('turn/start', { sessionId: selected.id, input: [{ type: 'text', text: INIT_PROMPT }] }).catch(failed);
@@ -376,6 +430,11 @@ export function SessionView({
       case 'diff':
         showChanges();
         return null;
+      case 'review':
+        // As the TUI's: the changes, or the branch, commit or instructions named.
+        if (running) return 'A turn is running: review when it ends.';
+        shown(window.koda.startReview(id, args));
+        return null;
       case 'mcp':
         // As Claude Code's app: the MCP servers dialog. `reconnect` reloads
         // them at once, as the TUI's; `verbose` opens every server's details.
@@ -512,6 +571,7 @@ export function SessionView({
             {floatingDetails && details(true)}
             {transcript && (
               <ShowChange.Provider value={showChange}>
+                <CodeReview.Provider value={reviewActions}>
                 <Conversation
                   transcript={transcript}
                   view={view}
@@ -520,6 +580,7 @@ export function SessionView({
                     shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
                   }
                 />
+                </CodeReview.Provider>
               </ShowChange.Provider>
             )}
           </div>
@@ -586,6 +647,7 @@ export function SessionView({
                 <ReviewPanel
                   key={selected.id}
                   focus={focus}
+                  walk={walk}
                   sessionId={selected.id}
                   cwd={folder}
                   transcript={transcript}

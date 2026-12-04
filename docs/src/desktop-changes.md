@@ -46,3 +46,24 @@ To comment, hover a line and click the **+** beside its number. Enter adds
 the comment. Cmd+Enter, or **Send**, sends all your comments to Koda as one
 message, each with its file, line number and the line itself. If a turn is
 running, they're added to it; otherwise they start the next turn.
+
+## Code review
+
+`/review` has a reviewer look at the changes, as the TUI's
+[`/review`](./commands.md#review) does: the working tree's changes, or a
+branch, commit or instructions you name. Its findings arrive in the
+conversation as a **Code review** card, as in Claude Code's desktop app: the
+reviewer's verdict, then each finding, grouped by file, with its lines and
+why it matters. The card stands for the reply that would repeat it.
+
+- **Walk through in changes** opens Changes and steps through the findings
+  one at a time: each shows under its line, and the bar above the diff says
+  which one is in front, with arrows for the one before and the one after.
+  On a finding, **Fix this one** asks Koda to fix it, and **Dismiss** sets it
+  aside and moves on. A finding outside the changes shown (in a commit's
+  review, say) shows under the bar instead.
+- **Apply fixes** asks Koda to fix every finding you haven't dismissed.
+
+Fixes are ordinary prompts, so they go through the session's mode as any
+prompt does; you can also ask in the prompt box. Dismissed findings stay
+dismissed when you come back to the session.

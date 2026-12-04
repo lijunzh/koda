@@ -128,20 +128,25 @@ describe('rows', () => {
     expect(group.failed).toBe(1);
   });
 
-  it("shows a review as a marker with the reviewer's calls under it, and its findings once", () => {
+  it("shows a review as a marker with the reviewer's calls under it, then its Code review card in place of the reply", () => {
     const entered = { type: 'enteredReviewMode', id: id(), review: 'current changes' };
+    const exited = { type: 'exitedReviewMode', id: id(), review: 'Looks fine.' };
     const items = [
       user('/review'),
       entered,
       call('Read', { arguments: { file_path: '/a/lib.rs' }, parentItemId: entered.id }),
-      { type: 'exitedReviewMode', id: id(), review: 'Looks fine.' },
+      exited,
       say('Looks fine.'),
     ];
     const rows = turnRows(turn(items), 'normal');
-    expect(kinds(rows)).toEqual(['user', 'compaction', 'lookups:Read 1 file', 'message']);
+    expect(kinds(rows)).toEqual(['user', 'compaction', 'lookups:Read 1 file', 'review']);
     const marker = rows[1] as Extract<Row, { kind: 'compaction' }>;
     expect(marker.text).toBe('Code review: current changes');
-    expect(kinds(turnRows(turn(items), 'verbose'))).toEqual(['user', 'compaction', 'tool', 'message']);
+    expect(rows[3]).toEqual({ kind: 'review', key: exited.id, text: 'Looks fine.', hint: 'current changes' });
+    expect(kinds(turnRows(turn(items), 'verbose'))).toEqual(['user', 'compaction', 'tool', 'review']);
+    // The reply hides while it streams the review's words, and shows once it says more.
+    expect(kinds(turnRows(turn([...items.slice(0, 4), say('Looks')]), 'normal')).at(-1)).toBe('review');
+    expect(kinds(turnRows(turn([...items.slice(0, 4), say('Something else.')]), 'normal')).at(-1)).toBe('message');
   });
 
   it('shows every item in the Verbose view', () => {

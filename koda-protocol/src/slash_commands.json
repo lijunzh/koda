@@ -128,7 +128,8 @@
   {
     "name": "review",
     "description": "Review the current changes, or a branch, commit or instructions you name",
-    "app": "later"
+    "argumentHint": "[branch | commit | instructions]",
+    "app": "yes"
   },
   {
     "name": "resume",

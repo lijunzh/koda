@@ -12,9 +12,12 @@
 // "⋯" menu with both, folding every file, word wrap and Refresh. The file
 // list is a column of the changed files with their counts, new ones in
 // green, the one in view marked; under it, what the pane can show (all
-// changes, or a turn's own edits), where Claude's lists commits.
+// changes, or a turn's own edits), where Claude's lists commits. A code
+// review's Walk through in changes, as Claude's: each finding at its line,
+// one at a time, with Fix this one and Dismiss.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from './bridge';
+import type { Finding } from './codeReview';
 import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessage, type TurnDiffs, turnDiff } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
@@ -33,6 +36,30 @@ interface Props {
   working: WorkingTreeState;
   /** A file to show, as a change clicked in the conversation names it (its path, absolute or not); `n` counts the clicks. */
   focus?: { path: string; n: number } | null;
+  /** A code review being walked through, from its card. */
+  walk?: Walk | null;
+}
+
+/** A code review's walk through the changes: its findings, the one in front, and what can be done with each. */
+export interface Walk {
+  findings: Finding[];
+  dismissed: ReadonlySet<number>;
+  /** The finding in front, by its index. */
+  at: number;
+  onStep(index: number): void;
+  onFix(finding: Finding): void;
+  onDismiss(finding: Finding): void;
+  onClose(): void;
+}
+
+/** Where `finding` shows in `file`: after the last line in its range, or at the file's top (-1) when none is shown. */
+export function findingLine(file: DiffFile, finding: Finding): number {
+  if (finding.start === null || finding.end === null) return -1;
+  let found = -1;
+  file.lines.forEach((line, i) => {
+    if (line.newLine !== null && line.newLine >= finding.start! && line.newLine <= finding.end!) found = i;
+  });
+  return found;
 }
 
 /** The file of `files` that `path` names: the same path, or one it ends in (an absolute path against the repository's). */
@@ -45,7 +72,7 @@ type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
-export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus }: Props) {
+export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus, walk }: Props) {
   // The turns that changed something, the latest first.
   const changed = useMemo(
     () =>
@@ -121,6 +148,24 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus 
     // `goTo` is this render's; `files` changing brings the file in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, files]);
+
+  // The review's finding in front: its file unfolded, and the finding in view.
+  const walkFinding = walk ? walk.findings.find((f) => f.index === walk.at) : undefined;
+  const walkFile = walkFinding?.path ? fileFor(files, walkFinding.path) : undefined;
+  useEffect(() => {
+    if (!walkFinding || !walkFile) return;
+    unfold(walkFile.path);
+    requestAnimationFrame(() =>
+      body.current?.querySelector(`[data-finding="${walkFinding.index}"]`)?.scrollIntoView({ block: 'center' }),
+    );
+    // `unfold` is this render's; the finding and its file are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [walkFinding, walkFile]);
+  const walkStep = (by: number) => {
+    if (!walk || !walk.findings.length) return;
+    const i = walk.findings.findIndex((f) => f.index === walk.at);
+    walk.onStep(walk.findings[(i + by + walk.findings.length) % walk.findings.length].index);
+  };
 
   // The current match: its file unfolded, and the match in view.
   useEffect(() => {
@@ -340,6 +385,34 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus 
           here, by turn.
         </p>
       )}
+      {walk && (
+        <div className="review-walk" data-testid="review-walk">
+          <span>
+            Finding {walk.findings.findIndex((f) => f.index === walk.at) + 1} of {walk.findings.length}
+            {walkFinding && !walkFile && (
+              <span className="meta">
+                {' '}
+                · not in these changes{walkFinding.path ? `: ${walkFinding.path}:${walkFinding.start}` : ''}
+              </span>
+            )}
+          </span>
+          <span className="spacer" />
+          <button className="icon-button" aria-label="Previous finding" onClick={() => walkStep(-1)}>
+            <ChevronUpIcon size={16} />
+          </button>
+          <button className="icon-button" aria-label="Next finding" onClick={() => walkStep(1)}>
+            <ChevronDownIcon size={16} />
+          </button>
+          <button className="icon-button" aria-label="End the walk through" onClick={walk.onClose}>
+            <CloseIcon />
+          </button>
+        </div>
+      )}
+      {walk && walkFinding && !walkFile && (
+        <div className="review-finding-away">
+          <FindingRow finding={walkFinding} walk={walk} />
+        </div>
+      )}
       <div className="review-body">
         <div className="review-files" ref={body} onScroll={spy}>
           {files.map((file) => (
@@ -351,6 +424,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus 
               query={query ?? ''}
               current={current?.path === file.path ? current : null}
               comments={comments.filter((c) => c.path === file.path)}
+              walk={walk ?? null}
               draft={draft}
               onLine={(key, at) => setDraft({ key, at, text: '' })}
               onDraft={(text) => setDraft((d) => (d ? { ...d, text } : d))}
@@ -473,6 +547,36 @@ interface FileProps {
   onCancel(): void;
   onAdd(): void;
   onRemove(comment: LineComment): void;
+  /** A code review being walked through: its findings in this file show at their lines. */
+  walk: Walk | null;
+}
+
+/** A finding at its line: what it says, with Fix this one and Dismiss, as Claude Code's walk through has them. */
+function FindingRow({ finding, walk }: { finding: Finding; walk: Walk }) {
+  const dismissed = walk.dismissed.has(finding.index);
+  const lines = finding.start === null ? '' : finding.start === finding.end ? `Line ${finding.start}` : `Lines ${finding.start}–${finding.end}`;
+  return (
+    <div
+      className={`review-finding${finding.index === walk.at ? ' current' : ''}${dismissed ? ' dismissed' : ''}`}
+      data-testid="review-finding-at-line"
+      data-finding={finding.index}
+    >
+      <div>
+        <strong>{finding.title}</strong>
+        {lines && <span className="meta"> · {lines}</span>}
+        {dismissed && <span className="meta"> · Dismissed</span>}
+      </div>
+      {finding.body && <div className="review-finding-body">{finding.body}</div>}
+      {!dismissed && (
+        <div className="actions">
+          <button className="primary" onClick={() => walk.onFix(finding)}>
+            Fix this one
+          </button>
+          <button onClick={() => walk.onDismiss(finding)}>Dismiss</button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** How many unchanged lines a hunk header stands for: those since the hunk before, or the file's start. */
@@ -491,8 +595,22 @@ function skipped(lines: DiffLine[], at: number): number | null {
   return Math.max(0, start - before - 1);
 }
 
-function FileDiff({ file, open, onToggle, query, current, comments, draft, onLine, onDraft, onCancel, onAdd, onRemove }: FileProps) {
+function FileDiff({ file, open, onToggle, query, current, comments, draft, onLine, onDraft, onCancel, onAdd, onRemove, walk }: FileProps) {
   const slash = file.path.lastIndexOf('/');
+  // The review's findings in this file, each at the line it shows after.
+  const findings = walk ? walk.findings.filter((f) => f.path && fileFor([file], f.path)) : [];
+  const findingRows = (at: number) =>
+    walk
+      ? findings
+          .filter((f) => findingLine(file, f) === at)
+          .map((f) => (
+            <tr key={`finding-${f.index}`} className="review-finding-line">
+              <td colSpan={3}>
+                <FindingRow finding={f} walk={walk} />
+              </td>
+            </tr>
+          ))
+      : [];
   return (
     <section className="review-file" data-testid="review-file" data-path={file.path}>
       <button className="review-path" aria-expanded={open} onClick={onToggle}>
@@ -510,6 +628,7 @@ function FileDiff({ file, open, onToggle, query, current, comments, draft, onLin
       {open && (
         <table className="review-lines">
           <tbody>
+            {findingRows(-1)}
             {file.lines.map((line, i) => {
               const key = `${file.path}:${i}`;
               if (line.kind === 'hunk') {
@@ -554,6 +673,7 @@ function FileDiff({ file, open, onToggle, query, current, comments, draft, onLin
                       : line.text}
                   </td>
                 </tr>,
+                ...findingRows(i),
                 ...here.map((c, j) => (
                   <tr key={`${key}-c${j}`} className="review-comment" data-testid="review-comment">
                     <td colSpan={3}>

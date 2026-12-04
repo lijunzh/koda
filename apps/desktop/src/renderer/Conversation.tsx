@@ -8,6 +8,7 @@ import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEff
 import type { Place } from './App';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
+import { byFile, parseReview, shownPath } from './codeReview';
 import {
   diffCounts,
   type FileEdit,
@@ -21,6 +22,76 @@ import {
 
 /** Open Changes at a file (or at all of them, with `null`); absent where there is no Changes to open. */
 export const ShowChange = createContext<((path: string | null) => void) | null>(null);
+
+/** What a Code review card can do, from the session: absent where it can do nothing (an archived session). */
+export interface ReviewActions {
+  /** The session's folder, which the findings' paths are shown relative to. */
+  cwd: string | null;
+  /** The findings of review `itemId` the user dismissed. */
+  dismissed(itemId: string): ReadonlySet<number>;
+  /** Open Changes and step through the review's findings. */
+  walk(itemId: string, text: string): void;
+  /** Ask Koda to fix the findings still open. */
+  apply(itemId: string, text: string): void;
+}
+
+export const CodeReview = createContext<ReviewActions | null>(null);
+
+/**
+ * A finished review, as Claude Code's Code review card: the reviewer's
+ * verdict, its findings grouped by file, and Walk through in changes and
+ * Apply fixes.
+ */
+function ReviewCard({ row }: { row: Extract<Row, { kind: 'review' }> }) {
+  const actions = useContext(CodeReview);
+  const review = parseReview(row.text);
+  const dismissed = actions?.dismissed(row.key) ?? new Set<number>();
+  const open = review.findings.filter((f) => !dismissed.has(f.index));
+  return (
+    <div className="row review-card" data-testid="review-card" data-item={row.key}>
+      <div className="review-card-head">
+        <strong>Code review</strong>
+        {row.hint && <span className="meta"> · {row.hint}</span>}
+      </div>
+      {review.explanation && <Markdown text={review.explanation} />}
+      {review.findings.length === 0 ? (
+        <p className="meta">No findings.</p>
+      ) : (
+        byFile(review.findings).map((group) => (
+          <section key={group.path ?? ''} className="review-card-file">
+            <div className="review-card-path">
+              <FileIcon size={14} />
+              <code>{group.path ? shownPath(group.path, actions?.cwd ?? null) : 'Elsewhere'}</code>
+            </div>
+            <ul>
+              {group.findings.map((f) => (
+                <li key={f.index} className={dismissed.has(f.index) ? 'dismissed' : undefined} data-testid="review-finding">
+                  <span className="review-finding-title">{f.title}</span>
+                  {f.start !== null && (
+                    <span className="meta">
+                      {' '}
+                      · line{f.start === f.end ? ` ${f.start}` : `s ${f.start}–${f.end}`}
+                    </span>
+                  )}
+                  {dismissed.has(f.index) && <span className="meta"> · Dismissed</span>}
+                  {f.body && <div className="review-finding-body">{f.body}</div>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
+      {actions && review.findings.length > 0 && (
+        <div className="actions">
+          <button onClick={() => actions.walk(row.key, row.text)}>Walk through in changes</button>
+          <button className="primary" disabled={open.length === 0} onClick={() => actions.apply(row.key, row.text)}>
+            Apply fixes
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** A change's counts as a link to it in Changes: "+61", "+22 −6". */
 function ChangeCounts({ edits, path }: { edits: readonly Pick<FileEdit, 'added' | 'removed'>[]; path: string | null }) {
@@ -218,6 +289,8 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
       return <ToolRow row={row} opened={opened} toggle={toggle} full={full} />;
     case 'compaction':
       return <div className="row note">{row.text}</div>;
+    case 'review':
+      return <ReviewCard row={row} />;
     case 'note':
       return (
         <div className={`row note ${row.tone}`} data-testid="turn-note">
