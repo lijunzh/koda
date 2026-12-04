@@ -34,12 +34,14 @@ describe.skipIf(!koda)('/review', () => {
     writeFileSync(file, 'one\ntwo\nthree\n');
     git('add', '.');
     git('commit', '-q', '-m', 'Count');
-    writeFileSync(file, 'one\ntwo\nthree\nfour\nfive\n');
+    // A changed line far wider than the pane: a finding's note still wraps within it.
+    writeFileSync(file, `one\ntwo\nthree\nfour ${'and a very long line '.repeat(40)}\nfive\n`);
     const review = {
       findings: [
         {
           title: '[P1] Four is wrong',
-          body: 'It should be 4.',
+          // A long path with nothing to break it at, as a real finding names one.
+          body: 'It should be 4, as `apps/desktop/src/main/attachments-and-their-thumbnails.ts:136` says.',
           confidence_score: 0.9,
           priority: 1,
           code_location: { absolute_file_path: file, line_range: { start: 4, end: 4 } },
@@ -91,6 +93,9 @@ describe.skipIf(!koda)('/review', () => {
     await expect.poll(() => walk.textContent(), { timeout: 30_000 }).toContain('Finding 1 of 2');
     const atLine = page.getByTestId('review-finding-at-line');
     await expect.poll(() => atLine.count(), { timeout: 30_000 }).toBe(2);
+    const pane = (await page.locator('.review-files').boundingBox())!;
+    const note = (await atLine.first().boundingBox())!;
+    expect(note.x + note.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
     await atLine.filter({ hasText: 'Four is wrong' }).getByRole('button', { name: 'Dismiss' }).click();
     await expect.poll(() => walk.textContent()).toContain('Finding 2 of 2');
     await expect.poll(() => card.textContent()).toContain('Dismissed');

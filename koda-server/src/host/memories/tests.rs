@@ -496,11 +496,34 @@ fn only_a_session_a_person_attends_starts_a_pass() {
         ),
         (sub_agent.clone(), sub_agent.clone(), false),
         // A sub-agent's session, opened from the terminal UI.
-        (cli(), sub_agent, false),
+        (cli(), sub_agent.clone(), false),
     ] {
         assert_eq!(
             crate::session::starts_memory_pass(&opened_by, &stored(&stored_as)),
             starts,
+            "opened by {opened_by:?}, stored as {stored_as:?}"
+        );
+    }
+    // A turn keeps its request for a suggested next prompt only in a
+    // session a client of the server started: not the terminal UI's, a
+    // `koda exec` run's, an ephemeral one (a side chat) or a sub-agent's.
+    for (opened_by, stored_as, suggests) in [
+        (from(source::APP_SERVER), from(source::APP_SERVER), true),
+        (cli(), cli(), false),
+        (from(source::EXEC), from(source::EXEC), false),
+        (
+            SessionOrigin {
+                ephemeral: true,
+                ..from(source::APP_SERVER)
+            },
+            from(source::APP_SERVER),
+            false,
+        ),
+        (from(source::APP_SERVER), sub_agent.clone(), false),
+    ] {
+        assert_eq!(
+            crate::session::suggests_prompts(&opened_by, &stored(&stored_as)),
+            suggests,
             "opened by {opened_by:?}, stored as {stored_as:?}"
         );
     }

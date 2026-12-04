@@ -604,6 +604,8 @@ pub(crate) async fn open(
     // Sub-agents' status goes out as it changes, not only between the
     // turn's model calls.
     session.attach_event_sink(Arc::clone(&sink) as Arc<dyn EngineSink>);
+    // Only where a suggestion is asked for does a turn keep its request.
+    session.keeps_suggestion_request = suggests_prompts(&origin, &stored);
     sink.set_settings(settings);
     Ok(OpenSession {
         session: described,

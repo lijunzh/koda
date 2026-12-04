@@ -8,7 +8,8 @@
 // process handed it here: picked in the system's dialog, dropped on the
 // window (the preload reads a dropped file's path, which the page can't make
 // up), pasted and saved by the main process, or found by a search of the
-// session's folder. `relay.ts` refuses a prompt that names any other.
+// session's folder, or sent in a transcript (`vouchImagesIn`). `relay.ts`
+// refuses a prompt that names any other.
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -121,6 +122,26 @@ export async function pastedImage(deps: AttachmentDeps, vouched: Vouched, sent: 
   await deps.writeFile(p, bytes);
   vouched.add(p);
   return { path: p, name: 'Pasted image', kind: 'image' };
+}
+
+/**
+ * Vouches the images a user message in a server answer or notification
+ * carries, so a session restored after a restart can show their thumbnails.
+ * The server read them from the transcript; the page never names them.
+ */
+export function vouchImagesIn(vouched: Vouched, value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) vouchImagesIn(vouched, item);
+  } else if (value && typeof value === 'object') {
+    const item = value as Record<string, unknown>;
+    if (item.type === 'userMessage' && Array.isArray(item.content)) {
+      for (const part of item.content) {
+        const image = (part ?? {}) as Record<string, unknown>;
+        if (image.type === 'localImage' && typeof image.path === 'string') vouched.add(image.path);
+      }
+    }
+    for (const child of Object.values(item)) vouchImagesIn(vouched, child);
+  }
 }
 
 /** The longest side of a thumbnail, in pixels: twice what a chip shows. */

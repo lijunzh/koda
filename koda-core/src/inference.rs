@@ -2506,13 +2506,19 @@ async fn finish_turn(
         && !cancel.is_cancelled()
         && !cmd_rx.has_steers()
     {
-        let history = db.load_context(session_id).await?;
-        let request = crate::prompt_suggestion::Request {
-            messages: request_messages(turn, &history),
-            tool_defs: turn.tool_defs.to_vec(),
-            settings: model_settings.clone(),
-        };
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
+        // Best-effort, as the suggestion is: a failed read skips it and
+        // leaves the turn, whose reply is done, as it is.
+        match db.load_context(session_id).await {
+            Ok(history) => {
+                let request = crate::prompt_suggestion::Request {
+                    messages: request_messages(turn, &history),
+                    tool_defs: turn.tool_defs.to_vec(),
+                    settings: model_settings.clone(),
+                };
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
+            }
+            Err(e) => tracing::debug!("no prompt suggestion: couldn't read the history: {e:#}"),
+        }
     }
 
     // Compact now if the reply left the context past the after-turn
