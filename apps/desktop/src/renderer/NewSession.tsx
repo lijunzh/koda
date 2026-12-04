@@ -12,7 +12,7 @@ import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { type Command, type MenuItem, skillParts } from './commands';
-import { ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
+import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { type Mode, ModeMenu, ModelMenu } from './SessionControls';
 import { byFolder, folderName, type SessionsState } from './sessions';
@@ -47,6 +47,23 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // Claude Code's Worktree toggle: off by default, offered in a git
+  // repository; the session then works in a checkout of its own.
+  const [worktree, setWorktree] = useState(false);
+  const [repository, setRepository] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setRepository(false);
+    if (folder) {
+      void window.koda.isRepository(folder).then(
+        (yes) => live && setRepository(yes),
+        () => {},
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [folder]);
   const box = useRef<HTMLTextAreaElement>(null);
   // `@` looks in the folder the session will start in.
   const attach = useAttachments({ folder }, box);
@@ -113,6 +130,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       const session = await window.koda.startSession({
         folder: where,
         ...(changed ? { provider: choice.provider, model: choice.model } : {}),
+        ...(worktree && repository ? { worktree: true } : {}),
       });
       // The effort and the mode aren't part of starting a session: set them
       // before its first turn. Auto asks in the system's dialog, as ever.
@@ -214,6 +232,17 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                   <ChevronDownIcon size={14} />
                 </span>
               </MenuButton>
+              {repository && (
+                <button
+                  className={worktree ? 'worktree-toggle on' : 'worktree-toggle'}
+                  aria-pressed={worktree}
+                  title="Work in a worktree of its own: a separate checkout, so the folder's files stay as they are"
+                  onClick={() => setWorktree(!worktree)}
+                >
+                  <BranchIcon />
+                  Worktree
+                </button>
+              )}
             </div>
             <div className="foot-right">
               {choice && (

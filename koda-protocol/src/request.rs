@@ -538,7 +538,10 @@ mod tests {
         let id = || "s-1".to_string();
         let archive = encode::<methods::SessionArchive>(
             RequestId::Integer(1),
-            &SessionArchiveParams { session_id: id() },
+            &SessionArchiveParams {
+                session_id: id(),
+                discard_worktree_changes: None,
+            },
         )
         .unwrap();
         let unarchive = encode::<methods::SessionUnarchive>(

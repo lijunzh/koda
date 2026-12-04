@@ -30,7 +30,16 @@ import { type FolderDeps, openTerminalIn, revealFolder, workingTreeDiff } from '
 import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
-import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
+import {
+  archiveSession,
+  deleteSession,
+  folderIsRepository,
+  pickFolder,
+  type PickedFolders,
+  startSession,
+  type SessionActionDeps,
+  setMode,
+} from './sessions';
 import { removeApiKey, setApiKey } from './keys';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
@@ -245,6 +254,24 @@ async function main() {
       });
       return answer.response === 0;
     },
+    isRepository: (folder) =>
+      new Promise((resolve) =>
+        execFile('git', ['rev-parse', '--is-inside-work-tree'], { cwd: folder, timeout: 10_000 }, (error, stdout) =>
+          resolve(!error && stdout.trim() === 'true'),
+        ),
+      ),
+    confirmArchiveAnyway: async (label, worktree) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: `Archive "${label}" anyway?`,
+        detail: `Its worktree has uncommitted changes, which are discarded when it is removed: ${worktree}. Cancel to commit them first.`,
+        buttons: ['Archive anyway', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
     confirmAuto: async (label) => {
       if (!win) return false;
       const answer = await dialog.showMessageBox(win, {
@@ -262,6 +289,8 @@ async function main() {
   const pickedFolders: PickedFolders = new Set();
   ipcMain.handle('koda:pickFolder', guarded(() => pickFolder(sessionDeps, pickedFolders)));
   ipcMain.handle('koda:startSession', guarded((options: unknown) => startSession(sessionDeps, pickedFolders, options)));
+  ipcMain.handle('koda:isRepository', guarded((folder: unknown) => folderIsRepository(sessionDeps, pickedFolders, folder)));
+  ipcMain.handle('koda:archiveSession', guarded((id: unknown) => archiveSession(sessionDeps, id)));
   ipcMain.handle('koda:deleteSession', guarded((id: unknown) => deleteSession(sessionDeps, id)));
   ipcMain.handle('koda:setMode', guarded((id: unknown, mode: unknown) => setMode(sessionDeps, id, mode)));
   // The notes vault Settings shows: read and changed here, in config.toml,

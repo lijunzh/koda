@@ -561,6 +561,10 @@ pub trait SessionStore: Send + Sync {
     async fn unarchive_session(&self, session_id: &str) -> Result<Vec<String>>;
     /// Set the auto-generated title for a session.
     async fn set_session_title(&self, session_id: &str, title: &str) -> Result<()>;
+    /// Move a session to `project_root`: the folder it works in, as listed
+    /// and opened again. A session whose worktree was removed goes back to
+    /// the repository the worktree came from.
+    async fn set_session_project_root(&self, session_id: &str, project_root: &str) -> Result<()>;
     /// Persist the current approval mode for a session (restored on resume).
     async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<()>;
     /// Record the session's provider, endpoint and model choice (an alias

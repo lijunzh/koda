@@ -15,6 +15,13 @@ export interface SessionActionDeps {
   confirmDelete(label: string): Promise<boolean>;
   /** Whether the user confirmed letting session `label` work in Auto. */
   confirmAuto(label: string): Promise<boolean>;
+  /** Whether `folder` is in a git repository, for the Worktree toggle. */
+  isRepository(folder: string): Promise<boolean>;
+  /**
+   * Whether the user confirmed archiving session `label` though its
+   * worktree, at `worktree`, has uncommitted changes, which go with it.
+   */
+  confirmArchiveAnyway(label: string, worktree: string): Promise<boolean>;
 }
 
 interface SessionShape {
@@ -41,15 +48,17 @@ export async function pickFolder(deps: SessionActionDeps, picked: PickedFolders)
  */
 export async function startSession(deps: SessionActionDeps, picked: PickedFolders, options: unknown): Promise<unknown> {
   const o = (options ?? {}) as Record<string, unknown>;
-  const extra = Object.keys(o).filter((key) => !['folder', 'provider', 'model'].includes(key));
-  if (extra.length) throw new Error(`refused: a new session takes folder, provider and model, not ${extra.join(', ')}`);
-  const { folder, provider, model } = o;
-  if (typeof folder !== 'string' || !folder) throw new Error('refused: a folder');
-  if (!picked.has(folder)) {
-    const known = (await deps.request('session/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };
-    if (!known.data?.length) throw new Error('refused: a folder the user picked, or one that has a session');
-  }
+  const extra = Object.keys(o).filter((key) => !['folder', 'provider', 'model', 'worktree'].includes(key));
+  if (extra.length) throw new Error(`refused: a new session takes folder, provider, model and worktree, not ${extra.join(', ')}`);
+  const { provider, model, worktree } = o;
+  const folder = await allowedFolder(deps, picked, o.folder);
   const params: Record<string, unknown> = { cwd: folder };
+  // In a worktree of its own, as Claude Code's Worktree toggle starts one:
+  // the server makes it, in Koda's worktrees folder.
+  if (worktree !== undefined && worktree !== false) {
+    if (worktree !== true) throw new Error('refused: worktree is true or false');
+    params.worktree = true;
+  }
   if (provider !== undefined) {
     if (typeof provider !== 'string') throw new Error('refused: a provider id');
     const listed = (await deps.request('modelProvider/list', {})) as { data?: Array<{ id: string }> };
@@ -62,6 +71,43 @@ export async function startSession(deps: SessionActionDeps, picked: PickedFolder
   }
   const started = (await deps.request('session/start', params)) as { session: SessionShape };
   return started.session;
+}
+
+/** `folder`, refused unless the user picked it in the system's dialog, or a session already works in it. */
+async function allowedFolder(deps: SessionActionDeps, picked: PickedFolders, folder: unknown): Promise<string> {
+  if (typeof folder !== 'string' || !folder) throw new Error('refused: a folder');
+  if (!picked.has(folder)) {
+    const known = (await deps.request('session/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };
+    if (!known.data?.length) throw new Error('refused: a folder the user picked, or one that has a session');
+  }
+  return folder;
+}
+
+/** Whether a new session in `folder` may have a worktree: the folder is in a git repository. */
+export async function folderIsRepository(deps: SessionActionDeps, picked: PickedFolders, folder: unknown): Promise<boolean> {
+  return deps.isRepository(await allowedFolder(deps, picked, folder));
+}
+
+/**
+ * Archive session `id`. A worktree of its own goes with it, as Claude Code's
+ * desktop app deletes an archived session's: the server removes one without
+ * changes, and refuses when it has some, which then go only once the user
+ * confirms in a system dialog ("Archive anyway"). Whether it was archived.
+ */
+export async function archiveSession(deps: SessionActionDeps, id: unknown): Promise<boolean> {
+  if (typeof id !== 'string' || !id) throw new Error('refused: a session id');
+  try {
+    await deps.request('session/archive', { sessionId: id });
+    return true;
+  } catch (e) {
+    const data = (e as { data?: { worktreeChanges?: boolean; worktree?: string } }).data;
+    if (!data?.worktreeChanges) throw e;
+    const read = (await deps.request('session/read', { sessionId: id })) as { session: SessionShape };
+    const label = read.session.name || read.session.preview || 'this session';
+    if (!(await deps.confirmArchiveAnyway(label, data.worktree ?? 'its worktree'))) return false;
+    await deps.request('session/archive', { sessionId: id, discardWorktreeChanges: true });
+    return true;
+  }
 }
 
 /** Delete session `id` once the user confirms it. Whether it was deleted. */

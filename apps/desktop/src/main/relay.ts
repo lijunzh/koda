@@ -14,9 +14,9 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/read',
   'session/turns/list',
   'session/name/set',
-  // Archiving is undone with unarchive, so the page may ask for both; a
-  // delete, which isn't, is the main process's to confirm.
-  'session/archive',
+  // Archiving is undone with unarchive, so the page may ask for both
+  // (archiving below, without discarding a worktree's changes); a delete,
+  // which isn't, is the main process's to confirm.
   'session/unarchive',
   'session/goal/get',
   'session/goal/set',
@@ -47,6 +47,10 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
 
 /** Methods the page may call when its parameters pass a check. */
 const CHECKED: Record<string, (params: Record<string, unknown>) => string | null> = {
+  // Discarding a worktree's uncommitted changes can't be undone: the main
+  // process asks first (`archiveSession` in `main/sessions.ts`).
+  'session/archive': (params) =>
+    params.discardWorktreeChanges === undefined ? null : "discarding a worktree's changes is the main process's to confirm",
   // `baseUrl` would send the provider's stored key to that address.
   'model/list': (params) => (params.baseUrl === undefined ? null : 'model/list takes no baseUrl from the page'),
   // Opening a session by its id alone: the server opens it in the folder it

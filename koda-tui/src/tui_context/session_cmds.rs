@@ -39,6 +39,7 @@ impl TuiContext {
             .client
             .request::<methods::SessionArchive>(SessionArchiveParams {
                 session_id: self.session.id.clone(),
+                discard_worktree_changes: None,
             })
             .await;
         match archived {

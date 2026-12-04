@@ -3130,3 +3130,24 @@ button.link {
   background: var(--surface);
   color: inherit;
 }
+
+/* The new session's Worktree toggle, under the prompt as Claude Code's:
+   off by default; on, it reads as pressed. */
+.worktree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--muted);
+  padding: 2px 8px;
+}
+.worktree-toggle:hover {
+  color: inherit;
+}
+.worktree-toggle.on {
+  color: inherit;
+  border-color: var(--border);
+  background: var(--surface);
+}

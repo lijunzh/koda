@@ -19,6 +19,8 @@ describe('relay', () => {
 
   it('lets the page archive a session and bring it back: both are undone by the other', () => {
     expect(refusal('session/archive', { sessionId: 's' })).toBeNull();
+    // Discarding a worktree's changes is the main process's to confirm.
+    expect(refusal('session/archive', { sessionId: 's', discardWorktreeChanges: true })).not.toBeNull();
     expect(refusal('session/unarchive', { sessionId: 's' })).toBeNull();
     // Koda's notes, edited in the Memory window: the server picks the file.
     expect(refusal('session/memory/write', { sessionId: 's', scope: 'project', text: '## Build' })).toBeNull();

@@ -45,6 +45,10 @@ use crate::session::{
 mod memories;
 mod session_archive;
 
+/// Koda's worktrees folder, in its config folder, as `koda --worktree`
+/// uses it.
+const WORKTREES: &str = "worktrees";
+
 /// Open sessions' in-process handles, by id; shared with the client.
 pub(crate) type HandleMap = Arc<std::sync::Mutex<HashMap<String, SessionHandles>>>;
 
@@ -579,6 +583,7 @@ impl Host {
                     cwd,
                     config,
                     ephemeral: None,
+                    worktree: None,
                 };
                 let resumed = self
                     .start_session(Some(session_id), start, origin)
@@ -895,7 +900,12 @@ impl Host {
                 return;
             }
             ClientRequest::SessionArchive { params, .. } => {
-                let archived = self.archive_session(params.session_id).await;
+                let archived = self
+                    .archive_session(
+                        params.session_id,
+                        params.discard_worktree_changes.unwrap_or(false),
+                    )
+                    .await;
                 self.answer_then_tell(reply, archived, |session_id| {
                     ServerNotification::SessionArchived(SessionArchivedNotification { session_id })
                 });
@@ -1675,6 +1685,7 @@ impl Host {
                     cwd: Some(root.display().to_string()),
                     config: params.config,
                     ephemeral: None,
+                    worktree: None,
                 },
                 origin,
             )
@@ -1843,11 +1854,40 @@ impl Host {
     async fn archive_session(
         &self,
         id: String,
+        discard_worktree_changes: bool,
     ) -> Result<(SessionArchiveResponse, Vec<String>), ErrorObject> {
         use koda_state::session_store::SessionStore;
         let already = || invalid(format!("session {id} is archived"));
-        if self.stored(&id).await?.archived_unix.is_some() {
+        let stored = self.stored(&id).await?;
+        if stored.archived_unix.is_some() {
             return Err(already());
+        }
+        // Its own worktree goes with it, as Claude Code's desktop app
+        // deletes an archived session's: at once when nothing in it would
+        // be lost, else only when the client says to discard the changes.
+        let worktree = self.own_worktree(&id, stored.project_root.as_deref()).await;
+        if let Some(worktree) = &worktree
+            && !discard_worktree_changes
+        {
+            let root = worktree.root.clone();
+            let changed =
+                tokio::task::spawn_blocking(move || koda_git::worktree::has_changes(&root))
+                    .await
+                    .map_err(|e| internal(format!("couldn't look at the worktree: {e}")))?
+                    // Unreadable: kept, as one with changes is.
+                    .unwrap_or(true);
+            if changed {
+                let mut refused = invalid(format!(
+                    "session {id}'s worktree at {} has uncommitted changes: commit them, or \
+                     archive it anyway to discard them",
+                    worktree.root.display()
+                ));
+                refused.data = Some(serde_json::json!({
+                    "worktreeChanges": true,
+                    "worktree": worktree.root.display().to_string(),
+                }));
+                return Err(refused);
+            }
         }
         self.close_for_removal(&id).await;
         // Not while another process writes it, as Codex's `thread/archive`
@@ -1867,7 +1907,58 @@ impl Host {
         for descendant in archived.iter().skip(1) {
             self.close_for_removal(descendant).await;
         }
+        if let Some(worktree) = worktree {
+            self.remove_worktree(&id, worktree).await;
+        }
         Ok((SessionArchiveResponse {}, archived))
+    }
+
+    /// The worktree Koda made for session `id`, which works in `folder`
+    /// (`koda --worktree`, or a session started with `worktree`).
+    async fn own_worktree(
+        &self,
+        id: &str,
+        folder: Option<&str>,
+    ) -> Option<koda_git::worktree::ManagedWorktree> {
+        let root = koda_config::config_dir().ok()?.join(WORKTREES);
+        let folder = PathBuf::from(folder?);
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || koda_git::worktree::of_session(&root, &folder, &id))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Remove session `id`'s worktree as it is archived. The session then
+    /// works in the repository the worktree came from, where it opens again
+    /// if brought back, as Claude Code's app brings back an archived
+    /// worktree session.
+    async fn remove_worktree(&self, id: &str, worktree: koda_git::worktree::ManagedWorktree) {
+        use koda_state::session_store::SessionStore;
+        let inside = worktree
+            .cwd
+            .strip_prefix(&worktree.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let home = worktree.source_root.join(inside);
+        let root = worktree.root.clone();
+        let removed =
+            tokio::task::spawn_blocking(move || koda_git::worktree::remove(&worktree, true)).await;
+        match removed {
+            Ok(Ok(())) => {
+                tracing::info!("removed session {id}'s worktree {}", root.display());
+                if let Err(e) = self
+                    .context
+                    .db
+                    .set_session_project_root(id, &home.to_string_lossy())
+                    .await
+                {
+                    tracing::warn!("couldn't move session {id} to {}: {e:#}", home.display());
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("couldn't remove worktree {}: {e}", root.display()),
+            Err(e) => tracing::warn!("couldn't remove worktree {}: {e}", root.display()),
+        }
     }
 
     /// `session/unarchive`: bring session `id` back, with the sessions of
@@ -2126,9 +2217,58 @@ impl Host {
             model: params.model,
         };
         let resuming = resume.is_some();
-        let context = self.session_context(params.cwd.as_deref(), params.config.as_ref())?;
-        let mut opened = session::open(context, resume, policy, choice, origin).await?;
+        // A new session in a worktree of its own: made first, in Koda's
+        // worktrees folder, as `koda --worktree` makes it.
+        let worktree = match (resuming, params.worktree) {
+            (false, Some(true)) => {
+                let source = params
+                    .cwd
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.context.project_root.clone());
+                let root = koda_config::config_dir()
+                    .map_err(|e| internal(format!("no config folder for worktrees: {e:#}")))?
+                    .join(WORKTREES);
+                let made =
+                    tokio::task::spawn_blocking(move || koda_git::worktree::create(&root, &source))
+                        .await
+                        .map_err(|e| internal(format!("couldn't make a worktree: {e}")))?
+                        .map_err(|e| invalid(format!("couldn't make a worktree: {e}")))?;
+                Some(made)
+            }
+            _ => None,
+        };
+        let cwd = match &worktree {
+            Some(made) => Some(made.cwd.to_string_lossy().into_owned()),
+            None => params.cwd.clone(),
+        };
+        let opened = match self.session_context(cwd.as_deref(), params.config.as_ref()) {
+            Ok(context) => session::open(context, resume, policy, choice, origin).await,
+            Err(e) => Err(e),
+        };
+        let mut opened = match opened {
+            Ok(opened) => opened,
+            Err(e) => {
+                // Nothing of anyone's is in it yet.
+                if let Some(made) = worktree {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        koda_git::worktree::remove(&made, true)
+                    })
+                    .await;
+                }
+                return Err(e);
+            }
+        };
         let id = opened.session.id.clone();
+        // The worktree is the session's, for its archive to remove.
+        if let Some(made) = &worktree
+            && let Err(e) = koda_git::worktree::bind_session(&made.root, &id)
+        {
+            tracing::warn!(
+                "couldn't record session {id} for {}: {e}",
+                made.root.display()
+            );
+        }
         // Its model reaches the other sessions through the host, as this
         // session may see them.
         opened.handles.agent.tools.set_session_archive(Arc::new(

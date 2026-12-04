@@ -4334,6 +4334,13 @@
       "additionalProperties": false,
       "description": "`session/archive`: put a stored session away, as Codex's\n`thread/archive` does. It stays stored and readable (`session/read`,\n`session/fork`), but `session/list` leaves it out unless asked for\narchived ones, and `session/resume` refuses it until\n`session/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The sessions of the\nsub-agents it ran are archived with it. `session/archived` follows, one\nfor each session archived, to every client.",
       "properties": {
+        "discardWorktreeChanges": {
+          "description": "Remove the session's own worktree even though it has uncommitted\nchanges, discarding them, as Claude Code's desktop app's \"Archive\nanyway\" does. Without it, archiving such a session is refused, the\nerror's data saying so (`{\"worktreeChanges\": true, \"worktree\":\npath}`); a worktree without changes is removed either way.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "The session, by its full id.",
           "type": "string"
@@ -5521,6 +5528,13 @@
           "description": "The provider, by id (`anthropic`, `lm-studio`, …, as\n`modelProvider/list` gives them). A new session without one uses the\nhost's; a resumed one keeps the provider it was started with, as\nCodex's `thread/resume` does. A session's provider never changes.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "description": "Work in a new worktree of `cwd`'s repository, as `koda --worktree`\ndoes: a detached checkout of its `HEAD` in Koda's worktrees folder,\nas Codex's worktrees are, the session recorded as its owner. Codex\nmakes its worktrees in its clients; Koda's app has its server make\nthem. Ignored when resuming.",
+          "type": [
+            "boolean",
             "null"
           ]
         }

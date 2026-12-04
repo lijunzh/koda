@@ -73,6 +73,14 @@ Koda doesn't know, or a folder that isn't one, is refused. So one shared
 server serves every project. `session/fork` takes both for the copy, which
 belongs to its `cwd`.
 
+With `"worktree": true`, a new session works in a worktree of its own, as
+`koda --worktree` does: a detached checkout of the repository's `HEAD` that
+`cwd` is in, in Koda's worktrees folder, as Codex's worktrees are, and the
+session is recorded as its owner. Its `cwd` is the checkout's. A folder
+outside a git repository, or a repository with no commit, is refused. Codex
+makes its worktrees in its clients; Koda's server makes them, so the desktop
+app's Worktree toggle needs no git of its own.
+
 ## What a prompt is
 
 `turn/start` takes `input`, the prompt as a list of parts in the order the user
@@ -364,6 +372,13 @@ it back, as Codex's `thread/archive` and `thread/unarchive` do:
   requests waiting in it are withdrawn (`serverRequest/resolved`), and it
   becomes `notLoaded` (`session/status/changed`). No client stays
   subscribed to it. Then `session/archived` follows.
+- **A session's own worktree** (one `worktree` or `koda --worktree` made)
+  is removed as it is archived, as Claude Code's desktop app removes an
+  archived session's, and the session then works in the repository's
+  folder. With uncommitted changes (ignored files don't count) archiving is
+  refused (`-32600`, with `data` `{"worktreeChanges": true, "worktree":
+  path}`) unless `discardWorktreeChanges` is `true`, which removes it with
+  them.
 - **Sub-agents' sessions** (the ones whose `parentSessionId` leads to it)
   are archived and unarchived with it. Every client hears one
   `session/archived` or `session/unarchived` for each session changed, the

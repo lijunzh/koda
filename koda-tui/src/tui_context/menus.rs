@@ -482,6 +482,7 @@ impl TuiContext {
             .client
             .request::<koda_client::protocol::methods::SessionArchive>(SessionArchiveParams {
                 session_id: id.clone(),
+                discard_worktree_changes: None,
             })
             .await;
         match archived {

@@ -5317,3 +5317,138 @@ async fn a_running_sub_agent_stops_when_its_session_is_interrupted() {
     );
     koda.client.shutdown().await;
 }
+
+// ── Worktrees ───────────────────────────────────────────────────────────
+
+/// Run git in `dir`, as a test's user.
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `session/start` with `worktree` works in a checkout of its own, in Koda's
+/// worktrees folder, as `koda --worktree` does. Archiving it removes the
+/// checkout, as Claude Code's desktop app deletes an archived session's
+/// worktree: refused while it has uncommitted changes, with data saying so,
+/// unless told to discard them; brought back, it opens in its repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
+    use koda_client::protocol::session::{
+        SessionArchiveParams, SessionResumeParams, SessionUnarchiveParams,
+    };
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let _config = own_config_dir(&xdg).await;
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    git_in(&project, &["init", "-q", "-b", "main"]);
+    git_in(&project, &["add", "."]);
+    git_in(&project, &["commit", "-q", "-m", "first"]);
+    let client = client(config(&server), &dir).await;
+    let start = |worktree| SessionStartParams {
+        worktree: Some(worktree),
+        ..Default::default()
+    };
+
+    let started = client
+        .request::<methods::SessionStart>(start(true))
+        .await
+        .unwrap()
+        .session;
+    let worktrees = xdg.join("koda").join("worktrees").canonicalize().unwrap();
+    let cwd = std::path::PathBuf::from(started.cwd.clone().unwrap());
+    assert!(cwd.starts_with(&worktrees), "{cwd:?}");
+    assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "one\n");
+
+    // A change in it: archiving is refused, with what the app reads.
+    std::fs::write(cwd.join("a.txt"), "two\n").unwrap();
+    let archive = |discard| SessionArchiveParams {
+        session_id: started.id.clone(),
+        discard_worktree_changes: discard,
+    };
+    let refused = server_error(
+        client
+            .request::<methods::SessionArchive>(archive(None))
+            .await,
+    );
+    assert_eq!(refused.data.as_ref().unwrap()["worktreeChanges"], true);
+    assert!(cwd.exists(), "kept while refused");
+    client
+        .request::<methods::SessionArchive>(archive(Some(true)))
+        .await
+        .unwrap();
+    assert!(!cwd.exists(), "removed with its changes");
+    // The repository's own files are as they were.
+    assert_eq!(
+        std::fs::read_to_string(project.join("a.txt")).unwrap(),
+        "one\n"
+    );
+
+    // Brought back, it opens in the repository it came from.
+    client
+        .request::<methods::SessionUnarchive>(SessionUnarchiveParams {
+            session_id: started.id.clone(),
+        })
+        .await
+        .unwrap();
+    let resumed = client
+        .request::<methods::SessionResume>(SessionResumeParams {
+            session_id: started.id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(
+        std::path::PathBuf::from(resumed.cwd.unwrap())
+            .canonicalize()
+            .unwrap(),
+        project.canonicalize().unwrap()
+    );
+
+    // One without changes goes at once.
+    let clean = client
+        .request::<methods::SessionStart>(start(true))
+        .await
+        .unwrap()
+        .session;
+    let clean_cwd = std::path::PathBuf::from(clean.cwd.unwrap());
+    assert!(clean_cwd.exists());
+    client
+        .request::<methods::SessionArchive>(SessionArchiveParams {
+            session_id: clean.id.clone(),
+            discard_worktree_changes: None,
+        })
+        .await
+        .unwrap();
+    assert!(!clean_cwd.exists());
+
+    // A session without a worktree of its own keeps its folder.
+    let plain = client
+        .request::<methods::SessionStart>(start(false))
+        .await
+        .unwrap()
+        .session;
+    std::fs::write(project.join("b.txt"), "untracked\n").unwrap();
+    client
+        .request::<methods::SessionArchive>(SessionArchiveParams {
+            session_id: plain.id.clone(),
+            discard_worktree_changes: None,
+        })
+        .await
+        .unwrap();
+    assert!(project.join("b.txt").exists());
+    client.shutdown().await;
+}
