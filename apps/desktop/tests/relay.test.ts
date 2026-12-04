@@ -60,6 +60,13 @@ describe('relay', () => {
     expect(refusal('model/list', { baseUrl: 'https://example.com/v1' })).toMatch(/baseUrl/);
   });
 
+  it('tells the page whether WebSearch has a key, never the key', () => {
+    expect(refusal('webSearch/apiKey/read', {})).toBeNull();
+    for (const method of ['modelProvider/apiKey/remove', 'webSearch/apiKey/remove']) {
+      expect(refusal(method, {}), method).toMatch(/isn't open to the page/);
+    }
+  });
+
   it("opens a session by its id alone: its folder and what it runs with are not the page's to choose", () => {
     expect(refusal('session/resume', { sessionId: 's1' })).toBeNull();
     expect(refusal('session/resume', {})).toMatch(/sessionId/);

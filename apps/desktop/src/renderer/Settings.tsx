@@ -5,6 +5,7 @@
 // by the main process), the desktop app itself
 // (notifications, keeping the computer awake, versions) and the keyboard
 // shortcuts.
+import { ApiKeys } from './ApiKeys';
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
@@ -18,14 +19,17 @@ interface Props {
   appVersion: string | null;
   version: string | null;
   onClose(): void;
+  /** The section it opens at: API keys for `/key`, shortcuts for Cmd+/. */
+  initialSection?: Section;
 }
 
-type Section = 'appearance' | 'conversation' | 'notes' | 'browser' | 'app' | 'shortcuts';
+export type Section = 'appearance' | 'conversation' | 'notes' | 'keys' | 'browser' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
   { id: 'notes', label: 'Notes' },
+  { id: 'keys', label: 'API keys' },
   { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
@@ -48,6 +52,7 @@ const VIEWS: Array<{ value: DefaultView; label: string }> = [
 
 /** The app's shortcuts, as its manual lists them. */
 const SHORTCUTS: Array<[string, string]> = [
+  ['⌘/', 'Show keyboard shortcuts'],
   ['⌘N', 'New session'],
   ['⌘,', 'Settings'],
   ['⌘B', 'Hide or show the sidebar'],
@@ -178,8 +183,11 @@ function NotesVault() {
   );
 }
 
-export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props) {
-  const [section, setSection] = useState<Section>('appearance');
+export function Settings({ prefs, onPrefs, appVersion, version, onClose, initialSection }: Props) {
+  const [section, setSection] = useState<Section>(initialSection ?? 'appearance');
+  useEffect(() => {
+    if (initialSection) setSection(initialSection);
+  }, [initialSection]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -238,6 +246,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose }: Props
               <NotesVault />
             </section>
           )}
+          {section === 'keys' && <ApiKeys />}
           {section === 'browser' && (
             <section>
               <h2>Browser</h2>

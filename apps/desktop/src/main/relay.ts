@@ -33,6 +33,9 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/context/read',
   'turn/interrupt',
   'modelProvider/list',
+  // Whether WebSearch has a key: a yes or no, never the key. Setting and
+  // removing keys go through the main process (`main/keys.ts`).
+  'webSearch/apiKey/read',
   'mcpServerStatus/list',
   // The `/mcp` dialog: start the configured servers again (from the user's
   // own config), and forget a server's sign-in.

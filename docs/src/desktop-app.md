@@ -42,7 +42,8 @@ quarantined and refused.
 The app carries its own `koda`, and uses it to start the background server
 when none is running, just as `koda` does. It reads your login shell's `PATH`,
 so the commands Koda runs find the same tools as in your terminal. It never
-reads your API keys or config: set those with `koda` (`/key`, `/provider`).
+reads your API keys or config: keys are set in Settings' **API keys** (or
+`koda`'s `/key`), and providers with `koda` (`/provider`).
 
 ## Updates and the server
 

@@ -8,19 +8,21 @@ The gear at the bottom of the session list, or Cmd+,, opens Settings:
 |---|---|
 | Appearance | **Theme**: follow the system (the default), or always light or dark. **Transcript width**: narrow (the default) or wide. Motion follows the system's Reduce motion setting |
 | Conversation | **Default transcript view**: Normal, Thinking or Verbose when the app opens. Ctrl+O still changes it at any time |
+| API keys | Each provider that needs a key, and Brave Search for WebSearch: whether a key is set, **Set key** or **Replace**, and **Remove** (after a yes in a system dialog). A key is stored by Koda's server and never shown again; one in the provider's environment variable counts too. `/key` opens this section |
 | Browser | **Keep cookies**: Until quit (the default), Shared (per project) or Per session. Importing cookies from your own browser is in the Browser's **⋯**; see [Browser](desktop-conversation.md#browser) |
 | Desktop app | **Notifications**: say when Koda needs you or has finished while the app isn't in front. **Keep computer awake**: keep the Mac from idle-sleeping while the app is open, so a long turn can finish (the display can still turn off). The app's and the server's versions |
-| Keyboard shortcuts | The app's shortcuts |
+| Keyboard shortcuts | The app's shortcuts. Cmd+/ opens it |
 
-They're remembered between launches. Keys, providers, the default model and
-everything else about Koda itself are still set with `koda` (`/key`,
-`/provider`, `config.toml`).
+They're remembered between launches. Providers, the default model and
+everything else about Koda itself are still set with `koda` (`/provider`,
+`config.toml`).
 
 ## Keyboard shortcuts
 
 | Keys | What they do |
 |---|---|
 | Cmd+N | New session |
+| Cmd+/ | Show keyboard shortcuts |
 | Cmd+, | Settings |
 | Cmd+B | Hide or show the session list |
 | Cmd+[ and Cmd+] | Back and Forward through the sessions you were in |

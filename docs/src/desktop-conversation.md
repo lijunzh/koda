@@ -80,7 +80,7 @@ these itself:
 | `/copy` `[n]` | Copies Koda's last reply, or the nth from last |
 | `/stop` | Stops the background commands |
 | `/verbose` `[on \| off]` | Switches between the Normal and Verbose views, or sets one |
-| `/new`, `/key` | Starts a session, or opens Settings |
+| `/new`, `/key` | Starts a session, or opens Settings at API keys |
 | `/skills` `[query]`, `/help` | Lists the skills (searched for the query), or every command |
 
 A command typed with nothing else runs; a word that isn't a command, or a
