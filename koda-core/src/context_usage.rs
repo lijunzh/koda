@@ -18,15 +18,12 @@ use crate::prompt::{MEMORY_HEADING, SKILLS_HEADING};
 use crate::providers::{ChatMessage, ToolDefinition};
 
 /// What a request is built from beyond its messages and tools, kept apart
-/// so each can be counted: the MCP servers' instructions, the MCP section
-/// of the system prompt and the files the memory block comes from.
+/// so each can be counted: the MCP sections of the system prompt and the
+/// files the memory block comes from.
 #[derive(Debug, Clone, Default)]
 pub struct PromptParts {
-    /// Each MCP server's instructions and their length in characters. They
-    /// follow each of the server's tools' descriptions, as in Codex
-    /// ([`crate::mcp::McpManager::all_tool_definitions`]), and are counted
-    /// apart from the tools.
-    pub mcp_instructions: Vec<(String, usize)>,
+    /// The MCP servers' instructions, as the system prompt carries them.
+    pub mcp_instructions: String,
     /// The system prompt's note on MCP tools found through tool search.
     pub deferred_note: String,
     /// The instruction and notes files, with their lengths in characters.
@@ -76,15 +73,14 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
     let system_prompt = request
         .system_prompt
         .len()
-        .saturating_sub(skills + parts.deferred_note.len());
+        .saturating_sub(skills + parts.mcp_instructions.len() + parts.deferred_note.len());
 
     let mut system_tools = 0;
     let mut mcp_loaded = tokens(parts.deferred_note.len());
     let mut mcp_deferred = 0;
     let mut mcp_tools = Vec::new();
-    let mut mcp_instructions = 0;
     for def in request.tool_defs {
-        let mut size = tokens(serde_json::to_string(def).map_or(0, |json| json.len()));
+        let size = tokens(serde_json::to_string(def).map_or(0, |json| json.len()));
         if !crate::mcp::is_mcp_tool_name(&def.name) {
             system_tools += size;
             continue;
@@ -93,18 +89,6 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
         if deferred {
             mcp_deferred += size;
         } else {
-            // The server's instructions in this description are counted as
-            // instructions, the rest as the tool.
-            let instructions = crate::mcp::parse_mcp_tool_name(&def.name)
-                .and_then(|(server, _)| {
-                    parts
-                        .mcp_instructions
-                        .iter()
-                        .find(|(name, _)| name == server)
-                })
-                .map_or(0, |(_, chars)| tokens(chars + 2).min(size));
-            mcp_instructions += instructions;
-            size -= instructions;
             mcp_loaded += size;
         }
         mcp_tools.push(ContextItem {
@@ -128,7 +112,7 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
             system_prompt: tokens(system_prompt) + PER_MESSAGE_OVERHEAD as u64,
             skills: tokens(skills),
             memory_files: memory,
-            mcp_server_instructions: mcp_instructions,
+            mcp_server_instructions: tokens(parts.mcp_instructions.len()),
             autocompact_buffer: window * (100 - AUTO_COMPACT_THRESHOLD as u64) / 100,
             mcp_tools_deferred: mcp_deferred,
             ..Default::default()
@@ -227,14 +211,15 @@ mod tests {
     #[test]
     fn each_part_is_counted_once() {
         let skills = format!("{SKILLS_HEADING}\n- **review** — reviews a diff\n");
-        let mcp_instructions = "Use the mail tools politely.";
+        let mcp_instructions =
+            "\n\n# MCP Server Instructions\n\n## mail\nUse the mail tools politely.\n";
         let deferred_note = "\n\n## MCP tools on demand\nSearch for the calendar's.\n";
         let system_prompt = format!(
             "You are Koda.{skills}{MEMORY_HEADING}\nInstructions live in AGENTS.md.\n\
-             {deferred_note}"
+             {mcp_instructions}{deferred_note}"
         );
         let parts = PromptParts {
-            mcp_instructions: vec![("mail".into(), mcp_instructions.len())],
+            mcp_instructions: mcp_instructions.into(),
             deferred_note: deferred_note.into(),
             memory_files: vec![("/p/AGENTS.md".into(), 700)],
         };
@@ -245,10 +230,7 @@ mod tests {
         ];
         let defs = [
             tool("Read", "Read a file."),
-            tool(
-                "mail__send",
-                &format!("Send an email.\n\n{mcp_instructions}"),
-            ),
+            tool("mail__send", "Send an email."),
             tool("calendar__list", "List events, with a long description."),
         ];
         let deferred = ["calendar__list".to_string()];
@@ -265,13 +247,9 @@ mod tests {
         let size = |def: &ToolDefinition| tokens(serde_json::to_string(def).unwrap().len());
         let c = &breakdown.categories;
         assert_eq!(c.skills, tokens(skills.len()));
-        let instructions = tokens(mcp_instructions.len() + 2);
-        assert_eq!(c.mcp_server_instructions, instructions);
+        assert_eq!(c.mcp_server_instructions, tokens(mcp_instructions.len()));
         assert_eq!(c.system_tools, size(&defs[0]));
-        assert_eq!(
-            c.mcp_tools,
-            size(&defs[1]) - instructions + tokens(deferred_note.len())
-        );
+        assert_eq!(c.mcp_tools, size(&defs[1]) + tokens(deferred_note.len()));
         assert_eq!(c.mcp_tools_deferred, size(&defs[2]));
         assert_eq!(c.memory_files, tokens(memory.len()));
         assert_eq!(c.autocompact_buffer, 1_500);

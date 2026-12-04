@@ -756,7 +756,20 @@ impl ToolRegistry {
     ///
     /// Delegates to [`ToolCatalog::get_definitions`] (#1265 item 5 PR-1).
     pub fn get_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
-        let mut defs = self.catalog.get_definitions(allowed, denied);
+        let mut defs = self.builtin_definitions(allowed, denied);
+        defs.extend(self.catalog.mcp_definitions(allowed, denied));
+        defs
+    }
+
+    /// The built-in tools' definitions; see
+    /// [`ToolCatalog::builtin_definitions`]. A request adds the MCP
+    /// servers' with [`crate::tools::catalog::mcp_request`].
+    pub fn builtin_definitions(
+        &self,
+        allowed: &[String],
+        denied: &[String],
+    ) -> Vec<ToolDefinition> {
+        let mut defs = self.catalog.builtin_definitions(allowed, denied);
         // Read mentions images only to a model that takes them, as Codex
         // offers `view_image` only to one; it changes only with the model,
         // so the prompt cache holds.

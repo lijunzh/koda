@@ -1,6 +1,6 @@
 //! MCP server `instructions` must reach the model in the production path
-//! (#922): after each of the server's tools' descriptions, as Codex makes
-//! them its tool namespace's description, and not in the system prompt.
+//! (#922): once, in the system prompt's `# MCP Server Instructions`
+//! section, as Claude Code puts them, and not in the tools' descriptions.
 //!
 //! The tools are read per turn from the live `McpManager`, so a server that
 //! connects after the agent is built still reaches the next turn (the bug
@@ -153,7 +153,7 @@ fn last_description(recorded: &Recorded, name: &str) -> Option<String> {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn instructions_follow_the_servers_tool_descriptions() {
+async fn instructions_are_in_the_system_prompt_once() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
     let mut manager = McpManager::new();
@@ -172,18 +172,28 @@ async fn instructions_follow_the_servers_tool_descriptions() {
     let description =
         last_description(&recorded, "playwright__lookup").expect("the MCP tool is offered");
     assert!(
-        description
-            .ends_with("Look something up.\n\nPrefer locator-based queries over CSS selectors."),
+        description.ends_with("] Look something up."),
         "{description}"
     );
     let prompt = last_system_prompt(&recorded);
-    assert!(!prompt.contains("Prefer locator-based"), "{prompt}");
-    assert!(!prompt.contains("# MCP Server Instructions"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "# MCP Server Instructions\n\nThe following MCP servers have provided instructions \
+             for how to use their tools and resources:\n\n## playwright\n\
+             Prefer locator-based queries over CSS selectors.\n"
+        ),
+        "{prompt}"
+    );
+    assert_eq!(
+        prompt.matches("Prefer locator-based").count(),
+        1,
+        "{prompt}"
+    );
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_server_without_instructions_keeps_its_own_description() {
+async fn a_server_without_instructions_adds_no_section() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
     let mut manager = McpManager::new();
@@ -197,7 +207,12 @@ async fn a_server_without_instructions_keeps_its_own_description() {
     run_one_turn(&env, &mut session).await;
 
     let description = last_description(&recorded, "silent__lookup").expect("offered");
-    assert!(description.ends_with("Look something up."), "{description}");
+    assert!(
+        description.ends_with("] Look something up."),
+        "{description}"
+    );
+    let prompt = last_system_prompt(&recorded);
+    assert!(!prompt.contains("# MCP Server Instructions"), "{prompt}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -238,6 +253,7 @@ async fn a_server_connected_mid_session_reaches_the_next_turn() {
     .await;
     run_one_turn(&env, &mut session).await;
     assert_eq!(last_description(&recorded, "late__lookup"), None);
+    assert!(!last_system_prompt(&recorded).contains("Late-connecting"));
 
     {
         let mgr = session.agent.tools.mcp_manager().expect("manager attached");
@@ -253,10 +269,14 @@ async fn a_server_connected_mid_session_reaches_the_next_turn() {
     env.insert_user_message("anything new?").await;
     run_one_turn(&env, &mut session).await;
 
-    let description = last_description(&recorded, "late__lookup").expect("offered");
     assert!(
-        description.ends_with("Late-connecting guidance."),
-        "{description}"
+        last_description(&recorded, "late__lookup").is_some(),
+        "offered"
+    );
+    let prompt = last_system_prompt(&recorded);
+    assert!(
+        prompt.contains("## late\nLate-connecting guidance.\n"),
+        "{prompt}"
     );
 }
 
@@ -286,7 +306,10 @@ async fn a_busy_manager_is_waited_for_not_skipped() {
     run_one_turn(&env, &mut session).await;
     release.await.unwrap();
 
-    let description = last_description(&recorded, "mail__lookup")
-        .expect("the MCP tool is offered though the manager was busy at the start");
-    assert!(description.ends_with("Be polite."), "{description}");
+    assert!(
+        last_description(&recorded, "mail__lookup").is_some(),
+        "the MCP tool is offered though the manager was busy at the start"
+    );
+    let prompt = last_system_prompt(&recorded);
+    assert!(prompt.contains("## mail\nBe polite.\n"), "{prompt}");
 }

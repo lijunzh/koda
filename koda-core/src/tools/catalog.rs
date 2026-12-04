@@ -432,7 +432,20 @@ impl ToolCatalog {
     /// reads the list in this order, and it leads every request, so a
     /// new order also misses the provider's prompt cache.
     pub fn get_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
-        let mut defs: Vec<ToolDefinition> = if !allowed.is_empty() {
+        let mut defs = self.builtin_definitions(allowed, denied);
+        defs.extend(self.mcp_definitions(allowed, denied));
+        defs
+    }
+
+    /// The built-in tools' definitions, under the same allow/deny lists as
+    /// [`Self::get_definitions`]: a request adds the MCP servers' own as
+    /// they stand when it is built ([`mcp_request`]).
+    pub fn builtin_definitions(
+        &self,
+        allowed: &[String],
+        denied: &[String],
+    ) -> Vec<ToolDefinition> {
+        let defs: Vec<ToolDefinition> = if !allowed.is_empty() {
             allowed
                 .iter()
                 .filter_map(|name| self.definitions.get(name).cloned())
@@ -446,8 +459,6 @@ impl ToolCatalog {
         } else {
             self.definitions.values().cloned().collect()
         };
-
-        defs.extend(self.mcp_definitions(allowed, denied));
         defs
     }
 
@@ -456,8 +467,8 @@ impl ToolCatalog {
     ///
     /// Servers connect after the agent is built, and `/mcp` can add or drop
     /// them mid-session, so callers take this per turn rather than caching
-    /// it with the built-ins. Not for a turn: this skips a manager that is
-    /// busy, and a turn waits for it with [`mcp_definitions_from`].
+    /// it with the built-ins. Not for a request: this skips a manager that
+    /// is busy, and a request waits for it with [`mcp_request`].
     pub fn mcp_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
         let Some(mgr) = self.mcp_manager() else {
             return Vec::new();
@@ -469,9 +480,59 @@ impl ToolCatalog {
     }
 }
 
+/// What the connected MCP servers add to one request, read with the
+/// manager held, as Codex waits for its MCP tool list: a busy manager (a
+/// server connecting, `/mcp`) must not drop the MCP tools for one request,
+/// which changes it near its start and costs the prompt cache twice. A turn
+/// and a sub-agent build theirs the same way.
+#[derive(Debug, Default)]
+pub struct McpRequest {
+    /// The servers' tools under the request's allow/deny lists.
+    pub tool_defs: Vec<ToolDefinition>,
+    /// Those the model finds through tool search rather than up front.
+    pub deferred_tools: Vec<String>,
+    /// The system prompt's `# MCP Server Instructions` section; empty when
+    /// no server sent any ([`crate::prompt::render_mcp_instructions_section`]).
+    pub instructions: String,
+    /// The system prompt's note on the tools found through tool search;
+    /// empty when none is deferred.
+    pub deferred_note: String,
+}
+
+/// [`McpRequest`] for `config`'s model, with `denied` as its deny list. A
+/// Claude model with tool search finds MCP tools on demand, as Codex's
+/// models find theirs; any other gets them all up front.
+pub async fn mcp_request(
+    mgr: Option<&Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+    config: &crate::config::KodaConfig,
+    denied: &[String],
+) -> McpRequest {
+    let Some(mgr) = mgr else {
+        return McpRequest::default();
+    };
+    let mgr = mgr.read().await;
+    let searches = config.provider_type == crate::config::ProviderType::Anthropic
+        && crate::providers::model_effort::takes_tool_search(&config.model);
+    let deferred_tools = if searches {
+        mgr.deferrable_tool_names()
+    } else {
+        Vec::new()
+    };
+    let deferred_note = if deferred_tools.is_empty() {
+        String::new()
+    } else {
+        crate::prompt::render_deferred_tools_section(&mgr.deferrable_servers())
+    };
+    McpRequest {
+        tool_defs: mcp_definitions_from(&mgr, &config.allowed_tools, denied),
+        deferred_tools,
+        instructions: crate::prompt::render_mcp_instructions_section(&mgr.server_instructions()),
+        deferred_note,
+    }
+}
+
 /// `mgr`'s tool definitions, sorted by name, with the same allow/deny
-/// semantics as [`ToolCatalog::get_definitions`]: for a turn, which holds
-/// the manager as Codex waits for its tool list.
+/// semantics as [`ToolCatalog::get_definitions`].
 pub fn mcp_definitions_from(
     mgr: &crate::mcp::McpManager,
     allowed: &[String],

@@ -315,50 +315,59 @@ example, *"Prefer locator-based queries over CSS selectors"* for a
 Playwright server, or *"Always use parameterized queries"* for a Postgres
 server.
 
-Koda adds a server's instructions after the description of each of its
-tools, as Codex makes them the description of the server's tool namespace
-(and, where a request has no namespaces, adds them to each tool's
-description). A Playwright server's `click` tool reads:
+Koda puts every server's instructions once in the system prompt, in a
+section after its own, as Claude Code does:
 
 ```
-[MCP:playwright] Click an element on the page.
+# MCP Server Instructions
 
+The following MCP servers have provided instructions for how to use their tools and resources:
+
+## playwright
 Prefer locator-based queries over CSS selectors.
+
+## postgres
+Always use parameterized queries.
 ```
 
-They are not in the system prompt. Kept with the tools, they don't change
-the start of the request from turn to turn, which a model server's prompt
-cache depends on.
+Codex makes them the description of the server's tool group (a
+`namespace` in OpenAI's Responses API), and when its tools are found on
+demand lists them in its tool search's description. The APIs Koda calls
+(Anthropic Messages, Chat Completions, Gemini) take a flat list of tools,
+with no group to describe, and a Claude model's tool search is the API's
+own. The system prompt is the one place the model always sees them, once,
+whether a server's tools are listed up front or found on demand.
 
 ### What this means for users
 
-- **Zero token cost when no MCP servers are configured.**
+- **Zero token cost when no server sends instructions.** The section is
+  left out.
 - **No config required.** If you've added a server with `koda mcp add`, its
   instructions reach the model the next turn after it connects.
 - **Hot-reload friendly.** A server added or removed mid-session, then
-  taken with `/mcp reconnect`, updates its tools in the next turn. A turn
+  taken with `/mcp reconnect`, updates the section in the next turn. A turn
   that starts while servers are connecting waits for them, as Codex waits
   for its tool list.
+- **Sub-agents** get the same section, with the same servers' tools.
 - **Context:** the Context card counts them under **MCP server
-  instructions**, apart from the tools they're attached to.
+  instructions**.
 
 ### What this means for MCP server authors
 
 - The `instructions` field in your `InitializeResult` reaches the model
-  verbatim, once per tool your server offers. Treat it like a short README
-  aimed at the LLM, and keep it short: a server with many tools repeats it
-  in each.
-- Each tool's description starts with `[MCP:<server>]`, so the model sees
-  which server the instructions came from.
+  verbatim, once per request, under `## <your server's name>`. Treat it
+  like a short README aimed at the LLM, and keep it short: it is in every
+  request of every session that has your server.
+- Each tool's description starts with `[MCP:<server>]`, and the tools are
+  named `<server>__<tool>`, so the model can tie the instructions to them.
 
 ### Security note
 
 Server-supplied `instructions` are untrusted content from the perspective
 of the user's session — they originate from whoever runs the MCP server,
-like the tools' own descriptions. Koda passes them through verbatim, after
-the tool's `[MCP:<server>]` description, as Codex does. (Until 0.8.8 Koda
-put them in the system prompt inside `---[start of server instructions]---`
-markers; that block is gone with the move.)
+like the tools' own descriptions. Koda passes them through verbatim, under
+the server's name, after its own instructions, as Claude Code does. Review
+what a server sends (`/mcp`) before granting `Auto` mode.
 
 Tool results get the same treatment: what an MCP tool returns, error text
 included, reaches the model between external-content markers with a note

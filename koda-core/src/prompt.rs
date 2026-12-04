@@ -104,9 +104,10 @@ const SANDBOX_NEVER: &str = "\n## The sandbox\n\n\
 /// sees every available skill — with its `when_to_use` hint — without needing
 /// to call `ListSkills` first.
 ///
-/// Note on MCP server instructions: these are not in the system prompt. They
-/// follow each of the server's tools' descriptions, as in Codex
-/// ([`crate::mcp::McpManager::all_tool_definitions`]).
+/// Note on MCP server instructions: these are not built in here. Each
+/// request adds them as the servers stand then
+/// ([`render_mcp_instructions_section`]), because servers connect after this
+/// prompt is built and `/mcp` can change them mid-session.
 pub fn build_system_prompt(
     base_prompt: &str,
     env: &EnvironmentInfo<'_>,
@@ -434,6 +435,34 @@ pub fn render_deferred_tools_section(servers: &[String]) -> String {
          to do), then call what it finds. Call the search by exactly that name, lowercase with \
          underscores: it is the API's own tool, not one of Koda's, whose names are capitalized.\n",
         servers.join(", ")
+    )
+}
+
+/// The system prompt's `# MCP Server Instructions` section, one entry per
+/// server that sent `instructions` when it connected, in Claude Code's
+/// shape; empty when none did, so a session without them pays nothing.
+///
+/// In the system prompt, once, as Claude Code puts them. Codex makes them
+/// the description of the server's tool namespace, and lists them in its
+/// tool search's description when the tools are deferred; the APIs Koda
+/// calls (Anthropic Messages, Chat Completions, Gemini) take a flat list of
+/// tools with no namespace, and a Claude model's tool search is the API's
+/// own, so the system prompt is the one place the model always sees them,
+/// whether the tools are listed or found on demand.
+pub fn render_mcp_instructions_section(instructions: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (server, body) in instructions {
+        let body = body.trim();
+        if !body.is_empty() {
+            out.push_str(&format!("\n## {server}\n{body}\n"));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\n\n# MCP Server Instructions\n\nThe following MCP servers have provided \
+         instructions for how to use their tools and resources:\n{out}"
     )
 }
 
@@ -974,6 +1003,27 @@ mod tests {
         let alpha_pos = result.find("alpha").unwrap();
         let zebra_pos = result.find("zebra").unwrap();
         assert!(alpha_pos < zebra_pos, "agents should be sorted A→Z");
+    }
+
+    #[test]
+    fn mcp_instructions_are_one_section_with_an_entry_per_server() {
+        assert_eq!(render_mcp_instructions_section(&[]), "");
+        assert_eq!(
+            render_mcp_instructions_section(&[("blank".into(), "  ".into())]),
+            ""
+        );
+        let out = render_mcp_instructions_section(&[
+            ("alpha".into(), "Prefer locators.\n".into()),
+            ("blank".into(), String::new()),
+            ("beta".into(), "Use parameterized queries.".into()),
+        ]);
+        assert_eq!(
+            out,
+            "\n\n# MCP Server Instructions\n\nThe following MCP servers have provided \
+             instructions for how to use their tools and resources:\n\
+             \n## alpha\nPrefer locators.\n\
+             \n## beta\nUse parameterized queries.\n"
+        );
     }
 
     #[test]
