@@ -560,6 +560,7 @@ jobs:
           fi
       - name: Read the toolchain pin
         id: pin
+        working-directory: .  # this job's steps run in apps/desktop
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: steps.scope.outputs.run == 'true'
