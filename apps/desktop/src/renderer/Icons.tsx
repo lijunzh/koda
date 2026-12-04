@@ -77,6 +77,18 @@ export const ExpandIcon = () => (
     <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
   </Icon>
 );
+/** Put a pane in a window of its own: a box with an arrow out of it. */
+export const PopOutIcon = () => (
+  <Icon>
+    <path d="M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
+  </Icon>
+);
+/** Put it back in the side panel: an arrow into the box. */
+export const DockIcon = () => (
+  <Icon>
+    <path d="M13.5 2.5 8 8M8 4v4h4M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
+  </Icon>
+);
 /** Keep a pane small in a corner: a line at the bottom. */
 export const MinimizeIcon = () => (
   <Icon>

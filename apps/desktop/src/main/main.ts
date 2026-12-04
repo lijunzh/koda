@@ -552,13 +552,39 @@ async function main() {
       spellcheck: false,
     },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    // A pane popped out into its own window (`paneWindow.ts`): a blank page
+    // the app's page draws in, with no bridge or script of its own.
+    if (url === 'about:blank' && frameName.startsWith('koda-pane-')) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 760,
+          height: 560,
+          minWidth: 360,
+          minHeight: 240,
+          show: !TEST,
+          autoHideMenuBar: true,
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false },
+        },
+      };
+    }
     // A link opens in the browser; only web links, never file: or app schemes.
     if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(ORIGIN + '/')) event.preventDefault();
+  });
+  // A popped-out pane's window goes nowhere and opens nothing but web links
+  // in the browser; it closes with the app's window.
+  win.webContents.on('did-create-window', (child) => {
+    if (TEST) child.showInactive();
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    child.webContents.on('will-navigate', (event) => event.preventDefault());
   });
   // Full screen has no window buttons: the page gives their room back.
   win.on('enter-full-screen', () => win?.webContents.send('koda:fullScreen', true));
@@ -570,6 +596,7 @@ async function main() {
   });
   win.on('closed', () => {
     win = null;
+    for (const other of BrowserWindow.getAllWindows()) other.close();
   });
   if (TEST) win.showInactive();
   await win.loadURL(`${ORIGIN}/index.html`);

@@ -2078,6 +2078,30 @@ kbd {
   right: 0;
   cursor: nwse-resize;
 }
+/* A pane popped out into its own window (`paneWindow.ts`) */
+.pane-window-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+.pane-window-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pane-window-title {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
 .side-tabs {
   display: flex;
   align-items: center;
