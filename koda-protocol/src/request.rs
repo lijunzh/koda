@@ -298,6 +298,11 @@ client_requests! {
         params: crate::memory::SessionMemoryAddParams,
         response: crate::memory::SessionMemoryAddResponse,
     },
+    /// Replace Koda's notes with the text a person edited.
+    SessionMemoryWrite => "session/memory/write" {
+        params: crate::memory::SessionMemoryWriteParams,
+        response: crate::memory::SessionMemoryWriteResponse,
+    },
     /// A session's background processes that are still running.
     SessionBackgroundTerminalsList => "session/backgroundTerminals/list" {
         params: crate::background::BackgroundTerminalsListParams,

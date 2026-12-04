@@ -7,15 +7,6 @@ use crate::tui_output;
 use koda_client::protocol::methods;
 use ratatui::text::{Line, Span};
 
-/// What `/init` asks the model, as Codex's `/init` and Claude Code's do:
-/// write the project's instruction file for coding agents.
-pub(crate) const INIT_PROMPT: &str = "Create an AGENTS.md file at the root of this project: \
-a short guide for coding agents who will work here. Look at the project first: its layout, \
-how to build, test and lint it, and the conventions its code and docs follow. Then write what \
-an agent needs to work well here: the commands to run, how the code is organised, the \
-conventions to keep, and anything that is easy to get wrong. Keep it brief and specific to \
-this project, and leave out general advice. Create only that file.";
-
 /// The instruction files `/init` won't overwrite: Koda reads either.
 const INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 
@@ -364,7 +355,9 @@ impl TuiContext {
             return CommandOutcome::Handled;
         }
         CommandOutcome::StartInference(TurnInput {
-            message: INIT_PROMPT.to_string(),
+            message: koda_client::protocol::slash_commands::INIT_PROMPT
+                .trim_end()
+                .to_string(),
             images: Vec::new(),
             mentions: Vec::new(),
             typed: "/init".to_string(),

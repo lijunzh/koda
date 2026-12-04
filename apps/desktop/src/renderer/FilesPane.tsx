@@ -104,9 +104,11 @@ const SAVE_AFTER_MS = 800;
 interface Props {
   sessionId: string;
   onActions(actions: ReactNode): void;
+  /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
+  openPath?: { path: string; at: number } | null;
 }
 
-export function FilesPane({ sessionId, onActions }: Props) {
+export function FilesPane({ sessionId, onActions, openPath }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
   // Each folder's entries, by its path ('' is the session's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
@@ -192,6 +194,13 @@ export function FilesPane({ sessionId, onActions }: Props) {
     },
     [sessionId],
   );
+
+  // Asked from elsewhere, as the Environment card's Instructions.
+  useEffect(() => {
+    if (openPath) open(openPath.path);
+    // `open` reads only the session and the path.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openPath]);
 
   const open = (path: string) => {
     if (timer.current) clearTimeout(timer.current);

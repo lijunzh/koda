@@ -82,5 +82,7 @@ writeFileSync(
     '  terminal?: boolean;\n' +
     "  app: 'yes' | 'later' | 'no';\n" +
     '}\n' +
-    `export const SLASH_COMMANDS: readonly SlashCommand[] = ${JSON.stringify(commands, null, 2)};\n`,
+    `export const SLASH_COMMANDS: readonly SlashCommand[] = ${JSON.stringify(commands, null, 2)};\n` +
+    // What `/init` and Draft for me ask the model, the TUI's words.
+    `export const INIT_PROMPT = ${JSON.stringify(sideText('init_prompt.txt').trimEnd())};\n`,
 );

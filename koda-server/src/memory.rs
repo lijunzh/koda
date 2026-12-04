@@ -1,4 +1,4 @@
-//! `session/memory/read` and `session/memory/add`: Koda's notes, which the
+//! `session/memory/read`, `session/memory/add` and `session/memory/write`: Koda's notes, which the
 //! model reads every turn after the instruction files. They live under the
 //! host's config directory, so a client reads and writes them through the
 //! host, not the file system.
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use koda_protocol::memory::{
     MemoryNote, MemoryScope, SessionMemoryAddResponse, SessionMemoryReadResponse,
+    SessionMemoryWriteResponse,
 };
 use koda_protocol::rpc::ErrorObject;
 
@@ -63,6 +64,25 @@ pub(crate) async fn add(
     .map_err(|e| internal(format!("the notes writer stopped: {e}")))?;
     saved.map_err(|e| internal(format!("couldn't save to {}: {e:#}", path.display())))?;
     Ok(SessionMemoryAddResponse {
+        path: path.display().to_string(),
+    })
+}
+
+/// Replace a scope's notes with `text`, as a person edited them, through the
+/// notes' one locked writer.
+pub(crate) async fn write(
+    project_root: PathBuf,
+    scope: MemoryScope,
+    text: String,
+) -> Result<SessionMemoryWriteResponse, ErrorObject> {
+    let path = notes_path(&project_root, scope)?;
+    let target = path.clone();
+    let saved =
+        tokio::task::spawn_blocking(move || koda_core::memory::replace_notes(&target, &text))
+            .await
+            .map_err(|e| internal(format!("the notes writer stopped: {e}")))?;
+    saved.map_err(|e| internal(format!("couldn't save {}: {e:#}", path.display())))?;
+    Ok(SessionMemoryWriteResponse {
         path: path.display().to_string(),
     })
 }

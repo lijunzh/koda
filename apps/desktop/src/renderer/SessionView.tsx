@@ -3,6 +3,7 @@ import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
 import { appAction } from './appActions';
+import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
@@ -26,6 +27,7 @@ import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
+import { folderInstructionFile, NotesEditor } from './NotesEditor';
 import { RewindPicker } from './Rewind';
 import {
   lastGoalCheck,
@@ -104,6 +106,10 @@ export function SessionView({
   const [rewinding, setRewinding] = useState(false);
   // A prompt that goes back into the box, as after a rewind.
   const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
+  // Koda's notes, open to edit (the Environment card's Memory, `/memory`).
+  const [notesOpen, setNotesOpen] = useState(false);
+  // A file the Files pane is asked to open, as the instruction file.
+  const [filesOpen, setFilesOpen] = useState<{ path: string; at: number } | null>(null);
   /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
   const rewind = (turn: TurnView) =>
     call('session/revert', { sessionId: selected.id, beforeTurnId: turn.id }).then(() => {
@@ -213,6 +219,20 @@ export function SessionView({
   const step = transcript && !archived && !running ? nextStep(transcript.turns) : null;
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
+  // The folder's instruction file, as Claude Code's Instructions shows its
+  // `CLAUDE.md`: opened in Files to edit; with none, the model drafts one.
+  const instructionFile = folderInstructionFile(session?.instructionSources, folder);
+  const openInFiles = (file: string) => {
+    setFilesOpen({ path: file, at: Date.now() });
+    setSideState((state) => withPane(state, 'files'));
+    setSideShown(true);
+  };
+  /** `/init`'s prompt, the TUI's words; null, or why it couldn't start. */
+  const draftInstructions = (): string | null => {
+    if (running) return 'A turn is running: draft the instructions when it ends.';
+    void call('turn/start', { sessionId: selected.id, input: [{ type: 'text', text: INIT_PROMPT }] }).catch(failed);
+    return null;
+  };
   const unarchive = () => void call('session/unarchive', { sessionId: selected.id }).catch(failed);
 
   // What can be done with the session, behind the caret beside its title.
@@ -279,6 +299,10 @@ export function SessionView({
         onChanges={showChanges}
         archived={archived}
         floating={floating}
+        instructionFile={instructionFile}
+        onInstructions={openInFiles}
+        onDraftInstructions={() => void draftInstructions()}
+        onMemory={() => setNotesOpen(true)}
       />
     );
 
@@ -328,6 +352,14 @@ export function SessionView({
         shown(rewind(target));
         return null;
       }
+      case 'memory':
+        // Koda's notes, to view and edit, as Claude Code's Memory.
+        setNotesOpen(true);
+        return null;
+      case 'init':
+        // As the TUI's: an instruction file there already is left as it is.
+        if (instructionFile) return `${instructionFile} already exists; /init leaves it as it is.`;
+        return draftInstructions();
       case 'rename':
         if (args) shown(call('session/name/set', { sessionId: id, name: args }));
         else setRenaming(listed?.name ?? session?.name ?? '');
@@ -400,6 +432,7 @@ export function SessionView({
 
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
+      {notesOpen && <NotesEditor sessionId={selected.id} onClose={() => setNotesOpen(false)} />}
       <header>
         <div className="heading">
           <div className="title-row">
@@ -531,7 +564,7 @@ export function SessionView({
               kind === 'browser' ? (
                 <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} onActions={browserActions} />
               ) : kind === 'files' ? (
-                <FilesPane key={selected.id} sessionId={selected.id} onActions={filesActions} />
+                <FilesPane key={selected.id} sessionId={selected.id} onActions={filesActions} openPath={filesOpen} />
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (
