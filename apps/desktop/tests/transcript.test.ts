@@ -121,6 +121,22 @@ describe('rows', () => {
     expect(group.failed).toBe(1);
   });
 
+  it("shows a review as a marker with the reviewer's calls under it, and its findings once", () => {
+    const entered = { type: 'enteredReviewMode', id: id(), review: 'current changes' };
+    const items = [
+      user('/review'),
+      entered,
+      call('Read', { arguments: { file_path: '/a/lib.rs' }, parentItemId: entered.id }),
+      { type: 'exitedReviewMode', id: id(), review: 'Looks fine.' },
+      say('Looks fine.'),
+    ];
+    const rows = turnRows(turn(items), 'normal');
+    expect(kinds(rows)).toEqual(['user', 'compaction', 'lookups:Read 1 file', 'message']);
+    const marker = rows[1] as Extract<Row, { kind: 'compaction' }>;
+    expect(marker.text).toBe('Code review: current changes');
+    expect(kinds(turnRows(turn(items), 'verbose'))).toEqual(['user', 'compaction', 'tool', 'message']);
+  });
+
   it('shows every item in the Verbose view', () => {
     const rows = turnRows(turn([user('a'), think('t'), call('Read'), call('Read'), say('b')]), 'verbose');
     expect(kinds(rows)).toEqual(['user', 'thought', 'tool', 'tool', 'message']);

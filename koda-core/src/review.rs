@@ -455,7 +455,7 @@ mod tests {
     /// A base branch's request names the merge base Koda found, against
     /// the branch's upstream when that is ahead, as Codex's does; without a
     /// merge base the reviewer is told how to find one.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_base_branch_review_names_the_merge_base() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
