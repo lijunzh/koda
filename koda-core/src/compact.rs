@@ -122,6 +122,14 @@ const COMPACT_MAX_OUTPUT_TOKENS: usize = 32_768;
 /// Smallest output cap worth sending, however full the window is.
 const COMPACT_MIN_OUTPUT_TOKENS: usize = 1_024;
 
+/// Least room the conversation-shaped summary request must leave for the
+/// reply, thinking included; with less it goes as text. Measured on
+/// Flash-Next (2026-12-03): summaries took 2.5-4.6K tokens, and with
+/// 1.2-2.5K of room every conversation attempt was cut off, 40-70 s each
+/// before the text fallback. At the 85% trigger a window of about 55K or
+/// more still leaves this much.
+const COMPACT_MIN_CONVERSATION_ROOM: usize = 8_192;
+
 /// Stored in place of a summary the model could not produce, so the replaced
 /// messages still leave the context. Same fallback as Codex.
 const NO_SUMMARY_MARKER: &str = "(no summary available)";
@@ -260,9 +268,10 @@ pub async fn compact_session_with_provider(
     );
 
     // The conversation as the main loop sends it, with the instruction
-    // after it, when that leaves room for the reply. Auto-compaction starts
-    // at 85% of the window, so that room is often less than the text shape
-    // keeps ([`reply_reserve`]); a summary cut off there goes as text.
+    // after it, when that leaves the reply [`COMPACT_MIN_CONVERSATION_ROOM`].
+    // Auto-compaction starts at 85% of the window, so that room is often
+    // less than the text shape keeps ([`reply_reserve`]); a summary cut off
+    // there goes as text.
     let instruction = format!(
         "{}{}",
         summary_instruction(),
@@ -274,7 +283,7 @@ pub async fn compact_session_with_provider(
         let prompt_tokens = crate::inference_helpers::estimate_tokens(&messages)
             + crate::inference_helpers::estimate_tool_defs(request.tool_defs);
         let room = max_context_tokens.saturating_sub(prompt_tokens);
-        (room >= COMPACT_MIN_OUTPUT_TOKENS).then_some((messages, request.tool_defs, room))
+        (room >= COMPACT_MIN_CONVERSATION_ROOM).then_some((messages, request.tool_defs, room))
     });
     let mut shape = if as_conversation.is_some() {
         "conversation"
