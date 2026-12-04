@@ -77,6 +77,11 @@ pub enum Item {
         id: String,
         /// The tool, such as `Bash` or `Edit`.
         tool: String,
+        /// The call's heading on one line, the tool and what it was given,
+        /// such as `Read(src/main.rs)` or `Grep("TODO" in src)`: ACP's
+        /// `ToolCall.title`, which its agent sets. The server reads the
+        /// arguments once for every client.
+        title: String,
         /// The arguments the model gave.
         arguments: Value,
         /// What it does, as Koda classifies the call, the effect an approval

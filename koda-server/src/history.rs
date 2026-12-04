@@ -351,7 +351,7 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
 }
 
 /// A stored item. One stored before 0.7.14 is nested under `item`, and
-/// reads flat. A `userMessage` stored before prompts were lists of parts
+/// reads flat. A `toolCall` stored without a `title` gets one. A `userMessage` stored before prompts were lists of parts
 /// (0.7.13) had `text`, `mentions` and `images`: it reads as the parts they
 /// were, text first, as the model was sent them.
 fn stored_item(payload: &str) -> serde_json::Result<TurnItem> {
@@ -368,6 +368,20 @@ fn stored_item(payload: &str) -> serde_json::Result<TurnItem> {
         }
     }
     let item = &mut value;
+    // A tool call stored before items carried ACP's `title` gets
+    // the one it would have been sent, from its tool and arguments.
+    if item["type"] == "toolCall"
+        && item.get("title").is_none()
+        && let Some(call) = item.as_object_mut()
+    {
+        let tool = call
+            .get("tool")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default();
+        let arguments = call.get("arguments").cloned().unwrap_or_default();
+        let title = crate::tool_summary::title(tool, &arguments);
+        call.insert("title".into(), title.into());
+    }
     if item["type"] == "userMessage"
         && item.get("content").is_none()
         && let Some(old) = item.as_object_mut()
@@ -517,6 +531,7 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
                         kind: Some(koda_protocol::item::ToolKind::of(&tool)),
                         // Read from the command, as it was live.
                         command_actions: crate::events::command_actions(&tool, &arguments),
+                        title: crate::tool_summary::title(&tool, &arguments),
                         tool,
                         arguments,
                         // Not stored with sessions from before turns were.
@@ -1012,6 +1027,23 @@ mod tests {
         assert_eq!(new["type"], "userMessage", "{new}");
         assert!(new.get("item").is_none(), "{new}");
         assert_eq!(stored_item(&new.to_string()).unwrap(), item);
+    }
+
+    /// A tool call stored before items had a `title` still loads, with the
+    /// title it would have been sent.
+    #[test]
+    fn a_tool_call_stored_without_a_title_gets_one() {
+        let old = serde_json::json!({
+            "type": "toolCall", "id": "c1", "tool": "Grep",
+            "arguments": {"pattern": "TODO", "path": "src"},
+            "status": "completed", "output": "a.rs", "detail": null,
+            "startedAtMs": 1,
+        });
+        let item = stored_item(&old.to_string()).unwrap();
+        let Item::ToolCall { title, .. } = &item.item else {
+            panic!("{item:?}");
+        };
+        assert_eq!(title, "Grep(\"TODO\" in src)");
     }
 
     #[test]

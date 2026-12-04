@@ -36,15 +36,36 @@
 //!
 //! ## What this module does NOT own
 //!
-//! No rendering knowledge — no `ratatui::Span`, no ANSI colors, no
-//! truncation. Renderers (currently `koda-cli/src/tool_header.rs`)
-//! pattern-match on the `ToolCallKind` enum and produce their own
-//! medium-specific output. It lives in `koda-cli`, beside its renderers,
-//! since 6h-b3: the TUI reads tool calls from the client protocol and
-//! imports no display helper from `koda-core`, as Codex's TUI imports no
-//! core crate.
+//! No styling. The server turns a summary into the tool-call item's
+//! one-line `title` ([`title`]), as ACP's agent titles its tool calls, and
+//! the desktop app shows that; the TUI styles the same summary
+//! itself (`koda-tui/src/tool_header.rs`), reaching this module through
+//! `koda-client`. One parser of the arguments for every client.
 
 use serde_json::Value;
+
+/// The most of a title's detail kept, in characters, as the app cut it.
+const TITLE_DETAIL_CHARS: usize = 120;
+
+/// A tool call's heading: the tool and what it was given, on one line,
+/// such as `Read(src/main.rs)` or `Grep("TODO" in src)`, as Claude Code
+/// heads a call; the tool alone when it was given nothing to show. The
+/// tool-call item's `title`, ACP's `ToolCall.title`.
+pub fn title(tool: &str, arguments: &Value) -> String {
+    let detail = ToolCallSummary::from_call(tool, arguments).detail();
+    let line = detail.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return tool.to_string();
+    }
+    let shown: String = if line.chars().count() > TITLE_DETAIL_CHARS {
+        let mut cut: String = line.chars().take(TITLE_DETAIL_CHARS - 1).collect();
+        cut.push('\u{2026}');
+        cut
+    } else {
+        line.to_string()
+    };
+    format!("{tool}({shown})")
+}
 
 /// A renderer-agnostic description of a tool call's display payload.
 ///
@@ -176,6 +197,25 @@ impl ToolCallSummary {
             kind,
         }
     }
+
+    /// What the call was given, as plain text: the words the TUI styles.
+    pub fn detail(&self) -> String {
+        match &self.kind {
+            ToolCallKind::Bash { command } => command.clone(),
+            ToolCallKind::Path { path } => path.clone(),
+            ToolCallKind::Grep { pattern, dir } if !pattern.is_empty() => {
+                format!("\"{pattern}\" in {dir}")
+            }
+            ToolCallKind::Grep { .. } => String::new(),
+            ToolCallKind::Glob { pattern, base } => match base {
+                Some(base) if !pattern.is_empty() => format!("{pattern} in {base}"),
+                _ => pattern.clone(),
+            },
+            ToolCallKind::List { dir } => dir.clone(),
+            ToolCallKind::WebFetch { url } => url.clone(),
+            ToolCallKind::Generic { value } => value.clone().unwrap_or_default(),
+        }
+    }
 }
 
 /// Return the first present string value among the candidate keys.
@@ -249,6 +289,35 @@ fn cargo_command(args: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn titles_head_a_call_as_claude_code_does() {
+        use serde_json::json;
+        assert_eq!(
+            super::title("Read", &json!({"file_path": "src/main.rs"})),
+            "Read(src/main.rs)"
+        );
+        assert_eq!(
+            super::title("Grep", &json!({"pattern": "TODO", "path": "src"})),
+            "Grep(\"TODO\" in src)"
+        );
+        assert_eq!(
+            super::title("Glob", &json!({"pattern": "*.rs"})),
+            "Glob(*.rs)"
+        );
+        assert_eq!(
+            super::title("Bash", &json!({"command": "ls\necho hi"})),
+            "Bash(ls)"
+        );
+        assert_eq!(
+            super::title("TodoWrite", &json!({"todos": []})),
+            "TodoWrite"
+        );
+        let long = "x".repeat(200);
+        let t = super::title("Bash", &json!({"command": long}));
+        assert_eq!(t.chars().count(), "Bash()".len() + 120);
+        assert!(t.ends_with("\u{2026})"), "{t}");
+    }
+
     use super::{cargo_command, write_stdin_summary};
 
     #[test]

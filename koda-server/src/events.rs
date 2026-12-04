@@ -594,6 +594,7 @@ impl EventProjector {
                 let item = Item::ToolCall {
                     id: id.clone(),
                     command_actions: command_actions(&name, &args),
+                    title: crate::tool_summary::title(&name, &args),
                     tool: name.clone(),
                     arguments: args.clone(),
                     effect: Some(effect),
@@ -698,6 +699,7 @@ impl EventProjector {
                     id,
                     kind: Some(ToolKind::of(&tool)),
                     command_actions: command_actions(&tool, &arguments),
+                    title: crate::tool_summary::title(&tool, &arguments),
                     tool,
                     arguments,
                     effect,
@@ -1397,6 +1399,7 @@ impl EventProjector {
                 id,
                 kind: Some(ToolKind::of(&call.tool)),
                 command_actions: command_actions(&call.tool, &call.arguments),
+                title: crate::tool_summary::title(&call.tool, &call.arguments),
                 tool: call.tool,
                 arguments: call.arguments,
                 effect: Some(call.effect),
