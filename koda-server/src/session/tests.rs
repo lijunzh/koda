@@ -1,0 +1,448 @@
+use super::*;
+use koda_core::engine::TurnEndReason;
+use koda_core::tools::{OUTSIDE_SANDBOX_TAG, ToolEffect};
+
+fn sink(
+    answers: Option<mpsc::Sender<EngineCommand>>,
+) -> (HostSink, mpsc::UnboundedReceiver<Outgoing>) {
+    let (events, rx) = mpsc::unbounded_channel();
+    let sink = HostSink {
+        session_id: "s1".to_string(),
+        events,
+        open_requests: OpenRequests::default(),
+        statuses: Statuses::default(),
+        history: None,
+        answers,
+        notices: mpsc::channel(8).0,
+        state: Mutex::new(SinkState {
+            projector: EventProjector::with_request_ids("s1", Arc::default()),
+            prompt: None,
+            steers: VecDeque::new(),
+            kinds: HashMap::new(),
+            pending_end: None,
+            learned_window: None,
+            goal_turn: crate::goal::TurnActivity::default(),
+            goal_budget: None,
+            elicitations: HashMap::new(),
+            agent_approvals: HashMap::new(),
+            live_turn: None,
+            settings: None,
+            last_plan: None,
+            last_diff: None,
+            turn_running: false,
+            status: koda_protocol::session::SessionStatus::Idle,
+            cut: false,
+            going_on: false,
+            used_before: None,
+            used: None,
+        }),
+    };
+    (sink, rx)
+}
+
+fn approval(id: &str, effect: ToolEffect, detail: &str) -> EngineEvent {
+    EngineEvent::ApprovalRequest {
+        id: id.into(),
+        tool_call_id: format!("call-{id}"),
+        tool_name: "Bash".into(),
+        detail: detail.into(),
+        command: None,
+        preview: None,
+        effect,
+        allow_for_session: false,
+        grant_root: None,
+    }
+}
+
+/// What the sink sent, without `session/status/changed`, which the
+/// socket tests follow.
+fn drain(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Outgoing> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|message| {
+            !matches!(
+                message,
+                Outgoing::Notification(ServerNotification::SessionStatusChanged(_))
+            )
+        })
+        .collect()
+}
+
+fn agent_request(id: Option<&str>, effect: ToolEffect) -> koda_core::approval_flow::AgentApproval {
+    koda_core::approval_flow::AgentApproval {
+        agent_name: "task".into(),
+        agent_id: id.map(str::to_string),
+        tool_call_id: "sub-call".into(),
+        tool_name: "Write".into(),
+        detail: "write a.txt".into(),
+        command: None,
+        preview: None,
+        effect,
+        allow_for_session: true,
+        grant_root: None,
+    }
+}
+
+/// A sub-agent's request names it, and its answer goes to it alone,
+/// not to the turn: it survives the turn's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_request_names_it_and_gets_its_answer() {
+    use koda_core::approval_flow::Approver;
+    let (sink, mut events) = sink(None);
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+    };
+    let asked = tokio::spawn(async move {
+        approver
+            .approve(agent_request(Some("a1b2"), ToolEffect::LocalMutation))
+            .await
+    });
+    let request = loop {
+        if let Some(Outgoing::Request(ServerRequest::ToolCallApproval { id, params })) =
+            drain(&mut events).into_iter().next()
+        {
+            break (id, params);
+        }
+        tokio::task::yield_now().await;
+    };
+    let (id, params) = request;
+    let agent = params.agent.expect("names the agent");
+    assert_eq!(agent.name, "task");
+    assert_eq!(agent.id.as_deref(), Some("a1b2"));
+    assert_eq!(params.item_id, "sub-call");
+    // A turn ending doesn't withdraw it.
+    sink.lock().pending_end = None;
+    sink.end_turn(None).await;
+    let answer = serde_json::json!({"decision": "acceptForSession"});
+    assert!(
+        sink.answer(&id, Ok(answer)).is_none(),
+        "nothing goes to the turn"
+    );
+    assert_eq!(
+        asked.await.unwrap(),
+        Some(ApprovalDecision::ApproveForSession)
+    );
+    assert!(
+        drain(&mut events).iter().any(|m| matches!(
+            m,
+            Outgoing::Notification(ServerNotification::ServerRequestResolved(r))
+                if r.request_id == id
+        )),
+        "the request is resolved for every client"
+    );
+}
+
+/// A sub-agent stopped while it waits withdraws its request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_sub_agent_withdraws_its_request() {
+    use koda_core::approval_flow::Approver;
+    let (sink, mut events) = sink(None);
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+    };
+    let asking = tokio::spawn(async move {
+        approver
+            .approve(agent_request(None, ToolEffect::LocalMutation))
+            .await
+    });
+    let id = loop {
+        if let Some(Outgoing::Request(request)) = drain(&mut events).into_iter().next() {
+            break request.id().clone();
+        }
+        tokio::task::yield_now().await;
+    };
+    asking.abort();
+    let _ = asking.await;
+    let resolved = drain(&mut events);
+    assert!(
+        resolved.iter().any(|m| matches!(
+            m,
+            Outgoing::Notification(ServerNotification::ServerRequestResolved(r))
+                if r.request_id == id
+        )),
+        "{resolved:?}"
+    );
+    assert!(sink.lock().agent_approvals.is_empty());
+}
+
+/// A host no running command reached for is asked about only during a
+/// turn, as Codex refuses one with no active turn; with a turn running
+/// the question goes to the client, naming no command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unowned_host_is_asked_about_only_during_a_turn() {
+    use koda_core::approval_flow::Approver;
+    let request = || koda_core::network_approval::NetworkApproval {
+        tool_call_id: None,
+        command: None,
+        host: "example.com".into(),
+        port: 443,
+        protocol: koda_sandbox::NetworkProtocol::Https,
+    };
+    let (sink, mut events) = sink(None);
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+    };
+    assert_eq!(
+        approver.approve_network(request()).await,
+        Some(ApprovalDecision::Reject)
+    );
+    assert!(drain(&mut events).is_empty(), "nothing asked while idle");
+
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    let asking = tokio::spawn(async move { approver.approve_network(request()).await });
+    let asked = loop {
+        let message = events.recv().await.unwrap();
+        if let Outgoing::Request(ServerRequest::ToolCallApproval { params, .. }) = message {
+            break params;
+        }
+    };
+    assert_eq!(asked.item_id, "");
+    assert_eq!(
+        asked.command.as_deref(),
+        Some("network-access example.com:443")
+    );
+    assert_eq!(
+        asked.network_approval_context.map(|n| n.host).as_deref(),
+        Some("example.com")
+    );
+    asking.abort();
+}
+
+/// With nobody to ask (`koda exec`), Koda answers a sub-agent as it does
+/// the main agent: commands go ahead where the sandbox holds them, and
+/// are refused on a machine with none; an edit that asks (Koda's
+/// settings, `.git`), a page off WebFetch's documentation list and
+/// destructive actions are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_nobody_to_ask_a_sub_agent_gets_the_policy_answer() {
+    use koda_core::approval_flow::Approver;
+    let (sink, mut events) = sink(Some(mpsc::channel(8).0));
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+    };
+    let mut command = agent_request(None, ToolEffect::LocalMutation);
+    command.tool_name = "Bash".into();
+    let command = approver.approve(command).await;
+    if koda_core::sandbox::is_available() {
+        assert_eq!(command, Some(ApprovalDecision::Approve));
+    } else {
+        assert!(
+            matches!(&command, Some(ApprovalDecision::RejectAuto { reason })
+                if reason.contains("no kernel sandbox")),
+            "{command:?}"
+        );
+    }
+    let write = approver
+        .approve(agent_request(None, ToolEffect::LocalMutation))
+        .await;
+    assert!(
+        matches!(&write, Some(ApprovalDecision::RejectAuto { reason })
+            if reason.contains("needs a person's yes")),
+        "{write:?}"
+    );
+    let mut mcp = agent_request(None, ToolEffect::RemoteAction);
+    mcp.tool_name = "tracker__close".into();
+    let mcp = approver.approve(mcp).await;
+    assert!(
+        matches!(&mcp, Some(ApprovalDecision::RejectAuto { reason })
+            if reason.contains("MCP tool")),
+        "{mcp:?}"
+    );
+    let mut fetch = agent_request(None, ToolEffect::RemoteAction);
+    fetch.tool_name = "WebFetch".into();
+    let fetch = approver.approve(fetch).await;
+    assert!(
+        matches!(&fetch, Some(ApprovalDecision::RejectAuto { reason })
+            if reason.contains("WebFetch")),
+        "{fetch:?}"
+    );
+    assert!(matches!(
+        approver
+            .approve(agent_request(None, ToolEffect::Destructive))
+            .await,
+        Some(ApprovalDecision::RejectAuto { .. })
+    ));
+    assert!(drain(&mut events).is_empty(), "nothing asked of a client");
+}
+
+/// A sub-agent's call refused that way says what was refused, as the
+/// main agent's does, and one that asks to leave the sandbox is refused
+/// as that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_refused_call_says_what_was_refused() {
+    use koda_core::approval_flow::Approver;
+    let (sink, mut events) = sink(Some(mpsc::channel(8).0));
+    let sink = Arc::new(sink);
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    sink.emit_child(
+        "agent",
+        EngineEvent::ToolCallStart {
+            id: "sub-call".into(),
+            name: "Bash".into(),
+            args: serde_json::json!({"command": "git push", "outside_sandbox": true}),
+            is_sub_agent: true,
+            preview: None,
+        },
+    );
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+    };
+    let mut request = agent_request(None, ToolEffect::Destructive);
+    request.tool_name = "Bash".into();
+    request.detail = "git push".into();
+    request.command = koda_core::tools::approval_command(
+        "Bash",
+        &serde_json::json!({"command": "git push", "outside_sandbox": true}),
+        std::path::Path::new("/work"),
+    );
+    let decision = approver.approve(request).await;
+    assert!(
+        matches!(&decision, Some(ApprovalDecision::RejectAuto { reason })
+            if reason.contains("outside the sandbox")),
+        "{decision:?}"
+    );
+    sink.emit_child(
+        "agent",
+        EngineEvent::ToolCallResult {
+            id: "sub-call".into(),
+            name: "Bash".into(),
+            output: "[auto-rejected]".into(),
+            outcome: koda_core::engine::event::ToolOutcome::Declined,
+            exit_code: None,
+            duration_ms: None,
+        },
+    );
+    let completed = drain(&mut events)
+        .into_iter()
+        .find_map(|message| match message {
+            Outgoing::Notification(ServerNotification::ItemCompleted(n)) => Some(n.item),
+            _ => None,
+        })
+        .expect("the call completed");
+    let koda_protocol::item::Item::ToolCall { detail, .. } = completed else {
+        panic!("{completed:?}");
+    };
+    assert_eq!(detail.as_deref(), Some("git push"));
+}
+
+/// What `koda exec` has always answered, now answered by the host.
+#[test]
+fn with_nobody_to_ask_koda_answers_by_its_policy() {
+    let (tx, mut commands) = mpsc::channel(8);
+    let (sink, mut events) = sink(Some(tx));
+    assert!(!sink.can_ask(), "nobody can approve a way out");
+
+    sink.emit(approval("a1", ToolEffect::LocalMutation, "write a.txt"));
+    sink.emit(approval("a2", ToolEffect::Destructive, "rm -rf build"));
+    let outside = format!("{OUTSIDE_SANDBOX_TAG} git push");
+    let mut asks_out = approval("a3", ToolEffect::Destructive, &outside);
+    if let EngineEvent::ApprovalRequest { command, .. } = &mut asks_out {
+        *command = koda_core::tools::approval_command(
+            "Bash",
+            &serde_json::json!({"command": "git push", "outside_sandbox": true}),
+            std::path::Path::new("/work"),
+        );
+    }
+    sink.emit(asks_out);
+    sink.emit(EngineEvent::AskUserRequest {
+        id: "q1".into(),
+        tool_call_id: "call-q1".into(),
+        question: "which file?".into(),
+        options: vec![],
+    });
+    sink.emit(EngineEvent::LoopCapReached {
+        id: "c1".into(),
+        cap: 200,
+        recent_tools: vec![],
+    });
+
+    let decision = |command| match command {
+        Ok(EngineCommand::ApprovalResponse { decision, .. }) => decision,
+        other => panic!("expected an approval, got {other:?}"),
+    };
+    assert_eq!(decision(commands.try_recv()), ApprovalDecision::Approve);
+    assert!(matches!(
+        decision(commands.try_recv()),
+        ApprovalDecision::RejectAuto { reason } if reason.contains("destructive action")
+    ));
+    assert!(matches!(
+        decision(commands.try_recv()),
+        ApprovalDecision::RejectAuto { reason } if reason.contains("outside the sandbox")
+    ));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(EngineCommand::AskUserResponse { ref id, ref answer }) if id == "q1" && answer.is_empty()
+    ));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(EngineCommand::LoopDecision { ref id, action: LoopContinuation::Continue200 })
+            if id == "c1"
+    ));
+    assert!(commands.try_recv().is_err(), "no extra commands");
+
+    // Each request is still sent, and resolved straight after.
+    let sent: Vec<_> = drain(&mut events)
+        .into_iter()
+        .map(|m| match m {
+            Outgoing::Request(r) => r.method(),
+            Outgoing::Notification(n) => n.method(),
+            Outgoing::Joined { .. } => "joined",
+        })
+        .collect();
+    let pairs = ["item/toolCall/requestApproval", "serverRequest/resolved"];
+    assert_eq!(sent[..2], pairs);
+    assert_eq!(sent.len(), 10, "{sent:?}");
+    assert!(sink.open_requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn with_a_client_to_ask_the_request_waits() {
+    let (sink, mut events) = sink(None);
+    assert!(sink.can_ask());
+    sink.emit(approval("a1", ToolEffect::LocalMutation, "write a.txt"));
+    let sent = drain(&mut events);
+    assert!(
+        matches!(sent.as_slice(), [Outgoing::Request(_)]),
+        "{sent:?}"
+    );
+    assert_eq!(sink.open_requests.lock().unwrap().len(), 1);
+}
+
+/// A turn dropped where it stood after a cancel ends `interrupted`, and
+/// says on `turn/completed` that it didn't stop cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_returns_an_error_says_so_on_turn_completed() {
+    let (sink, mut events) = sink(None);
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    sink.emit(EngineEvent::TurnEnd {
+        turn_id: "t1".into(),
+        reason: TurnEndReason::Cancelled,
+    });
+    // Held until the turn has returned.
+    assert!(drain(&mut events).iter().all(|m| !matches!(
+        m,
+        Outgoing::Notification(ServerNotification::TurnCompleted(_))
+    )));
+    sink.end_turn(Some(
+        "the turn did not stop within 5s of being cancelled".into(),
+    ))
+    .await;
+    let sent = drain(&mut events);
+    let [Outgoing::Notification(ServerNotification::TurnCompleted(done))] = sent.as_slice() else {
+        panic!("expected turn/completed, got {sent:?}");
+    };
+    assert_eq!(done.turn.status, TurnStatus::Interrupted);
+    assert_eq!(
+        done.turn.error.as_ref().unwrap().message,
+        "the turn did not stop within 5s of being cancelled"
+    );
+}
