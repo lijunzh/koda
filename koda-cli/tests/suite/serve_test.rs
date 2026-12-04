@@ -714,14 +714,6 @@ async fn serve_start_replaces_only_an_older_server() {
     newer.abort();
     let _ = std::fs::remove_file(&socket);
 
-    // From before 0.7.13 with windows open.
-    let refusing = old_server(&socket, "0.0.1", OldServer::Refuses, asked());
-    let (code, answer) = serve_start(root.path(), &[]).await;
-    assert_eq!(code, Some(1), "{answer}");
-    assert_eq!(answer["status"], "predatesUpdate", "{answer}");
-    refusing.abort();
-    let _ = std::fs::remove_file(&socket);
-
     // A turn running and nothing said about it: busy, nothing changed.
     let busy_asked = asked();
     let busy = old_server(&socket, "0.0.1", OldServer::Busy, Arc::clone(&busy_asked));

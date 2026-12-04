@@ -1353,10 +1353,9 @@ async fn a_run_starts_in_the_files_mode() {
     assert_eq!(run.lines[0]["params"]["session"]["mode"], "auto");
 }
 
-/// A setting variable Koda no longer reads changes nothing, and the run
-/// says so on stderr, naming what replaced it (CF-3b).
+/// A setting variable Koda no longer reads changes nothing (CF-3b).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retired_variable_is_named_and_ignored() {
+async fn a_retired_variable_is_ignored() {
     let server = stub(vec![], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
     let mut run = command(&server, tmp.path());
@@ -1366,12 +1365,6 @@ async fn a_retired_variable_is_named_and_ignored() {
     let session = &run.lines[0]["params"]["session"];
     assert_eq!(session["model"], "stub");
     assert_eq!(session["mode"], "auto");
-    let stderr = String::from_utf8_lossy(&run.output.stderr);
-    assert!(
-        stderr.contains("KODA_MODEL is no longer read; use --model"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("KODA_MODE is no longer read"), "{stderr}");
 }
 
 // ── --worktree ───────────────────────────────────────────────────────────

@@ -690,7 +690,7 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(sessions_version, 6, "the sessions' schema is as it was");
+    assert_eq!(sessions_version, 7, "the sessions' schema is as it was");
 
     // Another Koda opening the same folder finds the file and its rows.
     let other = Database::open(&tmp.path().join("test.db")).await.unwrap();

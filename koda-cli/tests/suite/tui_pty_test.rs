@@ -1225,9 +1225,7 @@ async fn sessions_picker_resumes_an_earlier_session() {
     quit_and_read_session_id(&mut tui);
 
     let mut tui = Tui::start_with_model(home.path(), &server.url());
-    // The old name still works, and says the new one.
-    run_command(&mut tui, "/sessions");
-    tui.wait_for_screen("/sessions is now /resume.");
+    run_command(&mut tui, "/resume");
     tui.wait_for_screen("Sessions");
     highlight(&mut tui, "alpha topic");
     tui.type_text("\r");
@@ -1826,7 +1824,7 @@ async fn agents_lists_the_sub_agents() {
     tui.wait_for_screen("Reviews diffs for the project [project]");
     tui.wait_for_screen("explore");
     // With the popup open, Enter on `/agent` runs `/agents`; with it closed,
-    // the old name reaches the command itself.
+    // `/agent` is no command: the name it had before is gone.
     tui.type_text("/agent");
     tui.wait_for_screen("List the sub-agents Koda can invoke");
     // Wait for Esc to close the popup before Enter: sent together, the
@@ -1835,7 +1833,7 @@ async fn agents_lists_the_sub_agents() {
     tui.type_text(ESC);
     tui.wait_for_screen_without("List the sub-agents Koda can invoke");
     tui.type_text("\r");
-    tui.wait_for_screen("/agent is now /agents.");
+    tui.wait_for_screen("Unknown command: /agent.");
 }
 
 /// `/skills` lists the skills a person picks, through the host's
@@ -2470,18 +2468,6 @@ async fn only_a_server_of_this_version_is_used() {
     );
     assert!(socket.exists());
     newer.abort();
-    let _ = std::fs::remove_file(&socket);
-
-    // From before 0.7.13 with windows open: how to stop it.
-    let refusing = old_server(&socket, "0.0.1", OldServer::Refuses, asked());
-    let mut tui = Tui::start_shared(
-        home.path(),
-        &server.url(),
-        &[],
-        "predates updating in place",
-    );
-    assert!(tui.exits());
-    refusing.abort();
     let _ = std::fs::remove_file(&socket);
 
     // A turn running: restart now.

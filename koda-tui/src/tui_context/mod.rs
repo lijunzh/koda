@@ -554,12 +554,6 @@ impl TuiContext {
             startup_lines.push(crate::startup::warning_line(note));
         }
         startup_lines.extend(crate::startup::home_dir_warning_lines(&project_root));
-        if let Some(warning) = crate::legacy_clones::tidy_home() {
-            startup_lines.push(crate::startup::warning_line(warning));
-        }
-        for warning in crate::retired_env::warnings() {
-            startup_lines.push(crate::startup::warning_line(warning));
-        }
         if let Ok(Some(latest)) = version_check.await
             && let Some((current, latest)) = crate::updates::update_available(&latest)
         {
@@ -1195,13 +1189,7 @@ impl TuiContext {
             self.handle_mcp(arg.trim()).await;
             return CommandOutcome::Handled;
         }
-        if matches!(input.trim(), "/resume" | "/sessions") {
-            if input.trim() == "/sessions" {
-                crate::tui_output::dim_msg(
-                    &mut self.scroll_buffer,
-                    "/sessions is now /resume.".into(),
-                );
-            }
+        if input.trim() == "/resume" {
             self.open_session_picker().await;
             return CommandOutcome::Handled;
         }

@@ -2100,20 +2100,9 @@ async fn test_open_drops_the_owned_files_table() {
     assert!(tables.is_empty(), "owned_files should be dropped");
 }
 
-/// The columns versions 4 and 5 added, dropped again: what a file from
-/// before version 4 lacks.
-const WITHOUT_VERSIONS_4_AND_5: [&str; 3] = [
-    "ALTER TABLE sessions DROP COLUMN confidential_brief_draft",
-    "ALTER TABLE sessions DROP COLUMN confidential_brief",
-    "ALTER TABLE sessions DROP COLUMN confidential",
-];
-
 /// The file as Koda 0.7.12 left it: version 0, sessions without the columns
-/// versions 2 to 5 add.
+/// versions 2 and 3 add.
 async fn as_koda_0_7_12_left_it(db: &Database) {
-    for sql in WITHOUT_VERSIONS_4_AND_5 {
-        sqlx::query(sql).execute(db.pool()).await.unwrap();
-    }
     for sql in [
         "DROP INDEX idx_sessions_root_recent",
         "DROP INDEX idx_sessions_recent",
@@ -2170,7 +2159,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 7);
     let parent = db.get_session("parent").await.unwrap().unwrap();
     assert_eq!(parent.preview.as_deref(), Some("fix the test"));
     assert_eq!(parent.source, None, "who started it was never recorded");
@@ -2191,7 +2180,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     // Opening it again changes nothing.
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 7);
 }
 
 /// Two Kodas opening an older file at once take turns: both open, and the
@@ -2204,7 +2193,7 @@ async fn two_processes_can_open_an_older_file_at_once() {
     let path = tmp.path().join("test.db");
     let (a, b) = tokio::join!(Database::open(&path), Database::open(&path));
     let (a, _b) = (a.unwrap(), b.unwrap());
-    assert_eq!(schema_version(&a).await, 6);
+    assert_eq!(schema_version(&a).await, 7);
 }
 
 /// A newer Koda's file opens as it is: this version adds nothing to it and
@@ -2229,9 +2218,6 @@ async fn a_newer_file_opens_unchanged() {
 async fn a_version_2_file_gains_the_archive_column() {
     let (db, tmp) = setup().await;
     let session = db.create_session("default", tmp.path()).await.unwrap();
-    for sql in WITHOUT_VERSIONS_4_AND_5 {
-        sqlx::query(sql).execute(db.pool()).await.unwrap();
-    }
     for sql in [
         "ALTER TABLE sessions DROP COLUMN archived_at",
         "PRAGMA user_version = 2",
@@ -2241,21 +2227,19 @@ async fn a_version_2_file_gains_the_archive_column() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 7);
     let listed = db.list_sessions(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].archived_unix, None);
     assert_eq!(db.archive_session(&session).await.unwrap(), [session]);
 }
 
-/// A file from Koda 0.8.3 (version 5), which had the confidential mark,
-/// comes to version 6 with the mark gone: a session that was marked, with
-/// a brief and a draft, is a session like the one that wasn't, and both
-/// keep their messages, names and previews. Nothing of the mark, the brief
-/// or the draft is left on any row; the three columns stay in the file,
-/// emptied, so the Koda that wrote it can still open it.
+/// A file from Koda 0.8.3 to 0.8.7 (versions 5 and 6) comes to version 7
+/// without the confidential mark's three columns, its sessions whole: a
+/// session that was marked, with a brief and a draft, is listed and read
+/// like the one that wasn't, with its messages, title and preview.
 #[tokio::test]
-async fn a_version_5_files_confidential_sessions_become_ordinary_ones() {
+async fn a_version_6_files_confidential_columns_are_dropped() {
     let (db, tmp) = setup().await;
     let marked = db.create_session("default", tmp.path()).await.unwrap();
     let unmarked = db.create_session("default", tmp.path()).await.unwrap();
@@ -2272,7 +2256,15 @@ async fn a_version_5_files_confidential_sessions_become_ordinary_ones() {
             .unwrap();
     }
     db.set_session_title(&marked, "Budget").await.unwrap();
-    // As Koda 0.8.3 left it.
+    // As Koda 0.8.3 to 0.8.7 left it: the three columns, one session marked.
+    for sql in [
+        "ALTER TABLE sessions ADD COLUMN confidential INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sessions ADD COLUMN confidential_brief TEXT",
+        "ALTER TABLE sessions ADD COLUMN confidential_brief_draft TEXT",
+        "PRAGMA user_version = 6",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
     sqlx::query(
         "UPDATE sessions SET confidential = 1, confidential_brief = 'Planning a budget', \
          confidential_brief_draft = 'Household money' WHERE id = ?",
@@ -2281,14 +2273,17 @@ async fn a_version_5_files_confidential_sessions_become_ordinary_ones() {
     .execute(db.pool())
     .await
     .unwrap();
-    sqlx::query("PRAGMA user_version = 5")
-        .execute(db.pool())
-        .await
-        .unwrap();
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 6);
+    assert_eq!(schema_version(&db).await, 7);
+    let (columns,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name LIKE 'confidential%'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(columns, 0, "the mark's columns are gone");
     for (id, said) in [
         (&marked, "the household budget"),
         (&unmarked, "fix the parser"),
@@ -2303,21 +2298,6 @@ async fn a_version_5_files_confidential_sessions_become_ordinary_ones() {
     assert_eq!(stored.title.as_deref(), Some("Budget"));
     let listed = db.list_sessions(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 2, "both are listed like any session");
-    let (left,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM sessions WHERE confidential != 0 \
-         OR confidential_brief IS NOT NULL OR confidential_brief_draft IS NOT NULL",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(left, 0, "no mark, brief or draft is left");
-    let (columns,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name LIKE 'confidential%'",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(columns, 3, "the columns stay, for an older Koda");
 }
 
 /// An archived session is left out of every list unless archived ones are

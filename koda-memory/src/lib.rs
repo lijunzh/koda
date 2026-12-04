@@ -20,9 +20,7 @@
 //!      writes the same text under both names.
 //!
 //! `<config>` is [`koda_config::config_dir`], `~/.config/koda` unless
-//! `XDG_CONFIG_HOME` moves it. The older names, a project `MEMORY.md` and
-//! a global `memory.md`, are still read where nothing newer exists, with a
-//! warning to rename them.
+//! `XDG_CONFIG_HOME` moves it.
 //!
 //! **Koda's notes** (`MemoryWrite`, `/memory add`): never in the project,
 //! where they'd land in a file the whole team reads. They go to
@@ -54,12 +52,6 @@ const INSTRUCTION_FILES: &[&str] = &["AGENTS.override.md", "AGENTS.md", "CLAUDE.
 
 /// Global instruction files in the config directory, in priority order.
 const GLOBAL_INSTRUCTION_FILES: &[&str] = &["AGENTS.override.md", "AGENTS.md"];
-
-/// The project instruction file before `AGENTS.md`; read with a warning.
-const LEGACY_PROJECT_FILE: &str = "MEMORY.md";
-
-/// The global instruction file before `AGENTS.md`; read with a warning.
-const LEGACY_GLOBAL_FILE: &str = "memory.md";
 
 /// Koda's notes folder inside the config directory.
 const NOTES_DIR: &str = "memories";
@@ -105,21 +97,6 @@ struct CachedEntry {
 /// current process has actually touched (typically 1-3 paths per
 /// koda session: maybe one project memory + the global file).
 static MEMORY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedEntry>>> = OnceLock::new();
-
-/// Legacy files already warned about, so a warning is logged once per
-/// process, not on every agent and sub-agent start.
-static WARNED_LEGACY: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
-
-/// Log `message` the first time `path` is seen.
-fn warn_once(path: &Path, message: &str) {
-    let mut seen = WARNED_LEGACY
-        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if seen.insert(path.to_path_buf()) {
-        tracing::warn!("{}: {message}", path.display());
-    }
-}
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, CachedEntry>> {
     MEMORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -442,20 +419,9 @@ fn project_key(project_root: &Path) -> String {
 }
 
 /// The global instruction file, if any: `AGENTS.override.md`, then
-/// `AGENTS.md`, then the legacy `memory.md` with a warning.
+/// `AGENTS.md`.
 fn global_instruction_file(config: &Path) -> Option<PathBuf> {
-    if let Some(path) = first_existing(config, GLOBAL_INSTRUCTION_FILES) {
-        return Some(path);
-    }
-    let legacy = config.join(LEGACY_GLOBAL_FILE);
-    legacy.is_file().then(|| {
-        warn_once(
-            &legacy,
-            "the global memory.md is deprecated: rename it to AGENTS.md if it holds \
-             instructions, or move it to memories/MEMORY.md if it holds Koda's notes",
-        );
-        legacy
-    })
+    first_existing(config, GLOBAL_INSTRUCTION_FILES)
 }
 
 /// One instruction file per folder from the git root down to
@@ -526,22 +492,9 @@ pub fn nested_instruction_files(project_root: &Path, path: &Path) -> Vec<PathBuf
     files
 }
 
-/// A folder's instruction file: the first of [`INSTRUCTION_FILES`], else
-/// the legacy `MEMORY.md` with a warning.
+/// A folder's instruction file: the first of [`INSTRUCTION_FILES`].
 fn folder_instruction_file(folder: &Path) -> Option<PathBuf> {
-    if let Some(path) = first_existing(folder, INSTRUCTION_FILES) {
-        return Some(path);
-    }
-    let legacy = folder.join(LEGACY_PROJECT_FILE);
-    legacy.is_file().then(|| {
-        warn_once(
-            &legacy,
-            "a project MEMORY.md is deprecated: rename it to AGENTS.md if it holds \
-             instructions, or move it out of the project (see /memory) if it holds \
-             Koda's notes",
-        );
-        legacy
-    })
+    first_existing(folder, INSTRUCTION_FILES)
 }
 
 fn first_existing(folder: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -719,21 +672,18 @@ mod tests {
         assert_eq!(content, "override-rules");
     }
 
+    /// A project `MEMORY.md` or a global `memory.md`, the names before
+    /// `AGENTS.md`, is not an instruction file.
     #[test]
-    fn memory_md_is_read_only_when_nothing_newer_exists() {
+    fn the_old_memory_names_are_not_instruction_files() {
         let (root, config) = project();
-        write(&root.path().join("MEMORY.md"), "legacy-memory");
+        write(&root.path().join("MEMORY.md"), "old-project");
+        write(&config.path().join("memory.md"), "old-global");
         let content = load_in(root.path(), Some(config.path()))
             .unwrap()
             .instructions;
-        assert!(content.contains("legacy-memory"));
-
-        write(&root.path().join("CLAUDE.md"), "claude-rules");
-        let content = load_in(root.path(), Some(config.path()))
-            .unwrap()
-            .instructions;
-        assert!(content.contains("claude-rules"));
-        assert!(!content.contains("legacy-memory"), "{content}");
+        assert!(!content.contains("old-project"), "{content}");
+        assert!(!content.contains("old-global"), "{content}");
     }
 
     #[test]
@@ -759,15 +709,9 @@ mod tests {
     }
 
     #[test]
-    fn global_agents_md_comes_first_and_memory_md_is_its_fallback() {
+    fn global_agents_md_comes_first() {
         let (root, config) = project();
         write(&root.path().join("AGENTS.md"), "project-rules");
-        write(&config.path().join("memory.md"), "legacy-global");
-        let content = load_in(root.path(), Some(config.path()))
-            .unwrap()
-            .instructions;
-        assert_eq!(content, "legacy-global\n\nproject-rules");
-
         write(&config.path().join("AGENTS.md"), "global-rules");
         let content = load_in(root.path(), Some(config.path()))
             .unwrap()

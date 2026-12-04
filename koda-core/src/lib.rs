@@ -90,8 +90,6 @@ pub mod inference;
 pub mod inference_helpers;
 /// Credential storage — SQLite KV store with env var fallback.
 pub mod keystore;
-/// Last-used provider recall (stored in SQLite KV store, not a config file).
-pub mod last_provider;
 /// Diagnostic logs in their own SQLite database, read by `koda-logs`.
 pub use koda_state::log_db;
 /// Loop detection — catches runaway repeated tool calls.

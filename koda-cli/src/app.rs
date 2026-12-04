@@ -956,9 +956,6 @@ pub(crate) async fn run() -> Result<()> {
     // stderr, as `koda exec --json`'s do; on a socket, clients come and go
     // until a signal stops it.
     if let Some(serve) = serving {
-        for warning in koda_tui::retired_env::warnings() {
-            eprintln!("warning: {warning}");
-        }
         let args = koda_client::stdio::ServeArgs {
             config_file: koda_tui::user_config::file()?,
             project_root,
@@ -1043,10 +1040,6 @@ pub(crate) async fn run() -> Result<()> {
 
     // Headless mode: skip onboarding, banner, version check
     if let Some(mut run) = headless_run {
-        // Stderr, so `--json` stdout stays the protocol.
-        for warning in koda_tui::retired_env::warnings() {
-            eprintln!("warning: {warning}");
-        }
         run.named = headless::Named {
             provider: named.provider,
             base_url: named.base_url,
