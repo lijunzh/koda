@@ -752,10 +752,10 @@ impl KodaSession {
                     message: message.clone(),
                 }
             }
-            Ok(TurnOutcome::Finished) if effective_cancel.is_cancelled() => {
+            Ok(TurnOutcome::Finished { .. }) if effective_cancel.is_cancelled() => {
                 crate::engine::event::TurnEndReason::Cancelled
             }
-            Ok(TurnOutcome::Finished) => crate::engine::event::TurnEndReason::Complete,
+            Ok(TurnOutcome::Finished { .. }) => crate::engine::event::TurnEndReason::Complete,
             // The whole chain, as the log has it: "LLM inference failed"
             // alone doesn't say that the key was rejected or the server
             // refused the connection.
@@ -777,7 +777,9 @@ impl KodaSession {
                 "the turn did not stop within {}s of being cancelled",
                 crate::inference::CANCEL_GRACE.as_secs()
             ),
-            TurnOutcome::Finished | TurnOutcome::Aborted(_) | TurnOutcome::BudgetSpent(_) => Ok(()),
+            TurnOutcome::Finished { .. }
+            | TurnOutcome::Aborted(_)
+            | TurnOutcome::BudgetSpent(_) => Ok(()),
         }
     }
 

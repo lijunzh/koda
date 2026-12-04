@@ -236,6 +236,8 @@ pub(crate) struct Background {
     /// The agent's session: filled to continue one, and filled by a new
     /// agent once its session exists.
     pub session: crate::tools::bg_agents::SessionSlot,
+    /// Where its loop leaves the messages it read but didn't get to.
+    pub unread: crate::tools::bg_agents::Unread,
 }
 
 pub(crate) fn execute_sub_agent<'a>(
@@ -1139,6 +1141,12 @@ fn run_sub_agent<'a>(
                 },
             ))
             .await;
+            // What came after its last step stays for the table, which
+            // starts a new run on it ([`crate::tools::bg_agents::BgAgents::finish`]).
+            if let Some(background) = background {
+                background.unread.lock().append(&mut steers);
+                *background.mailbox.lock() = Some(cmd_rx);
+            }
             let hint = release_workspace(
                 workspace.as_ref(),
                 &sub_session,
@@ -1157,9 +1165,13 @@ fn run_sub_agent<'a>(
             {
                 anyhow::bail!("{message}");
             }
+            let at_limit = matches!(
+                outcome,
+                crate::inference::TurnOutcome::Finished { at_limit: true }
+            );
             let history = db.load_context(&sub_session).await?;
             let result = with_workspace_hint(
-                final_answer(&history, agent_name, sub_config.max_iterations),
+                final_answer(&history, agent_name, sub_config.max_iterations, at_limit),
                 hint,
             );
             sub_agent_cache.put(agent_name, prompt, &result);
@@ -1246,14 +1258,15 @@ fn workspace_provision_failure_marker(agent_name: &str, reason: &str) -> String 
 }
 
 /// What a sub-agent run on the main loop returns: its last answer, marked
-/// partial when it stopped at its step limit with work left, as Claude Code
-/// returns a sub-agent cut off at its `maxTurns`.
-fn final_answer(history: &[koda_state::db::Message], agent_name: &str, limit: u32) -> String {
-    let replies = history.iter().filter(|m| m.role == Role::Assistant).count();
-    let finished = history
-        .last()
-        .is_some_and(|m| m.role == Role::Assistant && m.tool_calls.is_none());
-    let at_limit = !finished && replies >= limit as usize;
+/// partial when the loop stopped at its step limit (`at_limit`, which the
+/// loop reports), as Claude Code returns a sub-agent cut off at its
+/// `maxTurns`. Not worked out from the history: compaction shortens it.
+fn final_answer(
+    history: &[koda_state::db::Message],
+    agent_name: &str,
+    limit: u32,
+    at_limit: bool,
+) -> String {
     let text = history
         .iter()
         .rev()
@@ -1340,7 +1353,8 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
     let agents = std::sync::Arc::clone(tx.turn.tools.bg_registry.agents());
     match agents.deliver(to, message) {
         Delivery::Queued => Ok(format!(
-            "Sent. Agent {to} is running and reads your message at its next step."
+            "Sent. Agent {to} is running and reads your message at its next step, or right \
+             after it finishes if it has taken its last."
         )),
         Delivery::Resume {
             agent_name, run, ..
@@ -1352,6 +1366,11 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
                  its earlier conversation. You'll be told when it finishes."
             ))
         }
+        Delivery::Backlog => anyhow::bail!(
+            "Agent {to} didn't take the message: it holds {} it hasn't read yet. Wait for its \
+             answer, then SendMessage again.",
+            crate::tools::bg_agents::INBOX_SIZE
+        ),
         Delivery::Unknown => anyhow::bail!(
             "No background agent {to}. SendMessage reaches agents started with \
              InvokeAgent{{run_in_background: true}}, by the id it returned."
@@ -1405,6 +1424,8 @@ impl crate::engine::EngineSink for UsageSink {
 /// Run `run` of a background agent on its own task, with owned copies of
 /// what the turn lends a blocking call. It sends nothing to the session's
 /// event stream, whose turns it outlives: its answer arrives as a notice.
+/// A run that ends with messages it hadn't read goes on, on the same task,
+/// with a new run on them.
 fn spawn_run(
     tx: &ToolExecutionContext<'_>,
     agents: &std::sync::Arc<crate::tools::bg_agents::BgAgents>,
@@ -1430,59 +1451,72 @@ fn spawn_run(
     let session_sink = turn.tools.session_sink();
     // The session's "allow for session" set, shared.
     let allows = turn.session_allows.clone();
-    let background = Background {
-        id: run.id.clone(),
-        mailbox: std::sync::Arc::clone(&run.mailbox),
-        session: std::sync::Arc::clone(&run.session),
-        waiting: std::sync::Arc::clone(&run.waiting),
-    };
-    let finished = run.clone();
+    let first = run.clone();
     let task = async move {
-        // Its steps don't go to the conversation, whose turns it outlives;
-        // what it spends does, to the session's totals under its name.
-        let sink = UsageSink {
-            session: session_sink,
-            parent: format!("agent-{}", finished.id),
-        };
-        // A background agent is never answered from the result cache:
-        // continued or messaged, it isn't the same call twice.
-        let cache = crate::sub_agent_cache::SubAgentCache::new();
-        let parent = Parent {
-            project_root: &project_root,
-            config: &config,
-            db: &db,
-            session_id: &session_id,
-            sink: &sink,
-            cancel: finished.cancel.clone(),
-            sub_agent_cache: &cache,
-            bg_agents: &bg_agents,
-            mode,
-            session_allows: &allows,
-            web_search_budget,
-            caller_spawner,
-            approver,
-            network,
-            notes_vault,
-            mcp: mcp.clone(),
-        };
-        let result = execute_sub_agent(
-            parent,
-            &arguments,
-            Some(parent_cache),
-            &policy,
-            None,
-            Some(&background),
-        )
-        .await;
-        if let Some(table) = table.upgrade() {
-            table.finish(&finished, result);
+        let mut run = run;
+        let mut arguments = arguments;
+        loop {
+            let background = Background {
+                id: run.id.clone(),
+                mailbox: std::sync::Arc::clone(&run.mailbox),
+                session: std::sync::Arc::clone(&run.session),
+                waiting: std::sync::Arc::clone(&run.waiting),
+                unread: std::sync::Arc::clone(&run.unread),
+            };
+            // Its steps don't go to the conversation, whose turns it
+            // outlives; what it spends does, to the session's totals under
+            // its name.
+            let sink = UsageSink {
+                session: session_sink.clone(),
+                parent: format!("agent-{}", run.id),
+            };
+            // A background agent is never answered from the result cache:
+            // continued or messaged, it isn't the same call twice.
+            let cache = crate::sub_agent_cache::SubAgentCache::new();
+            let parent = Parent {
+                project_root: &project_root,
+                config: &config,
+                db: &db,
+                session_id: &session_id,
+                sink: &sink,
+                cancel: run.cancel.clone(),
+                sub_agent_cache: &cache,
+                bg_agents: &bg_agents,
+                mode,
+                session_allows: &allows,
+                web_search_budget: web_search_budget.clone(),
+                caller_spawner,
+                approver: approver.clone(),
+                network: network.clone(),
+                notes_vault: notes_vault.clone(),
+                mcp: mcp.clone(),
+            };
+            let result = execute_sub_agent(
+                parent,
+                &arguments,
+                Some(parent_cache.clone()),
+                &policy,
+                None,
+                Some(&background),
+            )
+            .await;
+            let Some(table) = table.upgrade() else {
+                return;
+            };
+            let Some(next) = table.finish(&run, result) else {
+                return;
+            };
+            arguments =
+                serde_json::json!({ "agent_name": next.agent_name, "prompt": next.message })
+                    .to_string();
+            run = next.run;
         }
     };
     // Boxed: the sub-agent's future names this one's type through
     // `execute_one_tool`, as the blocking call's does.
     let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(task);
     let handle = tokio::spawn(task);
-    agents.attach(&run, tokio_util::task::AbortOnDropHandle::new(handle));
+    agents.attach(&first, tokio_util::task::AbortOnDropHandle::new(handle));
 }
 
 #[cfg(test)]
