@@ -52,6 +52,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         sub_agent_cache: &cache,
         output_schema: None,
         caller_spawner: None,
+        suggestion: None,
         session_allows: &allows,
     });
     tokio::pin!(turn);

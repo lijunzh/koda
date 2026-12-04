@@ -46,6 +46,7 @@ use koda_core::mcp::manager::SharedMcpManager;
 mod asking;
 mod goal_loop;
 mod sink;
+mod suggestion;
 #[cfg(test)]
 mod tests;
 
@@ -215,6 +216,21 @@ pub(crate) fn starts_memory_pass(
         origin.source.as_deref(),
         Some(source::CLI | source::APP_SERVER)
     ) && !origin.ephemeral
+        && !stored.ephemeral
+        && stored.parent_session_id.is_none()
+}
+
+/// Whether a user's turn here ends with a suggested next prompt: in a
+/// session a client of the server started, as the desktop app's are, not
+/// the terminal UI's (which shows none), an ephemeral one (a side chat, a
+/// review) or a sub-agent's. Claude Code suggests in its main sessions.
+pub(crate) fn suggests_prompts(
+    origin: &koda_state::session_store::SessionOrigin,
+    stored: &koda_state::session_store::SessionInfo,
+) -> bool {
+    use koda_state::session_store::source;
+    origin.source.as_deref() == Some(source::APP_SERVER)
+        && !origin.ephemeral
         && !stored.ephemeral
         && stored.parent_session_id.is_none()
 }
@@ -616,6 +632,8 @@ pub(crate) async fn open(
             checkin: crate::goal::CheckIn::default(),
             turns,
             starts_memory_pass: starts_memory_pass(&origin, &stored),
+            suggests_prompts: suggests_prompts(&origin, &stored),
+            suggesting: None,
             _writer: writer,
         },
         restored_usage,
@@ -660,6 +678,12 @@ pub(crate) struct SessionTask {
     /// Whether a user's turn here starts a memory pass
     /// ([`starts_memory_pass`]).
     starts_memory_pass: bool,
+    /// Whether a user's turn here ends with a suggested next prompt
+    /// ([`suggests_prompts`]).
+    suggests_prompts: bool,
+    /// The suggestion being asked for after the last turn: cancelled when
+    /// the next one starts.
+    suggesting: Option<tokio_util::sync::CancellationToken>,
     /// This process's hold on the session, released once the task has
     /// ended and its turns are stored.
     _writer: koda_state::writer_lock::WriterLockGuard,
@@ -1209,6 +1233,10 @@ impl SessionTask {
 
     /// Run a turn to its end, reading the client's commands meanwhile.
     async fn run_turn(&mut self, turn_id: String, work: Work) -> Next {
+        // A suggestion for the turn before is no use once another starts.
+        if let Some(asking) = self.suggesting.take() {
+            asking.cancel();
+        }
         self.turns.turn_starting();
         // A prompt's turn marked its start before its message was stored.
         if !matches!(work, Work::Prompt(_)) {
@@ -1266,6 +1294,8 @@ impl SessionTask {
             check,
             checkin,
             turns,
+            suggests_prompts,
+            suggesting,
             ..
         } = self;
         // For `session/name/set` during the turn, which holds the session.
@@ -1509,8 +1539,28 @@ impl SessionTask {
         let error = result.err().inspect(|e| {
             tracing::warn!("turn {turn_id} ended with an error: {e}");
         });
+        let failed = error.is_some();
         sink.end_turn(error).await;
         turns.turn_ended();
+        // The user's next prompt, suggested as Claude Code's are: asked
+        // after `turn/completed`, so the turn doesn't wait for it.
+        let request = session.take_suggestion_request();
+        if let Some(request) = request
+            && users
+            && *suggests_prompts
+            && config.prompt_suggestions
+            && !failed
+            && interrupts.is_empty()
+            && !cancel.is_cancelled()
+        {
+            *suggesting = Some(suggestion::ask(
+                request,
+                config,
+                sink.clone(),
+                session_id.clone(),
+                turn_id.clone(),
+            ));
+        }
         // What the turn did counts toward the session's goal.
         if steerable && config.goals {
             let activity = sink.take_goal_turn();

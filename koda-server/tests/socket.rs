@@ -3310,3 +3310,43 @@ async fn a_connections_commands_stop_when_it_closes() {
         "it went on after the connection closed"
     );
 }
+
+/// Claude Code's prompt suggestions: after a user's turn, one more request
+/// on the turn's own conversation, the question after it and no tool to
+/// call, and `session/promptSuggestion` after `turn/completed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_users_turn_ends_with_a_suggested_next_prompt() {
+    let server = model(vec![text("Fixed the bug."), text("\"Run the tests\"")]).await;
+    let mut settings = config(&server);
+    settings.prompt_suggestions = true;
+    let koda = Server::start(settings, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    let started = client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "fix the bug"}]}),
+        )
+        .await
+        .unwrap();
+    let turn = started["turn"]["id"].clone();
+    client.until_method("turn/completed").await;
+    let heard = client.until_method("session/promptSuggestion").await;
+    let note = &heard.last().unwrap()["params"];
+    assert_eq!(note["sessionId"], session.as_str());
+    assert_eq!(note["turnId"], turn);
+    assert_eq!(note["suggestion"], "Run the tests");
+
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let (turns, asked) = (&requests[0], &requests[1]);
+    // The turn's request, its reply and the question after it: the same
+    // prefix, so a provider's cache covers it.
+    let sent = asked["messages"].as_array().unwrap();
+    let before = turns["messages"].as_array().unwrap();
+    assert_eq!(&sent[..before.len()], before.as_slice());
+    assert_eq!(sent[before.len()]["content"], "Fixed the bug.");
+    let question = sent.last().unwrap()["content"].to_string();
+    assert!(question.contains("[Prompt suggestion]"), "{question}");
+    assert_eq!(asked["tools"], turns["tools"]);
+}

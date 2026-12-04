@@ -109,6 +109,11 @@ unknown key in `-c` stops the run instead.
 # built into koda, as in Claude Code. Unset: true.
 # shell_search = false
 
+# false stops the suggested next prompt the desktop app shows after a reply,
+# as Claude Code's prompt suggestions: one short request to the model after
+# each of your turns. Read as a session starts or resumes. Unset: true.
+# prompt_suggestions = false
+
 # Who decides a goal is achieved: "self", the working model after its
 # completion audit, as in Codex, or "evaluator", a check after each turn
 # that reads the conversation, as in Claude Code. Unset: "self".

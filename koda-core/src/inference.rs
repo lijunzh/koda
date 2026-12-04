@@ -1103,6 +1103,10 @@ pub struct InferenceContext<'a> {
     /// background work is tagged with it, and reaped when it ends. `None`
     /// for a main turn.
     pub caller_spawner: Option<u32>,
+    /// Where the turn's last request is kept as it ends with a reply, for
+    /// the suggested next prompt ([`crate::prompt_suggestion`]). `None`
+    /// keeps nothing.
+    pub suggestion: Option<&'a std::sync::Mutex<Option<crate::prompt_suggestion::Request>>>,
 }
 
 /// Run the inference loop: send messages, stream responses, dispatch tool calls.
@@ -1290,6 +1294,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         sub_agent_cache,
         output_schema,
         caller_spawner,
+        suggestion,
     } = ctx;
     let mut cmd_rx = CommandInbox::new(cmd_rx, queued_steers);
 
@@ -1376,6 +1381,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         bg_agents,
         paces_itself,
         base_system_prompt: system_prompt,
+        suggestion,
     };
     let mut st = LoopState::new(config.max_iterations);
     // How far the provider's last count ran above the estimate; read by
@@ -1537,6 +1543,8 @@ struct LoopEnv<'a> {
     paces_itself: bool,
     /// The system prompt, before each step adds the git line.
     base_system_prompt: &'a str,
+    /// Where the turn's last request is kept for the suggested next prompt.
+    suggestion: Option<&'a std::sync::Mutex<Option<crate::prompt_suggestion::Request>>>,
 }
 
 /// What a turn's loop counts and keeps from step to step.
@@ -2487,6 +2495,25 @@ async fn finish_turn(
         used: last_prompt_tokens as usize,
         max: max_context,
     });
+
+    // The turn's last request, kept for the suggested next prompt, when
+    // the turn ends on a reply for the user: asked after the turn, from
+    // the same messages, tools and settings, so the prompt cache covers it.
+    if let Some(slot) = env.suggestion
+        && output_schema.is_none()
+        && usage.stop_reason != "max_tokens"
+        && !is_failed_stop(&usage.stop_reason)
+        && !cancel.is_cancelled()
+        && !cmd_rx.has_steers()
+    {
+        let history = db.load_context(session_id).await?;
+        let request = crate::prompt_suggestion::Request {
+            messages: request_messages(turn, &history),
+            tool_defs: turn.tool_defs.to_vec(),
+            settings: model_settings.clone(),
+        };
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
+    }
 
     // Compact now if the reply left the context past the after-turn
     // threshold, as Codex does (`model_post_turn_compact_threshold_percent`):

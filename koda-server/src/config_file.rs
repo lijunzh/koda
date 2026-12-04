@@ -45,6 +45,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         model_thinking_budget: config.model_thinking_budget,
         model_post_turn_compact_threshold_percent: config.model_post_turn_compact_threshold_percent,
         file_mentions: config.file_mentions,
+        prompt_suggestions: config.prompt_suggestions,
         model_input_modalities: config.model_input_modalities.as_ref().map(|list| {
             list.iter()
                 .map(|m| {
@@ -168,6 +169,9 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     }
     if let Some(on) = file.goals {
         config.goals = on;
+    }
+    if let Some(on) = file.prompt_suggestions {
+        config.prompt_suggestions = on;
     }
     if let Some(on) = file.shell_search {
         // Only where `koda` carries the programs.

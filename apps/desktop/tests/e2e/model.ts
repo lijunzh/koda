@@ -110,6 +110,9 @@ export function useModel(home: string, model: Model) {
       'model_provider = "lm-studio"',
       'model = "stub"',
       'model_context_window = 100000',
+      // A suggestion would take the scripted model's next reply; the test
+      // of suggestions turns them on.
+      'prompt_suggestions = false',
       '',
       '[model_providers.lm-studio]',
       `base_url = "${model.url}"`,

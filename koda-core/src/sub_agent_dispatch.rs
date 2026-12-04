@@ -1206,6 +1206,7 @@ fn run_sub_agent<'a>(
                     sub_agent_cache,
                     output_schema: None,
                     caller_spawner: Some(my_invocation_id),
+                    suggestion: None,
                 },
             ))
             .await;
@@ -1385,6 +1386,7 @@ pub(crate) async fn run_reviewer(
             sub_agent_cache,
             output_schema: None,
             caller_spawner: Some(next_invocation_id()),
+            suggestion: None,
         },
     ))
     .await;

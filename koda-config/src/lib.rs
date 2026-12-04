@@ -167,6 +167,12 @@ pub struct ConfigToml {
     /// back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_search: Option<bool>,
+    /// Suggest the user's next prompt after each of their turns, as Claude
+    /// Code's prompt suggestions: one short request on the turn's
+    /// conversation, which the desktop app shows as gray text in the empty
+    /// prompt box. On when unset. Read as a session starts or resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions: Option<bool>,
     /// Who decides a goal is achieved: the working model (`self`, Codex's
     /// way, when unset) or a check after each turn (`evaluator`, Claude
     /// Code's way).

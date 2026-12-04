@@ -46,6 +46,11 @@ interface Props {
   onCommand?(command: Command, args: string): string | null;
   /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
   refill?: { text: string; at: number } | null;
+  /**
+   * The suggested next prompt, as Claude Code's: gray text in the empty
+   * box, which Tab or → puts in it to edit or send.
+   */
+  suggestion?: string | null;
 }
 
 const NO_COMMANDS: readonly Command[] = [];
@@ -79,6 +84,7 @@ export function Composer({
   commands = NO_COMMANDS,
   onCommand,
   refill,
+  suggestion,
 }: Props) {
   const [text, setText] = useState('');
   // A rewound turn's prompt comes back to an empty box, to edit or send again.
@@ -203,6 +209,8 @@ export function Composer({
     setCursorAt(next.cursor);
   };
 
+  // Shown only in an empty box with nothing attached, while no turn runs.
+  const offered = !running && !text && !attach.any && suggestion ? suggestion : null;
   return (
     <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
       {pending && !running && !failed && (
@@ -238,7 +246,8 @@ export function Composer({
           ref={box}
           value={text}
           rows={3}
-          placeholder={running ? 'Add to what Koda is doing…' : (placeholder ?? 'Ask Koda…')}
+          placeholder={running ? 'Add to what Koda is doing…' : (offered ?? placeholder ?? 'Ask Koda…')}
+          data-suggestion={offered ?? undefined}
           aria-label={label ?? 'Prompt'}
           onPaste={attach.onPaste}
           onChange={(e) => {
@@ -264,6 +273,13 @@ export function Composer({
                 setText(listed.text);
                 setCursorAt(listed.cursor);
               }
+              return;
+            }
+            // Tab or → takes the suggestion; Enter alone doesn't send it.
+            if (offered && ((e.key === 'Tab' && !e.shiftKey) || e.key === 'ArrowRight') && !e.altKey && !e.metaKey && !e.ctrlKey) {
+              e.preventDefault();
+              setText(offered);
+              setCursorAt(offered.length);
               return;
             }
             // Enter that confirms an input method's candidate doesn't send.

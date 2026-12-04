@@ -111,6 +111,7 @@ pub mod output_schema;
 pub mod preview;
 /// System prompt construction.
 pub mod prompt;
+pub mod prompt_suggestion;
 /// Thread-safe runtime environment — replaces `std::env::set_var`.
 pub use koda_config::runtime_env;
 /// LLM provider abstraction — Anthropic, Gemini, OpenAI-compatible: the

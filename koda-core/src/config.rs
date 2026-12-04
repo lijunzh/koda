@@ -251,6 +251,10 @@ pub struct KodaConfig {
     /// Whether the model has its goal tools and Koda keeps an active goal
     /// going (`goals`, on by default, as in Codex).
     pub goals: bool,
+    /// Whether a user's turn ends with a suggested next prompt
+    /// (`prompt_suggestions`, on by default, as in Claude Code;
+    /// [`crate::prompt_suggestion`]).
+    pub prompt_suggestions: bool,
     /// Whether the model searches through the shell instead of `Grep`,
     /// `Glob` and `List` (`shell_search`), as in Claude Code: on wherever
     /// the programs are ([`crate::shell_search::available`]), unless the
@@ -468,6 +472,7 @@ impl KodaConfig {
             file_mentions: true,
             commit_attribution: true,
             goals: true,
+            prompt_suggestions: true,
             shell_search: crate::shell_search::available(),
             goal_judge: koda_config::GoalJudge::Model,
             goal_checkin: Some(std::time::Duration::from_secs(30 * 60)),
@@ -775,6 +780,8 @@ impl KodaConfig {
             file_mentions: true,
             commit_attribution: true,
             goals: true,
+            // Off in tests: a suggestion would take a scripted model's next reply.
+            prompt_suggestions: false,
             shell_search: crate::shell_search::available(),
             goal_judge: koda_config::GoalJudge::Model,
             goal_checkin: Some(std::time::Duration::from_secs(30 * 60)),

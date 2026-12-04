@@ -41,6 +41,7 @@ import { type FolderDeps, openTerminalIn, revealFolder, workingTreeDiff } from '
 import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
+import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
 import {
   archiveSession,
   deleteSession,
@@ -343,6 +344,9 @@ async function main() {
   ipcMain.handle('koda:notesVault', guarded(() => readNotesVault(vaultDeps)));
   ipcMain.handle('koda:pickNotesVault', guarded(() => pickNotesVault(vaultDeps)));
   ipcMain.handle('koda:clearNotesVault', guarded(() => clearNotesVault(vaultDeps)));
+  // Prompt suggestions, which Settings turns on and off in config.toml.
+  ipcMain.handle('koda:promptSuggestions', guarded(() => readPromptSuggestions(vaultDeps)));
+  ipcMain.handle('koda:setPromptSuggestions', guarded((sent: unknown) => setPromptSuggestions(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
   const folderDeps: FolderDeps = {
     request: (method, params) => conn.request(method, params),

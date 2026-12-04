@@ -289,6 +289,10 @@ pub struct KodaSession {
     /// [`crate::inference::CANCEL_GRACE`]. Clients read it with
     /// [`Self::take_queued_steers`].
     pub queued_steers: Vec<String>,
+    /// The last turn's request, kept as it ended with a reply, for the
+    /// suggested next prompt ([`crate::prompt_suggestion`]); taken with
+    /// [`Self::take_suggestion_request`].
+    pub suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Request>>,
     /// A JSON Schema every turn's last reply must match, from the latest
     /// `turn/start` that gave one (`koda exec --output-schema`); a
     /// `turn/start` without one clears it.
@@ -401,6 +405,7 @@ impl KodaSession {
             // it `None` and rely on the legacy synchronous drain.
             event_forwarder: None,
             queued_steers: Vec::new(),
+            suggestion: Default::default(),
             output_schema: None,
             sent_folder_instructions: Default::default(),
         }
@@ -722,6 +727,8 @@ impl KodaSession {
         )
         .store(&self.db, &self.id)
         .await;
+        // An earlier turn's request is no ground for a suggestion after this one.
+        self.take_suggestion_request();
         let result = crate::inference::inference_loop_outcome(InferenceContext {
             project_root: &self.agent.project_root,
             config,
@@ -750,6 +757,7 @@ impl KodaSession {
             session_allows: &self.session_allows,
             output_schema: self.output_schema.as_ref(),
             caller_spawner: None,
+            suggestion: config.prompt_suggestions.then_some(&self.suggestion),
         })
         .await;
 
@@ -979,6 +987,15 @@ impl KodaSession {
     /// A client that sends [`EngineCommand::QueueNext`] calls this after each
     /// turn, once it has stopped sending. Text is left over when the turn was
     /// cancelled, stopped on a limit or failed, or when it arrived just as the
+    /// The last turn's request for a suggested next prompt, if it ended
+    /// with a reply and suggestions are on.
+    pub fn take_suggestion_request(&self) -> Option<crate::prompt_suggestion::Request> {
+        self.suggestion
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// turn ended. Left alone, it would go out with the next prompt.
     pub fn take_queued_steers(
         &mut self,
