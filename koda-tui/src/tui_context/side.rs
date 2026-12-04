@@ -47,9 +47,6 @@ pub(crate) struct SideState {
     pub(crate) boundary_sent: bool,
     /// What the main session runs with, as last reported.
     pub(crate) main_settings: SessionSettings,
-    /// A review (`/review`) rather than a side conversation: what it
-    /// reviews, as the banner and results name it.
-    pub(crate) review: Option<String>,
     /// The main session was archived meanwhile, and the host closed it.
     pub(crate) main_archived: bool,
 }
@@ -61,7 +58,6 @@ impl SideState {
         main: TuiSession,
         main_settings: SessionSettings,
         main_turn: Option<String>,
-        review: Option<String>,
     ) -> Self {
         Self {
             main,
@@ -69,19 +65,13 @@ impl SideState {
             waiting: Vec::new(),
             boundary_sent: false,
             main_settings,
-            review,
             main_archived: false,
         }
     }
 }
 
 /// What the TUI says on returning to the main session.
-fn back_message(review: &Option<String>) -> String {
-    match review {
-        Some(_) => "Back in the main session.".to_string(),
-        None => "Back in the main session; the side conversation is gone.".to_string(),
-    }
-}
+const BACK_MESSAGE: &str = "Back in the main session; the side conversation is gone.";
 
 /// The session a host message belongs to, if it names one.
 fn session_of(message: &Outgoing) -> Option<String> {
@@ -174,7 +164,7 @@ impl TuiContext {
             },
         );
         self.host_session = forked.id.clone();
-        self.side = Some(SideState::new(main, self.settings.clone(), main_turn, None));
+        self.side = Some(SideState::new(main, self.settings.clone(), main_turn));
         if let Some(mode) = forked.mode {
             self.mode = mode;
         }
@@ -200,7 +190,7 @@ impl TuiContext {
     /// Ahead of the side conversation's first question, Codex's boundary.
     pub(crate) fn side_boundary(&mut self, message: String) -> String {
         match self.side.as_mut() {
-            Some(side) if side.review.is_none() && !side.boundary_sent => {
+            Some(side) if !side.boundary_sent => {
                 side.boundary_sent = true;
                 format!("{SIDE_BOUNDARY}\n\n{message}")
             }
@@ -300,7 +290,7 @@ impl TuiContext {
         // Its settings as last reported, and the TUI's mode, which the host
         // applies once a turn running there ends.
         self.opened(Some(Box::new(side.main_settings))).await;
-        tui_output::dim_msg(&mut self.scroll_buffer, back_message(&side.review));
+        tui_output::dim_msg(&mut self.scroll_buffer, BACK_MESSAGE.to_string());
         match side.main_turn {
             Some(turn) => Some((turn, waiting)),
             None => {

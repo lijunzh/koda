@@ -164,9 +164,9 @@ The original stays as it was, for `/resume`. See
 
 ## `/review`
 
-Reviews code changes in a session of its own, as Codex's `/review` does, with
-Codex's review rubric: discrete, actionable bugs the change introduced, each
-tagged P0 to P3, and a verdict.
+Reviews code changes as a turn of your session, as Codex's `/review` does,
+with Codex's review rubric: discrete, actionable bugs the change introduced,
+each tagged P0 to P3, and a verdict.
 
 | You type | It reviews |
 |----------|------------|
@@ -175,10 +175,16 @@ tagged P0 to P3, and a verdict.
 | `/review a1b2c3d` | What one commit changed |
 | `/review focus on error handling` | Whatever the words ask |
 
-The review shows as it runs, then Koda goes back to your session and lists the
-findings. Your next message there carries them, so "fix the P1" works. It runs
-on `review_model` when [`config.toml`](./configuration.md) sets one, else on
-the session's model. It runs at the prompt, not during a turn.
+A reviewer of its own does the work, without your conversation: it reads the
+diff and the code in Plan mode, so its commands can't change anything and it
+asks you nothing, and it has no web or sub-agent tools. Its steps fold under
+the review's banner (`Ctrl+O` shows them), then Koda lists the findings. Your
+session's history keeps them, so your next message can say "fix the P1". It
+runs on `review_model` when [`config.toml`](./configuration.md) sets one, else
+on the session's model. It runs at the prompt, not during a turn; `Esc` stops
+it, and the history then says it was interrupted. Clients of
+[`koda serve`](./serve.md#reviewing-changes) start the same review with
+`review/start`.
 
 ## `/side` (also `/btw`)
 

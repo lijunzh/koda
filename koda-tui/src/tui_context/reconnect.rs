@@ -58,7 +58,7 @@ impl TuiContext {
         // set aside.
         self.drop_requests();
         self.held.clear();
-        // A side conversation or review goes with the connection: the
+        // A side conversation goes with the connection: the
         // session to get back is the main one, where its turn and its
         // approvals are.
         let left_side = self.side.take().map(|side| {

@@ -17,7 +17,7 @@ mod menus;
 mod plan;
 mod reconnect;
 mod requests;
-mod review;
+pub(crate) mod review;
 mod session_cmds;
 pub(crate) mod settings;
 pub(crate) mod side;
@@ -168,10 +168,6 @@ pub(crate) struct TuiContext {
     pub(crate) side_from_turn: Option<(String, String)>,
     /// Ctrl+C on an empty prompt in a side conversation: go back.
     pub(crate) leave_side_requested: bool,
-    /// A finished review's results, for the main session's next prompt.
-    pub(crate) pending_review: Option<String>,
-    /// How the last turn ended, and its final reply.
-    pub(crate) last_turn: Option<(koda_client::protocol::turn::TurnStatus, Option<String>)>,
     /// The session's mode, as the host reports it.
     pub mode: TrustMode,
     /// The host's sandbox, from `state/read`: whether Auto is possible.
@@ -428,6 +424,8 @@ pub(crate) enum TurnRequest {
     Prompt(TurnInput),
     /// Compact the session (`/compact`).
     Compact,
+    /// Review the changes (`/review`).
+    Review(koda_client::protocol::review::ReviewTarget),
     /// Follow a turn already running, as after a side conversation, with
     /// the requests it made meanwhile.
     Watch {
@@ -446,6 +444,8 @@ pub(crate) enum CommandOutcome {
     StartInference(TurnInput),
     /// `/compact`: the host compacts the session as a turn.
     Compact,
+    /// `/review`: the host reviews this as a turn.
+    Review(koda_client::protocol::review::ReviewTarget),
     /// /quit was invoked.
     Quit,
 }
@@ -600,6 +600,7 @@ impl TuiContext {
 
         let mut renderer = TuiRenderer::new();
         renderer.model = session_settings.model.clone();
+        renderer.root = project_root.clone();
 
         // A model alias picks its own provider, so it skips onboarding too;
         // the session says it chose by one.
@@ -687,8 +688,6 @@ impl TuiContext {
             archived: false,
             side_from_turn: None,
             leave_side_requested: false,
-            pending_review: None,
-            last_turn: None,
             session,
             client,
             held,
@@ -959,16 +958,11 @@ impl TuiContext {
                     CommandOutcome::StartInference(input) => {
                         self.run_inference_turn(TurnRequest::Prompt(input), cmd_tx, cmd_rx)
                             .await?;
-                        // A review's turn: back to the main session, and
-                        // the turn Koda started there meanwhile, if any.
-                        if let Some((turn_id, waiting)) = self.finish_review().await {
-                            self.run_inference_turn(
-                                TurnRequest::Watch { turn_id, waiting },
-                                cmd_tx,
-                                cmd_rx,
-                            )
+                        continue;
+                    }
+                    CommandOutcome::Review(target) => {
+                        self.run_inference_turn(TurnRequest::Review(target), cmd_tx, cmd_rx)
                             .await?;
-                        }
                         continue;
                     }
                     CommandOutcome::Compact => {

@@ -335,14 +335,25 @@ pub(crate) enum Setup {
     Failed(String),
 }
 
-/// Set up a sub-agent's run: its config (forked from the parent's or
-/// loaded from its agent file, trust clamped to the parent's runtime mode),
-/// its session (new, or a background agent's own to continue), its
+/// Where a sub-agent's config comes from.
+pub(crate) enum Persona {
+    /// `fork`: the parent's, at the parent's runtime trust.
+    Fork,
+    /// Its agent file's, clamped to the parent's runtime trust.
+    Named,
+    /// One its caller built, used as it is: the reviewer's
+    /// ([`crate::review::reviewer_config`]).
+    Given(Box<crate::config::KodaConfig>),
+}
+
+/// Set up a sub-agent's run: its config (forked from the parent's, loaded
+/// from its agent file with trust clamped to the parent's runtime mode, or
+/// given), its session (new, or a background agent's own to continue), its
 /// workspace, its tool registry and tools, and its system prompt. One place,
 /// so the run that uses it can move to the main loop.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare(
-    is_fork: bool,
+    persona: Persona,
     agent_name: &str,
     prompt: &str,
     parent_config: &crate::config::KodaConfig,
@@ -382,7 +393,11 @@ pub(crate) async fn prepare(
     // distinguish "explicit max_iterations" from "defaulted to 200
     // in `KodaConfig::for_agent_invocation`". A tuple return keeps
     // both values in scope without a redundant disk read.
-    let (sub_config, max_turns, isolation) = if is_fork {
+    let is_fork = matches!(persona, Persona::Fork);
+    let (sub_config, max_turns, isolation) = if let Persona::Given(config) = persona {
+        let max_turns = config.max_iterations;
+        (*config, max_turns, AgentIsolation::None)
+    } else if is_fork {
         // Fork inherits the parent config verbatim, *except* for
         // trust — which must come from the **runtime** mode
         // (see `derive_child_trust` doc).
@@ -972,7 +987,11 @@ fn run_sub_agent<'a>(
         // the registry entry.
 
         let setup = prepare(
-            is_fork,
+            if is_fork {
+                Persona::Fork
+            } else {
+                Persona::Named
+            },
             agent_name,
             prompt,
             parent_config,
@@ -1178,6 +1197,169 @@ fn run_sub_agent<'a>(
             Ok(result)
         }
     }
+}
+
+/// What a review's reviewer takes from the session it reviews for
+/// ([`crate::session::KodaSession::review_as`]).
+pub(crate) struct ReviewParent<'a> {
+    pub project_root: &'a std::path::Path,
+    pub db: &'a koda_state::db::Database,
+    pub session_id: &'a str,
+    /// The review's turn.
+    pub turn_id: &'a str,
+    /// The session's tools: their sandbox policy, proxies, `WebSearch`
+    /// budget, read cache and MCP servers, as a sub-agent takes its
+    /// caller's.
+    pub tools: &'a ToolRegistry,
+    pub notes_vault: Option<std::path::PathBuf>,
+    pub bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
+    pub sub_agent_cache: &'a crate::sub_agent_cache::SubAgentCache,
+    pub session_allows: &'a crate::trust::SessionAllows,
+    pub cancel: CancellationToken,
+}
+
+/// Run a review's reviewer on the main loop, as a sub-agent runs, the way
+/// Codex runs its review sub-conversation (`start_review_conversation`):
+/// `config` ([`crate::review::reviewer_config`]) used as it is, `prompt`
+/// as its request, Plan trust and no approver, so nothing asks; its events
+/// go to `sink` ([`crate::review::ReviewerSink`]). Not cached: the code
+/// under review changes outside Koda too. Returns how its loop ended and
+/// its last answer.
+pub(crate) async fn run_reviewer(
+    parent: ReviewParent<'_>,
+    config: crate::config::KodaConfig,
+    prompt: &str,
+    sink: &dyn crate::engine::EngineSink,
+) -> Result<(crate::inference::TurnOutcome, Option<String>)> {
+    let ReviewParent {
+        project_root,
+        db,
+        session_id,
+        turn_id,
+        tools: parent_tools,
+        notes_vault,
+        bg_agents,
+        sub_agent_cache,
+        session_allows,
+        cancel,
+    } = parent;
+    let name = crate::review::REVIEWER;
+    // Whose usage its model calls are, as a sub-agent's.
+    sink.emit(EngineEvent::SubAgentStart {
+        agent_name: name.to_string(),
+    });
+    let policy = parent_tools.sandbox_policy().clone();
+    let setup = prepare(
+        Persona::Given(Box::new(config.clone())),
+        name,
+        prompt,
+        &config,
+        TrustMode::Plan,
+        project_root,
+        db,
+        session_id,
+        None,
+        None,
+        notes_vault,
+        sink,
+        sub_agent_cache,
+        &policy,
+        parent_tools.web_search_budget(),
+        Network::of(parent_tools),
+        Some(parent_tools.file_read_cache()),
+        parent_tools.mcp_manager(),
+    )
+    .await?;
+    let Prepared {
+        sub_config,
+        max_turns: _,
+        sub_session,
+        memory_context,
+        provider,
+        workspace,
+        effective_root,
+        tools,
+        tool_defs,
+        deferred_tools,
+        system_prompt,
+    } = match setup {
+        Setup::Ready(prepared) => *prepared,
+        // Only a worktree fails to set up, and the reviewer has none.
+        Setup::Failed(marker) => anyhow::bail!("{marker}"),
+    };
+    crate::turn_context::context_item(
+        turn_id,
+        &sub_config,
+        sub_config.trust,
+        &effective_root,
+        &tool_defs,
+        Some(&system_prompt),
+        Some(memory_context.as_deref().unwrap_or_default()),
+    )
+    .store(db, &sub_session)
+    .await;
+    // Named as a sub-agent so its loop runs as one: it can't start agents
+    // and stops at its step limit. No approver: a call that would ask is
+    // declined, which is Codex's `Never`.
+    tools.set_asking_agent(crate::approval_flow::AskingAgent {
+        name: name.to_string(),
+        id: None,
+        waiting: None,
+    });
+    let quiet = crate::engine::sink::SubAgentSink::new(sink);
+    let mut cmd_rx = tokio::sync::mpsc::channel(1).1;
+    let mut steers = Vec::new();
+    let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
+    let outcome = Box::pin(crate::inference::inference_loop_outcome(
+        crate::inference::InferenceContext {
+            project_root: &effective_root,
+            config: &sub_config,
+            db,
+            session_id: &sub_session,
+            system_prompt: &system_prompt,
+            memory_context: memory_context.as_deref(),
+            git_snapshot: &git,
+            provider: provider.as_ref(),
+            tools: &tools,
+            tool_defs: &tool_defs,
+            deferred_tools: &deferred_tools,
+            prompt_parts: None,
+            pending_images: None,
+            mode: TrustMode::Plan,
+            sink: &quiet,
+            cancel,
+            cmd_rx: &mut cmd_rx,
+            queued_steers: &mut steers,
+            session_allows,
+            bg_agents,
+            sub_agent_cache,
+            output_schema: None,
+            caller_spawner: Some(next_invocation_id()),
+        },
+    ))
+    .await;
+    release_workspace(
+        workspace.as_ref(),
+        &sub_session,
+        &effective_root,
+        name,
+        sink,
+    )
+    .await;
+    let outcome = outcome?;
+    let history = db.load_context(&sub_session).await?;
+    let answer = history
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::Assistant)
+        .find_map(|m| {
+            m.content
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        });
+    Ok((outcome, answer))
 }
 
 /// Give back a sub-agent's workspace and say what became of any work in it.

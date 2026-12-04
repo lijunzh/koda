@@ -4875,3 +4875,237 @@ async fn a_session_resumed_by_id_alone_opens_in_its_own_folder() {
     );
     client.shutdown().await;
 }
+
+// ── Review ──────────────────────────────────────────────────────────────
+
+impl Koda {
+    async fn review(
+        &self,
+        target: koda_client::protocol::review::ReviewTarget,
+    ) -> Result<koda_client::protocol::review::ReviewStartResponse, RequestError> {
+        self.client
+            .request::<methods::ReviewStart>(koda_client::protocol::review::ReviewStartParams {
+                session_id: self.session.clone(),
+                target,
+                delivery: None,
+            })
+            .await
+    }
+}
+
+/// The items a turn completed, with their parents.
+fn completed_with_parents(messages: &[Outgoing]) -> Vec<(Option<&str>, &Item)> {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            Outgoing::Notification(ServerNotification::ItemCompleted(n)) => {
+                Some((n.parent_item_id.as_deref(), &n.item))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `review/start` runs Codex's review as a turn of the session: an
+/// `enteredReviewMode` item, the reviewer's calls under it, its findings in
+/// `exitedReviewMode` and as the turn's answer, and none of its own text.
+/// The reviewer runs on the rubric without the session's conversation, and
+/// the session's next request carries the review in Codex's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_runs_as_a_turn_and_the_history_keeps_its_findings() {
+    use koda_client::protocol::review::ReviewTarget;
+    let findings = json!({
+        "findings": [{
+            "title": "[P1] Off by one in the loop",
+            "body": "The loop skips the last item.",
+            "confidence_score": 0.9,
+            "priority": 1,
+            "code_location": {
+                "absolute_file_path": "/tmp/x/src/lib.rs",
+                "line_range": {"start": 3, "end": 4}
+            }
+        }],
+        "overall_correctness": "patch is incorrect",
+        "overall_explanation": "It drops data.",
+        "overall_confidence_score": 0.8
+    })
+    .to_string();
+    let server = model(vec![
+        text("Changed it."),
+        tool_call("call_r", "Read", json!({"file_path": "a.txt"})),
+        text(&findings),
+        text("Fixed."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("project")).unwrap();
+    std::fs::write(dir.path().join("project/a.txt"), "the code").unwrap();
+    let mut koda = Koda::start_in(config(&server), dir).await;
+    koda.turn("make a change").await;
+    koda.until("turn/completed").await;
+
+    let started = koda.review(ReviewTarget::UncommittedChanges).await.unwrap();
+    assert_eq!(started.review_session_id, koda.session);
+    assert_eq!(started.turn.status, TurnStatus::InProgress);
+    let messages = koda.until("turn/completed").await;
+    let turn = turn_completed(&messages);
+    assert_eq!(turn.id, started.turn.id);
+    assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
+
+    let items = completed_with_parents(&messages);
+    let Some((
+        None,
+        Item::EnteredReviewMode {
+            id: entered,
+            review,
+        },
+    )) = items.first()
+    else {
+        panic!("the review opens with enteredReviewMode: {items:?}");
+    };
+    assert_eq!(review, "current changes");
+    assert!(
+        items
+            .iter()
+            .any(|(parent, item)| *parent == Some(entered.as_str())
+                && matches!(item, Item::ToolCall { tool, .. } if tool == "Read")),
+        "the reviewer's call is under the review: {items:?}"
+    );
+    let exited = items
+        .iter()
+        .position(|(_, item)| matches!(item, Item::ExitedReviewMode { .. }))
+        .expect("exitedReviewMode");
+    let Item::ExitedReviewMode { review, .. } = items[exited].1 else {
+        unreachable!()
+    };
+    assert!(
+        review.starts_with("It drops data.\n\nReview comment:\n\n- [P1] Off by one in the loop"),
+        "{review}"
+    );
+    // The answer repeats it; the reviewer's own text (the JSON) isn't sent.
+    assert!(
+        matches!(items[exited + 1], (None, Item::AgentMessage { text, .. }) if text == review),
+        "{items:?}"
+    );
+    assert!(
+        !items.iter().any(|(_, item)| matches!(item,
+            Item::AgentMessage { text, .. } if text.contains("overall_correctness"))),
+        "{items:?}"
+    );
+
+    let requests = chat_requests(&server).await;
+    let reviewer = requests[1]["messages"].to_string();
+    assert!(reviewer.contains("Review guidelines"), "{reviewer}");
+    assert!(
+        reviewer.contains("Review the current code changes"),
+        "{reviewer}"
+    );
+    assert!(
+        !reviewer.contains("make a change"),
+        "the reviewer saw the conversation: {reviewer}"
+    );
+    let tools: Vec<&str> = requests[1]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    for absent in ["WebSearch", "WebFetch", "InvokeAgent", "AskUser"] {
+        assert!(!tools.contains(&absent), "{absent} offered: {tools:?}");
+    }
+
+    koda.turn("fix the P1").await;
+    koda.until("turn/completed").await;
+    let requests = chat_requests(&server).await;
+    let next = requests[3]["messages"].to_string();
+    assert!(next.contains("<user_action>"), "{next}");
+    assert!(next.contains("Off by one in the loop"), "{next}");
+    assert!(next.contains("make a change"), "{next}");
+    assert!(!next.contains("Review guidelines"), "{next}");
+    koda.client.shutdown().await;
+}
+
+/// A review is refused as Codex refuses one: a target without its words,
+/// or a session with a turn running. While it runs it takes no steering;
+/// stopped, it records that it was interrupted, in Codex's words, and the
+/// next turn's request carries them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_is_refused_as_codexs_is_and_an_interrupted_one_says_so() {
+    use koda_client::protocol::review::{REVIEW_FALLBACK_MESSAGE, ReviewTarget};
+    // The reviewer's call is held, so the review runs until it is stopped.
+    let server = model(vec![text("Never read."), text("Next.")]).await;
+    let gate = server.gate("look at the error handling").await;
+    let mut config = config(&server);
+    config.base_url = gate.url();
+    let mut koda = Koda::start(config).await;
+
+    for (target, why) in [
+        (
+            ReviewTarget::BaseBranch { branch: " ".into() },
+            "branch must not be empty",
+        ),
+        (
+            ReviewTarget::Commit {
+                sha: String::new(),
+                title: None,
+            },
+            "sha must not be empty",
+        ),
+        (
+            ReviewTarget::Custom {
+                instructions: "\n".into(),
+            },
+            "instructions must not be empty",
+        ),
+    ] {
+        let error = server_error(koda.review(target).await);
+        assert_eq!(error.code, codes::INVALID_REQUEST);
+        assert_eq!(error.message, why);
+    }
+
+    let started = koda
+        .review(ReviewTarget::Custom {
+            instructions: "look at the error handling".into(),
+        })
+        .await
+        .unwrap();
+    let turn_id = started.turn.id;
+    let deadline = Instant::now() + WAIT;
+    while chat_requests(&server).await.is_empty() {
+        assert!(Instant::now() < deadline, "the reviewer never called");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let requests = chat_requests(&server).await;
+    assert!(
+        requests[0]["messages"]
+            .to_string()
+            .contains("look at the error handling")
+    );
+    let refused = server_error(koda.steer(&turn_id, "and also", "s1").await);
+    assert_eq!(refused.message, "cannot steer a review turn");
+    let busy = server_error(koda.turn_with("Another", None).await);
+    assert_eq!(busy.message, "a turn is already running");
+    let busy = server_error(koda.review(ReviewTarget::UncommittedChanges).await);
+    assert_eq!(busy.code, codes::INVALID_REQUEST);
+    assert_eq!(busy.message, "a turn is already running");
+
+    koda.interrupt(&turn_id).await.unwrap();
+    let messages = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&messages).status, TurnStatus::Interrupted);
+    assert!(
+        completed(&messages).iter().any(|item| matches!(item,
+            Item::ExitedReviewMode { review, .. } if review == REVIEW_FALLBACK_MESSAGE)),
+        "{:?}",
+        completed(&messages)
+    );
+    koda.turn("carry on").await;
+    koda.until("turn/completed").await;
+    let requests = chat_requests(&server).await;
+    let next = requests.last().unwrap()["messages"].to_string();
+    assert!(
+        next.contains("User initiated a review task, but was interrupted"),
+        "{next}"
+    );
+    assert!(next.contains("Review was interrupted."), "{next}");
+    koda.client.shutdown().await;
+}

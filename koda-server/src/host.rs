@@ -429,6 +429,7 @@ fn ordered_session(request: &rpc::Request) -> Option<String> {
         "session/goal/set",
         "session/goal/clear",
         "turn/start",
+        "review/start",
         "turn/steer",
         "turn/interrupt",
     ];
@@ -920,6 +921,12 @@ impl Host {
             ClientRequest::TurnStart { params, .. } => (
                 params.session_id.clone(),
                 SessionCommand::StartTurn { params, reply },
+            ),
+            // As `turn/start`: answered with the review's turn, which then
+            // runs as the session's turn.
+            ClientRequest::ReviewStart { params, .. } => (
+                params.session_id.clone(),
+                SessionCommand::StartReview { params, reply },
             ),
             ClientRequest::TurnInterrupt { params, .. } => (
                 params.session_id.clone(),

@@ -120,6 +120,8 @@ pub use koda_config::runtime_env;
 pub use koda_providers as providers;
 /// The model tables, from `koda-providers`, under their old paths.
 pub use koda_providers::{model_alias, model_context, model_effort, provider_catalog};
+/// Code review (`review/start`), as Codex's review task.
+pub mod review;
 /// Process sandboxing for the Bash tool (macOS seatbelt / Linux bwrap).
 pub mod sandbox;
 /// Session lifecycle — create, resume, list, delete.

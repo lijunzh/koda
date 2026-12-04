@@ -45,6 +45,7 @@ pub mod mcp;
 pub mod memory;
 pub mod model;
 mod request;
+pub mod review;
 pub mod rpc;
 pub mod search;
 pub mod serve;

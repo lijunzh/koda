@@ -304,9 +304,11 @@ async fn side_asks_in_a_fork_and_ctrl_c_returns() {
     );
 }
 
-/// `/review` runs Codex's rubric in a session of its own, lists the
-/// findings back in the main session, and the next prompt there carries
-/// them, as Codex's review hands its results to the thread.
+/// `/review` asks the host for a review of the session's changes
+/// (`review/start`): its banner and findings are drawn, the reviewer's
+/// request is Codex's rubric without the conversation, and the session's
+/// history keeps the review, so its next prompt goes out with it, as
+/// Codex's review hands its results to the thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn review_lists_findings_and_the_next_prompt_carries_them() {
@@ -344,14 +346,16 @@ async fn review_lists_findings_and_the_next_prompt_carries_them() {
 
             driver.submit("/review").await;
             let sent = driver.model_call(2).await;
+            assert!(sent.contains("Review guidelines"), "{sent}");
             assert!(sent.contains("Review the current code changes"), "{sent}");
             assert!(
                 !sent.contains("make a change"),
                 "the review saw the session: {sent}"
             );
+            driver.wait_for_screen("review: current changes").await;
             driver.wait_for_screen("Review of current changes").await;
             driver.wait_for_screen("[P1] Off by one in the loop").await;
-            driver.wait_for_screen("Verdict: patch is incorrect").await;
+            driver.wait_for_screen("It drops data.").await;
 
             driver.submit_and_finish("fix the P1", "All done.").await;
             let sent = driver.model_call(3).await;
@@ -363,14 +367,13 @@ async fn review_lists_findings_and_the_next_prompt_carries_them() {
         })
         .await;
 
-    let sessions = driver.sessions().await;
-    assert_eq!(sessions.len(), 1, "the review session was kept");
-    assert!(
-        driver
-            .stored_messages(&sessions[0])
-            .await
-            .contains("fix the P1")
-    );
+    // The session keeps the prompt after the review, and the review.
+    let mut kept = false;
+    for session in driver.sessions().await {
+        let stored = driver.stored_messages(&session).await;
+        kept |= stored.contains("fix the P1") && stored.contains("<user_action>");
+    }
+    assert!(kept, "the session's history keeps the review");
 }
 
 /// Ctrl+C back from a side conversation while the main session's turn runs:
@@ -415,13 +418,14 @@ async fn ctrl_c_back_to_a_running_turn_follows_it_at_once() {
     .await;
 }
 
-/// A turn Koda starts on the main session during a review, here woken by a
-/// background command's exit, is followed once the review ends, with its
-/// approval. The return ignored it: it ran on unseen and its approval was
-/// lost, so it hung.
+/// A review asks nothing, as Codex's reviewer runs with approvals off: its
+/// call that would need a yes is refused without a dialog, and the review
+/// finishes. A background command that exits meanwhile wakes the session
+/// once the review's turn has ended, and the TUI follows that turn, with
+/// its approval.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_turn_started_during_a_review_is_followed_after_it() {
+async fn a_review_asks_nothing_and_a_turn_woken_after_it_is_followed() {
     let mut background = wait_for_go();
     background["background"] = json!(true);
     let main = Mutex::new(VecDeque::from([
@@ -432,7 +436,7 @@ async fn a_turn_started_during_a_review_is_followed_after_it() {
     ]));
     let review = Mutex::new(VecDeque::from([
         tool_calls(&[("call_r", "Bash", asked_write("r.txt"))]),
-        text("No findings."),
+        text("Nothing to flag."),
     ]));
     let server = FakeLlmServer::spawn().await;
     server
@@ -454,17 +458,12 @@ async fn a_turn_started_during_a_review_is_followed_after_it() {
         .run(async |driver: Driver| {
             driver.submit_and_finish("first prompt", "Started.").await;
 
+            // A dialog would hold the review: it finishing says none came.
             driver.submit("/review").await;
-            driver.wait_for_screen("[y] approve").await;
-            // The background command exits: Koda starts a turn on the main
-            // session, which asks while the review is on screen.
-            go(&driver);
-            driver
-                .wait_for_screen("The main session is waiting for you")
-                .await;
-            driver.press(KeyCode::Char('n'));
-            driver.wait_for_screen("Back in the main session").await;
+            driver.wait_for_screen("Nothing to flag.").await;
+            driver.wait_for_screen_without(BUSY_PROMPT).await;
 
+            go(&driver);
             driver.wait_for_screen("[y] approve").await;
             driver.press(KeyCode::Char('y'));
             driver.wait_for_screen("Woke up.").await;

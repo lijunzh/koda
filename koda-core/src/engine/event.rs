@@ -126,6 +126,24 @@ pub enum EngineEvent {
         agent_name: String,
     },
 
+    // ── Review (`review/start`) ───────────────────────────────────────
+    /// A review began, Codex's `EnteredReviewMode` item. The reviewer's
+    /// events follow as a sub-agent's, with `id` as their parent.
+    ReviewEntered {
+        /// The item's id.
+        id: String,
+        /// What is reviewed, in a few words (Codex's `user_facing_hint`).
+        review: String,
+    },
+
+    /// The review ended, Codex's `ExitedReviewMode` item.
+    ReviewExited {
+        /// The item's id.
+        id: String,
+        /// The review as text ([`crate::review::review_output_text`]).
+        review: String,
+    },
+
     /// A sub-agent finished.
 
     // ── Todo list lifecycle (#1077 Phase A) ───────────────────────

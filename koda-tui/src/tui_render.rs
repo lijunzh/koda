@@ -316,6 +316,14 @@ pub struct TuiRenderer {
     stats: TurnStats,
     /// The turn's `WrapUp` call, drawn once the turn has ended.
     next_step: Option<serde_json::Value>,
+    /// The session's folder, which a review's findings are named from.
+    pub root: std::path::PathBuf,
+    /// The review running: its `enteredReviewMode` item and what it
+    /// reviews.
+    review: Option<(String, String)>,
+    /// A review's findings were drawn: the reply after them, which says
+    /// the same, isn't.
+    review_drawn: bool,
 }
 
 /// What a turn did, for the row its steps fold behind in focus view: its
@@ -410,6 +418,9 @@ impl TuiRenderer {
             answer: None,
             stats: TurnStats::default(),
             next_step: None,
+            root: std::path::PathBuf::new(),
+            review: None,
+            review_drawn: false,
         }
     }
 
@@ -427,9 +438,11 @@ impl TuiRenderer {
     pub fn start_turn(&mut self) {
         let tool_history = std::mem::take(&mut self.tool_history);
         let model = std::mem::take(&mut self.model);
+        let root = std::mem::take(&mut self.root);
         *self = Self {
             tool_history,
             model,
+            root,
             ..Self::new()
         };
     }
@@ -714,6 +727,10 @@ impl TuiRenderer {
     ) {
         self.turn_start.get_or_insert(buffer.next_seq());
         match item {
+            // The review's findings are drawn; its reply repeats them.
+            Item::AgentMessage { .. } if parent.is_none() && self.review_drawn => {
+                self.review_drawn = false;
+            }
             Item::AgentMessage { id, .. } if parent.is_none() => {
                 self.messages.insert(id.clone());
                 self.message_start = None;
@@ -834,6 +851,26 @@ impl TuiRenderer {
                     notice(line, buffer);
                 }
             }
+            // A review: its banner, and its reviewer's calls folded under
+            // it, as a sub-agent's are under its call.
+            Item::EnteredReviewMode { id, review } => {
+                self.break_run(buffer);
+                let item = buffer.new_item();
+                buffer.push_in(
+                    crate::tui_context::review::banner(review),
+                    Fold::Always,
+                    Some(item),
+                );
+                self.agents.insert(
+                    id.clone(),
+                    AgentRun {
+                        started_ms,
+                        calls: 0,
+                        item,
+                    },
+                );
+                self.review = Some((id.clone(), review.clone()));
+            }
             _ => {}
         }
     }
@@ -904,6 +941,30 @@ impl TuiRenderer {
                     self.break_run(buffer);
                     notice(line, buffer);
                 }
+            }
+            // The review ended: what its reviewer did, then its findings,
+            // which are the turn's answer.
+            Item::ExitedReviewMode { review, .. } => {
+                let (entered, label) = self.review.take().unwrap_or_default();
+                self.break_run(buffer);
+                if let Some(run) = self.agents.remove(&entered) {
+                    let ms = run
+                        .started_ms
+                        .zip(completed_ms)
+                        .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
+                    buffer.push_in(
+                        agent_summary(run.calls, ms, false),
+                        Fold::Always,
+                        Some(run.item),
+                    );
+                }
+                let start = buffer.next_seq();
+                for line in crate::tui_context::review::findings_lines(&label, review, &self.root) {
+                    tui_output::emit_line(buffer, line);
+                }
+                self.answer = Some((start, buffer.next_seq()));
+                self.replies.push(review.clone());
+                self.review_drawn = true;
             }
             Item::ToolCall {
                 id,

@@ -58,6 +58,11 @@ pub(crate) enum SessionCommand {
         params: TurnStartParams,
         reply: oneshot::Sender<Answer>,
     },
+    /// `review/start`.
+    StartReview {
+        params: koda_protocol::review::ReviewStartParams,
+        reply: oneshot::Sender<Answer>,
+    },
     /// `turn/interrupt`.
     Interrupt {
         params: TurnInterruptParams,
@@ -127,6 +132,7 @@ impl SessionCommand {
     pub(crate) fn refuse(self, error: ErrorObject) {
         match self {
             Self::StartTurn { reply, .. }
+            | Self::StartReview { reply, .. }
             | Self::Interrupt { reply, .. }
             | Self::Steer { reply, .. }
             | Self::Compact { reply }
@@ -700,6 +706,7 @@ impl SessionTask {
             };
             let next = match command {
                 SessionCommand::StartTurn { params, reply } => self.turn(params, reply).await,
+                SessionCommand::StartReview { params, reply } => self.review(params, reply).await,
                 SessionCommand::Compact { reply } => self.compact(reply).await,
                 SessionCommand::ReadContext { reply } => {
                     let measured = self.session.context_breakdown(&self.config).await;
@@ -995,11 +1002,9 @@ impl SessionTask {
         let mut alias = self.alias.clone();
         let model_changed = match params.model.as_deref() {
             Some(model) => {
-                let (id, by) = crate::settings::resolve_update(&next, model).await?;
-                next.model = id.clone();
-                next.model_settings.model = id;
-                next.recalculate_model_derived();
-                alias = by.map(str::to_string);
+                let (on_model, by) = on_model(&next, model).await?;
+                next = on_model;
+                alias = by;
                 true
             }
             None => false,
@@ -1009,8 +1014,6 @@ impl SessionTask {
         }
         let id = self.session.id.clone();
         if model_changed {
-            let probe = koda_core::providers::create_provider(&next.provider_settings());
-            next.query_and_apply_capabilities(probe.as_ref()).await;
             self.session
                 .db
                 .set_session_model(
@@ -1146,6 +1149,80 @@ impl SessionTask {
         {
             tracing::warn!("couldn't note where turn {turn_id} starts: {e:#}");
         }
+    }
+
+    /// Start a review (`review/start`), answering `reply` once its turn is
+    /// named, as Codex's `review_start`: the target checked as Codex checks
+    /// it, the reviewer's config resolved, then the turn run.
+    async fn review(
+        &mut self,
+        params: koda_protocol::review::ReviewStartParams,
+        reply: oneshot::Sender<Answer>,
+    ) -> Next {
+        // `delivery` has one value, `inline`: the review runs here.
+        let koda_protocol::review::ReviewStartParams {
+            session_id, target, ..
+        } = params;
+        let target = match target.validated() {
+            Ok(target) => target,
+            Err(why) => {
+                let _ = reply.send(Err(invalid(why)));
+                return Next::Idle;
+            }
+        };
+        let reviewer = match self.reviewer_config().await {
+            Ok(reviewer) => reviewer,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return Next::Idle;
+            }
+        };
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        let _ = reply.send(to_json(koda_protocol::review::ReviewStartResponse {
+            turn: Turn {
+                id: turn_id.clone(),
+                status: TurnStatus::InProgress,
+                error: None,
+                usage: None,
+                duration_ms: None,
+                started_at: None,
+                completed_at: None,
+                items: Vec::new(),
+            },
+            review_session_id: session_id,
+        }));
+        self.run_turn(
+            turn_id,
+            Work::Review {
+                target,
+                reviewer: Box::new(reviewer),
+            },
+        )
+        .await
+    }
+
+    /// The config a review's reviewer starts from: the session's, on the
+    /// config file's `review_model` when it names one, as Codex's
+    /// `review_model` (an id or an alias, on the session's provider).
+    async fn reviewer_config(&self) -> Result<KodaConfig, ErrorObject> {
+        let review_model = match crate::config_file::load(&self.config_file) {
+            Ok(loaded) => loaded.config.review_model.clone(),
+            Err(error) => {
+                tracing::warn!(
+                    "couldn't read review_model, so the review runs on the session's model: {}",
+                    error.message
+                );
+                None
+            }
+        };
+        let Some(model) = review_model.filter(|model| !model.trim().is_empty()) else {
+            return Ok(self.config.clone());
+        };
+        crate::settings::check_update(&self.config, Some(&model), None)
+            .map_err(|error| invalid(format!("review_model: {}", error.message)))?;
+        on_model(&self.config, &model)
+            .await
+            .map(|(config, _)| config)
     }
 
     async fn compact(&mut self, reply: oneshot::Sender<Answer>) -> Next {
@@ -1463,7 +1540,16 @@ impl SessionTask {
         if !matches!(work, Work::Prompt(_)) {
             self.mark_turn_start(&turn_id, None).await;
         }
-        let steerable = !matches!(work, Work::Compact);
+        // A compaction and a review aren't the model's turn on the
+        // conversation: neither takes steering text, as Codex's refuse it,
+        // nor counts toward the goal.
+        let unsteerable = match work {
+            Work::Compact => Some("cannot steer a compact turn"),
+            Work::Review { .. } => Some("cannot steer a review turn"),
+            _ => None,
+        };
+        let steerable = unsteerable.is_none();
+        let compacting = matches!(work, Work::Compact);
         // The goal as the turn starts, whose turns are counted toward it.
         let automatic = matches!(work, Work::Goal);
         // Only a turn the user started lifts an interrupt's hold on the goal.
@@ -1526,6 +1612,17 @@ impl SessionTask {
                         );
                         Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
                     }
+                    Some(Work::Review { target, reviewer }) => {
+                        let run = session.review_as(
+                            turn_id.clone(),
+                            config,
+                            *reviewer,
+                            target,
+                            sink.as_ref(),
+                            Some(cancel.clone()),
+                        );
+                        Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
+                    }
                     // A prompt's turn, the goal's, one for background exits, or
                     // (the second time round) this turn going on with steering
                     // text that came as it ended.
@@ -1549,7 +1646,7 @@ impl SessionTask {
                     tokio::select! {
                                         result = &mut turn => break result,
                                         command = commands.recv(), if keep_running => match command {
-                                            Some(SessionCommand::StartTurn { reply, .. }) => {
+                                            Some(SessionCommand::StartTurn { reply, .. } | SessionCommand::StartReview { reply, .. }) => {
                                                 let _ = reply.send(Err(invalid("a turn is already running")));
                                             }
                                             Some(SessionCommand::Interrupt { params, reply }) => {
@@ -1564,8 +1661,8 @@ impl SessionTask {
                                                 }
                                             }
                                             Some(SessionCommand::Steer { params, reply }) => {
-                                                if !steerable {
-                                                    let _ = reply.send(Err(invalid("cannot steer a compact turn")));
+                                                if let Some(why) = unsteerable {
+                                                    let _ = reply.send(Err(invalid(why)));
                                                     continue;
                                                 }
                                                 if params.expected_turn_id != turn_id {
@@ -1602,10 +1699,10 @@ impl SessionTask {
                                                     Err(_) => Err(internal("the turn's input is full; try again")),
                                                 });
                                             }
-                                            // Replaces the running turn, as Codex's
-                                            // `thread/compact/start` does.
+                                            // Replaces the running turn, a review's too,
+                                            // as Codex's `thread/compact/start` does.
                                             Some(SessionCommand::Compact { reply }) => {
-                                                if !steerable || compact_next.is_some() {
+                                                if compacting || compact_next.is_some() {
                                                     let _ = reply.send(Err(invalid("a compaction is already running")));
                                                 } else {
                                                     cancel.cancel();
@@ -1808,6 +1905,29 @@ enum Work {
     Wake,
     /// Compact the history (`session/compact/start`).
     Compact,
+    /// Review `target` (`review/start`), the reviewer starting from
+    /// `reviewer`.
+    Review {
+        target: koda_protocol::review::ReviewTarget,
+        reviewer: Box<KodaConfig>,
+    },
+}
+
+/// `config` on `model` (an id or an alias): resolved with the live model
+/// list, its window and capabilities asked of the provider. With the alias
+/// it was named by, if one.
+async fn on_model(
+    config: &KodaConfig,
+    model: &str,
+) -> Result<(KodaConfig, Option<String>), ErrorObject> {
+    let mut next = config.clone();
+    let (id, by) = crate::settings::resolve_update(&next, model).await?;
+    next.model = id.clone();
+    next.model_settings.model = id;
+    next.recalculate_model_derived();
+    let probe = koda_core::providers::create_provider(&next.provider_settings());
+    next.query_and_apply_capabilities(probe.as_ref()).await;
+    Ok((next, by.map(str::to_string)))
 }
 
 /// How often an idle session looks in on its running background commands.

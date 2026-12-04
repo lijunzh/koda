@@ -78,7 +78,11 @@ pub(crate) fn rows(turns: &[Turn]) -> Vec<Row<'_>> {
                     let output = output.as_deref().unwrap_or_default();
                     push(&mut rows, turn, item, RowKind::ToolOutput, output.into());
                 }
-                Item::Reasoning { .. } | Item::ContextCompaction { .. } => {}
+                // A review's text is its turn's agent message too.
+                Item::Reasoning { .. }
+                | Item::ContextCompaction { .. }
+                | Item::EnteredReviewMode { .. }
+                | Item::ExitedReviewMode { .. } => {}
             }
         }
     }
