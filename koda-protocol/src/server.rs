@@ -370,6 +370,7 @@ mod tests {
             item: Item::ToolCall {
                 id: "c".into(),
                 tool: "Read".into(),
+                title: "Read(a)".into(),
                 arguments: json!({"filePath": "a"}),
                 effect: None,
                 kind: None,
@@ -394,7 +395,8 @@ mod tests {
                     "sessionId": "s",
                     "turnId": "t",
                     "item": {
-                        "type": "toolCall", "id": "c", "tool": "Read",
+                        "type": "toolCall", "id": "c", "title": "Read(a)",
+                    "tool": "Read",
                         "arguments": {"filePath": "a"}, "status": "inProgress",
                         "output": null, "detail": null,
                     },

@@ -2212,6 +2212,10 @@
               "$ref": "#/$defs/ToolCallStatus",
               "description": "Where it stands."
             },
+            "title": {
+              "description": "The call's heading on one line, the tool and what it was given,\nsuch as `Read(src/main.rs)` or `Grep(\"TODO\" in src)`: ACP's\n`ToolCall.title`, which its agent sets. The server reads the\narguments once for every client.",
+              "type": "string"
+            },
             "tool": {
               "description": "The tool, such as `Bash` or `Edit`.",
               "type": "string"
@@ -2225,6 +2229,7 @@
             "type",
             "id",
             "tool",
+            "title",
             "arguments",
             "status"
           ],
@@ -6749,6 +6754,10 @@
               "$ref": "#/$defs/ToolCallStatus",
               "description": "Where it stands."
             },
+            "title": {
+              "description": "The call's heading on one line, the tool and what it was given,\nsuch as `Read(src/main.rs)` or `Grep(\"TODO\" in src)`: ACP's\n`ToolCall.title`, which its agent sets. The server reads the\narguments once for every client.",
+              "type": "string"
+            },
             "tool": {
               "description": "The tool, such as `Bash` or `Edit`.",
               "type": "string"
@@ -6762,6 +6771,7 @@
             "type",
             "id",
             "tool",
+            "title",
             "arguments",
             "status"
           ],

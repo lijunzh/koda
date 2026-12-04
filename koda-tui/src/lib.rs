@@ -53,7 +53,6 @@ pub(crate) mod theme;
 pub(crate) mod tool_header;
 pub(crate) mod tool_history;
 pub(crate) mod tool_output_lines;
-pub(crate) mod tool_summary;
 pub mod truncate;
 pub mod tui_app;
 pub(crate) mod tui_commands;

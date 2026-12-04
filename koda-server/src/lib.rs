@@ -40,6 +40,7 @@ mod skills;
 #[cfg(unix)]
 pub mod socket;
 pub mod stdio;
+pub mod tool_summary;
 
 use koda_state::db::Database;
 

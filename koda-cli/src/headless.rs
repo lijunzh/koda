@@ -1021,6 +1021,7 @@ mod tests {
             item: Item::ToolCall {
                 id: format!("call-{name}"),
                 tool: name.into(),
+                title: String::new(),
                 arguments: serde_json::json!({}),
                 effect: None,
                 kind: None,

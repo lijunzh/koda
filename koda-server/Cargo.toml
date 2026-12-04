@@ -25,6 +25,7 @@ koda-protocol = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+shlex = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "io-util", "net"] }
 # Stopping a memory pass when a turn starts.
 tokio-util = { workspace = true }

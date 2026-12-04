@@ -22,7 +22,6 @@ koda-state = { workspace = true }
 # `/diff` runs git, hardened.
 koda-git = { workspace = true }
 reqwest = { workspace = true }
-shlex = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true, features = ["full"] }

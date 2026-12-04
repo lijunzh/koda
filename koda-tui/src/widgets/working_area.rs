@@ -12,9 +12,9 @@
 //! [`WorkingArea::lines`] on each frame, so the times tick.
 
 use crate::theme::{BOLD, DIM, STATUS_INFO, STATUS_SUCCESS};
-use crate::tool_summary::{ToolCallKind, ToolCallSummary};
 use koda_client::protocol::item::CommandAction;
 use koda_client::protocol::turn::{PlanStep, PlanStepStatus};
+use koda_client::tool_summary::{ToolCallKind, ToolCallSummary};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::time::{Duration, Instant};

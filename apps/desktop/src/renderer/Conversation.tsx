@@ -9,7 +9,6 @@ import type { Place } from './App';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import {
-  callTitle,
   diffCounts,
   type FileEdit,
   type Row,
@@ -227,7 +226,7 @@ function ToolRow({
   return (
     <div className={`row tool status-${call.status}`} data-testid="tool-call" data-item={call.id}>
       <div className="tool-head">
-        <span className={`dot ${call.effect ?? ''}`}>●</span> <code>{callTitle(call)}</code>
+        <span className={`dot ${call.effect ?? ''}`}>●</span> <code>{call.title}</code>
         {call.status === 'completed' &&
           (call.changes ?? []).map((change) => (
             <ChangeCounts

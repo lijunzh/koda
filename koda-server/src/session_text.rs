@@ -175,6 +175,7 @@ mod tests {
         Item::ToolCall {
             id: id.into(),
             tool: tool.into(),
+            title: crate::tool_summary::title(tool, &arguments),
             arguments,
             effect: None,
             kind: None,

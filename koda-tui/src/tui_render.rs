@@ -1808,6 +1808,7 @@ mod tests {
         Item::ToolCall {
             id: id.into(),
             tool: tool.into(),
+            title: String::new(),
             arguments,
             effect: None,
             kind: None,
@@ -1836,6 +1837,7 @@ mod tests {
             } => Item::ToolCall {
                 id,
                 tool,
+                title: String::new(),
                 arguments,
                 effect: None,
                 kind: None,
@@ -2197,6 +2199,7 @@ mod tests {
             let done = Item::ToolCall {
                 id,
                 tool,
+                title: String::new(),
                 arguments,
                 effect: None,
                 kind: None,
@@ -2269,6 +2272,7 @@ mod tests {
         let blocked = Item::ToolCall {
             id,
             tool,
+            title: String::new(),
             arguments,
             effect: None,
             kind: None,
@@ -2392,6 +2396,7 @@ mod tests {
             } => Item::ToolCall {
                 id,
                 tool,
+                title: String::new(),
                 arguments,
                 effect: Some(ToolEffect::ReadOnly),
                 kind,
@@ -2757,6 +2762,7 @@ mod tests {
             } => Item::ToolCall {
                 id,
                 tool,
+                title: String::new(),
                 arguments,
                 effect,
                 kind,
@@ -2840,6 +2846,7 @@ mod tests {
             } => Item::ToolCall {
                 id,
                 tool,
+                title: String::new(),
                 arguments,
                 effect: Some(ToolEffect::LocalMutation),
                 kind,
@@ -2873,6 +2880,7 @@ mod tests {
                 } => Item::ToolCall {
                     id,
                     tool,
+                    title: String::new(),
                     arguments,
                     effect: Some(ToolEffect::LocalMutation),
                     kind,
@@ -3306,6 +3314,7 @@ mod tests {
         let refused = Item::ToolCall {
             id: "e1".into(),
             tool: "Edit".into(),
+            title: String::new(),
             arguments: json!({"file_path": "a.rs"}),
             effect: None,
             kind: None,

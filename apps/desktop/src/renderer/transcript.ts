@@ -558,21 +558,6 @@ export function shownOutput(call: ToolCall, full: boolean): { lines: OutputLine[
   return { lines, hidden, exitCode };
 }
 
-/** A call's row heading: the tool and what it was given. */
-export function callTitle(call: ToolCall): string {
-  const args = (call.arguments ?? {}) as Record<string, unknown>;
-  const what =
-    (typeof args.command === 'string' && args.command) ||
-    (typeof args.file_path === 'string' && args.file_path) ||
-    (typeof args.path === 'string' && args.path) ||
-    (typeof args.url === 'string' && args.url) ||
-    (typeof args.agent_name === 'string' && args.agent_name) ||
-    call.detail ||
-    '';
-  const oneLine = what.split('\n')[0];
-  return what ? `${call.tool}(${oneLine.length > 120 ? `${oneLine.slice(0, 119)}…` : oneLine})` : call.tool;
-}
-
 /** What a running turn is on, in the TUI's status-line words. */
 export function statusLine(turn: TurnView): string {
   // A review's calls are the turn's own work (Codex forwards them flat):
