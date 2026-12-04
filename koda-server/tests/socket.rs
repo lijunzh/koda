@@ -3314,7 +3314,7 @@ async fn a_connections_commands_stop_when_it_closes() {
 /// Claude Code's prompt suggestions: after a user's turn, one more request
 /// on the turn's own conversation, the question after it and no tool to
 /// call, and `session/promptSuggestion` after `turn/completed`.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_users_turn_ends_with_a_suggested_next_prompt() {
     let server = model(vec![text("Fixed the bug."), text("\"Run the tests\"")]).await;
     let mut settings = config(&server);
