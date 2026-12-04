@@ -17,6 +17,7 @@ import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
+import { useReconnects } from './reconnects';
 
 type Item = { name: string; path: string; kind: 'dir' | 'file' };
 
@@ -67,9 +68,13 @@ export function filterTree(children: ReadonlyMap<string, Item[]>, text: string):
 export function Watch({ sessionId, path, onChange }: { sessionId: string; path: string; onChange(): void }) {
   const latest = useRef(onChange);
   latest.current = onChange;
+  // The server ends a connection's watches with it: watch again after a
+  // reconnect, and read again what may have changed meanwhile.
+  const reconnects = useReconnects();
   useEffect(() => {
     let watchId: string | null = null;
     let gone = false;
+    if (reconnects > 0) latest.current();
     const stop = window.koda.onMessages((batch) => {
       if (!watchId) return;
       const ours = batch.some(
@@ -89,7 +94,7 @@ export function Watch({ sessionId, path, onChange }: { sessionId: string; path: 
       stop();
       if (watchId) void window.koda.filesUnwatch(watchId).catch(() => {});
     };
-  }, [sessionId, path]);
+  }, [sessionId, path, reconnects]);
   return null;
 }
 

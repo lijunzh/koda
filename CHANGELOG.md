@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The desktop app's open sessions follow along again after it reconnects.** After the server restarted or the connection dropped, the app reloaded only its session list: an open session stopped updating, and an approval or question it was waiting on never showed, while the list said "needs you". Each open session, and an open side chat, now joins again, so the conversation catches up and waiting requests show again, as Codex's TUI resumes its threads. Files reads the folder again, and a Terminal says its shell ended with the connection.
 - **"No, and stop" on a sub-agent's request stops only that sub-agent.** A foreground sub-agent ran on its caller's own stop signal, so stopping it at one of its approvals ended the whole turn, though the docs said it stops that sub-agent, as Codex's `cancel` ends only the asking thread's turn. Each sub-agent now has its own, which stopping the turn still reaches; the main agent is told the sub-agent was stopped and goes on.
 
 ### Removed

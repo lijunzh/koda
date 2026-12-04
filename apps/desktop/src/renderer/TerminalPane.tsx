@@ -22,6 +22,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { RpcMessage } from './bridge';
 import { CloseIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
+import { useReconnects } from './reconnects';
 
 export type CursorStyle = 'block' | 'bar' | 'underline';
 
@@ -100,6 +101,14 @@ export function TerminalPane({ sessionId, onActions }: Props) {
     t.options.scrollback = prefs.scrollback;
   }, [prefs]);
 
+  // The server stops a connection's shells with it: once the app has
+  // reconnected, a shell that was running has ended.
+  const lostShell = useRef<(() => void) | null>(null);
+  const reconnects = useReconnects();
+  useEffect(() => {
+    if (reconnects > 0) lostShell.current?.();
+  }, [reconnects]);
+
   // One shell per run: xterm on the page, the shell on the server.
   useEffect(() => {
     const el = host.current;
@@ -154,6 +163,11 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       ended = true;
       t.write(`\r\n\x1b[2m[The shell ended${exit.exitCode === null ? '' : ` (${exit.exitCode})`}. ⋯ › Restart starts another.]\x1b[0m\r\n`);
     });
+    lostShell.current = () => {
+      if (!processId || ended) return;
+      ended = true;
+      t.write("\r\n\x1b[2m[The shell ended with the connection to Koda's server. ⋯ › Restart starts another.]\x1b[0m\r\n");
+    };
     const typed = t.onData((data) => {
       if (processId && !ended) void window.koda.terminalWrite({ processId, data }).catch(() => {});
     });
@@ -188,6 +202,7 @@ export function TerminalPane({ sessionId, onActions }: Props) {
         (e: Error) => t.write(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
       );
     return () => {
+      lostShell.current = null;
       observer.disconnect();
       typed.dispose();
       selected.dispose();

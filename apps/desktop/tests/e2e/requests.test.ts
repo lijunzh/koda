@@ -58,6 +58,33 @@ describe.skipIf(!koda)('requests', () => {
     expect(await page.getByTestId('request').count()).toBe(0);
   });
 
+  it('shows a waiting approval again after the connection drops, and the pane goes on', async () => {
+    const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Removed it.' }], 'Remove the notes');
+    await page.getByTestId('request').waitFor({ timeout: 30_000 });
+    // The connection drops; the server, and the session's turn waiting on
+    // the approval, go on.
+    await open!.app.evaluate(() => {
+      const g = globalThis as unknown as {
+        states: string[];
+        kodaTestConnection: { on(event: string, f: (status: { state: string }) => void): void; client?: { close(): void } };
+      };
+      g.states = [];
+      g.kodaTestConnection.on('status', (status) => g.states.push(status.state));
+      g.kodaTestConnection.client?.close();
+    });
+    await expect
+      .poll(() => open!.app.evaluate(() => (globalThis as unknown as { states: string[] }).states.join(' ')), { timeout: 30_000 })
+      .toMatch(/reconnecting.* connected$/);
+    // The pane joined its session again: the approval is back, and answering
+    // it lets the turn finish in view.
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    expect(await card.textContent()).toContain('rm -f notes.txt');
+    await card.getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
+    expect(existsSync(notes)).toBe(false);
+  });
+
   it('refuses with what to do instead, which reaches the model', async () => {
     const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Understood.' }], 'Remove the notes');
     const card = page.getByTestId('request');
