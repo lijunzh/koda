@@ -52,6 +52,15 @@ pub(crate) enum TurnCommand {
     /// `/side` typed mid-turn: leave the turn running and open a side
     /// conversation, with this question.
     Side { question: String },
+    /// Enter on a sub-agent's row in the panel: leave the turn running and
+    /// open the sub-agent's session.
+    OpenAgent {
+        target: crate::child_activity::PanelTarget,
+    },
+    /// `x` on a row in the panel: stop its agent or process.
+    StopAgent {
+        target: crate::child_activity::PanelTarget,
+    },
 }
 
 impl TurnCommand {

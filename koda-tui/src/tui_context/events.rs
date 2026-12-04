@@ -113,6 +113,33 @@ impl TuiContext {
         {
             return Ok(true);
         }
+        // The panel below the prompt, as Claude Code's subagent panel: `↓`
+        // on an empty prompt with no menu open focuses it; focused, it
+        // takes `↑`/`↓`, Enter, `x` and Esc.
+        if self.menu.is_none()
+            && !self.child_activity.panel_focused()
+            && key.code == crossterm::event::KeyCode::Down
+            && key.modifiers.is_empty()
+            && self.textarea.text().is_empty()
+            && self.history_idx.is_none()
+            && self.child_activity.focus_panel()
+        {
+            return Ok(true);
+        }
+        match self.child_activity.panel_key(key) {
+            crate::child_activity::PanelKey::NotMine => {}
+            crate::child_activity::PanelKey::Handled => return Ok(true),
+            crate::child_activity::PanelKey::Open(target) => {
+                if let Some(turn_id) = self.enter_agent(target, None).await {
+                    self.follow_first = Some(turn_id);
+                }
+                return Ok(true);
+            }
+            crate::child_activity::PanelKey::Stop(target) => {
+                self.stop_target(target).await;
+                return Ok(true);
+            }
+        }
         if !self.menu.is_none()
             && let Some(consumed) = self.handle_menu_key(key).await
         {

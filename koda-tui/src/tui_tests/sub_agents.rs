@@ -10,7 +10,7 @@ use koda_test_utils::openai::{text, tool_calls};
 use serde_json::{Value, json};
 
 use super::{
-    asked_write, assert_no_more_calls, assert_stopped, esc, go, is_turn_started, read_until,
+    asked_write, assert_no_more_calls, assert_stopped, ctrl, esc, go, is_turn_started, read_until,
     start_turn, wait_for_go,
 };
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui};
@@ -313,4 +313,87 @@ async fn a_background_agents_request_kept_in_a_side_conversation_outlives_the_tu
     let side = tui.ctx.side.as_ref().unwrap();
     assert_eq!(side.main_turn, None);
     assert_eq!(side.waiting.len(), 1, "the agent's request was dropped");
+}
+
+/// The panel below the prompt, as Claude Code's subagent panel: `↓` on an
+/// empty prompt focuses a running sub-agent's row, Enter opens its own
+/// session, what is typed there goes to it at its next step (as Lijun
+/// chose, after Claude Code), and Ctrl+C on an empty prompt returns to the
+/// main session, whose turn went on meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let tui = TestTui::start_on(server).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        // Its row says it runs its command: its session has started.
+        driver
+            .wait_for_screen_that(
+                |screen| screen.contains("explore") && screen.contains("while"),
+                "the sub-agent runs its command",
+            )
+            .await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("Enter to open").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("explore (sub-agent)").await;
+        driver.wait_for_screen("look around").await;
+        driver.type_keys("Also count the files.");
+        driver.wait_for_screen("Also count the files.").await;
+        driver.press(KeyCode::Enter);
+        // Sent: the box is empty again.
+        driver.wait_for_screen("Message explore...").await;
+        go(&driver);
+        // Its next request, after its command, carries the message.
+        let heard = driver.model_call(3).await;
+        assert!(heard.contains("Also count the files."), "{heard}");
+        driver.wait_for_screen("Sub-agent done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session.").await;
+        driver.wait_for_screen("All done.").await;
+        driver
+    })
+    .await;
+}
+
+/// `x` on a running sub-agent's row stops it alone, as Claude Code's
+/// panel does: the turn that called it goes on, told it was stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn x_on_a_sub_agents_row_stops_it_and_the_turn_goes_on() {
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let tui = TestTui::start_on(server).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        driver
+            .wait_for_screen_that(
+                |screen| screen.contains("explore") && screen.contains("while"),
+                "the sub-agent runs its command",
+            )
+            .await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("Enter to open").await;
+        driver.press(KeyCode::Char('x'));
+        driver.wait_for_screen("All done.").await;
+        // The main agent's next request says its sub-agent was stopped.
+        let told = driver.model_call(3).await;
+        assert!(told.contains("[stopped"), "{told}");
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
 }

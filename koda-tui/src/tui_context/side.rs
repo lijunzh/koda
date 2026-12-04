@@ -49,6 +49,9 @@ pub(crate) struct SideState {
     pub(crate) main_settings: SessionSettings,
     /// The main session was archived meanwhile, and the host closed it.
     pub(crate) main_archived: bool,
+    /// A sub-agent's session the TUI shows ([`super::agent_view`]), by the
+    /// agent's name: not a fork, so nothing to delete on the way back.
+    pub(crate) agent: Option<String>,
 }
 
 impl SideState {
@@ -66,12 +69,16 @@ impl SideState {
             boundary_sent: false,
             main_settings,
             main_archived: false,
+            agent: None,
         }
     }
 }
 
 /// What the TUI says on returning to the main session.
 const BACK_MESSAGE: &str = "Back in the main session; the side conversation is gone.";
+
+/// What it says on returning from a sub-agent's session.
+const AGENT_BACK_MESSAGE: &str = "Back in the main session.";
 
 /// The session a host message belongs to, if it names one.
 pub(crate) fn session_of(message: &ServerEvent) -> Option<String> {
@@ -189,7 +196,7 @@ impl TuiContext {
     /// Ahead of the side conversation's first question, Codex's boundary.
     pub(crate) fn side_boundary(&mut self, message: String) -> String {
         match self.side.as_mut() {
-            Some(side) if !side.boundary_sent => {
+            Some(side) if !side.boundary_sent && side.agent.is_none() => {
                 side.boundary_sent = true;
                 format!("{SIDE_BOUNDARY}\n\n{message}")
             }
@@ -267,6 +274,22 @@ impl TuiContext {
         use koda_client::protocol::session::SessionDeleteParams;
         let side = self.side.take()?;
         let left = std::mem::replace(&mut self.session, side.main);
+        // A sub-agent's session is its own, not a fork to delete; the main
+        // session's settings never changed.
+        if side.agent.is_some() {
+            self.host_session = self.session.id.clone();
+            self.redraw_main().await;
+            tui_output::dim_msg(&mut self.scroll_buffer, AGENT_BACK_MESSAGE.to_string());
+            let waiting: Vec<ServerEvent> =
+                side.waiting.into_iter().map(ServerEvent::Request).collect();
+            return match side.main_turn {
+                Some(turn) => Some((turn, waiting)),
+                None => {
+                    self.hold_first(waiting);
+                    None
+                }
+            };
+        }
         // An archived main session is closed on the host: the next prompt
         // opens it again first, which the host refuses until `koda
         // unarchive`.
