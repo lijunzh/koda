@@ -1,0 +1,931 @@
+//! A session's engine events made into protocol messages for its clients:
+//! [`HostSink`], as Codex's `bespoke_event_handling.rs` makes its core's
+//! events into notifications. Also the answers a policy gives in place of
+//! a person, and a client's answer read back as an engine command.
+
+use super::*;
+
+/// How long [`HostSink::cut_off`] waits for the cut-off turn to be stored.
+pub(super) const CUT_OFF_STORE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What kind of server request is open, to read the client's answer.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RequestKind {
+    Approval,
+    Question,
+    LoopCap,
+    Elicitation,
+}
+
+pub(super) struct SinkState {
+    pub(super) projector: EventProjector,
+    /// The prompt of the turn about to start, with its client id, the
+    /// paths it mentioned and the images sent with it.
+    pub(super) prompt: Option<Prompt>,
+    /// Client ids of steering texts sent and not yet delivered, oldest
+    /// first; `None` where the client gave none.
+    pub(super) steers: VecDeque<Option<String>>,
+    pub(super) kinds: HashMap<RequestId, RequestKind>,
+    /// The turn's end, held until the turn has returned, so an error it
+    /// returned with goes on `turn/completed`.
+    pub(super) pending_end: Option<EngineEvent>,
+    /// A context window the server stated mid-turn.
+    pub(super) learned_window: Option<usize>,
+    /// What the running turn did, for the session's goal.
+    pub(super) goal_turn: crate::goal::TurnActivity,
+    /// The goal's budget, watched while the turn spends it.
+    pub(super) goal_budget: Option<crate::goal::BudgetWatch>,
+    /// MCP servers' requests for input waiting on the client, each with
+    /// where its answer goes.
+    pub(super) elicitations: HashMap<RequestId, oneshot::Sender<Answer>>,
+    /// Sub-agents' approval requests waiting on the client, each with where
+    /// its answer goes. Not withdrawn when a turn ends: a background agent
+    /// outlives it.
+    pub(super) agent_approvals: HashMap<RequestId, oneshot::Sender<Answer>>,
+    /// The latest turn as the clients have been told of it, for one that
+    /// joins.
+    pub(super) live_turn: Option<crate::live_turn::LiveTurn>,
+    /// What the session's turns run with, as last reported.
+    pub(super) settings: Option<koda_protocol::session::SessionSettings>,
+    /// The plan and the turn's diff as last sent, for a client that joins.
+    pub(super) last_plan: Option<Outgoing>,
+    pub(super) last_diff: Option<Outgoing>,
+    /// Whether a turn is running, by the clients' account of it.
+    pub(super) turn_running: bool,
+    /// What the session was last said to be doing.
+    pub(super) status: koda_protocol::session::SessionStatus,
+    /// The session's task was stopped where it stood and its turn's end
+    /// said for it ([`HostSink::cut_off`]): nothing more goes out.
+    pub(super) cut: bool,
+    /// The turn is going on after the engine ended it ([`HostSink::go_on`]):
+    /// the engine's next `TurnStart` is the same turn, not a new one.
+    pub(super) going_on: bool,
+    /// What the turn had used and how long it had run when it last went on,
+    /// which the engine's next account of it leaves out.
+    pub(super) used_before: Option<(koda_core::engine::UsageTotals, u64)>,
+    /// The turn's use and time as the engine last gave them, with
+    /// `used_before` added.
+    pub(super) used: Option<(koda_core::engine::UsageTotals, u64)>,
+}
+
+/// A turn's prompt, waiting for the turn to start: its text, the client's
+/// ids for it, the paths it mentioned and the images sent with it.
+pub(super) type Prompt = (Vec<UserInput>, Vec<String>);
+
+/// The session's [`EngineSink`]: engine events become protocol messages on
+/// the client's queue.
+pub(crate) struct HostSink {
+    pub(super) session_id: String,
+    pub(super) events: mpsc::UnboundedSender<Outgoing>,
+    pub(super) open_requests: OpenRequests,
+    pub(super) statuses: Statuses,
+    /// Where the session's turns are stored as they are sent, for resuming
+    /// it. `None` in tests that need no database.
+    pub(super) history: Option<crate::history::HistoryWriter>,
+    /// Set under [`ApprovalPolicy::Never`]: where Koda's own answers go.
+    pub(super) answers: Option<mpsc::Sender<EngineCommand>>,
+    /// Where Koda's notices to the running turn go.
+    pub(super) notices: mpsc::Sender<EngineCommand>,
+    pub(super) state: Mutex<SinkState>,
+}
+
+impl HostSink {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, SinkState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn begin_turn(&self, prompt: Vec<UserInput>, client_user_message_ids: Vec<String>) {
+        let mut state = self.lock();
+        state.prompt = Some((prompt, client_user_message_ids));
+        state.steers.clear();
+    }
+
+    /// A turn is starting: count what it does afresh, and watch `budget`.
+    pub(super) fn begin_goal_turn(&self, budget: Option<crate::goal::BudgetWatch>) {
+        let mut state = self.lock();
+        state.goal_turn = crate::goal::TurnActivity::default();
+        state.goal_budget = budget;
+    }
+
+    /// What the turn that ended did.
+    pub(super) fn take_goal_turn(&self) -> crate::goal::TurnActivity {
+        let mut state = self.lock();
+        state.goal_budget = None;
+        std::mem::take(&mut state.goal_turn)
+    }
+
+    /// Send `session/goal/updated`.
+    pub(super) fn goal_updated(&self, turn_id: Option<String>, goal: &koda_core::goal::Goal) {
+        self.notify(ServerNotification::SessionGoalUpdated(
+            koda_protocol::goal::SessionGoalUpdatedNotification {
+                session_id: self.session_id.clone(),
+                turn_id,
+                goal: crate::goal::to_wire(goal),
+            },
+        ));
+    }
+
+    /// The session's task failed (`message` says how): end its running
+    /// turn as failed and withdraw what it asked, so its clients aren't
+    /// left waiting on a session that is gone.
+    pub(crate) fn crashed(&self, message: &str) {
+        let mut state = self.lock();
+        let mut out = state.projector.resolve_all();
+        let running = state
+            .live_turn
+            .as_ref()
+            .map(|live| live.turn())
+            .filter(|turn| turn.status == TurnStatus::InProgress);
+        if let Some(turn) = running {
+            out.extend(state.projector.project(
+                None,
+                EngineEvent::TurnEnd {
+                    turn_id: turn.id,
+                    reason: koda_core::engine::TurnEndReason::Error {
+                        message: format!("Koda's session stopped on an internal error: {message}"),
+                    },
+                },
+            ));
+        }
+        self.send(&mut state, out);
+    }
+
+    /// The session's task didn't stop in time and is being stopped where it
+    /// stands: say the end of the turn it was running, as the task would
+    /// have. Its open requests are resolved, then `turn/completed` says it
+    /// was interrupted, and the turn is stored so. Codex does the same for
+    /// a task that outlives its grace: it aborts the task and still sends
+    /// `TurnAborted`. Nothing the task sends after this goes out, so the
+    /// turn ends once.
+    pub(crate) async fn cut_off(&self, why: &str) {
+        let out = {
+            let mut state = self.lock();
+            if state.cut {
+                return;
+            }
+            state.cut = true;
+            state.prompt = None;
+            state.steers.clear();
+            let mut out = state.projector.resolve_all();
+            let state = &mut *state;
+            let waiting: Vec<RequestId> = state
+                .elicitations
+                .drain()
+                .chain(state.agent_approvals.drain())
+                .map(|(id, _)| id)
+                .collect();
+            for id in waiting {
+                state.kinds.remove(&id);
+                out.push(self.resolved_notice(&id));
+            }
+            let running = state
+                .live_turn
+                .as_ref()
+                .map(|live| live.turn())
+                .filter(|turn| turn.status == TurnStatus::InProgress);
+            if let Some(turn) = running {
+                // The end the turn reached but hadn't said, if it had one.
+                let end = state.pending_end.take().unwrap_or(EngineEvent::TurnEnd {
+                    turn_id: turn.id,
+                    reason: koda_core::engine::TurnEndReason::Cancelled,
+                });
+                out.extend(state.projector.project(None, end));
+                for message in &mut out {
+                    if let Outgoing::Notification(ServerNotification::TurnCompleted(done)) = message
+                        && done.turn.error.is_none()
+                    {
+                        done.turn.error = Some(TurnError {
+                            message: why.to_string(),
+                            code: None,
+                        });
+                    }
+                }
+            }
+            out
+        };
+        if let Some(history) = &self.history {
+            history.record(&out);
+            // A turn stored without its end reads as interrupted too, so
+            // a store that is slow doesn't hold the session's close.
+            let _ = tokio::time::timeout(CUT_OFF_STORE, history.flush()).await;
+        }
+        let mut state = self.lock();
+        self.publish_now(&mut state, out);
+    }
+
+    /// Wait until the turns sent so far are stored.
+    pub(super) async fn flush_history(&self) {
+        if let Some(history) = &self.history {
+            history.flush().await;
+        }
+    }
+
+    /// The session's context for `session/context/read`
+    /// ([`crate::events::EventProjector::context`]).
+    pub(super) fn context(
+        &self,
+        measured: Option<koda_protocol::context::ContextBreakdown>,
+    ) -> Option<koda_protocol::context::ContextBreakdown> {
+        self.lock().projector.context(measured)
+    }
+
+    /// The session's latest turn as its clients have been told of it.
+    pub(super) fn live_turn(&self) -> Option<crate::live_turn::LiveTurn> {
+        self.lock().live_turn.clone()
+    }
+
+    /// Drop the latest turn and its diff, which a rewind has taken out.
+    pub(super) fn forget_latest_turn(&self) {
+        let mut state = self.lock();
+        state.live_turn = None;
+        state.last_diff = None;
+    }
+
+    /// The window the server stated during the turn, if it did.
+    pub(super) fn take_learned_window(&self) -> Option<usize> {
+        self.lock().learned_window.take()
+    }
+
+    /// Send a notification of the session's own, in order with its events.
+    pub(super) fn notify(&self, notification: ServerNotification) {
+        let mut state = self.lock();
+        self.send(&mut state, vec![Outgoing::Notification(notification)]);
+    }
+
+    pub(super) fn queue_steer(&self, client_user_message_id: Option<String>) {
+        self.lock().steers.push_back(client_user_message_id);
+    }
+
+    /// The engine ended the turn as completed and the session has steering
+    /// text it accepted and the engine never took: the turn goes on with
+    /// it. Its end is dropped unsaid, and the engine's next `TurnStart` and
+    /// account of its use belong to the same turn. `false`, changing
+    /// nothing, for a turn that ended any other way.
+    pub(super) fn go_on(&self) -> bool {
+        let mut state = self.lock();
+        let completed = matches!(
+            state.pending_end,
+            Some(EngineEvent::TurnEnd {
+                reason: koda_core::engine::TurnEndReason::Complete,
+                ..
+            })
+        );
+        if !completed || state.cut {
+            return false;
+        }
+        state.pending_end = None;
+        state.going_on = true;
+        state.used_before = state.used.take();
+        true
+    }
+
+    /// The turn has returned: send its `turn/completed`, with `error` on it
+    /// when the turn returned one and its end didn't already say why.
+    /// Send `turn/completed`, once the turn is stored: a client that reads
+    /// the session when the turn ends gets all of it.
+    pub(super) async fn end_turn(&self, error: Option<String>) {
+        let out = {
+            let mut state = self.lock();
+            if state.cut {
+                return;
+            }
+            state.prompt = None;
+            state.steers.clear();
+            let Some(end) = state.pending_end.take() else {
+                return;
+            };
+            // Requests still open when the turn ends need no answer. An
+            // MCP server still waiting for input is told it was cancelled.
+            let mut out = state.projector.resolve_all();
+            let waiting: Vec<RequestId> = state.elicitations.drain().map(|(id, _)| id).collect();
+            for id in waiting {
+                state.kinds.remove(&id);
+                out.push(self.resolved_notice(&id));
+            }
+            out.extend(state.projector.project(None, end));
+            if let Some(message) = error {
+                for message_out in &mut out {
+                    if let Outgoing::Notification(ServerNotification::TurnCompleted(done)) =
+                        message_out
+                        && done.turn.error.is_none()
+                    {
+                        done.turn.error = Some(TurnError {
+                            message: message.clone(),
+                            code: None,
+                        });
+                    }
+                }
+            }
+            out
+        };
+        if let Some(history) = &self.history {
+            history.record(&out);
+            history.flush().await;
+        }
+        let mut state = self.lock();
+        self.publish(&mut state, out);
+    }
+
+    /// The engine command the client's answer to `id` stands for, once
+    /// `serverRequest/resolved` is out. `None` for a request that isn't
+    /// open, such as one whose turn has ended.
+    pub(super) fn answer(&self, id: &RequestId, result: Answer) -> Option<EngineCommand> {
+        let mut state = self.lock();
+        let own = state.elicitations.remove(id);
+        let own = own.or_else(|| state.agent_approvals.remove(id));
+        if let Some(reply) = own {
+            state.kinds.remove(id);
+            let resolved = self.resolved_notice(id);
+            self.send(&mut state, vec![resolved]);
+            let _ = reply.send(result);
+            return None;
+        }
+        let kind = state.kinds.remove(id)?;
+        let engine_id = state.projector.engine_request(id)?;
+        let command = engine_command(kind, engine_id.clone(), result);
+        if let Some(resolved) = state.projector.resolved(&engine_id) {
+            self.send(&mut state, vec![resolved]);
+        }
+        Some(command)
+    }
+
+    pub(super) fn handle(&self, parent: Option<&str>, mut event: EngineEvent) {
+        let mut state = self.lock();
+        // The engine counts from its own start. A turn that went on
+        // ([`Self::go_on`]) has what it used before that added.
+        if parent.is_none()
+            && let EngineEvent::TurnSummary {
+                usage, elapsed_ms, ..
+            } = &mut event
+        {
+            if let Some((used, took)) = &state.used_before {
+                usage.add(used);
+                *elapsed_ms += took;
+            }
+            state.used = Some((usage.clone(), *elapsed_ms));
+        }
+        let own_answer = self.answers.as_ref().and_then(|_| policy_answer(&event));
+        if parent.is_none() {
+            state.goal_turn.observe(&event);
+        }
+        // Every call, sub-agents' too, spends the goal's budget; reaching
+        // it, the turn is told to wrap up.
+        if let EngineEvent::ModelUsage { usage } = &event
+            && let Some(text) = state
+                .goal_budget
+                .as_mut()
+                .and_then(|watch| watch.charge(usage))
+            && self
+                .notices
+                .try_send(EngineCommand::Notice { text })
+                .is_err()
+        {
+            tracing::warn!("the turn's input is full; the goal's budget notice was lost");
+        }
+        let out = match (parent, event) {
+            (None, EngineEvent::SteerDelivered { texts }) => {
+                let ids = (0..texts.len())
+                    .filter_map(|_| state.steers.pop_front().flatten())
+                    .collect();
+                state
+                    .projector
+                    .user_message(vec![UserInput::text(texts.join("\n\n"))], ids)
+            }
+            // The same turn going on: its clients have seen it start.
+            (None, EngineEvent::TurnStart { .. }) if std::mem::take(&mut state.going_on) => {
+                Vec::new()
+            }
+            (None, event @ EngineEvent::TurnStart { .. }) => {
+                state.used_before = None;
+                state.used = None;
+                let mut out = state.projector.project(None, event);
+                if let Some((content, ids)) = state.prompt.take() {
+                    out.extend(state.projector.user_message(content, ids));
+                }
+                out
+            }
+            // Sent once the turn has returned ([`Self::end_turn`]).
+            (None, event @ EngineEvent::ContextWindowChanged { tokens }) => {
+                state.learned_window = Some(tokens);
+                state.projector.project(None, event)
+            }
+            (None, event @ EngineEvent::TurnEnd { .. }) => {
+                state.pending_end = Some(event);
+                Vec::new()
+            }
+            (parent, event) => state.projector.project(parent, event),
+        };
+        self.send(&mut state, out);
+        // Nobody is there to ask: answer at once and say so, as a server
+        // does when another client answers.
+        if let (Some((engine_id, command)), Some(answers)) = (own_answer, &self.answers) {
+            if answers.try_send(command).is_err() {
+                tracing::warn!("the turn's input is full; Koda's own answer was lost");
+            }
+            if let Some(resolved) = state.projector.resolved(&engine_id) {
+                self.send(&mut state, vec![resolved]);
+            }
+        }
+    }
+
+    /// Store what `out` adds to the session's turns, and put it on the
+    /// client's queue. Called with the lock held, so messages keep their
+    /// order.
+    pub(super) fn send(&self, state: &mut SinkState, out: Vec<Outgoing>) {
+        if state.cut {
+            return;
+        }
+        if let Some(history) = &self.history {
+            history.record(&out);
+        }
+        self.publish(state, out);
+    }
+
+    /// Take note of what `out` says the session's turn, settings, plan and
+    /// diff now are, for a client that joins later, and put it on the
+    /// client's queue. For messages already stored.
+    pub(super) fn publish(&self, state: &mut SinkState, out: Vec<Outgoing>) {
+        if state.cut {
+            return;
+        }
+        self.publish_now(state, out);
+    }
+
+    /// [`Self::publish`], for the one sender a cut-off session still has:
+    /// the cut-off itself.
+    pub(super) fn publish_now(&self, state: &mut SinkState, out: Vec<Outgoing>) {
+        for message in &out {
+            crate::live_turn::LiveTurn::observe(&mut state.live_turn, message);
+            match message {
+                Outgoing::Notification(ServerNotification::SessionSettingsUpdated(updated)) => {
+                    state.settings = Some(updated.session_settings.clone());
+                }
+                Outgoing::Notification(ServerNotification::TurnPlanUpdated(_)) => {
+                    state.last_plan = Some(message.clone());
+                }
+                Outgoing::Notification(ServerNotification::TurnDiffUpdated(_)) => {
+                    state.last_diff = Some(message.clone());
+                }
+                // A new turn has changed nothing yet.
+                Outgoing::Notification(ServerNotification::TurnStarted(_)) => {
+                    state.last_diff = None;
+                }
+                _ => {}
+            }
+        }
+        self.deliver(state, out);
+    }
+
+    /// What the session's turns run with from the start.
+    pub(super) fn set_settings(&self, settings: koda_protocol::session::SessionSettings) {
+        self.lock().settings = Some(settings);
+    }
+
+    /// Answer a join: put `session`, with its latest turn as it stands, on
+    /// the message queue under `token`. With the lock held, so it sits
+    /// between the messages it accounts for and the ones that follow.
+    pub(super) fn joined(&self, token: u64, mut session: koda_protocol::session::Session) {
+        let state = self.lock();
+        if state.cut {
+            return;
+        }
+        if let Some(live) = &state.live_turn {
+            live.over(&mut session.turns);
+        }
+        session.status = Some(state.status.clone());
+        session.settings = state.settings.clone().map(Box::new);
+        // What the joiner wasn't there to hear: the token counts on the
+        // latest turn, then the plan and that turn's diff as last sent.
+        let mut replay = Vec::new();
+        if let Some(turn) = session.turns.last() {
+            replay.push(Outgoing::Notification(
+                ServerNotification::SessionTokenUsageUpdated(
+                    koda_protocol::session::SessionTokenUsageUpdatedNotification {
+                        session_id: self.session_id.clone(),
+                        turn_id: turn.id.clone(),
+                        token_usage: state.projector.token_usage().clone(),
+                    },
+                ),
+            ));
+        }
+        replay.extend(state.last_plan.clone());
+        replay.extend(state.last_diff.clone());
+        let _ = self.events.send(Outgoing::Joined {
+            token,
+            session: Box::new(session),
+            replay,
+        });
+    }
+
+    /// Put `out` on the client's queue, keeping the open-request tables in
+    /// step.
+    pub(super) fn deliver(&self, state: &mut SinkState, out: Vec<Outgoing>) {
+        for message in out {
+            match &message {
+                Outgoing::Request(request) => {
+                    let kind = match request {
+                        ServerRequest::ToolCallApproval { .. } => RequestKind::Approval,
+                        ServerRequest::UserInput { .. } => RequestKind::Question,
+                        ServerRequest::LoopCap { .. } => RequestKind::LoopCap,
+                        ServerRequest::McpServerElicitation { .. } => RequestKind::Elicitation,
+                    };
+                    state.kinds.insert(request.id().clone(), kind);
+                    self.open_requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(request.id().clone(), self.session_id.clone());
+                }
+                Outgoing::Notification(ServerNotification::ServerRequestResolved(resolved)) => {
+                    state.kinds.remove(&resolved.request_id);
+                    self.open_requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&resolved.request_id);
+                }
+                Outgoing::Notification(_) | Outgoing::Joined { .. } => {}
+            }
+            match &message {
+                Outgoing::Notification(ServerNotification::TurnStarted(_)) => {
+                    state.turn_running = true;
+                }
+                Outgoing::Notification(ServerNotification::TurnCompleted(_)) => {
+                    state.turn_running = false;
+                }
+                _ => {}
+            }
+            // A client that has gone just stops reading.
+            let _ = self.events.send(message);
+        }
+        self.say_status(state);
+    }
+
+    /// What the session is doing now: a turn running, or an answer waited
+    /// on (a background agent may ask with no turn running).
+    pub(super) fn status(state: &SinkState) -> koda_protocol::session::SessionStatus {
+        use koda_protocol::session::{SessionActiveFlag, SessionStatus};
+        let waits = |on: fn(&RequestKind) -> bool| state.kinds.values().any(on);
+        let mut active_flags = Vec::new();
+        if waits(|kind| !matches!(kind, RequestKind::Question)) {
+            active_flags.push(SessionActiveFlag::WaitingOnApproval);
+        }
+        if waits(|kind| matches!(kind, RequestKind::Question)) {
+            active_flags.push(SessionActiveFlag::WaitingOnUserInput);
+        }
+        if state.turn_running || !active_flags.is_empty() {
+            SessionStatus::Active { active_flags }
+        } else {
+            SessionStatus::Idle
+        }
+    }
+
+    /// Send `session/status/changed` if what the session is doing changed,
+    /// after the messages that changed it, as Codex sends a thread's.
+    pub(super) fn say_status(&self, state: &mut SinkState) {
+        let status = Self::status(state);
+        if status == state.status {
+            return;
+        }
+        state.status = status.clone();
+        self.statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.session_id.clone(), status.clone());
+        let _ = self.events.send(Outgoing::Notification(
+            ServerNotification::SessionStatusChanged(
+                koda_protocol::session::SessionStatusChangedNotification {
+                    session_id: self.session_id.clone(),
+                    status,
+                },
+            ),
+        ));
+    }
+}
+
+impl HostSink {
+    /// `serverRequest/resolved` for one of the host's own requests.
+    pub(super) fn resolved_notice(&self, id: &RequestId) -> Outgoing {
+        Outgoing::Notification(ServerNotification::ServerRequestResolved(
+            koda_protocol::server::ServerRequestResolvedNotification {
+                session_id: self.session_id.clone(),
+                request_id: id.clone(),
+            },
+        ))
+    }
+
+    /// Ask the client for an MCP server's request for input. `None` when
+    /// nobody is there to ask (`koda exec`), which declines it.
+    pub(super) fn elicit(
+        &self,
+        request: koda_core::mcp::elicitation::ElicitationRequest,
+    ) -> Option<oneshot::Receiver<Answer>> {
+        if self.answers.is_some() {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        let mut state = self.lock();
+        let id = state.projector.new_request_id();
+        state.elicitations.insert(id.clone(), reply);
+        let params = koda_protocol::mcp::McpServerElicitationRequestParams {
+            session_id: self.session_id.clone(),
+            server_name: request.server,
+            message: request.message,
+            requested_schema: request.requested_schema,
+            url: request.url,
+        };
+        self.send(
+            &mut state,
+            vec![Outgoing::Request(ServerRequest::McpServerElicitation {
+                id,
+                params,
+            })],
+        );
+        Some(answer)
+    }
+}
+
+impl HostSink {
+    /// Ask the client to approve a sub-agent's call: the decision itself when
+    /// Koda answers its own requests ([`ApprovalPolicy::Never`]), otherwise
+    /// the request's id and where its answer arrives.
+    pub(super) fn ask_for_agent(
+        &self,
+        request: koda_core::approval_flow::AgentApproval,
+    ) -> Result<ApprovalDecision, (RequestId, oneshot::Receiver<Answer>)> {
+        if self.answers.is_some() {
+            // The call's item says what was refused, as the main agent's
+            // does when its request is answered.
+            self.lock().projector.note_detail(
+                &request.tool_call_id,
+                request.detail.clone(),
+                request.preview.as_ref(),
+            );
+            let event = EngineEvent::ApprovalRequest {
+                id: String::new(),
+                tool_call_id: request.tool_call_id,
+                tool_name: request.tool_name,
+                detail: request.detail,
+                // The policy reads whether it asks to leave the sandbox.
+                command: request.command,
+                preview: None,
+                effect: request.effect,
+                allow_for_session: false,
+                grant_root: None,
+            };
+            return Ok(match policy_answer(&event) {
+                Some((_, EngineCommand::ApprovalResponse { decision, .. })) => decision,
+                _ => ApprovalDecision::Reject,
+            });
+        }
+        let (reply, answer) = oneshot::channel();
+        let mut state = self.lock();
+        let (id, params) = state.projector.agent_approval(request);
+        state.agent_approvals.insert(id.clone(), reply);
+        self.send(
+            &mut state,
+            vec![Outgoing::Request(ServerRequest::ToolCallApproval {
+                id: id.clone(),
+                params,
+            })],
+        );
+        Err((id, answer))
+    }
+
+    /// Ask the client whether a command may reach a host off the proxy's
+    /// allow-list: refused at once when Koda answers its own requests, as
+    /// a headless run can't ask anyone, and for a connection no command
+    /// owns while no turn runs.
+    pub(super) fn ask_for_network(
+        &self,
+        request: koda_core::network_approval::NetworkApproval,
+    ) -> Result<ApprovalDecision, (RequestId, oneshot::Receiver<Answer>)> {
+        if self.answers.is_some() {
+            return Ok(ApprovalDecision::RejectAuto {
+                reason: "no one to ask about the host".into(),
+            });
+        }
+        let mut state = self.lock();
+        // A connection no command can own is asked about only during a
+        // turn, as Codex refuses one with no active turn.
+        if request.tool_call_id.is_none() && !state.turn_running {
+            return Ok(ApprovalDecision::Reject);
+        }
+        let (reply, answer) = oneshot::channel();
+        let (id, params) = state.projector.network_approval(request);
+        state.agent_approvals.insert(id.clone(), reply);
+        self.send(
+            &mut state,
+            vec![Outgoing::Request(ServerRequest::ToolCallApproval {
+                id: id.clone(),
+                params,
+            })],
+        );
+        Err((id, answer))
+    }
+
+    /// Withdraw a sub-agent's request that is no longer waited on: the agent
+    /// was stopped.
+    pub(super) fn withdraw(&self, id: &RequestId) {
+        let mut state = self.lock();
+        if state.agent_approvals.remove(id).is_some() {
+            state.kinds.remove(id);
+            let resolved = self.resolved_notice(id);
+            self.send(&mut state, vec![resolved]);
+        }
+    }
+}
+
+impl EngineSink for HostSink {
+    fn emit(&self, event: EngineEvent) {
+        self.handle(None, event);
+    }
+
+    fn emit_child(&self, parent_id: &str, event: EngineEvent) {
+        self.handle(Some(parent_id), event);
+    }
+
+    /// Whether a person can answer an approval: not when Koda answers its
+    /// own, so a tool doesn't point the model at a way out it can't take.
+    fn can_ask(&self) -> bool {
+        self.answers.is_none()
+    }
+}
+
+/// The engine command for the client's answer to a request of `kind`. An
+/// error, or an answer that doesn't decode, counts as no: the approval is
+/// refused, the question gets an empty answer, the loop stops. An approval
+/// whose answer doesn't decode is refused as a failed request, not as the
+/// user's no, as Codex answers it with `ReviewDecision::denied("approval
+/// request failed")`, so the model and the client can tell them apart.
+pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> EngineCommand {
+    fn decode<T: serde::de::DeserializeOwned>(result: Answer) -> Option<T> {
+        match result {
+            Ok(value) => serde_json::from_value::<T>(value)
+                // An error, as Codex logs `failed to deserialize
+                // ToolRequestUserInputResponse`: a client sent the wrong shape,
+                // and the person's answer was lost.
+                .inspect_err(|e| tracing::error!("a server request's answer didn't decode: {e}"))
+                .ok(),
+            Err(error) => {
+                tracing::debug!("the client refused a server request: {error}");
+                None
+            }
+        }
+    }
+    match kind {
+        // Answered in `HostSink::answer`, never turned into a command.
+        RequestKind::Elicitation => EngineCommand::Notice {
+            text: String::new(),
+        },
+        RequestKind::Approval => EngineCommand::ApprovalResponse {
+            id,
+            decision: match result.map(serde_json::from_value::<ToolCallApprovalResponse>) {
+                Ok(Ok(answer)) => match answer.decision {
+                    item::ApprovalDecision::Accept => ApprovalDecision::Approve,
+                    item::ApprovalDecision::AcceptForSession => ApprovalDecision::ApproveForSession,
+                    item::ApprovalDecision::DeclineWithFeedback { feedback } => {
+                        ApprovalDecision::RejectWithFeedback { feedback }
+                    }
+                    item::ApprovalDecision::Decline => ApprovalDecision::Reject,
+                    item::ApprovalDecision::Cancel => ApprovalDecision::Cancel,
+                },
+                Ok(Err(error)) => {
+                    tracing::error!("an approval's answer didn't decode: {error}");
+                    ApprovalDecision::RejectAuto {
+                        reason: format!(
+                            "approval request failed: the client's answer didn't decode \
+                             ({error})"
+                        ),
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!("the client refused an approval: {error}");
+                    ApprovalDecision::Reject
+                }
+            },
+        },
+        RequestKind::Question => EngineCommand::AskUserResponse {
+            id,
+            answer: decode::<UserInputResponse>(result)
+                .map(|r| r.answer)
+                .unwrap_or_default(),
+        },
+        RequestKind::LoopCap => EngineCommand::LoopDecision {
+            id,
+            action: match decode::<LoopCapResponse>(result).map(|r| r.decision) {
+                Some(LoopCapDecision::Continue50) => LoopContinuation::Continue50,
+                Some(LoopCapDecision::Continue200) => LoopContinuation::Continue200,
+                Some(LoopCapDecision::Stop) | None => LoopContinuation::Stop,
+            },
+        },
+    }
+}
+
+/// Koda's own answer to a request when nobody is there to ask
+/// ([`ApprovalPolicy::Never`]), with the engine's id for it: approve what the
+/// mode let through to an approval, refuse destructive actions, anything
+/// outside the sandbox, a page off WebFetch's documentation list, and any
+/// command or edit on a machine with no sandbox; answer a question with nothing, go on at the loop cap.
+pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineCommand)> {
+    let command = match event {
+        EngineEvent::ApprovalRequest {
+            id,
+            effect,
+            tool_name,
+            command,
+            ..
+        } => {
+            let decision = if command.as_ref().is_some_and(|c| c.outside_sandbox) {
+                ApprovalDecision::RejectAuto {
+                    reason: format!(
+                        "running '{tool_name}' outside the sandbox auto-rejected (headless \
+                         mode has no human to approve it). Do without it, or tell the \
+                         operator which command to run themselves."
+                    ),
+                }
+            } else if *effect == koda_core::tools::ToolEffect::Destructive {
+                // #1022 B15: `RejectAuto`, so the model can tell a structural
+                // block from a person's no. With "User rejected this action."
+                // it kept asking a user who wasn't there.
+                ApprovalDecision::RejectAuto {
+                    reason: format!(
+                        "destructive action '{tool_name}' auto-rejected (headless mode \
+                         refuses destructive ops by policy; no human is available to \
+                         approve). Adapt your plan: avoid this kind of action for the \
+                         rest of this session, or ask the operator to re-run \
+                         interactively."
+                    ),
+                }
+            } else if koda_core::mcp::is_mcp_tool_name(tool_name) {
+                // An MCP tool asks only when it may reach anything, and
+                // Codex's `exec` refuses what would ask.
+                ApprovalDecision::RejectAuto {
+                    reason: format!(
+                        "MCP tool '{tool_name}' auto-rejected: its server doesn't mark it \
+                         read-only or closed-world, so it needs a person's yes, and headless \
+                         mode has none. Do without it, or tell the operator to run \
+                         interactively."
+                    ),
+                }
+            } else if tool_name == "WebFetch" {
+                // A page off the documentation list asks: the URL can carry
+                // what the model read to any host. The proxy refuses a host
+                // off its list here, and WebFetch is refused the same way.
+                ApprovalDecision::RejectAuto {
+                    reason: "WebFetch auto-rejected: a page from a site off the documentation \
+                             list needs a person's yes, and headless mode has none. Do \
+                             without it, or tell the operator which page to read."
+                        .to_string(),
+                }
+            } else if matches!(tool_name.as_str(), "Write" | "Edit") {
+                // An edit asks only for what nobody should change unwatched:
+                // Koda's settings, `.git`, agents and skills, the user's
+                // notes vault, or every edit with no sandbox. Codex's
+                // `exec` rejects what would ask.
+                ApprovalDecision::RejectAuto {
+                    reason: format!(
+                        "'{tool_name}' auto-rejected: this edit needs a person's yes (Koda's \
+                         settings, .git, agents or skills, the user's notes vault, or a \
+                         machine with no kernel sandbox), and headless mode has none. Leave \
+                         that file alone, or tell the operator what to change."
+                    ),
+                }
+            } else if !koda_core::sandbox::is_available()
+                && matches!(tool_name.as_str(), "Bash" | "Monitor")
+            {
+                // With no kernel sandbox, every command and edit asks, and
+                // nobody here can answer: running them unsandboxed and
+                // unwatched is what Auto used to refuse to start for.
+                ApprovalDecision::RejectAuto {
+                    reason: format!(
+                        "'{tool_name}' auto-rejected: this machine has no kernel sandbox, \
+                         so every change needs a person's yes, and headless mode has \
+                         none. Read and report instead, or tell the operator to install \
+                         the sandbox or run interactively."
+                    ),
+                }
+            } else {
+                ApprovalDecision::Approve
+            };
+            EngineCommand::ApprovalResponse {
+                id: id.clone(),
+                decision,
+            }
+        }
+        EngineEvent::AskUserRequest { id, .. } => EngineCommand::AskUserResponse {
+            id: id.clone(),
+            answer: String::new(),
+        },
+        EngineEvent::LoopCapReached { id, .. } => EngineCommand::LoopDecision {
+            id: id.clone(),
+            action: LoopContinuation::Continue200,
+        },
+        _ => return None,
+    };
+    let id = match &command {
+        EngineCommand::ApprovalResponse { id, .. }
+        | EngineCommand::AskUserResponse { id, .. }
+        | EngineCommand::LoopDecision { id, .. } => id.clone(),
+        _ => unreachable!("only answers are built above"),
+    };
+    Some((id, command))
+}
