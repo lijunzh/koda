@@ -3151,3 +3151,26 @@ button.link {
   border-color: var(--border);
   background: var(--surface);
 }
+
+/* The Plan pane: the running turn's checklist and Plan mode's proposed
+   plan, with Implement this plan? */
+.plan-pane {
+  overflow: auto;
+  padding: 12px 16px;
+}
+.plan-pane h2 {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 4px 0 8px;
+}
+.plan-pane section + section {
+  margin-top: 16px;
+}
+.plan-pane .plan-ask {
+  font-weight: 600;
+  margin: 16px 0 8px;
+}
+.plan-pane .actions {
+  display: flex;
+  gap: 8px;
+}

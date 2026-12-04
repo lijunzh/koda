@@ -13,6 +13,7 @@ import type { TurnDiffs } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
+import { PlanPane } from './PlanPane';
 import { Requests } from './RequestCards';
 import type { Pending } from './requests';
 import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
@@ -36,6 +37,7 @@ import {
   lastGoalCheck,
   nextStep,
   promptOf,
+  proposedPlan,
   rewindTarget,
   runningAgents,
   runningTurn,
@@ -253,6 +255,16 @@ export function SessionView({
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
   const step = transcript && !archived && !running ? nextStep(transcript.turns) : null;
+  // Plan mode's proposed plan, for the Plan pane, which opens once for each
+  // new one, as the TUI asks Implement this plan? once it is proposed.
+  const plan = transcript && !archived && !running ? proposedPlan(transcript.turns) : null;
+  const shownPlan = useRef<string | null>(null);
+  useEffect(() => {
+    if (!plan || shownPlan.current === plan.turnId) return;
+    shownPlan.current = plan.turnId;
+    setSideState((state) => withPane(state, 'plan'));
+    setSideShown(true);
+  }, [plan]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
   // The folder's instruction file, as Claude Code's Instructions shows its
@@ -687,6 +699,8 @@ export function SessionView({
                   diffs={diffs}
                   working={working}
                 />
+              ) : kind === 'plan' ? (
+                <PlanPane sessionId={selected.id} controls={controls} plan={plan} />
               ) : kind === 'agent' ? (
                 agentTask?.sessionId ? (
                   <SubAgentPane key={agentTask.sessionId} task={agentTask} view={view} />

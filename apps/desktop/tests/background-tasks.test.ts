@@ -111,6 +111,7 @@ describe("the side panel's +", () => {
       'separator',
       'Side chat',
       'Background tasks',
+      'Plan',
     ]);
   });
 });

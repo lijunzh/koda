@@ -13,6 +13,7 @@ import {
   nextStep,
   plain,
   promptOf,
+  proposedPlan,
   rewindTarget,
   rewoundText,
   type Row,
@@ -402,3 +403,12 @@ describe('rewind', () => {
   });
 });
 
+describe('proposed plan', () => {
+  it("is the last completed turn's <proposed_plan>, while no turn has followed", () => {
+    const planned = turn([user('/plan fix it'), say('Here it is.\n\n<proposed_plan>\n1. Read\n2. Fix\n</proposed_plan>')]);
+    expect(proposedPlan([planned])).toEqual({ turnId: planned.id, text: '1. Read\n2. Fix' });
+    expect(proposedPlan([planned, turn([user('go on'), say('Done.')])])).toBeNull();
+    expect(proposedPlan([{ ...planned, status: 'inProgress' }])).toBeNull();
+    expect(proposedPlan([turn([say('<proposed_plan>\n</proposed_plan>')])])).toBeNull();
+  });
+});
