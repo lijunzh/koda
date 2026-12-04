@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeImage,
   Notification,
   powerSaveBlocker,
   protocol,
@@ -23,7 +24,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadState, minimumSize, openingState, saveState } from './window-state';
 import { answerRefusal } from './answers';
-import { type AttachmentDeps, droppedFiles, pastedImage, pickFiles, searchFiles, Vouched } from './attachments';
+import {
+  type AttachmentDeps,
+  droppedFiles,
+  MAX_PASTE_BYTES,
+  pastedImage,
+  pickFiles,
+  searchFiles,
+  THUMBNAIL_SIZE,
+  thumbnail,
+  Vouched,
+} from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
 import { type FolderDeps, openTerminalIn, revealFolder, workingTreeDiff } from './folders';
@@ -401,10 +412,24 @@ async function main() {
       await writeFile(p, bytes, { mode: 0o600, flag: 'wx' });
     },
     pasteFolder,
+    thumbnail: async (p) => {
+      const found = await stat(p).catch(() => null);
+      if (!found?.isFile() || found.size > MAX_PASTE_BYTES) return null;
+      const image = nativeImage.createFromPath(p);
+      if (image.isEmpty()) return null;
+      const { width, height } = image.getSize();
+      const scale = Math.min(1, THUMBNAIL_SIZE / Math.max(width, height));
+      const small =
+        scale < 1
+          ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' })
+          : image;
+      return small.toDataURL();
+    },
   };
   ipcMain.handle('koda:pickFiles', guarded(() => pickFiles(attachmentDeps, vouched)));
   ipcMain.handle('koda:droppedFiles', guarded((sent: unknown) => droppedFiles(attachmentDeps, vouched, sent)));
   ipcMain.handle('koda:pastedImage', guarded((sent: unknown) => pastedImage(attachmentDeps, vouched, sent)));
+  ipcMain.handle('koda:thumbnail', guarded((sent: unknown) => thumbnail(attachmentDeps, vouched, sent)));
   ipcMain.handle('koda:searchFiles', guarded((sent: unknown) => searchFiles(attachmentDeps, vouched, pickedFolders, sent)));
   // Side chats: made and deleted here (`side-chat.ts`).
   const sideChats = new SideChats();

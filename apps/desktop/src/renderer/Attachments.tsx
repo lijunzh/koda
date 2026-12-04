@@ -191,6 +191,30 @@ export function AttachButton({ attach }: { attach: Attachments }) {
   );
 }
 
+/** The thumbnails asked for, by path: each image is read once. */
+const thumbnails = new Map<string, Promise<string | null>>();
+
+/**
+ * A small picture of an attached image, as Claude Code's and Codex's apps
+ * show one; the image icon until it comes, or if it can't be read.
+ */
+export function Thumbnail({ path }: { path: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    let made = thumbnails.get(path);
+    if (!made) {
+      made = window.koda.thumbnail(path).catch(() => null);
+      thumbnails.set(path, made);
+    }
+    void made.then((got) => live && setUrl(got));
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  return url ? <img className="chip-thumb" src={url} alt="" data-testid="thumbnail" /> : <ImageIcon />;
+}
+
 const kindIcon = (kind: Attachment['kind']) => (kind === 'image' ? <ImageIcon /> : kind === 'folder' ? <FolderIcon /> : <FileIcon />);
 
 /** What is attached, above the text, and why an attachment failed. */
@@ -202,7 +226,7 @@ export function AttachmentChips({ attach }: { attach: Attachments }) {
         <ul className="chips" data-testid="attachments" aria-label="Attached">
           {attach.attachments.map((a) => (
             <li key={a.path} className="chip" title={a.path}>
-              {kindIcon(a.kind)}
+              {a.kind === 'image' ? <Thumbnail path={a.path} /> : kindIcon(a.kind)}
               <span className="chip-name">{a.name}</span>
               <button className="chip-remove" aria-label={`Remove ${a.name}`} onClick={() => attach.remove(a.path)}>
                 <CloseIcon />

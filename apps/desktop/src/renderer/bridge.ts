@@ -33,6 +33,7 @@ interface KodaBridge {
   pickFiles(): Promise<Attachment[]>;
   droppedFiles(files: File[]): Promise<Attachment[]>;
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;
+  thumbnail(path: string): Promise<string | null>;
   searchFiles(search: { sessionId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
   startSession(options: { folder: string; provider?: string; model?: string; worktree?: boolean }): Promise<Session>;
   /** Whether a folder a session may start in is in a git repository. */

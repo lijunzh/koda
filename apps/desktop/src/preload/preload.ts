@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('koda', {
     ),
   /** An image pasted into the prompt box, saved by the main process to attach. */
   pastedImage: (image: { type: string; bytes: Uint8Array }) => ipcRenderer.invoke('koda:pastedImage', image),
+  /** A small picture of an attached image, as a data URL; null if it can't be read. */
+  thumbnail: (file: string) => ipcRenderer.invoke('koda:thumbnail', file),
   /** Files below a session's folder (or a new session's) that match `query`, for `@`. */
   searchFiles: (search: { sessionId?: string; folder?: string; query: string; box?: string }) =>
     ipcRenderer.invoke('koda:searchFiles', search),

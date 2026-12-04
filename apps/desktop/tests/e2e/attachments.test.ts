@@ -105,6 +105,12 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
     }, Array.from(PNG));
     await page.getByTestId('attachments').getByText('Pasted image').waitFor({ timeout: 10_000 });
+    // Its chip shows a thumbnail of it, made by the main process.
+    const thumb = page.getByTestId('attachments').getByTestId('thumbnail');
+    await thumb.waitFor({ timeout: 10_000 });
+    expect(await thumb.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+    // The main process makes none of an image the page names on its own.
+    expect(await page.evaluate(() => window.koda.thumbnail('/etc/hosts').then(() => 'made', (e: Error) => e.message))).toContain('refused');
 
     // A drop of a File the page built has no path: nothing more is attached.
     await box.evaluate((el) => {
@@ -120,6 +126,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
     await page.getByText('A dot.').waitFor({ timeout: 30_000 });
     const sent = page.getByTestId('user-message').first();
     expect(await sent.getByLabel('Attached').textContent()).toContain('Pasted image');
+    await sent.getByTestId('thumbnail').waitFor({ timeout: 10_000 });
     // The image itself went to the model, read from where it was saved.
     expect(model!.bodies()[0]).toContain('data:image/png;base64,');
 

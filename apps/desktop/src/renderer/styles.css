@@ -2573,6 +2573,14 @@ button.link {
   flex: none;
   color: var(--muted);
 }
+.chip-thumb {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  margin: 1px 0 1px -4px;
+  border-radius: 5px;
+  object-fit: cover;
+}
 .chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
