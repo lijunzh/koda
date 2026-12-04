@@ -1231,8 +1231,9 @@ different set.
   recursion was considered and rejected: it requires a depth cap
   (~hundreds of KB of `async fn` state per level), threading `depth: u32`
   through five functions, and matches no real use case anyone has asked
-  for. Codex takes the same stance (their sub-agents can't spawn
-  sub-agents either). The type-level mutual-recursion cycle between
+  for. Codex's default is the same (`agents.max_depth` = 1:
+  its sub-agents can't spawn sub-agents unless the config raises it); Koda
+  has no setting for it (decided 2026-11-22). The type-level mutual-recursion cycle between
   `execute_one_tool` and `execute_sub_agent` is broken with `Box::pin`
   so the compiler accepts the call graph; runtime recursion is
   unreachable by construction.
@@ -1581,9 +1582,11 @@ user-facing mental-model doc).
 - **`WebFetch` off the documentation list asks in Auto too (2026-12).**
   It runs in Koda's process, outside the sandbox and its proxy, and the URL
   alone can carry what the model read (`https://host/?d=<secret>`). The
-  proxy asks before `curl` reaches a host off its list, and Claude Code's
-  WebFetch asks for a new site, so Koda's asks as well; "this session"
-  covers the site.
+  proxy asks before `curl` reaches a host off its list, so Koda's asks as
+  well. Claude Code's WebFetch asks for a new site in its default and
+  acceptEdits modes and remembers it for the project; its auto mode has a
+  classifier decide instead, which Koda's Auto hasn't. In Koda "this
+  session" covers the site.
 - **Mach services and Unix sockets are lists on macOS (2026-12).** The
   seatbelt profile used to allow `mach*` and every outbound Unix socket. In
   Auto, `docker run -v "$HOME":/h` through OrbStack's socket wrote the home

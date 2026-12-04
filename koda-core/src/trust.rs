@@ -365,10 +365,13 @@ fn check_tool_inner(
                 ToolApproval::NeedsConfirmation
             }
             // A page off the documentation list asks, as Claude Code's
-            // WebFetch asks for a new site: the URL itself can carry data
-            // out, and WebFetch runs in Koda's process, outside the sandbox
-            // and its proxy, which asks for the same host from `curl`.
-            // "This session" covers the site.
+            // WebFetch asks for a new site in its default and acceptEdits
+            // modes; its auto mode has a classifier decide, which Koda's
+            // Auto hasn't, so Koda asks there too: the URL itself can carry
+            // data out, and WebFetch runs in Koda's process, outside the
+            // sandbox and its proxy, which asks for the same host from
+            // `curl`. "This session" covers the site, where Claude Code
+            // remembers it for the project.
             ToolEffect::RemoteAction if tool_name == "WebFetch" => ToolApproval::NeedsConfirmation,
             ToolEffect::RemoteAction | ToolEffect::LocalMutation => {
                 // Safety net: if the kernel sandbox is unavailable, Auto mode
@@ -1022,9 +1025,9 @@ mod tests {
         );
     }
 
-    /// `WebFetch` asks, as Claude Code's does, except for a preapproved
-    /// documentation site, in Plan and in Auto alike, and "allow for
-    /// session" covers the site.
+    /// `WebFetch` asks, as Claude Code's does in its default and acceptEdits
+    /// modes, except for a preapproved documentation site, in Plan and in
+    /// Auto alike, and "allow for session" covers the site.
     #[test]
     fn web_fetch_asks_except_for_documentation_sites() {
         let docs = serde_json::json!({"url": "https://doc.rust-lang.org/std/", "prompt": "q"});
