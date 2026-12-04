@@ -1355,269 +1355,54 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // `sub_agent_dispatch`.
     let tool_ctx = crate::turn_context::ToolExecutionContext::new(&turn_ctx, caller_spawner);
 
-    // Hard cap is configurable per-agent; user can extend it interactively.
-    let mut hard_cap = config.max_iterations;
-    // The server's real context window, once an overflow error states it
-    // (`context_limit_from_error`). Replaces `config.max_context_tokens`
-    // for the rest of the turn.
-    let mut learned_context: Option<usize> = None;
-    let mut iteration = 0u32;
-    let mut made_tool_calls = false;
-    let mut last_system_hash: Option<String> = None;
-    let mut last_tools_hash: Option<String> = None;
-    let mut retried_empty = false;
-    let mut truncated_replies = 0u32;
-    let mut repeated_replies = 0u32;
-    let mut stream_retries = 0u32;
-    let mut loop_detector = LoopDetector::new();
-    // #1022 B12: `bg_agents` and `sub_agent_cache` now live on
-    // `KodaSession` and are borrowed in via `InferenceContext`. Local
-    // construction here was the root cause of the cross-turn drop bug:
-    // when this function returned, the `Arc<ChildAgentRegistry>` dropped,
-    // every still-pending bg task was aborted by `AbortOnDropHandle`,
-    // and the result was lost. Owning on the session means the
-    // registry survives across turns and the next call drains anything
-    // that completed during the idle gap.
-    let mut skill_scope = SkillToolScope::new();
-    let context_correction = AtomicUsize::new(0);
-
     // A Claude model that takes the API's task budget sees it count down,
     // and needs no wrap-up message of Koda's.
     let paces_itself = config.provider_type == crate::config::ProviderType::Anthropic
         && crate::providers::model_effort::takes_task_budget(&config.model);
+    let env = LoopEnv {
+        project_root,
+        config,
+        db,
+        session_id,
+        git_snapshot,
+        provider,
+        tools,
+        tool_defs,
+        prompt_parts,
+        mode,
+        sink,
+        cancel: &cancel,
+        output_schema,
+        bg_agents,
+        paces_itself,
+        base_system_prompt: system_prompt,
+    };
+    let mut st = LoopState::new(config.max_iterations);
+    // How far the provider's last count ran above the estimate; read by
+    // each step's `TurnState`.
+    let context_correction = AtomicUsize::new(0);
 
-    // Pre-build the base system message (avoids re-cloning 4-8KB per iteration)
-    let base_system_prompt = system_prompt.to_string();
-
+    // One step: what comes before the model call, the call, its reply, and
+    // the reply's tools. Each phase says whether the loop goes on, starts
+    // its next step early, or ends the turn ([`Step`]), as Codex's
+    // `run_turn` calls out to its compaction, prompt and sampling steps.
     loop {
-        // #1321: bg-task status events normally flow continuously
-        // through the session-spawned forwarder (see
-        // `KodaSession::attach_event_sink`). When that forwarder is
-        // active, `drain_status_events()` is a benign empty-vec
-        // no-op (the forwarder owns the receiver) and this loop
-        // does nothing.
-        //
-        // For clients that don't / can't attach a session-lifetime
-        // sink — headless mode (per-turn `HeadlessSink`), tests,
-        // and any external embedder using `inference_loop`
-        // directly — this drain is the only way bg-status events
-        // reach the sink. It still incurs the pre-#1321 latency
-        // bound (events visible only between iterations, parked
-        // for the duration of any in-flight tool call) but that's
-        // strictly no-worse than the pre-#1321 baseline for those
-        // call sites. Migrate them later by exposing a session-
-        // lifetime sink and calling `attach_event_sink`.
-        for ev in bg_agents.drain_status_events() {
-            sink.emit(ev);
-        }
-
-        // A sub-agent's loop stops at its limit: nobody is asked to extend
-        // it, and its answer goes back marked partial, as Claude Code
-        // returns a sub-agent cut off at its `maxTurns`.
-        if iteration >= hard_cap && tools.asking_agent().is_some() {
-            stats.limit = Some("iteration_cap");
-            break Ok(());
-        }
-        if iteration >= hard_cap {
-            let recent = loop_detector.recent_names();
-            let request_id = uuid::Uuid::new_v4().to_string();
-            sink.emit(EngineEvent::LoopCapReached {
-                id: request_id.clone(),
-                cap: hard_cap,
-                recent_tools: recent,
-            });
-
-            // Wait for client decision via EngineCommand::LoopDecision
-            let extra = loop {
-                tokio::select! {
-                    cmd = cmd_rx.recv() => match cmd {
-                        Some(EngineCommand::LoopDecision { id, action }) if id == request_id => {
-                            break action.extra_iterations();
-                        }
-                        Some(EngineCommand::Interrupt) => {
-                            cancel.cancel();
-                            break 0;
-                        }
-                        None => break 0,
-                        _ => continue,
-                    },
-                    _ = cancel.cancelled() => break 0,
-                }
-            };
-
-            // A cancel falls through to the stop below, like any other wait.
-            if extra == 0 && !cancel.is_cancelled() {
-                stats.limit = Some("iteration_cap");
-                break Ok(());
-            }
-            hard_cap += extra;
-        }
-
-        // A wait or a tool stopped by a cancel returns here. Stop before the
-        // text below goes in, or it reaches the model behind the user's next
-        // prompt.
-        if cancel.is_cancelled() {
-            sink.emit(EngineEvent::SpinnerStop);
-            sink.emit(EngineEvent::Warn {
-                message: "Interrupted".into(),
-            });
-            return Ok(());
-        }
-
-        // The turn's token budget (`turn_token_budget`, [`crate::budget`]):
-        // spent, the turn makes no further model call, as Claude Code's
-        // `--max-budget-usd` stops a run; near it, a model that doesn't see
-        // the API's countdown is told once to wrap up, in Codex's words.
-        if let Some(budget) = sink.turn_budget() {
-            if budget.is_spent() {
-                // Said once, by the failed turn's line.
-                let message = budget.stop_message();
-                sink.emit(EngineEvent::SpinnerStop);
-                stats.limit = Some("token_budget");
-                return Err(TurnBudgetSpent(message).into());
-            }
-            if !paces_itself && budget.take_wrap_up() {
-                tracing::info!(
-                    spent = budget.spent(),
-                    limit = budget.limit(),
-                    "turn budget nearly spent; asking the model to wrap up"
-                );
-                db.insert_message(
-                    session_id,
-                    &Role::User,
-                    Some(&budget.wrap_up_message()),
-                    None,
-                    None,
-                    None,
-                )
-                .await?;
-            }
-        }
-
-        // Inject the "mid-turn steer" lane: batch whatever the client sent
-        // since the last model call into one user message. This comes after
-        // the loop cap so a stop there leaves the text out of the history.
-        // Text left over when a turn ends comes back to the client from
-        // `KodaSession::take_queued_steers`.
-        // Koda's own notices (a goal's budget used up, its objective
-        // changed) go in the same way, unseen by the client.
-        for notice in cmd_rx.take_notices() {
-            db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
-                .await?;
-        }
-        // Background commands that exited since the last step, as Claude
-        // Code tells Claude: the model needn't poll for them. An idle
-        // session starts a turn for them (the host), whose first step this
-        // is.
-        let exits = tools.bg_registry.take_exits();
-        if !exits.is_empty() {
-            let notice = crate::tools::bg_process::exit_notice(&exits);
-            db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
-                .await?;
-            sink.emit(EngineEvent::BackgroundExited {
-                exits: exits
-                    .into_iter()
-                    .map(|exit| (exit.pid, exit.command, exit.code))
-                    .collect(),
-            });
-        }
-        // Monitors' events, and how each ended, as Claude Code streams a
-        // monitor's lines into the conversation.
-        let monitor_notices = tools.bg_registry.take_monitor_notices();
-        if !monitor_notices.is_empty() {
-            let lines: usize = monitor_notices.iter().map(|n| n.lines.len()).sum();
-            let notice = crate::tools::monitor::notice_text(&monitor_notices);
-            db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
-                .await?;
-            sink.emit(EngineEvent::Info {
-                message: format!(
-                    "  Monitor: {lines} new line{} from {} monitor{}",
-                    if lines == 1 { "" } else { "s" },
-                    monitor_notices.len(),
-                    if monitor_notices.len() == 1 { "" } else { "s" },
-                ),
-            });
-        }
-        // Background agents that finished, as Claude Code tells Claude in
-        // a later turn.
-        let agent_notices = tools.bg_registry.agents().take_notices();
-        if !agent_notices.is_empty() {
-            let notice = crate::tools::bg_agents::notice_text(&agent_notices);
-            db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
-                .await?;
-            for agent in &agent_notices {
-                sink.emit(EngineEvent::Info {
-                    message: format!(
-                        "  Agent {} ({}) {}",
-                        agent.id,
-                        agent.agent_name,
-                        agent.state.as_str()
-                    ),
-                });
-            }
-        }
-        let next_texts = cmd_rx.take_steers();
-        if !next_texts.is_empty() {
-            let combined = next_texts.join("\n\n");
-            sink.emit(EngineEvent::Info {
-                message: format!(
-                    "  \u{1f4e5} Injecting {} steer{} into current turn",
-                    next_texts.len(),
-                    if next_texts.len() == 1 { "" } else { "s" },
-                ),
-            });
-            db.insert_message(session_id, &Role::User, Some(&combined), None, None, None)
-                .await?;
-            sink.emit(EngineEvent::SteerDelivered { texts: next_texts });
-        }
-
-        // Build system prompt with git context.
-        //
-        // (#1077 Phase B) Progress and todo sections are no longer
-        // injected here. Per `DESIGN.md § Progress Tracking:
-        // Model-Owned, History-Persisted, Engine-Surfaced`, the model
-        // owns its own plan via `TodoWrite`, the conversation history
-        // persists it (the tool calls are themselves in the message
-        // stream), and the engine surfaces transitions via
-        // `EngineEvent::TodoUpdate`. Re-injecting either was the
-        // anti-pattern this issue removes — every reference project
-        // (claude_code_src / codex / zed / gemini-cli) abstains.
-        // Compaction (`compact.rs`) preserves outstanding tasks and
-        // file paths verbatim, which is the durable defense against
-        // context-window forgetting.
-        let git_line = git_snapshot.line(project_root);
-        let system_prompt_full = format!("{base_system_prompt}{git_line}");
-        let system_message = ChatMessage::text("system", &system_prompt_full);
-
-        // Apply skill-scoped tool filtering: when a skill with `allowed_tools`
-        // is active, only those tools (+ meta-tools) are sent to the LLM.
-        let scoped_tool_defs = skill_scope.filter_tool_defs(tool_defs);
-
-        let active_tool_defs: &[ToolDefinition] = &scoped_tool_defs;
-        let system_hash = short_hash(&system_prompt_full);
-        let tools_json = serde_json::to_string(active_tool_defs).unwrap_or_default();
-        let tools_hash = short_hash(&tools_json);
-        if last_system_hash.as_deref() != Some(&system_hash) {
-            tracing::debug!(system_hash, "System prompt:\n{system_prompt_full}");
-            last_system_hash = Some(system_hash.clone());
-        }
-        if last_tools_hash.as_deref() != Some(&tools_hash) {
-            tracing::debug!(tools_hash, "Tool definitions:\n{tools_json}");
-            last_tools_hash = Some(tools_hash.clone());
-        }
+        step!(before_step(&env, &mut st, &mut cmd_rx, stats).await?);
+        deliver_pending_input(&env, &mut cmd_rx).await?;
+        let request = request_shape(&env, &mut st);
 
         // Build per-iteration immutable context for helpers
         let turn = TurnState {
             db,
             session_id,
-            system_message: &system_message,
+            system_message: &request.system_message,
             memory_context,
-            iteration,
+            iteration: st.iteration,
             config,
-            max_context_tokens: learned_context.unwrap_or(config.max_context_tokens),
+            max_context_tokens: st.learned_context.unwrap_or(config.max_context_tokens),
             context_correction: &context_correction,
             provider,
-            tool_defs: active_tool_defs,
+            tool_defs: &request.tool_defs,
             deferred_tools,
             prompt_parts,
             sink,
@@ -1629,11 +1414,6 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
 
         // Pre-flight budget check: if context is critically high, compact first
         let messages = preflight_compact_if_needed(&turn, messages, context_used).await?;
-
-        // Whether this request carries images, so a rejection can say why.
-        let had_images = messages
-            .iter()
-            .any(|m| m.images.as_ref().is_some_and(|i| !i.is_empty()));
 
         // Stream the response (with rate limit retry)
         sink.emit(EngineEvent::SpinnerStart {
@@ -1656,750 +1436,1300 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         } else {
             &config.model_settings
         };
-        let stream_result = try_with_rate_limit(
-            provider,
-            &messages,
-            active_tool_defs,
-            model_settings,
-            config.request_max_retries,
-            &cancel,
-            sink,
-        )
-        .await;
-        if let Err(e) = &stream_result {
-            tracing::warn!(
-                purpose = "turn",
-                provider = provider.provider_name(),
-                model = %config.model,
-                messages = messages.len(),
-                elapsed_ms = call_started.elapsed().as_millis() as u64,
-                error = %format!("{e:#}"),
-                "model call failed"
+        let collector = step!(
+            open_stream(
+                &env,
+                &mut st,
+                &turn,
+                &messages,
+                &request,
+                model_settings,
+                call_started
+            )
+            .await?
+        );
+        let mut reply = step!(
+            read_reply(
+                &env,
+                &mut st,
+                stats,
+                &turn,
+                &messages,
+                collector,
+                &request,
+                call_started
+            )
+            .await?
+        );
+        step!(store_reply(&env, &mut st, &mut reply).await?);
+        if reply.tool_calls.is_empty() {
+            step!(
+                finish_turn(
+                    &env,
+                    &mut st,
+                    &mut cmd_rx,
+                    stats,
+                    &turn,
+                    model_settings,
+                    &reply
+                )
+                .await?
             );
-        }
-
-        // Handle cancellation during rate limit retries
-        let stream_result: Result<SseCollector> = match stream_result {
-            Ok(Some(c)) => Ok(c),
-            Ok(None) => {
-                sink.emit(EngineEvent::SpinnerStop);
-                sink.emit(EngineEvent::Warn {
-                    message: "Interrupted".into(),
-                });
-                return Ok(());
-            }
-            Err(e) => Err(e),
-        };
-
-        // Graceful recovery: if the provider returns a context-overflow error,
-        // compact and retry once before giving up.
-        let SseCollector {
-            mut rx,
-            handle: sse_handle,
-        } = match stream_result {
-            Ok(c) => c,
-            Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ContextOverflow => {
-                let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
-                if let Some(limit) = stated {
-                    let floor = estimate_subagent_preflight(
-                        &system_prompt_full,
-                        active_tool_defs,
-                        "",
-                        limit,
-                    );
-                    if floor.is_over_budget() {
-                        // Compaction only shortens history; it can't help
-                        // when the system prompt and tools alone don't fit.
-                        // Checked whether or not the limit is new: a probe
-                        // may already have reported the same small window.
-                        sink.emit(EngineEvent::SpinnerStop);
-                        sink.emit(EngineEvent::Warn {
-                            message: context_too_small_message(limit, floor.total_tokens),
-                        });
-                        return Ok(());
-                    }
-                }
-                let learned = stated.filter(|&n| n != turn.max_context_tokens);
-                if let Some(limit) = learned {
-                    sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
-                    learned_context = Some(limit);
-                }
-                match try_overflow_recovery(&turn, e, learned).await? {
-                    Some((rx, _updated)) => rx,
-                    None => {
-                        sink.emit(EngineEvent::SpinnerStop);
-                        sink.emit(EngineEvent::Warn {
-                            message: "Interrupted".into(),
-                        });
-                        return Ok(());
-                    }
-                }
-            }
-            Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ServerError => {
-                sink.emit(EngineEvent::SpinnerStop);
-                let message = format!(
-                    "Provider returned a server error: {e:#}. \
-                     This often means the model can't handle the current \
-                     conversation state. Try a different model or start a new session."
-                );
-                sink.emit(EngineEvent::Warn {
-                    message: message.clone(),
-                });
-                return Err(TurnAborted(message).into());
-            }
-            Err(e)
-                if had_images && ProviderError::kind_of(&e) == ProviderErrorKind::ImageRejected =>
-            {
-                sink.emit(EngineEvent::SpinnerStop);
-                let message = format!(
-                    "⚠ This model rejected the image attachment — \
-                     it likely does not support vision input. \
-                     Switch to a vision-capable model such as \
-                     claude-sonnet, gemini-flash, or gpt-6-astra. ({e})"
-                );
-                sink.emit(EngineEvent::Warn {
-                    message: message.clone(),
-                });
-                return Err(TurnAborted(message).into());
-            }
-            Err(e) => {
-                return Err(e).context("LLM inference failed");
-            }
-        };
-
-        // Collect the streamed response
-        // Only local models are watched for repeating replies: the peers
-        // that serve Claude's and OpenAI's models don't, and Claude never
-        // looped in Koda's evals.
-        let watch_repetition = !config.provider_type.requires_api_key();
-        let stream_result = collect_stream(
-            &mut rx,
-            sink,
-            &cancel,
-            tools,
-            mode,
-            project_root,
-            watch_repetition,
-        )
-        .await;
-        let estimated_tokens = estimate_tokens(&messages) + estimate_tool_defs(turn.tool_defs);
-        if !stream_result.interrupted
-            && stream_result.network_error.is_none()
-            && stream_result.repeated.is_none()
-        {
-            sink.emit(EngineEvent::ModelUsage {
-                usage: crate::engine::UsageTotals::of_call(provider, &stream_result.usage),
-            });
-        }
-        let context_tokens = provider.context_tokens(&stream_result.usage);
-        if context_tokens > 0 {
-            let correction = (context_tokens as usize).saturating_sub(estimated_tokens);
-            context_correction.store(correction, Ordering::Relaxed);
-            if prompt_parts.is_some() {
-                sink.emit(EngineEvent::ContextCounted {
-                    input_tokens: context_tokens as u64,
-                    output_tokens: stream_result.usage.completion_tokens.max(0) as u64,
-                });
-            }
-        }
-        ModelCall {
-            purpose: "turn",
-            system_hash: Some(&system_hash),
-            tools_hash: Some(&tools_hash),
-            provider: provider.provider_name(),
-            model: &config.model,
-            effort: crate::model_effort::sent(
-                provider.provider_name(),
-                &config.model_settings.model,
-                config.model_settings.reasoning_effort.as_deref(),
-            ),
-            messages: messages.len(),
-            estimated_tokens,
-            context_tokens,
-            first_chunk: stream_result
-                .first_chunk_at
-                .map(|at| at.duration_since(call_started)),
-            elapsed: call_started.elapsed(),
-            usage: &stream_result.usage,
-            tool_calls: stream_result.tool_calls.len(),
-            text_chars: stream_result.text.len(),
-        }
-        .log();
-        stats.model_calls += 1;
-        stats.tool_calls += stream_result.tool_calls.len();
-
-        if stream_result.interrupted {
-            // Kill the background HTTP reader immediately so the TCP
-            // connection closes and the server (LM Studio, vLLM, or any single-slot
-            // server) can accept the next request (#825).
-            sse_handle.abort();
-            let has_text = !stream_result.text.is_empty();
-            let has_thinking = !stream_result.thinking_content.is_empty();
-            if has_text || has_thinking {
-                let mid = db
-                    .insert_message(
-                        session_id,
-                        &Role::Assistant,
-                        if has_text {
-                            Some(stream_result.text.as_str())
-                        } else {
-                            None
-                        },
-                        None,
-                        None,
-                        None,
-                    )
-                    .await?;
-                if has_thinking {
-                    db.update_message_thinking_content(
-                        mid,
-                        &config.model,
-                        &stream_result.thinking_content,
-                    )
-                    .await?;
-                }
-            }
             return Ok(());
         }
+        step!(
+            run_tools(
+                &env,
+                &mut st,
+                &mut cmd_rx,
+                stats,
+                &turn_ctx,
+                tool_ctx,
+                &reply
+            )
+            .await?
+        );
+    }
+}
 
-        // Failed stream: discard the partial response — storing it would
-        // corrupt the session. Only read-only tools run during streaming, so
-        // nothing the retry repeats has changed anything. What was shown stays
-        // on screen, with a line saying the reply starts over.
-        if let Some(err) = stream_result.network_error {
-            tracing::debug!("Discarded partial reply:\n{}", stream_result.text);
-            sse_handle.abort();
-            if stream_retries < config.stream_max_retries && !stream_error_is_final(&err) {
-                let delay = rate_limit_backoff(stream_retries);
-                stream_retries += 1;
-                sink.emit(EngineEvent::Retry {
-                    reason: RetryReason::StreamFailed,
-                    attempt: stream_retries,
-                    max_attempts: config.stream_max_retries,
-                    delay_ms: delay.as_millis() as u64,
-                    notice: Some(Notice::Warn(format!(
-                        "\u{23f3} Reply cut off, starting it over in {}s (retry {stream_retries}/{})...",
-                        delay.as_secs(),
-                        config.stream_max_retries
-                    ))),
-                });
-                tracing::warn!(
-                    "Stream failed (retry {stream_retries}/{}): {err}",
-                    config.stream_max_retries
-                );
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => continue,
-                    _ = cancel.cancelled() => {
-                        sink.emit(EngineEvent::Warn {
-                            message: "Interrupted".into(),
-                        });
-                        return Ok(());
+/// What a phase of a turn's step says to do next.
+enum Step<T = ()> {
+    /// Go on with the step, with what the phase made.
+    Go(T),
+    /// Start the loop's next step now (a retry, or a nudge to the model).
+    Again,
+    /// The turn is over: its own warning has been said, if any.
+    Stop,
+}
+
+/// Unwrap a phase's [`Step`] inside the turn's loop: its value, or the
+/// loop's `continue`, or the turn's end.
+macro_rules! step {
+    ($phase:expr) => {
+        match $phase {
+            Step::Go(value) => value,
+            Step::Again => continue,
+            Step::Stop => return Ok(()),
+        }
+    };
+}
+use step;
+
+/// What a turn's loop reads and never changes.
+#[derive(Clone, Copy)]
+struct LoopEnv<'a> {
+    project_root: &'a Path,
+    config: &'a KodaConfig,
+    db: &'a Database,
+    session_id: &'a str,
+    git_snapshot: &'a crate::git::GitSnapshot,
+    provider: &'a dyn LlmProvider,
+    tools: &'a ToolRegistry,
+    tool_defs: &'a [ToolDefinition],
+    prompt_parts: Option<&'a crate::context_usage::PromptParts>,
+    mode: TrustMode,
+    sink: &'a dyn EngineSink,
+    cancel: &'a CancellationToken,
+    output_schema: Option<&'a serde_json::Value>,
+    bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
+    /// A Claude model that takes the API's task budget sees it count down,
+    /// and needs no wrap-up message of Koda's.
+    paces_itself: bool,
+    /// The system prompt, before each step adds the git line.
+    base_system_prompt: &'a str,
+}
+
+/// What a turn's loop counts and keeps from step to step.
+struct LoopState {
+    /// Hard cap is configurable per-agent; user can extend it interactively.
+    hard_cap: u32,
+    /// The server's real context window, once an overflow error states it
+    /// (`context_limit_from_error`). Replaces `config.max_context_tokens`
+    /// for the rest of the turn.
+    learned_context: Option<usize>,
+    iteration: u32,
+    made_tool_calls: bool,
+    last_system_hash: Option<String>,
+    last_tools_hash: Option<String>,
+    retried_empty: bool,
+    truncated_replies: u32,
+    repeated_replies: u32,
+    stream_retries: u32,
+    loop_detector: LoopDetector,
+    skill_scope: SkillToolScope,
+}
+
+impl LoopState {
+    fn new(hard_cap: u32) -> Self {
+        Self {
+            hard_cap,
+            learned_context: None,
+            iteration: 0,
+            made_tool_calls: false,
+            last_system_hash: None,
+            last_tools_hash: None,
+            retried_empty: false,
+            truncated_replies: 0,
+            repeated_replies: 0,
+            stream_retries: 0,
+            loop_detector: LoopDetector::new(),
+            skill_scope: SkillToolScope::new(),
+        }
+    }
+}
+
+/// A step's request: its system message and the tools it offers.
+struct Request {
+    system_prompt_full: String,
+    system_message: ChatMessage,
+    tool_defs: Vec<ToolDefinition>,
+    system_hash: String,
+    tools_hash: String,
+}
+
+/// A step's reply, read from the stream.
+struct Reply {
+    text: String,
+    thinking: String,
+    thinking_blocks: Vec<serde_json::Value>,
+    tool_calls: Vec<ToolCall>,
+    usage: TokenUsage,
+    eager_results: Vec<EagerResult>,
+}
+
+/// Before a step's model call: background status, the iteration cap, a
+/// cancel, the turn's token budget.
+async fn before_step(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    cmd_rx: &mut CommandInbox<'_>,
+    stats: &mut TurnStats,
+) -> Result<Step> {
+    let LoopEnv {
+        db,
+        session_id,
+        tools,
+        sink,
+        cancel,
+        bg_agents,
+        paces_itself,
+        ..
+    } = *env;
+    // #1321: bg-task status events normally flow continuously
+    // through the session-spawned forwarder (see
+    // `KodaSession::attach_event_sink`). When that forwarder is
+    // active, `drain_status_events()` is a benign empty-vec
+    // no-op (the forwarder owns the receiver) and this loop
+    // does nothing.
+    //
+    // For clients that don't / can't attach a session-lifetime
+    // sink — headless mode (per-turn `HeadlessSink`), tests,
+    // and any external embedder using `inference_loop`
+    // directly — this drain is the only way bg-status events
+    // reach the sink. It still incurs the pre-#1321 latency
+    // bound (events visible only between iterations, parked
+    // for the duration of any in-flight tool call) but that's
+    // strictly no-worse than the pre-#1321 baseline for those
+    // call sites. Migrate them later by exposing a session-
+    // lifetime sink and calling `attach_event_sink`.
+    for ev in bg_agents.drain_status_events() {
+        sink.emit(ev);
+    }
+
+    // A sub-agent's loop stops at its limit: nobody is asked to extend
+    // it, and its answer goes back marked partial, as Claude Code
+    // returns a sub-agent cut off at its `maxTurns`.
+    if st.iteration >= st.hard_cap && tools.asking_agent().is_some() {
+        stats.limit = Some("iteration_cap");
+        return Ok(Step::Stop);
+    }
+    if st.iteration >= st.hard_cap {
+        let recent = st.loop_detector.recent_names();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        sink.emit(EngineEvent::LoopCapReached {
+            id: request_id.clone(),
+            cap: st.hard_cap,
+            recent_tools: recent,
+        });
+
+        // Wait for client decision via EngineCommand::LoopDecision
+        let extra = loop {
+            tokio::select! {
+                cmd = cmd_rx.recv() => match cmd {
+                    Some(EngineCommand::LoopDecision { id, action }) if id == request_id => {
+                        break action.extra_iterations();
                     }
+                    Some(EngineCommand::Interrupt) => {
+                        cancel.cancel();
+                        break 0;
+                    }
+                    None => break 0,
+                    _ => continue,
+                },
+                _ = cancel.cancelled() => break 0,
+            }
+        };
+
+        // A cancel falls through to the stop below, like any other wait.
+        if extra == 0 && !cancel.is_cancelled() {
+            stats.limit = Some("iteration_cap");
+            return Ok(Step::Stop);
+        }
+        st.hard_cap += extra;
+    }
+
+    // A wait or a tool stopped by a cancel returns here. Stop before the
+    // text below goes in, or it reaches the model behind the user's next
+    // prompt.
+    if cancel.is_cancelled() {
+        sink.emit(EngineEvent::SpinnerStop);
+        sink.emit(EngineEvent::Warn {
+            message: "Interrupted".into(),
+        });
+        return Ok(Step::Stop);
+    }
+
+    // The turn's token budget (`turn_token_budget`, [`crate::budget`]):
+    // spent, the turn makes no further model call, as Claude Code's
+    // `--max-budget-usd` stops a run; near it, a model that doesn't see
+    // the API's countdown is told once to wrap up, in Codex's words.
+    if let Some(budget) = sink.turn_budget() {
+        if budget.is_spent() {
+            // Said once, by the failed turn's line.
+            let message = budget.stop_message();
+            sink.emit(EngineEvent::SpinnerStop);
+            stats.limit = Some("token_budget");
+            return Err(TurnBudgetSpent(message).into());
+        }
+        if !paces_itself && budget.take_wrap_up() {
+            tracing::info!(
+                spent = budget.spent(),
+                limit = budget.limit(),
+                "turn budget nearly spent; asking the model to wrap up"
+            );
+            db.insert_message(
+                session_id,
+                &Role::User,
+                Some(&budget.wrap_up_message()),
+                None,
+                None,
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(Step::Go(()))
+}
+
+/// What reached the turn since its last model call, as user messages: Koda's
+/// notices, background commands that exited, monitors' lines, background
+/// agents that finished, and the client's steers.
+async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Result<()> {
+    let LoopEnv {
+        db,
+        session_id,
+        tools,
+        sink,
+        ..
+    } = *env;
+    // Inject the "mid-turn steer" lane: batch whatever the client sent
+    // since the last model call into one user message. This comes after
+    // the loop cap so a stop there leaves the text out of the history.
+    // Text left over when a turn ends comes back to the client from
+    // `KodaSession::take_queued_steers`.
+    // Koda's own notices (a goal's budget used up, its objective
+    // changed) go in the same way, unseen by the client.
+    for notice in cmd_rx.take_notices() {
+        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+            .await?;
+    }
+    // Background commands that exited since the last step, as Claude
+    // Code tells Claude: the model needn't poll for them. An idle
+    // session starts a turn for them (the host), whose first step this
+    // is.
+    let exits = tools.bg_registry.take_exits();
+    if !exits.is_empty() {
+        let notice = crate::tools::bg_process::exit_notice(&exits);
+        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+            .await?;
+        sink.emit(EngineEvent::BackgroundExited {
+            exits: exits
+                .into_iter()
+                .map(|exit| (exit.pid, exit.command, exit.code))
+                .collect(),
+        });
+    }
+    // Monitors' events, and how each ended, as Claude Code streams a
+    // monitor's lines into the conversation.
+    let monitor_notices = tools.bg_registry.take_monitor_notices();
+    if !monitor_notices.is_empty() {
+        let lines: usize = monitor_notices.iter().map(|n| n.lines.len()).sum();
+        let notice = crate::tools::monitor::notice_text(&monitor_notices);
+        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+            .await?;
+        sink.emit(EngineEvent::Info {
+            message: format!(
+                "  Monitor: {lines} new line{} from {} monitor{}",
+                if lines == 1 { "" } else { "s" },
+                monitor_notices.len(),
+                if monitor_notices.len() == 1 { "" } else { "s" },
+            ),
+        });
+    }
+    // Background agents that finished, as Claude Code tells Claude in
+    // a later turn.
+    let agent_notices = tools.bg_registry.agents().take_notices();
+    if !agent_notices.is_empty() {
+        let notice = crate::tools::bg_agents::notice_text(&agent_notices);
+        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+            .await?;
+        for agent in &agent_notices {
+            sink.emit(EngineEvent::Info {
+                message: format!(
+                    "  Agent {} ({}) {}",
+                    agent.id,
+                    agent.agent_name,
+                    agent.state.as_str()
+                ),
+            });
+        }
+    }
+    let next_texts = cmd_rx.take_steers();
+    if !next_texts.is_empty() {
+        let combined = next_texts.join("\n\n");
+        sink.emit(EngineEvent::Info {
+            message: format!(
+                "  \u{1f4e5} Injecting {} steer{} into current turn",
+                next_texts.len(),
+                if next_texts.len() == 1 { "" } else { "s" },
+            ),
+        });
+        db.insert_message(session_id, &Role::User, Some(&combined), None, None, None)
+            .await?;
+        sink.emit(EngineEvent::SteerDelivered { texts: next_texts });
+    }
+    Ok(())
+}
+
+/// The step's system message and offered tools.
+fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
+    let LoopEnv {
+        project_root,
+        git_snapshot,
+        tool_defs,
+        base_system_prompt,
+        ..
+    } = *env;
+    // Build system prompt with git context.
+    //
+    // (#1077 Phase B) Progress and todo sections are no longer
+    // injected here. Per `DESIGN.md § Progress Tracking:
+    // Model-Owned, History-Persisted, Engine-Surfaced`, the model
+    // owns its own plan via `TodoWrite`, the conversation history
+    // persists it (the tool calls are themselves in the message
+    // stream), and the engine surfaces transitions via
+    // `EngineEvent::TodoUpdate`. Re-injecting either was the
+    // anti-pattern this issue removes — every reference project
+    // (claude_code_src / codex / zed / gemini-cli) abstains.
+    // Compaction (`compact.rs`) preserves outstanding tasks and
+    // file paths verbatim, which is the durable defense against
+    // context-window forgetting.
+    let git_line = git_snapshot.line(project_root);
+    let system_prompt_full = format!("{base_system_prompt}{git_line}");
+    let system_message = ChatMessage::text("system", &system_prompt_full);
+
+    // Apply skill-scoped tool filtering: when a skill with `allowed_tools`
+    // is active, only those tools (+ meta-tools) are sent to the LLM.
+    let scoped_tool_defs = st.skill_scope.filter_tool_defs(tool_defs);
+
+    let system_hash = short_hash(&system_prompt_full);
+    let tools_json = serde_json::to_string(&scoped_tool_defs).unwrap_or_default();
+    let tools_hash = short_hash(&tools_json);
+    if st.last_system_hash.as_deref() != Some(&system_hash) {
+        tracing::debug!(system_hash, "System prompt:\n{system_prompt_full}");
+        st.last_system_hash = Some(system_hash.clone());
+    }
+    if st.last_tools_hash.as_deref() != Some(&tools_hash) {
+        tracing::debug!(tools_hash, "Tool definitions:\n{tools_json}");
+        st.last_tools_hash = Some(tools_hash.clone());
+    }
+    Request {
+        system_prompt_full,
+        system_message,
+        tool_defs: scoped_tool_defs,
+        system_hash,
+        tools_hash,
+    }
+}
+
+/// The model call, retried on rate limits, and recovered once from a
+/// context overflow.
+async fn open_stream(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    turn: &TurnState<'_>,
+    messages: &[ChatMessage],
+    request: &Request,
+    model_settings: &crate::config::ModelSettings,
+    call_started: Instant,
+) -> Result<Step<SseCollector>> {
+    let LoopEnv {
+        config,
+        provider,
+        sink,
+        cancel,
+        ..
+    } = *env;
+    let active_tool_defs: &[ToolDefinition] = &request.tool_defs;
+    let system_prompt_full = &request.system_prompt_full;
+    // Whether this request carries images, so a rejection can say why.
+    let had_images = messages
+        .iter()
+        .any(|m| m.images.as_ref().is_some_and(|i| !i.is_empty()));
+    let stream_result = try_with_rate_limit(
+        provider,
+        messages,
+        active_tool_defs,
+        model_settings,
+        config.request_max_retries,
+        cancel,
+        sink,
+    )
+    .await;
+    if let Err(e) = &stream_result {
+        tracing::warn!(
+            purpose = "turn",
+            provider = provider.provider_name(),
+            model = %config.model,
+            messages = messages.len(),
+            elapsed_ms = call_started.elapsed().as_millis() as u64,
+            error = %format!("{e:#}"),
+            "model call failed"
+        );
+    }
+
+    // Handle cancellation during rate limit retries
+    let stream_result: Result<SseCollector> = match stream_result {
+        Ok(Some(c)) => Ok(c),
+        Ok(None) => {
+            sink.emit(EngineEvent::SpinnerStop);
+            sink.emit(EngineEvent::Warn {
+                message: "Interrupted".into(),
+            });
+            return Ok(Step::Stop);
+        }
+        Err(e) => Err(e),
+    };
+
+    // Graceful recovery: if the provider returns a context-overflow error,
+    // compact and retry once before giving up.
+    let SseCollector {
+        rx,
+        handle: sse_handle,
+    } = match stream_result {
+        Ok(c) => c,
+        Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ContextOverflow => {
+            let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
+            if let Some(limit) = stated {
+                let floor =
+                    estimate_subagent_preflight(system_prompt_full, active_tool_defs, "", limit);
+                if floor.is_over_budget() {
+                    // Compaction only shortens history; it can't help
+                    // when the system prompt and tools alone don't fit.
+                    // Checked whether or not the limit is new: a probe
+                    // may already have reported the same small window.
+                    sink.emit(EngineEvent::SpinnerStop);
+                    sink.emit(EngineEvent::Warn {
+                        message: context_too_small_message(limit, floor.total_tokens),
+                    });
+                    return Ok(Step::Stop);
                 }
             }
-            let message = format!("Stream failed mid-reply — turn discarded ({err})");
+            let learned = stated.filter(|&n| n != turn.max_context_tokens);
+            if let Some(limit) = learned {
+                sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
+                st.learned_context = Some(limit);
+            }
+            match try_overflow_recovery(turn, e, learned).await? {
+                Some((rx, _updated)) => rx,
+                None => {
+                    sink.emit(EngineEvent::SpinnerStop);
+                    sink.emit(EngineEvent::Warn {
+                        message: "Interrupted".into(),
+                    });
+                    return Ok(Step::Stop);
+                }
+            }
+        }
+        Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ServerError => {
+            sink.emit(EngineEvent::SpinnerStop);
+            let message = format!(
+                "Provider returned a server error: {e:#}. \
+                 This often means the model can't handle the current \
+                 conversation state. Try a different model or start a new session."
+            );
             sink.emit(EngineEvent::Warn {
                 message: message.clone(),
             });
             return Err(TurnAborted(message).into());
         }
-        stream_retries = 0;
-
-        // The reply was repeating itself. Discard it, as a failed stream's
-        // reply is discarded, and ask the model to carry on without it. Read-
-        // only tools that ran during the stream changed nothing.
-        if let Some(excerpt) = stream_result.repeated {
-            sse_handle.abort();
-            tracing::debug!(
-                "Discarded repeating reply:\n{}{}",
-                stream_result.thinking_content,
-                stream_result.text
+        Err(e) if had_images && ProviderError::kind_of(&e) == ProviderErrorKind::ImageRejected => {
+            sink.emit(EngineEvent::SpinnerStop);
+            let message = format!(
+                "⚠ This model rejected the image attachment — \
+                 it likely does not support vision input. \
+                 Switch to a vision-capable model such as \
+                 claude-sonnet, gemini-flash, or gpt-6-astra. ({e})"
             );
-            repeated_replies += 1;
-            let detail = format!("the reply kept repeating \"{excerpt}\"");
-            tracing::warn!(%detail, repeated_replies, "Reply repeating itself, stopped");
-            if repeated_replies >= MAX_REPEATED_REPLIES {
-                sink.emit(EngineEvent::LoopGuard {
-                    action: LoopGuardAction::Stop,
-                    notice: Some(Notice::Warn(format!(
-                        "Loop guard: {repeated_replies} replies in a row repeated \
-                         themselves, stopping. The model may not be able to do this \
-                         task; try a stronger model, or send a follow-up to continue."
-                    ))),
-                    detail,
-                });
-                stats.limit = Some("loop_guard");
-                break Ok(());
+            sink.emit(EngineEvent::Warn {
+                message: message.clone(),
+            });
+            return Err(TurnAborted(message).into());
+        }
+        Err(e) => {
+            return Err(e).context("LLM inference failed");
+        }
+    };
+    Ok(Step::Go(SseCollector {
+        rx,
+        handle: sse_handle,
+    }))
+}
+
+/// The streamed reply: its usage counted and logged, an interrupted reply
+/// kept, a failed or repeating one discarded and retried.
+#[allow(clippy::too_many_arguments)]
+async fn read_reply(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    stats: &mut TurnStats,
+    turn: &TurnState<'_>,
+    messages: &[ChatMessage],
+    collector: SseCollector,
+    request: &Request,
+    call_started: Instant,
+) -> Result<Step<Reply>> {
+    let LoopEnv {
+        project_root,
+        config,
+        db,
+        session_id,
+        provider,
+        tools,
+        prompt_parts,
+        mode,
+        sink,
+        cancel,
+        ..
+    } = *env;
+    let SseCollector {
+        mut rx,
+        handle: sse_handle,
+    } = collector;
+    let system_hash = &request.system_hash;
+    let tools_hash = &request.tools_hash;
+    // Collect the streamed response
+    // Only local models are watched for repeating replies: the peers
+    // that serve Claude's and OpenAI's models don't, and Claude never
+    // looped in Koda's evals.
+    let watch_repetition = !config.provider_type.requires_api_key();
+    let stream_result = collect_stream(
+        &mut rx,
+        sink,
+        cancel,
+        tools,
+        mode,
+        project_root,
+        watch_repetition,
+    )
+    .await;
+    let estimated_tokens = estimate_tokens(messages) + estimate_tool_defs(turn.tool_defs);
+    if !stream_result.interrupted
+        && stream_result.network_error.is_none()
+        && stream_result.repeated.is_none()
+    {
+        sink.emit(EngineEvent::ModelUsage {
+            usage: crate::engine::UsageTotals::of_call(provider, &stream_result.usage),
+        });
+    }
+    let context_tokens = provider.context_tokens(&stream_result.usage);
+    if context_tokens > 0 {
+        let correction = (context_tokens as usize).saturating_sub(estimated_tokens);
+        turn.context_correction.store(correction, Ordering::Relaxed);
+        if prompt_parts.is_some() {
+            sink.emit(EngineEvent::ContextCounted {
+                input_tokens: context_tokens as u64,
+                output_tokens: stream_result.usage.completion_tokens.max(0) as u64,
+            });
+        }
+    }
+    ModelCall {
+        purpose: "turn",
+        system_hash: Some(system_hash),
+        tools_hash: Some(tools_hash),
+        provider: provider.provider_name(),
+        model: &config.model,
+        effort: crate::model_effort::sent(
+            provider.provider_name(),
+            &config.model_settings.model,
+            config.model_settings.reasoning_effort.as_deref(),
+        ),
+        messages: messages.len(),
+        estimated_tokens,
+        context_tokens,
+        first_chunk: stream_result
+            .first_chunk_at
+            .map(|at| at.duration_since(call_started)),
+        elapsed: call_started.elapsed(),
+        usage: &stream_result.usage,
+        tool_calls: stream_result.tool_calls.len(),
+        text_chars: stream_result.text.len(),
+    }
+    .log();
+    stats.model_calls += 1;
+    stats.tool_calls += stream_result.tool_calls.len();
+
+    if stream_result.interrupted {
+        // Kill the background HTTP reader immediately so the TCP
+        // connection closes and the server (LM Studio, vLLM, or any single-slot
+        // server) can accept the next request (#825).
+        sse_handle.abort();
+        let has_text = !stream_result.text.is_empty();
+        let has_thinking = !stream_result.thinking_content.is_empty();
+        if has_text || has_thinking {
+            let mid = db
+                .insert_message(
+                    session_id,
+                    &Role::Assistant,
+                    if has_text {
+                        Some(stream_result.text.as_str())
+                    } else {
+                        None
+                    },
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+            if has_thinking {
+                db.update_message_thinking_content(
+                    mid,
+                    &config.model,
+                    &stream_result.thinking_content,
+                )
+                .await?;
             }
-            sink.emit(EngineEvent::LoopGuard {
-                action: LoopGuardAction::Feedback,
+        }
+        return Ok(Step::Stop);
+    }
+
+    // Failed stream: discard the partial response — storing it would
+    // corrupt the session. Only read-only tools run during streaming, so
+    // nothing the retry repeats has changed anything. What was shown stays
+    // on screen, with a line saying the reply starts over.
+    if let Some(err) = stream_result.network_error {
+        tracing::debug!("Discarded partial reply:\n{}", stream_result.text);
+        sse_handle.abort();
+        if st.stream_retries < config.stream_max_retries && !stream_error_is_final(&err) {
+            let delay = rate_limit_backoff(st.stream_retries);
+            st.stream_retries += 1;
+            let stream_retries = st.stream_retries;
+            sink.emit(EngineEvent::Retry {
+                reason: RetryReason::StreamFailed,
+                attempt: st.stream_retries,
+                max_attempts: config.stream_max_retries,
+                delay_ms: delay.as_millis() as u64,
                 notice: Some(Notice::Warn(format!(
-                    "Stopped a reply that was repeating itself (\"{excerpt}\"). \
-                     Asking the model to continue."
+                    "\u{23f3} Reply cut off, starting it over in {}s (retry {stream_retries}/{})...",
+                    delay.as_secs(),
+                    config.stream_max_retries
+                ))),
+            });
+            tracing::warn!(
+                "Stream failed (retry {stream_retries}/{}): {err}",
+                config.stream_max_retries
+            );
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => return Ok(Step::Again),
+                _ = cancel.cancelled() => {
+                    sink.emit(EngineEvent::Warn {
+                        message: "Interrupted".into(),
+                    });
+                    return Ok(Step::Stop);
+                }
+            }
+        }
+        let message = format!("Stream failed mid-reply — turn discarded ({err})");
+        sink.emit(EngineEvent::Warn {
+            message: message.clone(),
+        });
+        return Err(TurnAborted(message).into());
+    }
+    st.stream_retries = 0;
+
+    // The reply was repeating itself. Discard it, as a failed stream's
+    // reply is discarded, and ask the model to carry on without it. Read-
+    // only tools that ran during the stream changed nothing.
+    if let Some(excerpt) = stream_result.repeated {
+        sse_handle.abort();
+        tracing::debug!(
+            "Discarded repeating reply:\n{}{}",
+            stream_result.thinking_content,
+            stream_result.text
+        );
+        st.repeated_replies += 1;
+        let repeated_replies = st.repeated_replies;
+        let detail = format!("the reply kept repeating \"{excerpt}\"");
+        tracing::warn!(%detail, repeated_replies, "Reply repeating itself, stopped");
+        if st.repeated_replies >= MAX_REPEATED_REPLIES {
+            sink.emit(EngineEvent::LoopGuard {
+                action: LoopGuardAction::Stop,
+                notice: Some(Notice::Warn(format!(
+                    "Loop guard: {repeated_replies} replies in a row repeated \
+                     themselves, stopping. The model may not be able to do this \
+                     task; try a stronger model, or send a follow-up to continue."
                 ))),
                 detail,
             });
+            stats.limit = Some("loop_guard");
+            return Ok(Step::Stop);
+        }
+        sink.emit(EngineEvent::LoopGuard {
+            action: LoopGuardAction::Feedback,
+            notice: Some(Notice::Warn(format!(
+                "Stopped a reply that was repeating itself (\"{excerpt}\"). \
+                 Asking the model to continue."
+            ))),
+            detail,
+        });
+        db.insert_message(
+            session_id,
+            &Role::User,
+            Some(&repeated_reply_nudge(&excerpt)),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        st.iteration += 1;
+        return Ok(Step::Again);
+    }
+
+    let text = stream_result.text;
+    let thinking = stream_result.thinking_content;
+    let thinking_blocks = stream_result.thinking_blocks;
+    // Normalize tool names from model output to canonical PascalCase (#548).
+    // Models may emit lowercase or snake_case names ("list", "read_file").
+    // This runs for all providers — the canonical fast-path is a single
+    // HashMap lookup — and must happen here (not in providers) so dispatch,
+    // approval, loop guard, and persistence all see consistent
+    // canonical names.
+    let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
+    Ok(Step::Go(Reply {
+        text,
+        thinking,
+        thinking_blocks,
+        tool_calls,
+        usage: stream_result.usage,
+        eager_results: stream_result.eager_results,
+    }))
+}
+
+/// The reply stored, unless it came back empty after tools, which is retried
+/// once.
+async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -> Result<Step> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        sink,
+        ..
+    } = *env;
+    let full_text = &reply.text;
+    let stream_thinking = &reply.thinking;
+    let stream_blocks = std::mem::take(&mut reply.thinking_blocks);
+    let tool_calls = &reply.tool_calls;
+    let usage = &reply.usage;
+    // Empty response after tool use — retry once before giving up.
+    if tool_calls.is_empty()
+        && (st.made_tool_calls || is_failed_stop(&usage.stop_reason))
+        && full_text.trim().is_empty()
+        && usage.stop_reason != "max_tokens"
+        && !st.retried_empty
+    {
+        st.retried_empty = true;
+        // Never marked complete, so `load_context` leaves it out of the
+        // conversation while the session's usage totals still count it.
+        db.insert_message(
+            session_id,
+            &Role::Assistant,
+            None,
+            None,
+            None,
+            Some(&crate::inference_helpers::stored_usage(usage)),
+        )
+        .await?;
+        sink.emit(EngineEvent::Retry {
+            reason: RetryReason::EmptyResponse,
+            attempt: 1,
+            max_attempts: 2,
+            delay_ms: 0,
+            notice: None,
+        });
+        sink.emit(EngineEvent::SpinnerStart {
+            message: "Empty response — retrying...".into(),
+        });
+        return Ok(Step::Again);
+    }
+
+    // Persist the assistant response
+    let content = if full_text.is_empty() {
+        None
+    } else {
+        Some(full_text.as_str())
+    };
+    let tool_calls_json = if tool_calls.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&tool_calls)?)
+    };
+
+    let msg_id = db
+        .insert_message(
+            session_id,
+            &Role::Assistant,
+            content,
+            tool_calls_json.as_deref(),
+            None,
+            Some(&crate::inference_helpers::stored_usage(usage)),
+        )
+        .await?;
+
+    if !stream_blocks.is_empty() {
+        let stored = crate::providers::anthropic::stored_thinking(&config.model, stream_blocks)?;
+        db.update_message_thinking_blocks(msg_id, &stored).await?;
+    }
+
+    // Mark the message as fully delivered. This distinguishes clean
+    // completions from interrupted/in-progress turns on session resume.
+    db.mark_message_complete(msg_id).await?;
+
+    // Persist the reply's reasoning text, with the model that wrote it.
+    // Providers that return none leave it empty and we skip the UPDATE.
+    if !stream_thinking.is_empty() {
+        db.update_message_thinking_content(msg_id, &config.model, stream_thinking)
+            .await?;
+    }
+    Ok(Step::Go(()))
+}
+
+/// A reply without tool calls ends the turn: a cut-off reply is continued,
+/// a steer typed meanwhile is answered, a goal is judged, a schema is
+/// conformed to, the context is counted and maybe compacted.
+async fn finish_turn(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    cmd_rx: &mut CommandInbox<'_>,
+    stats: &mut TurnStats,
+    turn: &TurnState<'_>,
+    model_settings: &crate::config::ModelSettings,
+    reply: &Reply,
+) -> Result<Step> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        provider,
+        tools,
+        mode,
+        sink,
+        cancel,
+        output_schema,
+        ..
+    } = *env;
+    let full_text = &reply.text;
+    let usage = &reply.usage;
+    let active_tool_defs = turn.tool_defs;
+    if usage.stop_reason == "max_tokens" {
+        // This path skips the iteration count, and headless extends
+        // the cap anyway, so nothing else stops a model that always
+        // hits its limit.
+        st.truncated_replies += 1;
+        if st.truncated_replies < MAX_TRUNCATED_REPLIES {
+            sink.emit(EngineEvent::Warn {
+                message: format!(
+                    "Model {} hit its reply limit (max_tokens); asking it to continue.",
+                    config.model,
+                ),
+            });
+            // Say what happened, as Claude Code does, so the model
+            // doesn't start the same long reply again.
             db.insert_message(
                 session_id,
                 &Role::User,
-                Some(&repeated_reply_nudge(&excerpt)),
+                Some(cut_off_reply_nudge(full_text.trim().is_empty())),
                 None,
                 None,
                 None,
             )
             .await?;
-            iteration += 1;
-            continue;
+            return Ok(Step::Again);
         }
+        sink.emit(EngineEvent::Warn {
+            message: format!(
+                "Model {} hit its reply limit (max_tokens) {MAX_TRUNCATED_REPLIES} times in a row. \
+                 Lower the effort, raise model_max_output_tokens, or split the task.",
+                config.model,
+            ),
+        });
+        stats.limit = Some("max_tokens");
+    } else if is_failed_stop(&usage.stop_reason) && full_text.trim().is_empty() {
+        sink.emit(EngineEvent::Warn {
+            message: format!(
+                "Model {} stopped without a reply ({}). \
+                 Try rephrasing, run /compact, or switch models with /model.",
+                config.model, usage.stop_reason,
+            ),
+        });
+    } else if st.made_tool_calls && full_text.trim().is_empty() {
+        sink.emit(EngineEvent::Warn {
+            message: format!(
+                "Model {} produced an empty response after tool use. \
+                 Try rephrasing, run /compact, or switch models with /model.",
+                config.model,
+            ),
+        });
+    }
 
-        let full_text = stream_result.text;
-        let stream_thinking = stream_result.thinking_content;
-        let stream_blocks = stream_result.thinking_blocks;
-        // Normalize tool names from model output to canonical PascalCase (#548).
-        // Models may emit lowercase or snake_case names ("list", "read_file").
-        // This runs for all providers — the canonical fast-path is a single
-        // HashMap lookup — and must happen here (not in providers) so dispatch,
-        // approval, loop guard, and persistence all see consistent
-        // canonical names.
-        let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
-        let usage = stream_result.usage;
+    // The user typed while this reply streamed. It answers them in
+    // this turn: ending here would leave the text for their next
+    // prompt, with nothing on screen to say so.
+    if !cancel.is_cancelled() && cmd_rx.has_steers() {
+        stats.limit = None;
+        st.iteration += 1;
+        return Ok(Step::Again);
+    }
 
-        // Empty response after tool use — retry once before giving up.
-        if tool_calls.is_empty()
-            && (made_tool_calls || is_failed_stop(&usage.stop_reason))
-            && full_text.trim().is_empty()
-            && usage.stop_reason != "max_tokens"
-            && !retried_empty
-        {
-            retried_empty = true;
-            // Never marked complete, so `load_context` leaves it out of the
-            // conversation while the session's usage totals still count it.
+    // A goal under the evaluator is judged now, as Claude Code's
+    // Stop hook judges one: the turn's own request, its last reply
+    // included, then the question. Not while a background command
+    // runs, as Claude Code waits for background work: its exit
+    // starts a turn, judged when it ends.
+    if config.goals
+        && !tools.bg_registry.any_running()
+        && config.goal_judge == koda_config::GoalJudge::Evaluator
+        && mode != crate::trust::TrustMode::Plan
+        && usage.stop_reason != "max_tokens"
+        && !is_failed_stop(&usage.stop_reason)
+        && !cancel.is_cancelled()
+    {
+        let (messages, _) = assemble_context(turn).await?;
+        crate::goal_judge::judge_turn(
+            db,
+            session_id,
+            crate::goal_judge::TurnRequest {
+                provider,
+                messages,
+                tool_defs: active_tool_defs,
+                settings: model_settings,
+            },
+            sink,
+            cancel,
+        )
+        .await;
+    }
+
+    // A reply held to a schema that doesn't match it gets one more
+    // call, with the schema enforced (`output_schema`).
+    if let Some(schema) = output_schema
+        && usage.stop_reason != "max_tokens"
+        && !is_failed_stop(&usage.stop_reason)
+        && !cancel.is_cancelled()
+    {
+        let (messages, _) = assemble_context(turn).await?;
+        crate::output_schema::conform(
+            db,
+            session_id,
+            schema,
+            full_text,
+            crate::output_schema::TurnRequest {
+                provider,
+                messages,
+                tool_defs: active_tool_defs,
+                settings: model_settings,
+            },
+            sink,
+            cancel,
+        )
+        .await?;
+    }
+
+    stats.final_reply = Some((full_text.len(), ends_with_question(full_text)));
+
+    // `last_prompt_tokens` (this iteration's prompt size) drives the
+    // context-window % meter: it reflects current context occupancy.
+    let last_prompt_tokens = provider.context_tokens(usage);
+
+    // Correct the heuristic context estimate with the actual
+    // prompt_tokens reported by the provider.  The estimate emitted
+    // in assemble_context() was based on chars/3.5, which consistently
+    // underreports for code, tool results, and JSON payloads.
+    // This corrective event fires once per completed turn, after all
+    // tool calls resolve, so the status bar reflects real usage.
+    //
+    // We use `last_prompt_tokens` (most recent iteration) rather than
+    // the turn's cumulative prompt tokens because the
+    // meter measures *current context-window occupancy*, not cumulative
+    // billing. Summing iterations would double-count the shared history
+    // and let the meter exceed 100% on multi-tool-call turns (#946).
+    let max_context = st.learned_context.unwrap_or(config.max_context_tokens);
+    sink.emit(EngineEvent::ContextUsage {
+        used: last_prompt_tokens as usize,
+        max: max_context,
+    });
+
+    // Compact now if the reply left the context past the after-turn
+    // threshold, as Codex does (`model_post_turn_compact_threshold_percent`):
+    // inside the turn, before it ends. Off by default. A failure
+    // keeps the reply and the turn completes.
+    let after_turn = usize::from(config.post_turn_compact_percent);
+    if after_turn > 0 && !cancel.is_cancelled() && !cmd_rx.has_steers() {
+        let used = last_prompt_tokens.max(0) as usize + usage.completion_tokens.max(0) as usize;
+        let pct = crate::context::percent_of(used, max_context);
+        if pct >= after_turn && !crate::compact::is_compact_circuit_broken(session_id) {
+            // The summary is asked for after the turn's next request,
+            // the reply included, so it reuses the turn's prompt cache.
+            let history = db.load_context(session_id).await?;
+            let messages = request_messages(turn, &history);
+            let request = crate::compact::ConversationRequest {
+                messages: &messages,
+                tool_defs: turn.tool_defs,
+            };
+            let outcome = compact_now(
+                db,
+                session_id,
+                config,
+                max_context,
+                provider,
+                sink,
+                CompactionTrigger::PostTurn,
+                Some(pct),
+                cancel,
+                Some(request),
+            )
+            .await;
+            if let CompactOutcome::Failed(_) = outcome {
+                crate::compact::record_compact_failure(session_id);
+            }
+        }
+    }
+
+    Ok(Step::Stop)
+}
+
+/// The reply's tool calls run: those run while it streamed are recorded,
+/// those the skill scope blocks are refused, the rest run in parallel or in
+/// order; then the skill scope and the loop guard are updated.
+async fn run_tools(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    cmd_rx: &mut CommandInbox<'_>,
+    stats: &mut TurnStats,
+    turn_ctx: &crate::turn_context::TurnContext<'_>,
+    tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
+    reply: &Reply,
+) -> Result<Step> {
+    let LoopEnv {
+        project_root,
+        db,
+        session_id,
+        tools,
+        mode,
+        sink,
+        ..
+    } = *env;
+    let tool_calls = &reply.tool_calls;
+    let eager_results = &reply.eager_results;
+    st.made_tool_calls = true;
+
+    // Record results from eagerly-executed tools (dispatched during streaming)
+    let eager_ids: std::collections::HashSet<String> =
+        eager_results.iter().map(|(id, ..)| id.clone()).collect();
+
+    if !eager_ids.is_empty() {
+        tracing::info!(
+            "{} tool(s) executed eagerly during streaming",
+            eager_ids.len()
+        );
+        for (tc_id, result, success, full_output, images, ran) in eager_results {
+            // Find the matching ToolCall for metadata
+            if let Some(tc) = tool_calls.iter().find(|tc| tc.id == *tc_id) {
+                sink.emit(EngineEvent::ToolCallStart {
+                    id: tc_id.clone(),
+                    name: tc.function_name.clone(),
+                    args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
+                    is_sub_agent: false,
+                    preview: None,
+                });
+                crate::tool_dispatch::record_tool_result(
+                    tc,
+                    result,
+                    *success,
+                    full_output.as_deref(),
+                    images,
+                    *ran,
+                    turn_ctx,
+                )
+                .await?;
+            }
+        }
+    }
+
+    // Filter out eagerly-executed tools from the remaining dispatch
+    let remaining_tools: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|tc| !eager_ids.contains(&tc.id))
+        .cloned()
+        .collect();
+
+    // Skill scope enforcement: reject tool calls blocked by the active scope.
+    // Blocked tools get an error result recorded without execution.
+    let remaining_tools = if st.skill_scope.is_active() {
+        let mut allowed = Vec::with_capacity(remaining_tools.len());
+        for tc in remaining_tools {
+            if let Some(err_msg) = st.skill_scope.check_tool_call(&tc.function_name) {
+                let parsed_args: serde_json::Value =
+                    serde_json::from_str(&tc.arguments).unwrap_or_default();
+                sink.emit(EngineEvent::ToolCallStart {
+                    id: tc.id.clone(),
+                    name: tc.function_name.clone(),
+                    args: parsed_args,
+                    is_sub_agent: false,
+                    preview: None,
+                });
+                crate::tool_dispatch::record_tool_result(
+                    &tc,
+                    &err_msg,
+                    false,
+                    None,
+                    &[],
+                    crate::tool_dispatch::Ran::default(),
+                    turn_ctx,
+                )
+                .await?;
+            } else {
+                allowed.push(tc);
+            }
+        }
+        allowed
+    } else {
+        remaining_tools
+    };
+
+    // Execute remaining tool calls — parallelize when possible.
+    if remaining_tools.len() > 1
+        && can_parallelize(
+            &remaining_tools,
+            mode,
+            project_root,
+            tools.notes_vault().as_deref(),
+        )
+    {
+        execute_tools_parallel(&remaining_tools, tool_ctx).await?;
+    } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
+        execute_tools_split_batch(&remaining_tools, tool_ctx, cmd_rx).await?;
+    } else if !remaining_tools.is_empty() {
+        execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
+    }
+
+    // Update skill scope: if any ActivateSkill call was made, check whether
+    // the newly activated skill has allowed_tools.
+    {
+        let scope_calls: Vec<(String, serde_json::Value)> = tool_calls
+            .iter()
+            .map(|tc| {
+                let args: serde_json::Value =
+                    serde_json::from_str(&tc.arguments).unwrap_or_default();
+                (tc.function_name.clone(), args)
+            })
+            .collect();
+        let was_active = st.skill_scope.is_active();
+        st.skill_scope
+            .update_from_tool_calls(&scope_calls, &tools.skill_registry);
+        // Say so on the `ActivateSkill` call that changed the scope, as
+        // its progress.
+        let skill_call = tool_calls
+            .iter()
+            .rev()
+            .find(|tc| tc.function_name == "ActivateSkill")
+            .map(|tc| tc.id.as_str());
+        let notice = match (was_active, st.skill_scope.is_active()) {
+            (false, true) => Some("\u{1f512} Skill tool scope activated — tool set restricted"),
+            (true, false) => Some("\u{1f513} Skill tool scope cleared — full tool set restored"),
+            _ => None,
+        };
+        if let Some(message) = notice {
+            sink.emit_from(
+                skill_call,
+                EngineEvent::Info {
+                    message: message.into(),
+                },
+            );
+        }
+    }
+
+    // Loop detection: consecutive identical tool calls → feedback or stop.
+    // Modeled after Gemini CLI: first detection injects a nudge message,
+    // second detection (model ignored feedback) hard-stops.
+    match st.loop_detector.record(tool_calls) {
+        LoopAction::Ok => {}
+        LoopAction::InjectFeedback(detail) => {
+            tracing::warn!(%detail, "Loop detected — injecting feedback");
+            sink.emit(EngineEvent::LoopGuard {
+                action: LoopGuardAction::Feedback,
+                detail: detail.clone(),
+                notice: Some(Notice::Warn(format!(
+                    "Loop detected: {detail}. Injecting feedback to nudge the model."
+                ))),
+            });
+            // Inject a system-style user message to redirect the model.
             db.insert_message(
                 session_id,
-                &Role::Assistant,
+                &Role::User,
+                Some(&format!(
+                    "System: Potential loop detected — {detail}. \
+                     Please take a step back and confirm you're making forward progress. \
+                     If not, analyze your previous actions and try a different approach. \
+                     Avoid repeating the same tool calls without new results."
+                )),
                 None,
                 None,
                 None,
-                Some(&crate::inference_helpers::stored_usage(&usage)),
             )
             .await?;
-            sink.emit(EngineEvent::Retry {
-                reason: RetryReason::EmptyResponse,
-                attempt: 1,
-                max_attempts: 2,
-                delay_ms: 0,
-                notice: None,
+            st.loop_detector.clear_after_feedback();
+            // Continue the loop — give the model a chance to recover
+        }
+        LoopAction::HardStop(detail) => {
+            sink.emit(EngineEvent::LoopGuard {
+                action: LoopGuardAction::Stop,
+                notice: Some(Notice::Warn(format!(
+                    "Loop guard: {detail} — model ignored feedback, stopping. \
+                     This often means the current model isn't capable enough for the \
+                     task; consider switching to a stronger model. \
+                     Send a follow-up message to continue."
+                ))),
+                detail,
             });
-            sink.emit(EngineEvent::SpinnerStart {
-                message: "Empty response — retrying...".into(),
-            });
-            continue;
+            stats.limit = Some("loop_guard");
+            return Ok(Step::Stop);
         }
-
-        // Persist the assistant response
-        let content = if full_text.is_empty() {
-            None
-        } else {
-            Some(full_text.as_str())
-        };
-        let tool_calls_json = if tool_calls.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&tool_calls)?)
-        };
-
-        let msg_id = db
-            .insert_message(
-                session_id,
-                &Role::Assistant,
-                content,
-                tool_calls_json.as_deref(),
-                None,
-                Some(&crate::inference_helpers::stored_usage(&usage)),
-            )
-            .await?;
-
-        if !stream_blocks.is_empty() {
-            let stored =
-                crate::providers::anthropic::stored_thinking(&config.model, stream_blocks)?;
-            db.update_message_thinking_blocks(msg_id, &stored).await?;
-        }
-
-        // Mark the message as fully delivered. This distinguishes clean
-        // completions from interrupted/in-progress turns on session resume.
-        db.mark_message_complete(msg_id).await?;
-
-        // Persist the reply's reasoning text, with the model that wrote it.
-        // Providers that return none leave it empty and we skip the UPDATE.
-        if !stream_thinking.is_empty() {
-            db.update_message_thinking_content(msg_id, &config.model, &stream_thinking)
-                .await?;
-        }
-
-        // If no tool calls, we already streamed the response — done
-        if tool_calls.is_empty() {
-            if usage.stop_reason == "max_tokens" {
-                // This path skips the iteration count, and headless extends
-                // the cap anyway, so nothing else stops a model that always
-                // hits its limit.
-                truncated_replies += 1;
-                if truncated_replies < MAX_TRUNCATED_REPLIES {
-                    sink.emit(EngineEvent::Warn {
-                        message: format!(
-                            "Model {} hit its reply limit (max_tokens); asking it to continue.",
-                            config.model,
-                        ),
-                    });
-                    // Say what happened, as Claude Code does, so the model
-                    // doesn't start the same long reply again.
-                    db.insert_message(
-                        session_id,
-                        &Role::User,
-                        Some(cut_off_reply_nudge(full_text.trim().is_empty())),
-                        None,
-                        None,
-                        None,
-                    )
-                    .await?;
-                    continue;
-                }
-                sink.emit(EngineEvent::Warn {
-                    message: format!(
-                        "Model {} hit its reply limit (max_tokens) {MAX_TRUNCATED_REPLIES} times in a row. \
-                         Lower the effort, raise model_max_output_tokens, or split the task.",
-                        config.model,
-                    ),
-                });
-                stats.limit = Some("max_tokens");
-            } else if is_failed_stop(&usage.stop_reason) && full_text.trim().is_empty() {
-                sink.emit(EngineEvent::Warn {
-                    message: format!(
-                        "Model {} stopped without a reply ({}). \
-                         Try rephrasing, run /compact, or switch models with /model.",
-                        config.model, usage.stop_reason,
-                    ),
-                });
-            } else if made_tool_calls && full_text.trim().is_empty() {
-                sink.emit(EngineEvent::Warn {
-                    message: format!(
-                        "Model {} produced an empty response after tool use. \
-                         Try rephrasing, run /compact, or switch models with /model.",
-                        config.model,
-                    ),
-                });
-            }
-
-            // The user typed while this reply streamed. It answers them in
-            // this turn: ending here would leave the text for their next
-            // prompt, with nothing on screen to say so.
-            if !cancel.is_cancelled() && cmd_rx.has_steers() {
-                stats.limit = None;
-                iteration += 1;
-                continue;
-            }
-
-            // A goal under the evaluator is judged now, as Claude Code's
-            // Stop hook judges one: the turn's own request, its last reply
-            // included, then the question. Not while a background command
-            // runs, as Claude Code waits for background work: its exit
-            // starts a turn, judged when it ends.
-            if config.goals
-                && !tools.bg_registry.any_running()
-                && config.goal_judge == koda_config::GoalJudge::Evaluator
-                && mode != crate::trust::TrustMode::Plan
-                && usage.stop_reason != "max_tokens"
-                && !is_failed_stop(&usage.stop_reason)
-                && !cancel.is_cancelled()
-            {
-                let (messages, _) = assemble_context(&turn).await?;
-                crate::goal_judge::judge_turn(
-                    db,
-                    session_id,
-                    crate::goal_judge::TurnRequest {
-                        provider,
-                        messages,
-                        tool_defs: active_tool_defs,
-                        settings: model_settings,
-                    },
-                    sink,
-                    &cancel,
-                )
-                .await;
-            }
-
-            // A reply held to a schema that doesn't match it gets one more
-            // call, with the schema enforced (`output_schema`).
-            if let Some(schema) = output_schema
-                && usage.stop_reason != "max_tokens"
-                && !is_failed_stop(&usage.stop_reason)
-                && !cancel.is_cancelled()
-            {
-                let (messages, _) = assemble_context(&turn).await?;
-                crate::output_schema::conform(
-                    db,
-                    session_id,
-                    schema,
-                    &full_text,
-                    crate::output_schema::TurnRequest {
-                        provider,
-                        messages,
-                        tool_defs: active_tool_defs,
-                        settings: model_settings,
-                    },
-                    sink,
-                    &cancel,
-                )
-                .await?;
-            }
-
-            stats.final_reply = Some((full_text.len(), ends_with_question(&full_text)));
-
-            // `last_prompt_tokens` (this iteration's prompt size) drives the
-            // context-window % meter: it reflects current context occupancy.
-            let last_prompt_tokens = provider.context_tokens(&usage);
-
-            // Correct the heuristic context estimate with the actual
-            // prompt_tokens reported by the provider.  The estimate emitted
-            // in assemble_context() was based on chars/3.5, which consistently
-            // underreports for code, tool results, and JSON payloads.
-            // This corrective event fires once per completed turn, after all
-            // tool calls resolve, so the status bar reflects real usage.
-            //
-            // We use `last_prompt_tokens` (most recent iteration) rather than
-            // the turn's cumulative prompt tokens because the
-            // meter measures *current context-window occupancy*, not cumulative
-            // billing. Summing iterations would double-count the shared history
-            // and let the meter exceed 100% on multi-tool-call turns (#946).
-            let max_context = learned_context.unwrap_or(config.max_context_tokens);
-            sink.emit(EngineEvent::ContextUsage {
-                used: last_prompt_tokens as usize,
-                max: max_context,
-            });
-
-            // Compact now if the reply left the context past the after-turn
-            // threshold, as Codex does (`model_post_turn_compact_threshold_percent`):
-            // inside the turn, before it ends. Off by default. A failure
-            // keeps the reply and the turn completes.
-            let after_turn = usize::from(config.post_turn_compact_percent);
-            if after_turn > 0 && !cancel.is_cancelled() && !cmd_rx.has_steers() {
-                let used =
-                    last_prompt_tokens.max(0) as usize + usage.completion_tokens.max(0) as usize;
-                let pct = crate::context::percent_of(used, max_context);
-                if pct >= after_turn && !crate::compact::is_compact_circuit_broken(session_id) {
-                    // The summary is asked for after the turn's next request,
-                    // the reply included, so it reuses the turn's prompt cache.
-                    let history = db.load_context(session_id).await?;
-                    let messages = request_messages(&turn, &history);
-                    let request = crate::compact::ConversationRequest {
-                        messages: &messages,
-                        tool_defs: turn.tool_defs,
-                    };
-                    let outcome = compact_now(
-                        db,
-                        session_id,
-                        config,
-                        max_context,
-                        provider,
-                        sink,
-                        CompactionTrigger::PostTurn,
-                        Some(pct),
-                        &cancel,
-                        Some(request),
-                    )
-                    .await;
-                    if let CompactOutcome::Failed(_) = outcome {
-                        crate::compact::record_compact_failure(session_id);
-                    }
-                }
-            }
-
-            return Ok(());
-        }
-
-        made_tool_calls = true;
-
-        // Record results from eagerly-executed tools (dispatched during streaming)
-        let eager_ids: std::collections::HashSet<String> = stream_result
-            .eager_results
-            .iter()
-            .map(|(id, ..)| id.clone())
-            .collect();
-
-        if !eager_ids.is_empty() {
-            tracing::info!(
-                "{} tool(s) executed eagerly during streaming",
-                eager_ids.len()
-            );
-            for (tc_id, result, success, full_output, images, ran) in &stream_result.eager_results {
-                // Find the matching ToolCall for metadata
-                if let Some(tc) = tool_calls.iter().find(|tc| tc.id == *tc_id) {
-                    sink.emit(EngineEvent::ToolCallStart {
-                        id: tc_id.clone(),
-                        name: tc.function_name.clone(),
-                        args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
-                        is_sub_agent: false,
-                        preview: None,
-                    });
-                    crate::tool_dispatch::record_tool_result(
-                        tc,
-                        result,
-                        *success,
-                        full_output.as_deref(),
-                        images,
-                        *ran,
-                        &turn_ctx,
-                    )
-                    .await?;
-                }
-            }
-        }
-
-        // Filter out eagerly-executed tools from the remaining dispatch
-        let remaining_tools: Vec<ToolCall> = tool_calls
-            .iter()
-            .filter(|tc| !eager_ids.contains(&tc.id))
-            .cloned()
-            .collect();
-
-        // Skill scope enforcement: reject tool calls blocked by the active scope.
-        // Blocked tools get an error result recorded without execution.
-        let remaining_tools = if skill_scope.is_active() {
-            let mut allowed = Vec::with_capacity(remaining_tools.len());
-            for tc in remaining_tools {
-                if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
-                    let parsed_args: serde_json::Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_default();
-                    sink.emit(EngineEvent::ToolCallStart {
-                        id: tc.id.clone(),
-                        name: tc.function_name.clone(),
-                        args: parsed_args,
-                        is_sub_agent: false,
-                        preview: None,
-                    });
-                    crate::tool_dispatch::record_tool_result(
-                        &tc,
-                        &err_msg,
-                        false,
-                        None,
-                        &[],
-                        crate::tool_dispatch::Ran::default(),
-                        &turn_ctx,
-                    )
-                    .await?;
-                } else {
-                    allowed.push(tc);
-                }
-            }
-            allowed
-        } else {
-            remaining_tools
-        };
-
-        // Execute remaining tool calls — parallelize when possible.
-        if remaining_tools.len() > 1
-            && can_parallelize(
-                &remaining_tools,
-                mode,
-                project_root,
-                tools.notes_vault().as_deref(),
-            )
-        {
-            execute_tools_parallel(&remaining_tools, tool_ctx).await?;
-        } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
-            execute_tools_split_batch(&remaining_tools, tool_ctx, &mut cmd_rx).await?;
-        } else if !remaining_tools.is_empty() {
-            execute_tools_sequential(&remaining_tools, tool_ctx, &mut cmd_rx).await?;
-        }
-
-        // Update skill scope: if any ActivateSkill call was made, check whether
-        // the newly activated skill has allowed_tools.
-        {
-            let scope_calls: Vec<(String, serde_json::Value)> = tool_calls
-                .iter()
-                .map(|tc| {
-                    let args: serde_json::Value =
-                        serde_json::from_str(&tc.arguments).unwrap_or_default();
-                    (tc.function_name.clone(), args)
-                })
-                .collect();
-            let was_active = skill_scope.is_active();
-            skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry);
-            // Say so on the `ActivateSkill` call that changed the scope, as
-            // its progress.
-            let skill_call = tool_calls
-                .iter()
-                .rev()
-                .find(|tc| tc.function_name == "ActivateSkill")
-                .map(|tc| tc.id.as_str());
-            let notice = match (was_active, skill_scope.is_active()) {
-                (false, true) => Some("\u{1f512} Skill tool scope activated — tool set restricted"),
-                (true, false) => {
-                    Some("\u{1f513} Skill tool scope cleared — full tool set restored")
-                }
-                _ => None,
-            };
-            if let Some(message) = notice {
-                sink.emit_from(
-                    skill_call,
-                    EngineEvent::Info {
-                        message: message.into(),
-                    },
-                );
-            }
-        }
-
-        // Loop detection: consecutive identical tool calls → feedback or stop.
-        // Modeled after Gemini CLI: first detection injects a nudge message,
-        // second detection (model ignored feedback) hard-stops.
-        match loop_detector.record(&tool_calls) {
-            LoopAction::Ok => {}
-            LoopAction::InjectFeedback(detail) => {
-                tracing::warn!(%detail, "Loop detected — injecting feedback");
-                sink.emit(EngineEvent::LoopGuard {
-                    action: LoopGuardAction::Feedback,
-                    detail: detail.clone(),
-                    notice: Some(Notice::Warn(format!(
-                        "Loop detected: {detail}. Injecting feedback to nudge the model."
-                    ))),
-                });
-                // Inject a system-style user message to redirect the model.
-                db.insert_message(
-                    session_id,
-                    &Role::User,
-                    Some(&format!(
-                        "System: Potential loop detected — {detail}. \
-                         Please take a step back and confirm you're making forward progress. \
-                         If not, analyze your previous actions and try a different approach. \
-                         Avoid repeating the same tool calls without new results."
-                    )),
-                    None,
-                    None,
-                    None,
-                )
-                .await?;
-                loop_detector.clear_after_feedback();
-                // Continue the loop — give the model a chance to recover
-            }
-            LoopAction::HardStop(detail) => {
-                sink.emit(EngineEvent::LoopGuard {
-                    action: LoopGuardAction::Stop,
-                    notice: Some(Notice::Warn(format!(
-                        "Loop guard: {detail} — model ignored feedback, stopping. \
-                         This often means the current model isn't capable enough for the \
-                         task; consider switching to a stronger model. \
-                         Send a follow-up message to continue."
-                    ))),
-                    detail,
-                });
-                stats.limit = Some("loop_guard");
-                break Ok(());
-            }
-        }
-
-        truncated_replies = 0;
-        repeated_replies = 0;
-        iteration += 1;
     }
+
+    st.truncated_replies = 0;
+    st.repeated_replies = 0;
+    st.iteration += 1;
+    Ok(Step::Go(()))
 }
 
 /// What the model is told after its reply hit the reply limit. A reply cut
