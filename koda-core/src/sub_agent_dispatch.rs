@@ -702,8 +702,8 @@ pub(crate) async fn prepare(
         // fn` state per level), `Box::pin` on a mutually-recursive
         // future, threading `depth: u32` through five functions,
         // and the resulting design has no use case worth the
-        // surface area. Codex matches this stance — their
-        // sub-agents can't spawn sub-agents either. The master
+        // surface area. Codex's default matches (`agents.max_depth`
+        // = 1, which its config can raise). The master
         // agent at depth 0 can fire as many parallel/background
         // workers as it wants; workers complete their task and
         // report back. Flat by design.

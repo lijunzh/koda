@@ -66,21 +66,20 @@ const LOCK_FILE: &str = "koda-serve.lock";
 /// `thread_unload_delay_secs` defaults to.
 const UNLOAD_DELAY: Duration = Duration::from_secs(60);
 /// The unload delay `session_unload_delay_secs` asks for: [`UNLOAD_DELAY`]
-/// when unset, and when too large to add to the clock, as Codex refuses
-/// one (`thread_unload_delay_secs is too large`).
-fn unload_delay(secs: Option<u64>) -> Duration {
+/// when unset. One too large to add to the clock is refused, and the server
+/// doesn't start, as Codex refuses the config
+/// (`thread_unload_delay_secs is too large`).
+fn unload_delay(secs: Option<u64>) -> Result<Duration, ServeError> {
     let Some(secs) = secs else {
-        return UNLOAD_DELAY;
+        return Ok(UNLOAD_DELAY);
     };
     let delay = Duration::from_secs(secs);
     if tokio::time::Instant::now().checked_add(delay).is_none() {
-        tracing::warn!(
-            "koda serve: session_unload_delay_secs = {secs} is too large; using {}",
-            UNLOAD_DELAY.as_secs()
-        );
-        return UNLOAD_DELAY;
+        return Err(ServeError::Config(format!(
+            "session_unload_delay_secs = {secs} is too large"
+        )));
     }
-    delay
+    Ok(delay)
 }
 
 /// How long the server waits after failing to accept a connection.
@@ -117,6 +116,8 @@ pub enum ServeError {
     Start(RequestError),
     /// Another `koda serve` holds the socket.
     InUse(PathBuf),
+    /// A setting in the config file can't be used.
+    Config(String),
     /// The socket or its folder couldn't be made safely.
     Socket {
         /// The socket.
@@ -130,6 +131,7 @@ impl std::fmt::Display for ServeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Start(error) => error.fmt(f),
+            Self::Config(message) => f.write_str(message),
             Self::InUse(path) => write!(
                 f,
                 "another koda serve is already listening at {}",
@@ -245,9 +247,10 @@ async fn serve_on(
             .and_then(|config| config.approval_wait_timeout_secs)
             .map_or(APPROVAL_WAIT, Duration::from_secs)
     });
-    let unload_delay = options
-        .unload_delay
-        .unwrap_or_else(|| unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs)));
+    let unload_delay = match options.unload_delay {
+        Some(delay) => delay,
+        None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
+    };
     let launched = launch(
         HostStart {
             config_file: args.config_file,
@@ -1646,13 +1649,19 @@ mod tests {
     use super::*;
 
     /// `session_unload_delay_secs`: Codex's default minute when unset, the
-    /// value when it fits the clock, the default again when it doesn't.
+    /// value when it fits the clock, refused when it doesn't, as Codex
+    /// refuses the config.
     #[test]
     fn the_unload_delay_comes_from_the_setting() {
-        assert_eq!(unload_delay(None), UNLOAD_DELAY);
-        assert_eq!(unload_delay(Some(0)), Duration::ZERO);
-        assert_eq!(unload_delay(Some(86_400)), Duration::from_secs(86_400));
-        assert_eq!(unload_delay(Some(u64::MAX)), UNLOAD_DELAY);
+        assert_eq!(unload_delay(None).unwrap(), UNLOAD_DELAY);
+        assert_eq!(unload_delay(Some(0)).unwrap(), Duration::ZERO);
+        assert_eq!(
+            unload_delay(Some(86_400)).unwrap(),
+            Duration::from_secs(86_400)
+        );
+        let refused = unload_delay(Some(u64::MAX)).unwrap_err();
+        assert!(matches!(refused, ServeError::Config(_)));
+        assert!(refused.to_string().contains("too large"), "{refused}");
     }
 
     #[test]

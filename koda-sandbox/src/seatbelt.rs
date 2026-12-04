@@ -401,10 +401,13 @@ pub(crate) fn build_profile_string(root: &str) -> String {
     build_profile_string_with_network(root, &network_open_rules())
 }
 
-/// Network rules for the legacy unrestricted mode.
+/// Network rules for the legacy unrestricted mode, used when the session's
+/// proxy didn't start.
 ///
 /// Equivalent to pre-Phase-3a behavior: every connect / bind / inbound is
-/// allowed.
+/// allowed, Unix sockets included, as Codex's full-network profile allows
+/// them (`(allow network-outbound)`); only the proxied and offline rules
+/// close them.
 pub(crate) fn network_open_rules() -> String {
     format!("(allow network*)\n{MACH_NETWORK_RULES}")
 }
