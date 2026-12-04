@@ -109,7 +109,8 @@ As in Claude Code's desktop app, a file can go with a prompt four ways:
   picks, Esc closes it. The path goes into your text as `@src/main.rs` (in
   quotes when it has a space), as in the TUI.
 
-What is attached shows as chips above the text; the ✕ on a chip takes it off.
+What is attached shows as chips above the text, an image's with a thumbnail;
+the ✕ on a chip takes it off.
 A message can be attachments alone. Once sent, its chips show with it in the
 conversation. Koda reads each file on this computer and sends it after your
 text: an image or a PDF as one, for models that take them; a text file as the

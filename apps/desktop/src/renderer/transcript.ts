@@ -571,6 +571,8 @@ export const VIEWS: readonly View[] = ['normal', 'thinking', 'verbose'];
 export interface SentAttachment {
   name: string;
   kind: 'image' | 'file';
+  /** An image's file on this computer, for its thumbnail. */
+  path?: string;
 }
 
 /** Where the app saves a pasted image (`main/attachments.ts`). */
@@ -596,7 +598,7 @@ function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row,
       const inText = [`@${part.name}`, `@"${part.name}"`, `@${part.path}`].some((token) => text.includes(token));
       if (!inText) attached.push({ name: part.name || baseName(part.path), kind: 'file' });
     } else if (part.type === 'localImage') {
-      attached.push({ name: PASTED.test(part.path) ? 'Pasted image' : baseName(part.path), kind: 'image' });
+      attached.push({ name: PASTED.test(part.path) ? 'Pasted image' : baseName(part.path), kind: 'image', path: part.path });
     } else if (part.type === 'image') {
       attached.push({ name: 'Image', kind: 'image' });
     }

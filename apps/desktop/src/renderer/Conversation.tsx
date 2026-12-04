@@ -6,6 +6,7 @@
 // "created side-chat.ts +61" does.
 import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
+import { Thumbnail } from './Attachments';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import { byFile, parseReview, shownPath } from './codeReview';
@@ -219,7 +220,7 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
             <ul className="chips sent" aria-label="Attached">
               {row.attached.map((a, i) => (
                 <li key={`${i}-${a.name}`} className="chip">
-                  {a.kind === 'image' ? <ImageIcon /> : <FileIcon />}
+                  {a.kind !== 'image' ? <FileIcon /> : a.path ? <Thumbnail path={a.path} /> : <ImageIcon />}
                   <span className="chip-name">{a.name}</span>
                 </li>
               ))}

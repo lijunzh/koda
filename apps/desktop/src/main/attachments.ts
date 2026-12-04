@@ -41,6 +41,8 @@ export interface AttachmentDeps {
   writeFile(p: string, bytes: Uint8Array): Promise<void>;
   /** The folder pasted images are saved in. */
   pasteFolder: string;
+  /** A small picture of image file `p`, as a data URL; null if it can't be read. */
+  thumbnail(p: string): Promise<string | null>;
 }
 
 /** The paths handed to the page, which a prompt may attach. */
@@ -51,7 +53,7 @@ export class Vouched {
     this.paths.add(p);
   }
 
-  has(p: unknown): boolean {
+  has(p: unknown): p is string {
     return typeof p === 'string' && this.paths.has(p);
   }
 }
@@ -119,6 +121,19 @@ export async function pastedImage(deps: AttachmentDeps, vouched: Vouched, sent: 
   await deps.writeFile(p, bytes);
   vouched.add(p);
   return { path: p, name: 'Pasted image', kind: 'image' };
+}
+
+/** The longest side of a thumbnail, in pixels: twice what a chip shows. */
+export const THUMBNAIL_SIZE = 96;
+
+/**
+ * A small picture of an attached image, for its chip. Only of an image the
+ * page may attach: the page could send that one to the model anyway.
+ */
+export async function thumbnail(deps: AttachmentDeps, vouched: Vouched, sent: unknown): Promise<string | null> {
+  if (!vouched.has(sent)) throw new Error('refused: an attached image');
+  if (!IMAGE_EXTENSIONS.has(path.extname(sent).toLowerCase())) throw new Error('refused: an image');
+  return deps.thumbnail(sent);
 }
 
 /** The folder a search for `@` looks in: an open session's, or a new one's. */

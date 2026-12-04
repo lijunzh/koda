@@ -6,6 +6,7 @@ import {
   droppedFiles,
   MAX_PASTE_BYTES,
   pastedImage,
+  thumbnail,
   pickFiles,
   searchFiles,
   Vouched,
@@ -79,6 +80,7 @@ function deps(files: Record<string, 'file' | 'folder'>, answers: Record<string, 
     kindOf: async (p) => files[p] ?? null,
     writeFile: async (p, bytes) => void written.push([p, bytes.length]),
     pasteFolder: '/tmp/koda-app-pasted',
+    thumbnail: async (p) => `data:image/png;base64,${p}`,
   };
   return { all, written, asked };
 }
@@ -124,6 +126,16 @@ describe('what the main process hands the page', () => {
       null,
     ]) {
       await expect(pastedImage(all, vouched, sent), JSON.stringify(sent)?.slice(0, 40)).rejects.toThrow('refused');
+    }
+  });
+
+  it('makes a thumbnail only of an attached image', async () => {
+    const { all } = deps({ '/w/a.png': 'file', '/w/b.rs': 'file' });
+    const vouched = new Vouched();
+    await pickFiles(all, vouched);
+    expect(await thumbnail(all, vouched, '/w/a.png')).toBe('data:image/png;base64,/w/a.png');
+    for (const sent of ['/w/b.rs', '/w/other.png', '/etc/passwd', 7, null]) {
+      await expect(thumbnail(all, vouched, sent), String(sent)).rejects.toThrow('refused');
     }
   });
 
