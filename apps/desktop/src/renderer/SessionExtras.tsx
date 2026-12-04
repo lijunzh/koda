@@ -1,82 +1,67 @@
-// More of a session's controls: its goal (as the TUI's /goal), the commands
-// and agents running in the background, and forking it.
+// More of a session's controls: its goal's indicator (as Claude Code's
+// `◎ /goal active`), the commands and agents running in the background, and
+// forking it.
 import { useCallback, useEffect, useState } from 'react';
 import type { BackgroundTerminalsListResponse, Goal } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
-import { workedFor } from './transcript';
+import { SHOW_GOAL } from './commands';
+import { type Notice, workedFor } from './transcript';
 
 const GOAL_STATUS: Record<Goal['status'], string> = {
-  active: 'working on it',
+  active: 'active',
   paused: 'paused',
   blocked: 'blocked',
   budgetLimited: 'out of budget',
   complete: 'done',
 };
 
-/** The goal, and setting, pausing, resuming or clearing it. */
-export function GoalLine({ sessionId, goal }: { sessionId: string; goal: Goal | null }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const [budget, setBudget] = useState('');
+/**
+ * The session's goal while it is set and not yet met, as Claude Code shows
+ * one: `◎ /goal active` and how long it has run, above the prompt box.
+ * Clicking it shows what `/goal` alone shows (the goal, its time and tokens,
+ * the last check), with Pause, Resume and Clear. A goal is set with `/goal`.
+ */
+export function GoalIndicator({ sessionId, goal, lastCheck }: { sessionId: string; goal: Goal | null; lastCheck: Notice | null }) {
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = (p: Promise<unknown>) => p.then(() => setError(null), (e: Error) => setError(e.message));
-
-  if (editing !== null) {
-    return (
-      <div className="goal editing" data-testid="goal-form">
-        <textarea
-          aria-label="Goal"
-          rows={2}
-          autoFocus
-          placeholder="What Koda should keep working on until it's done"
-          value={editing}
-          onChange={(e) => setEditing(e.target.value)}
-        />
-        <input aria-label="Token budget" inputMode="numeric" placeholder="Token budget (optional)" value={budget} onChange={(e) => setBudget(e.target.value)} />
-        <div className="actions">
-          <button
-            className="primary"
-            disabled={!editing.trim() || (budget !== '' && !/^\d+$/.test(budget))}
-            onClick={() =>
-              void run(
-                call('session/goal/set', {
-                  sessionId,
-                  objective: editing.trim(),
-                  ...(budget ? { tokenBudget: Number(budget) } : {}),
-                }),
-              ).then(() => setEditing(null))
-            }
-          >
-            Set goal
-          </button>
-          <button onClick={() => setEditing(null)}>Cancel</button>
-          {error && <span className="problem">{error}</span>}
-        </div>
-      </div>
-    );
-  }
-  if (!goal) {
-    return (
-      <button className="goal-set" onClick={() => setEditing('')}>
-        Set a goal
-      </button>
-    );
-  }
+  // `/goal` alone opens it.
+  useEffect(() => {
+    const show = (e: Event) => (e as CustomEvent<string>).detail === sessionId && setOpen(true);
+    window.addEventListener(SHOW_GOAL, show);
+    return () => window.removeEventListener(SHOW_GOAL, show);
+  }, [sessionId]);
+  if (!goal || goal.status === 'complete') return null;
   const used = goal.tokenBudget ? `${goal.tokensUsed.toLocaleString()} of ${goal.tokenBudget.toLocaleString()} tokens` : `${goal.tokensUsed.toLocaleString()} tokens`;
   return (
-    <div className="goal" data-testid="goal">
-      <span title={goal.objective}>
-        🎯 <strong>{goal.objective.length > 80 ? `${goal.objective.slice(0, 79)}…` : goal.objective}</strong>
-      </span>
-      <span className="meta">
-        {' '}
-        · {GOAL_STATUS[goal.status]} · {used} · {workedFor(goal.timeUsedSeconds * 1000)}
-      </span>
-      {goal.status === 'active' && <button onClick={() => void run(call('session/goal/set', { sessionId, status: 'paused' }))}>Pause</button>}
-      {(goal.status === 'paused' || goal.status === 'blocked' || goal.status === 'budgetLimited') && (
-        <button onClick={() => void run(call('session/goal/set', { sessionId, status: 'active' }))}>Resume</button>
+    <div className="goal-indicator" data-testid="goal">
+      <button className="goal-pill" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        ◎ /goal {GOAL_STATUS[goal.status]} · {workedFor(goal.timeUsedSeconds * 1000)}
+      </button>
+      {open && (
+        <div className="goal-details" data-testid="goal-details">
+          <p>
+            <strong>{goal.objective}</strong>
+          </p>
+          <p className="meta">
+            {GOAL_STATUS[goal.status]} · {used} · {workedFor(goal.timeUsedSeconds * 1000)}
+          </p>
+          {lastCheck && (
+            <p className="meta">
+              {lastCheck.text}
+              {lastCheck.detail ? ` ${lastCheck.detail}` : ''}
+            </p>
+          )}
+          <div className="actions">
+            {goal.status === 'active' && <button onClick={() => void run(call('session/goal/set', { sessionId, status: 'paused' }))}>Pause</button>}
+            {(goal.status === 'paused' || goal.status === 'blocked' || goal.status === 'budgetLimited') && (
+              <button onClick={() => void run(call('session/goal/set', { sessionId, status: 'active' }))}>Resume</button>
+            )}
+            <button onClick={() => void run(call('session/goal/clear', { sessionId }))}>Clear</button>
+            {error && <span className="problem">{error}</span>}
+          </div>
+        </div>
       )}
-      <button onClick={() => void run(call('session/goal/clear', { sessionId }))}>Clear</button>
-      {error && <span className="problem">{error}</span>}
     </div>
   );
 }

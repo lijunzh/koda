@@ -186,6 +186,19 @@ export function commandOf(prompt: string, commands: readonly Command[]): { comma
   return command ? { command, args: (match[2] ?? '').trim() } : null;
 }
 
+/** A token count as `/goal budget` takes it, as the TUI reads it: `200000`, `200k`, `1.5m`. */
+export function parseTokens(text: string): number | null {
+  const t = text.trim().toLowerCase().replace(/[,_]/g, '');
+  const scale = t.endsWith('k') ? 1_000 : t.endsWith('m') ? 1_000_000 : 1;
+  const number = Number(scale === 1 ? t : t.slice(0, -1));
+  if (!t || !Number.isFinite(number)) return null;
+  const tokens = Math.round(number * scale);
+  return tokens >= 1 && Number.isSafeInteger(tokens) ? tokens : null;
+}
+
+/** The event that opens a session's goal details, as `/goal` alone shows them. */
+export const SHOW_GOAL = 'koda:show-goal';
+
 /** Why a command doesn't run here, in Claude's words for its own. */
 export function notHere(command: Command): string | null {
   if (command.where === 'terminal') return `/${command.name} only works in Koda in a terminal.`;

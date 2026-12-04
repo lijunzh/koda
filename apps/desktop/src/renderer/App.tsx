@@ -7,6 +7,7 @@ import { forSession, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
 import { Reconnects } from './reconnects';
 import { ServerLine, UpdateBanner } from './ServerLine';
+import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './serverNotes';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewSession } from './NewSession';
 import { EMPTY, type SessionsState, withMessages, withPage, withSession } from './sessions';
@@ -57,6 +58,8 @@ export function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   // A newer Koda installed since the app started, and the one put off with Later.
   const [update, setUpdate] = useState<string | null>(null);
+  // What the server says that belongs to no session (`serverNotes.ts`).
+  const [notes, setNotes] = useState<ServerNotes>(NO_NOTES);
   const [later, setLater] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionsState>(EMPTY);
   const [panes, setPanes] = useState<PaneState[]>([{ key: 0, id: null }]);
@@ -127,6 +130,12 @@ export function App() {
     return stop;
   }, []);
 
+  // What the server said before this window listened, such as the config
+  // warnings it sends as the app connects.
+  useEffect(() => {
+    void window.koda.serverNotes().then((said) => setNotes((state) => withServerNotes(state, said)));
+  }, []);
+
   useEffect(() => {
     const stop = window.koda.onUpdate(setUpdate);
     void window.koda.update().then((version) => version && setUpdate(version));
@@ -142,6 +151,7 @@ export function App() {
       queued = [];
       setSessions((state) => withMessages(state, batch));
       setPending((state) => withRequests(state, batch));
+      setNotes((state) => withServerNotes(state, batch));
       for (const listener of listeners.current) listener(batch);
       for (const message of batch) {
         const params = message.params as { sessionId?: string } | undefined;
@@ -388,6 +398,17 @@ export function App() {
         {connected && update && update !== later && (
           <UpdateBanner version={update} appVersion={status.appVersion} onLater={() => setLater(update)} />
         )}
+        {notes.shown.map((note) => (
+          <div key={note.text} className={`banner server-note ${note.tone}`} data-testid="server-note">
+            <p>
+              {note.text}
+              {note.details && <span className="detail">{note.details}</span>}
+            </p>
+            <div className="actions">
+              <button onClick={() => setNotes((state) => dismissed(state, note.text))}>Dismiss</button>
+            </div>
+          </div>
+        ))}
         <div
           className="panes"
           // A session dragged from the list opens beside the pane it's dropped on.

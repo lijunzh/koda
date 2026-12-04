@@ -67,6 +67,12 @@ comes to the front with its banner, and Restart now opens the new one. If a
 newer `koda` replaces the server first (you started the TUI, say), the app
 can't go on with it: it says Koda was updated, and offers Restart now.
 
+What the server says that belongs to no session shows in a banner over
+the sessions until you dismiss it: a problem in `config.toml` (an unknown
+key, say, with the file and line), a Claude model this Koda doesn't support
+yet, and how an MCP sign-in ended. A dismissed one doesn't come back while
+the app runs.
+
 If the server goes away, the app reconnects on its own and starts a new
 server if none answers. Once it is back, each open session joins again, as
 Codex's TUI does: the conversation catches up, and an approval or question

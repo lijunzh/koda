@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { Connection, type ConnectionDeps } from '../src/main/connection';
 import type { RunningTurns, ServerStatus, StartAnswer } from '../src/main/server';
-import { kodaServe } from './helpers';
+import { kodaServe, scripted } from './helpers';
 
 const VERSION = '0.8.1';
 
@@ -42,6 +42,24 @@ describe('Connection', () => {
     const { conn } = connection([{ status: 'started', socketPath: server.socket }]);
     await conn.open();
     expect(conn.status).toMatchObject({ state: 'connected', serverVersion: VERSION, socket: server.socket });
+    conn.close();
+  });
+
+  it('keeps what the server says right after initialize, and what belongs to no session', async () => {
+    // As Koda's server does: the config warning follows the answer at once.
+    const server = await scripted((m, write) => {
+      if (m.method !== 'initialize') return;
+      write({ jsonrpc: '2.0', id: m.id, result: { serverInfo: { name: 'koda', version: VERSION } } });
+      write({ jsonrpc: '2.0', method: 'configWarning', params: { summary: 'Unknown key `modle`' } });
+      write({ jsonrpc: '2.0', method: 'warning', params: { sessionId: 's1', message: "a session's own" } });
+    });
+    const { conn } = connection([{ status: 'started', socketPath: server.socket }]);
+    const heard: string[] = [];
+    conn.on('messages', (batch: Array<{ method: string }>) => heard.push(...batch.map((m) => m.method)));
+    await conn.open();
+    await until(() => heard.length === 2);
+    expect(heard).toEqual(['configWarning', 'warning']);
+    expect(conn.serverNotes.map((m) => m.method)).toEqual(['configWarning']);
     conn.close();
   });
 

@@ -13,7 +13,15 @@
 //
 // The grouping and wording are the TUI's (koda-tui's `tui_render.rs`).
 import { SIDE_BOUNDARY } from '../protocol/side.gen';
-import type { CommandAction, Item, Session, Turn } from '../protocol/types.gen';
+import type {
+  CommandAction,
+  GoalVerdict,
+  Item,
+  LoopGuardAction,
+  McpServerStartupState,
+  Session,
+  Turn,
+} from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
 
 /** A prompt's text as it was typed: without the boundary a side chat's first one carries. */
@@ -31,6 +39,23 @@ export type ItemView = Item & {
   liveOutput?: string;
 };
 
+/**
+ * Something the server said about the session that isn't an item: a
+ * warning, a retry, an error, the loop guard, the goal's check. The TUI
+ * shows these as lines where they came; so does the window.
+ */
+export interface Notice {
+  key: string;
+  tone: 'warn' | 'error' | 'info' | 'ok';
+  text: string;
+  /** More, shown in the Verbose view only: a goal check's reason, as Claude Code shows it behind Ctrl+O. */
+  detail?: string;
+  /** A goal check, which the goal's indicator also shows. */
+  goalCheck?: boolean;
+  /** How many of the turn's items had come when it did: it shows after them. */
+  afterItems: number;
+}
+
 export interface TurnView {
   id: string;
   status: Turn['status'];
@@ -38,11 +63,40 @@ export interface TurnView {
   durationMs: number | null;
   error: string | null;
   items: ItemView[];
+  /** What the server said during it, live only: a resumed session has none. */
+  notices?: Notice[];
+}
+
+/** An MCP server's startup in this session, as `mcpServer/startupStatus/updated` last said. */
+export interface McpStartup {
+  status: McpServerStartupState;
+  error: string | null;
 }
 
 export interface TranscriptState {
   sessionId: string;
   turns: TurnView[];
+  /** What the server said between turns, with how many turns there were then. */
+  notices?: (Notice & { afterTurns: number })[];
+  /** The session's MCP servers' startup, by name. */
+  mcp?: Record<string, McpStartup>;
+}
+
+/** What `turn/loopGuard` says, in the TUI's words (`protocol_text::loop_guard`). */
+export function loopGuardText(action: LoopGuardAction, detail: string): string {
+  return action === 'feedback'
+    ? `Loop detected: ${detail}. Asking the model to change course.`
+    : `Loop guard: ${detail}. Stopping; the model may not be able to do this task. Try a stronger model, or send a follow-up to continue.`;
+}
+
+/** What `session/goal/judged` says, in the TUI's words; its reason goes apart. */
+export function goalVerdictText(verdict: GoalVerdict): string {
+  return verdict === 'met' ? 'Goal check: met.' : verdict === 'notYet' ? 'Goal check: not met yet.' : 'Goal check: impossible.';
+}
+
+/** What `session/goal/held` says, in the TUI's words. */
+export function goalHeldText(turns: number): string {
+  return `Goal on hold: ${turns} turns in a row called no tool. It goes on after your next message, or /goal resume.`;
 }
 
 /** A running command's output kept for the window, at most. */
@@ -57,6 +111,7 @@ function turnView(turn: Turn, before?: TurnView): TurnView {
     error: turn.error?.message ?? null,
     // A turn's items as the server has them; the live ones if it sent none.
     items: turn.items?.length ? turn.items.map((item) => merge(item, before)) : (before?.items ?? []),
+    notices: before?.notices,
   };
 }
 
@@ -101,11 +156,61 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
     all[at] = { ...turn, items };
   };
 
+  let notices: TranscriptState['notices'] | null = null;
+  let mcp: TranscriptState['mcp'] | null = null;
+  /** A notice on turn `turnId`, after the items it has so far. */
+  const turnNotice = (turnId: string, tone: Notice['tone'], text: string, more: Partial<Notice> = {}) => {
+    const at = turnFor(turnId);
+    const all = edit();
+    const turn = all[at];
+    const had = turn.notices ?? [];
+    const notice = { key: `${turn.id}-notice-${had.length}`, tone, text, afterItems: turn.items.length, ...more };
+    all[at] = { ...turn, notices: [...had, notice] };
+  };
+  /** A notice for the running turn, or between turns when none runs. */
+  const sessionNotice = (tone: Notice['tone'], text: string) => {
+    const all = turns ?? state.turns;
+    const last = all.at(-1);
+    if (last?.status === 'inProgress') return turnNotice(last.id, tone, text);
+    notices ??= (state.notices ?? []).slice();
+    notices.push({ key: `session-notice-${notices.length}`, tone, text, afterItems: 0, afterTurns: all.length });
+  };
+
   for (const message of batch) {
     const p = message.params as Record<string, unknown> | undefined;
     if (!p || p.sessionId !== state.sessionId) continue;
     const turnId = p.turnId as string;
     switch (message.method) {
+      // A retry is said as it happens; an error that ends a turn also ends
+      // it failed, whose line says the same once.
+      case 'error': {
+        const text = (p.error as { message: string }).message;
+        if (p.willRetry) {
+          if (turnId) turnNotice(turnId, 'warn', text);
+          else sessionNotice('warn', text);
+        } else if (turnId) turnNotice(turnId, 'error', text);
+        else sessionNotice('error', text);
+        break;
+      }
+      case 'warning':
+        sessionNotice('warn', p.message as string);
+        break;
+      case 'turn/loopGuard':
+        turnNotice(turnId, 'warn', loopGuardText(p.action as LoopGuardAction, p.detail as string));
+        break;
+      case 'session/goal/judged': {
+        const verdict = p.verdict as GoalVerdict;
+        const reason = (p.reason as string | null | undefined) ?? undefined;
+        turnNotice(turnId, verdict === 'notYet' ? 'info' : 'ok', goalVerdictText(verdict), { detail: reason, goalCheck: true });
+        break;
+      }
+      case 'session/goal/held':
+        turnNotice(turnId, 'warn', goalHeldText(p.turns as number));
+        break;
+      case 'mcpServer/startupStatus/updated':
+        mcp ??= { ...(state.mcp ?? {}) };
+        mcp[p.name as string] = { status: p.status as McpServerStartupState, error: (p.error as string | null) ?? null };
+        break;
       case 'turn/started':
       case 'turn/completed': {
         const turn = p.turn as Turn;
@@ -150,7 +255,17 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         break;
     }
   }
-  return turns ? { ...state, turns } : state;
+  if (!turns && !notices && !mcp) return state;
+  return { ...state, turns: turns ?? state.turns, notices: notices ?? state.notices, mcp: mcp ?? state.mcp };
+}
+
+/** The goal's latest check in `state`, with its reason, for the goal's indicator. */
+export function lastGoalCheck(state: TranscriptState | null): Notice | null {
+  for (const turn of [...(state?.turns ?? [])].reverse()) {
+    const check = [...(turn.notices ?? [])].reverse().find((n) => n.goalCheck);
+    if (check) return check;
+  }
+  return null;
 }
 
 /** The turn running now, if one is. */
@@ -333,7 +448,7 @@ export type Row =
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
   | { kind: 'message'; key: string; text: string; streaming: boolean }
   | { kind: 'compaction'; key: string; text: string }
-  | { kind: 'note'; key: string; text: string; tone: 'stopped' | 'error' };
+  | { kind: 'note'; key: string; text: string; tone: 'stopped' | Notice['tone'] };
 
 /** Claude Code's desktop views, which Ctrl+O cycles. */
 export type View = 'normal' | 'thinking' | 'verbose';
@@ -391,9 +506,26 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     turn.items.filter((item): item is ToolCall => item.parentItemId === id && item.type === 'toolCall');
   const running = turn.status === 'inProgress';
   const rows: Row[] = [];
+  // The turn's notices, each after the items that had come before it.
+  const notices = (turn.notices ?? []).slice().sort((a, b) => a.afterItems - b.afterItems);
+  let shown = 0;
+  /** The notices that came before item `index` (all of them, at the end). */
+  const noticesBefore = (index: number, close: () => void) => {
+    while (shown < notices.length && notices[shown].afterItems <= index) {
+      close();
+      const n = notices[shown++];
+      const text = view === 'verbose' && n.detail ? `${n.text} ${n.detail}` : n.text;
+      rows.push({ kind: 'note', key: n.key, text, tone: n.tone });
+    }
+  };
+  const indexOf = (item: ItemView) => turn.items.indexOf(item);
 
   if (view === 'verbose') {
-    for (const item of top) rows.push(...verboseRows(item, children));
+    for (const item of top) {
+      noticesBefore(indexOf(item), () => {});
+      rows.push(...verboseRows(item, children));
+    }
+    noticesBefore(Number.POSITIVE_INFINITY, () => {});
   } else {
     // Normal and Thinking fold tool work, as Claude Code's desktop app does:
     // the calls between two things said become one row that says what was
@@ -409,6 +541,8 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       group = null;
     };
     for (const item of top) {
+      // A notice splits a row of tool work, as the TUI breaks its run.
+      noticesBefore(indexOf(item), closeGroup);
       if (item.type === 'reasoning') {
         // Thinking shows in the Thinking view only, where it came; in Normal
         // it's left out and doesn't split a row of tool work.
@@ -453,11 +587,16 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       // `exitedReviewMode` repeats the findings the reply after it gives.
     }
     closeGroup();
+    noticesBefore(Number.POSITIVE_INFINITY, closeGroup);
   }
 
   if (turn.status === 'interrupted') rows.push({ kind: 'note', key: `${turn.id}-end`, text: 'Stopped', tone: 'stopped' });
   if (turn.status === 'failed') {
-    rows.push({ kind: 'note', key: `${turn.id}-end`, text: turn.error ?? 'The turn failed', tone: 'error' });
+    const text = turn.error ?? 'The turn failed';
+    // Said already, by the error that ended it.
+    if (!notices.some((n) => n.tone === 'error' && n.text === text)) {
+      rows.push({ kind: 'note', key: `${turn.id}-end`, text, tone: 'error' });
+    }
   }
   return rows;
 }

@@ -79,6 +79,8 @@ interface KodaBridge {
   retry(): Promise<void>;
   relaunch(): Promise<void>;
   update(): Promise<string | null>;
+  /** What the server said that belongs to no session, since it connected (`serverNotes.ts`). */
+  serverNotes(): Promise<RpcMessage[]>;
   onUpdate(listener: (version: string) => void): () => void;
 }
 

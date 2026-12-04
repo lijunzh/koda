@@ -127,6 +127,8 @@ contextBridge.exposeInMainWorld('koda', {
   relaunch: () => ipcRenderer.invoke('koda:relaunch'),
   /** The version of a newer Koda installed since the app started, or null. */
   update: () => ipcRenderer.invoke('koda:update'),
+  /** What the server said that belongs to no session, since it connected. */
+  serverNotes: () => ipcRenderer.invoke('koda:serverNotes'),
   /** Called with that version when one is found. Returns a function that stops it. */
   onUpdate: (listener: (version: string) => void) => {
     const handler = (_event: IpcRendererEvent, version: string) => listener(version);
