@@ -150,6 +150,8 @@ pub mod trust;
 pub mod turn_context;
 /// The turn's edits as one diff (`turn/diff/updated`).
 pub mod turn_diff;
+/// A user's turn input made into the model's message.
+pub mod user_input;
 /// Content the agent reads but the user didn't write: `koda-providers`'s,
 /// under its old path.
 pub use koda_providers::untrusted;

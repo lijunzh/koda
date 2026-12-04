@@ -69,6 +69,7 @@ async fn make_session(env: &Env, provider: Box<dyn LlmProvider>) -> (KodaSession
         event_forwarder: None,
         queued_steers: Vec::new(),
         output_schema: None,
+        sent_folder_instructions: Default::default(),
     };
     (session, cancel)
 }
