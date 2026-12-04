@@ -606,22 +606,9 @@ impl From<bool> for ToolOutcome {
     }
 }
 
-/// What set off a compaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CompactionTrigger {
-    /// Context passed the auto-compact threshold before a model call.
-    Threshold,
-    /// The provider rejected a request as too long.
-    Overflow,
-    /// The estimate was past the window, so history was dropped unsummarized.
-    Window,
-    /// The client asked for it (`/compact`, `session/compact/start`).
-    Manual,
-    /// The turn's final reply left the context past the after-turn
-    /// threshold (`model_post_turn_compact_threshold_percent`).
-    PostTurn,
-}
+/// The protocol's own enum (`koda_protocol::item::CompactionTrigger`), as [`TrustMode`](crate::trust::TrustMode) is:
+/// core and the wire use one type where the two were the same.
+pub use koda_protocol::item::CompactionTrigger;
 
 /// How far a compaction got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -651,33 +638,13 @@ pub enum CompactionStatus {
     },
 }
 
-/// Why a model call is being retried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryReason {
-    /// The provider said to slow down.
-    RateLimit,
-    /// A connection failed or timed out.
-    Network,
-    /// The provider answered with a server error.
-    ServerError,
-    /// The reply's stream failed partway. Whatever it had shown is discarded.
-    StreamFailed,
-    /// The provider rejected the context as too long; it was compacted first.
-    ContextOverflow,
-    /// The model returned nothing.
-    EmptyResponse,
-}
+/// The protocol's own enum (`koda_protocol::server::RetryReason`), as [`TrustMode`](crate::trust::TrustMode) is:
+/// core and the wire use one type where the two were the same.
+pub use koda_protocol::server::RetryReason;
 
-/// What the loop guard did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LoopGuardAction {
-    /// It told the model to change course, and the turn goes on.
-    Feedback,
-    /// The model ignored that, so the turn stops.
-    Stop,
-}
+/// The protocol's own enum (`koda_protocol::turn::LoopGuardAction`), as [`TrustMode`](crate::trust::TrustMode) is:
+/// core and the wire use one type where the two were the same.
+pub use koda_protocol::turn::LoopGuardAction;
 
 /// Token and call counts, for one model call or added up over a turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
