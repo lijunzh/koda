@@ -3,7 +3,7 @@
 // context is, what it changed, what runs in the background and its MCP
 // servers. The goal shows above the prompt box (`GoalIndicator`), as Claude
 // Code shows its own. It replaces the bar that sat above the conversation.
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { ContextBreakdown, GitInfo, McpServerStatus } from '../protocol/types.gen';
 import { call } from './bridge';
 import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
@@ -33,9 +33,30 @@ interface Props {
   archived?: boolean;
   /** Over the conversation, as Claude's panel is while the side panel is open. */
   floating?: boolean;
+  /** The session folder's instruction file (`AGENTS.md`, say), if it has one. */
+  instructionFile?: string | null;
+  /** Open the instruction file, ask the model to draft one, or open Koda's notes. */
+  onInstructions?(file: string): void;
+  onDraftInstructions?(): void;
+  onMemory?(): void;
 }
 
-export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, working, onChanges, archived, floating }: Props) {
+export function SessionDetails({
+  sessionId,
+  folder,
+  gitInfo,
+  controls,
+  transcript,
+  diffs,
+  working,
+  onChanges,
+  archived,
+  floating,
+  instructionFile,
+  onInstructions,
+  onDraftInstructions,
+  onMemory,
+}: Props) {
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   // The session's servers, as they stand; listed again as one starts, is
@@ -84,7 +105,27 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
   const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
   return (
     <aside className={floating ? 'details floating' : 'details'} data-testid="details" aria-label="Activity panel">
-      <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo} />
+      <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo}>
+        {!archived && onMemory && (
+          <div className="env-links" data-testid="env-memory">
+            {instructionFile ? (
+              <button className="env-row" title={`Open ${instructionFile} in Files`} onClick={() => onInstructions?.(instructionFile)}>
+                Instructions <span className="meta">· {instructionFile}</span>
+              </button>
+            ) : (
+              <p className="env-row">
+                Instructions <span className="meta">· none</span>{' '}
+                <button className="link" onClick={onDraftInstructions}>
+                  Draft for me
+                </button>
+              </p>
+            )}
+            <button className="env-row" title="View and edit Koda's notes" onClick={onMemory}>
+              Memory <span className="meta">· Koda's notes</span>
+            </button>
+          </div>
+        )}
+      </EnvironmentCard>
 
       <section className="card">
         <h2>Context</h2>
@@ -206,7 +247,18 @@ export function mcpState(
  * menu: Show in Finder, Copy path or branch name, Open in terminal. The
  * model isn't here: it shows under the prompt box.
  */
-function EnvironmentCard({ sessionId, folder, gitInfo }: { sessionId: string; folder: string | null; gitInfo: GitInfo | null }) {
+function EnvironmentCard({
+  sessionId,
+  folder,
+  gitInfo,
+  children,
+}: {
+  sessionId: string;
+  folder: string | null;
+  gitInfo: GitInfo | null;
+  /** Instructions and Memory, as Claude Code's card shows them. */
+  children?: ReactNode;
+}) {
   const [vault, setVault] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -253,6 +305,7 @@ function EnvironmentCard({ sessionId, folder, gitInfo }: { sessionId: string; fo
           </span>
         </MenuButton>
       ))}
+      {children}
       {error && <p className="problem">{error}</p>}
     </section>
   );

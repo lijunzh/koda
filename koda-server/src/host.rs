@@ -736,6 +736,14 @@ impl Host {
                 let _ = reply.send(added.and_then(to_json));
                 return;
             }
+            ClientRequest::SessionMemoryWrite { params, .. } => {
+                let written = match self.project_root(&params.session_id) {
+                    Ok(root) => crate::memory::write(root, params.scope, params.text).await,
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(written.and_then(to_json));
+                return;
+            }
             ClientRequest::SessionBackgroundTerminalsList { params, .. } => {
                 let listed = self
                     .agent(&params.session_id)

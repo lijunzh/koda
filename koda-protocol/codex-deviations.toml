@@ -45,6 +45,7 @@
 # remote branch's tip, and falls back to HEAD without a remote.
 "gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef added"
 "session/memory/add" = "Koda's memory notes, written by the user"
+"session/memory/write" = "Koda's memory notes edited whole by the user, as Claude Code's desktop app edits its auto memory; through the host's one locked notes writer. Codex's memories come only from its pipeline"
 "session/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
 "session/goal/held" = "Koda's goal: held after turns without progress"
 "session/goal/judged" = "Koda's goal: the judge's verdict on a turn"

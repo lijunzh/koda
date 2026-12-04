@@ -3268,6 +3268,29 @@ async fn memory_requests_read_and_save_the_notes_the_model_reads() {
             .contains("prefer short replies")
     );
 
+    // A person's edit replaces the notes whole (`session/memory/write`),
+    // and the model's next save merges into what they wrote.
+    let edited = koda
+        .client
+        .request::<methods::SessionMemoryWrite>(
+            koda_client::protocol::memory::SessionMemoryWriteParams {
+                session_id: koda.session.clone(),
+                scope: MemoryScope::Project,
+                text: "## Build\nuse nextest\n\n## Style\nshort functions\n".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited.path, notes[0].path);
+    let project = koda.read_memory().await.unwrap().notes[0]
+        .text
+        .clone()
+        .unwrap();
+    assert_eq!(
+        project,
+        "## Build\nuse nextest\n\n## Style\nshort functions\n"
+    );
+
     // Blank text and a session that isn't open are refused.
     let blank = server_error(koda.add_memory(MemoryScope::Global, "  ").await);
     assert!(blank.message.contains("blank"), "{blank:?}");

@@ -52,6 +52,12 @@ pub enum InApp {
     No,
 }
 
+/// What `/init` asks the model, as Codex's `/init` and Claude Code's do:
+/// write the project's instruction file for coding agents. A file beside
+/// this one, so the desktop app's `/init` and its **Draft for me** send the
+/// same words as the TUI's.
+pub const INIT_PROMPT: &str = include_str!("init_prompt.txt");
+
 static COMMANDS: LazyLock<Vec<SlashCommand>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("slash_commands.json"))
         .expect("slash_commands.json is a list of commands")

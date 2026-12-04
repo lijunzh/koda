@@ -4908,6 +4908,43 @@
       ],
       "type": "object"
     },
+    "SessionMemoryWriteParams": {
+      "additionalProperties": false,
+      "description": "`session/memory/write`: the notes' whole text, as a person edited it,\nas Claude Code's desktop app lets one edit its auto memory. Written\nthrough the same locked writer as `session/memory/add` and\n`MemoryWrite`; empty text leaves the notes empty. Codex has no such\nmethod: its memories come only from its pipeline.",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/MemoryScope",
+          "description": "Whose notes."
+        },
+        "sessionId": {
+          "description": "An open session.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Their whole text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "scope",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SessionMemoryWriteResponse": {
+      "description": "The answer to `session/memory/write`.",
+      "properties": {
+        "path": {
+          "description": "The file written.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "SessionNameSetParams": {
       "additionalProperties": false,
       "description": "`session/name/set`: name a stored session, as Codex's `thread/name/set`\ndoes. The name replaces the title Koda takes from the first prompt, and\na later prompt doesn't replace it. `session/name/updated` follows.",
@@ -7762,6 +7799,14 @@
       },
       "result": {
         "$ref": "#/$defs/SessionMemoryReadResponse"
+      }
+    },
+    "session/memory/write": {
+      "params": {
+        "$ref": "#/$defs/SessionMemoryWriteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionMemoryWriteResponse"
       }
     },
     "session/name/set": {

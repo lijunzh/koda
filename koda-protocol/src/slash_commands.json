@@ -68,7 +68,7 @@
   {
     "name": "init",
     "description": "Have the model write AGENTS.md for this project",
-    "app": "later"
+    "app": "yes"
   },
   {
     "name": "key",
@@ -87,7 +87,7 @@
   {
     "name": "memory",
     "description": "View or save project and global memory",
-    "app": "later"
+    "app": "yes"
   },
   {
     "name": "model",

@@ -28,6 +28,8 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/backgroundTerminals/clean',
   'session/backgroundTerminals/terminate',
   'session/memory/read',
+  // Koda's notes, edited whole: the server picks the file, the page only the text.
+  'session/memory/write',
   'session/context/read',
   'turn/interrupt',
   'modelProvider/list',

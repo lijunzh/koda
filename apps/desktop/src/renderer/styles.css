@@ -2907,3 +2907,64 @@ button.link {
 .rewind-list button.picked {
   background: var(--selected);
 }
+
+/* The Environment card's Instructions and Memory, as Claude Code's. */
+.env-links .env-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 2px 0;
+}
+.env-links p.env-row {
+  margin: 4px 0;
+}
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* Koda's notes, to edit (`NotesEditor`). */
+.notes-editor {
+  width: min(760px, calc(100vw - 80px));
+  height: min(560px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.notes-editor > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.notes-editor .segmented button.selected {
+  background: var(--selected);
+}
+.notes-path {
+  margin: 8px 16px 0;
+}
+.notes-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.notes-editor > footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+
