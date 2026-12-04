@@ -389,10 +389,10 @@ fn write_note_within(path: &Path, entry: &str, wait: std::time::Duration) -> Res
 }
 
 /// Replace the notes file at `path` with `text`, as a person edited it, through
-/// the same lock as every other write ([`update::update`]).
+/// the same lock as every other write (the crate's one notes writer).
 ///
-/// Blocks on that lock for up to [`update::LOCK_WAIT`] and on disk: an
-/// async caller runs it with `spawn_blocking`.
+/// Blocks on that lock for a few seconds at most and on disk: an async
+/// caller runs it with `spawn_blocking`.
 pub fn replace_notes(path: &Path, text: &str) -> Result<()> {
     update::update(path, update::LOCK_WAIT, |_| text.to_string())?;
     tracing::info!("Replaced {}", path.display());
