@@ -10,6 +10,7 @@ import {
   pickFiles,
   searchFiles,
   Vouched,
+  vouchImagesIn,
 } from '../src/main/attachments';
 import { atQuery, inputFor, mentionText, withMention } from '../src/renderer/attach';
 
@@ -137,6 +138,24 @@ describe('what the main process hands the page', () => {
     for (const sent of ['/w/b.rs', '/w/other.png', '/etc/passwd', 7, null]) {
       await expect(thumbnail(all, vouched, sent), String(sent)).rejects.toThrow('refused');
     }
+  });
+
+  it('makes a thumbnail of an image a transcript the server sent carries, after a restart', async () => {
+    const { all } = deps({ '/w/old.png': 'file', '/w/other.png': 'file' });
+    const vouched = new Vouched();
+    vouchImagesIn(vouched, {
+      data: [{ items: [{ type: 'userMessage', content: [{ type: 'text', text: 'look' }, { type: 'localImage', path: '/w/old.png' }] }] }],
+    });
+    expect(await thumbnail(all, vouched, '/w/old.png')).toBe('data:image/png;base64,/w/old.png');
+    await expect(thumbnail(all, vouched, '/w/other.png')).rejects.toThrow('refused');
+  });
+
+  it('vouches only the images of a user message, not an image named elsewhere', () => {
+    const vouched = new Vouched();
+    vouchImagesIn(vouched, {
+      data: [{ type: 'agentMessage', text: 'see', content: [{ type: 'localImage', path: '/w/agent.png' }] }],
+    });
+    expect(vouched.has('/w/agent.png')).toBe(false);
   });
 
   it("searches the session's folder for @, and vouches for what it found", async () => {

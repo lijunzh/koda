@@ -34,6 +34,7 @@ import {
   THUMBNAIL_SIZE,
   thumbnail,
   Vouched,
+  vouchImagesIn,
 } from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
 import { Connection } from './connection';
@@ -192,18 +193,23 @@ async function main() {
   // A server making way for a newer Koda: look now, not at the next focus.
   conn.on('status', (status) => status.state === 'updated' && void updates.check(true));
   ipcMain.handle('koda:update', guarded(() => updates.installed?.version ?? null));
-  conn.on('messages', (batch) => win?.webContents.send('koda:messages', batch));
-
   ipcMain.handle('koda:status', guarded(() => conn.status));
   ipcMain.handle('koda:serverNotes', guarded(() => conn.serverNotes));
   // The files this window may attach to a prompt (`attachments.ts`).
   const vouched = new Vouched();
+  conn.on('messages', (batch) => {
+    vouchImagesIn(vouched, batch);
+    win?.webContents.send('koda:messages', batch);
+  });
   ipcMain.handle(
     'koda:request',
     guarded((method: unknown, params: unknown) => {
       const why = refusal(method, params, vouched);
       if (why) throw new Error(`refused: ${why}`);
-      return conn.request(method as string, params ?? {});
+      return conn.request(method as string, params ?? {}).then((answer) => {
+        vouchImagesIn(vouched, answer);
+        return answer;
+      });
     }),
   );
   ipcMain.handle(

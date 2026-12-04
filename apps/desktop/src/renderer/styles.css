@@ -942,6 +942,8 @@ textarea {
   flex: 1;
   min-width: 0;
   overflow: auto;
+  /* Its visible width, for what must stay in view as the diff scrolls sideways */
+  container-type: inline-size;
 }
 .review-list {
   width: 220px;
@@ -3201,6 +3203,13 @@ button.link {
 }
 .review-finding {
   font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+  /* As wide as the pane shows, not as the longest line: it wraps there, and
+     stays in view as the diff scrolls sideways. */
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  max-width: 100cqw;
+  overflow-wrap: anywhere;
   padding: 8px 12px;
   background: var(--surface);
   border-top: 1px solid var(--border);
