@@ -601,7 +601,6 @@ pub(crate) async fn open(
             waiting: None,
             strikes: crate::goal::Strikes::default(),
             held: false,
-            folder_instructions: std::collections::HashSet::new(),
             check: None,
             checkin: crate::goal::CheckIn::default(),
             turns,
@@ -640,9 +639,6 @@ pub(crate) struct SessionTask {
     /// The last turn was interrupted: the goal waits for the user, as Claude
     /// Code's does, until a turn they start ends or they change the goal.
     held: bool,
-    /// The subfolders' instruction files already sent with a mentioned file,
-    /// each sent once while the session is open.
-    folder_instructions: std::collections::HashSet<std::path::PathBuf>,
     /// What the goal evaluator said remains after the last turn, for the
     /// next turn on the goal.
     check: Option<String>,
@@ -1251,54 +1247,26 @@ impl SessionTask {
             return Next::Idle;
         }
         // The model is sent the text parts in order, then what the other
-        // parts add; the item keeps the parts as sent.
+        // parts add (core's `user_message`); the item keeps the parts as
+        // sent.
         let text = koda_protocol::turn::text_of(&input);
-        let mut images: Vec<ImageData> = Vec::new();
-        let mut mentions: Vec<String> = Vec::new();
-        let mut skills: Vec<&str> = Vec::new();
-        for part in &input {
-            match part {
-                UserInput::Text { .. } => {}
-                UserInput::Image { url } => match koda_protocol::turn::data_url(url) {
-                    Some((media_type, data)) => images.push(ImageData {
-                        media_type: media_type.to_string(),
-                        base64: data.to_string(),
-                    }),
-                    None => {
-                        let _ = reply.send(Err(ErrorObject::new(
-                            codes::INVALID_PARAMS,
-                            "an image part's url must be a data: URL with base64 content",
-                        )));
-                        return Next::Idle;
-                    }
+        let made = self
+            .session
+            .user_message(
+                &input,
+                koda_core::user_input::InputContext {
+                    file_mentions: self.config.file_mentions,
+                    mcp: self.mcp.as_ref(),
+                    output_schema: output_schema.as_ref(),
                 },
-                UserInput::LocalImage { path } => {
-                    use koda_core::tools::mention::Mentioned;
-                    match self.session.agent.tools.read_mention(path).await {
-                        Mentioned::Image(image) => images.push(image),
-                        _ => {
-                            let _ = reply.send(Err(ErrorObject::new(
-                                codes::INVALID_PARAMS,
-                                format!("{path} isn't an image Koda can read"),
-                            )));
-                            return Next::Idle;
-                        }
-                    }
-                }
-                UserInput::Skill { name, .. } => skills.push(name),
-                UserInput::Mention { path, .. } => mentions.push(path.clone()),
+            )
+            .await;
+        let (message, images) = match made {
+            Ok(made) => (made.text, made.images),
+            Err(e) => {
+                let _ = reply.send(Err(ErrorObject::new(codes::INVALID_PARAMS, e.to_string())));
+                return Next::Idle;
             }
-        }
-        // Mentioned files are read here, on the host's machine, under the
-        // Read tool's rules; the model gets them after the text.
-        let message = self.with_mentions(&text, &mentions, &mut images).await;
-        let message = self.with_skills(message, &text, &skills);
-        let message = match &output_schema {
-            Some(schema) => format!(
-                "{message}\n\n{}",
-                koda_core::output_schema::instruction(schema)
-            ),
-            None => message,
         };
         self.session.output_schema = output_schema;
         let images = (!images.is_empty()).then_some(images);
@@ -1361,176 +1329,6 @@ impl SessionTask {
             .begin_turn(input, client_user_message_id.into_iter().collect());
         self.mark_turn_start(&turn_id, boundary).await;
         self.run_turn(turn_id, Work::Prompt(images)).await
-    }
-
-    /// `input` as the model is sent it: with each mentioned file's contents
-    /// after it, or a directory's listing, or why it wasn't read, unless the
-    /// config's `file_mentions` is off, when the model gets the paths to
-    /// read itself, as Codex leaves them. Mentioned images join `images`.
-    async fn with_mentions(
-        &mut self,
-        input: &str,
-        mentions: &[String],
-        images: &mut Vec<ImageData>,
-    ) -> String {
-        use koda_core::tools::mention::{Mentioned, mention_context};
-        if mentions.is_empty() {
-            return input.to_string();
-        }
-        if !self.config.file_mentions {
-            let paths: Vec<&str> = mentions.iter().map(String::as_str).collect();
-            return format!(
-                "{input}\n\n(Mentioned, not attached; read them if you need them: {})",
-                paths.join(", ")
-            );
-        }
-        let mut read = Vec::new();
-        let mut resources = Vec::new();
-        for mention in mentions {
-            if let Some((server, uri)) = self.resource_mention(mention).await {
-                resources.push(self.read_resource(server, uri, images).await);
-                continue;
-            }
-            match self.session.agent.tools.read_mention(mention).await {
-                Mentioned::Image(image) => images.push(image),
-                other => read.push((mention.clone(), other)),
-            }
-        }
-        let mut message = match mention_context(&read) {
-            Some(context) => format!("{input}\n\n{context}"),
-            None => input.to_string(),
-        };
-        for resource in resources {
-            message.push_str("\n\n");
-            message.push_str(&resource);
-        }
-        for instructions in self.folder_instructions_for(mentions) {
-            message.push_str("\n\n");
-            message.push_str(&instructions);
-        }
-        message
-    }
-
-    /// An `@server:uri` mention's server and URI, as Claude Code names an
-    /// MCP resource: one of the session's connected servers, a colon, and a
-    /// URI with a scheme. Anything else is a path.
-    async fn resource_mention<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
-        let (server, uri) = path.split_once(':')?;
-        if !uri.contains("://") {
-            return None;
-        }
-        let mcp = self.mcp.as_ref()?;
-        mcp.read()
-            .await
-            .is_connected(server)
-            .then_some((server, uri))
-    }
-
-    /// Read MCP resource `uri` from `server` for the model, as Claude Code
-    /// attaches a mentioned resource: its text, marked as data, as MCP
-    /// results are; an image goes with the turn's images.
-    async fn read_resource(&self, server: &str, uri: &str, images: &mut Vec<ImageData>) -> String {
-        use koda_core::mcp::client::ResourceContent;
-        /// The most of a resource's text sent, as Read's own cap keeps a
-        /// mention from filling the window.
-        const MAX_CHARS: usize = 100_000;
-        let open = format!("<resource server=\"{server}\" uri=\"{uri}\">");
-        let Some(mcp) = self.mcp.as_ref() else {
-            return format!("{open}\nNo MCP servers.\n</resource>");
-        };
-        let contents = match mcp.read().await.read_resource(server, uri).await {
-            Ok(contents) => contents,
-            Err(e) => return format!("{open}\nNot read: {e:#}\n</resource>"),
-        };
-        let mut parts = Vec::new();
-        for content in contents {
-            match content {
-                ResourceContent::Text { text, .. } => {
-                    let total = text.chars().count();
-                    let mut text: String = text.chars().take(MAX_CHARS).collect();
-                    if total > MAX_CHARS {
-                        text.push_str(&format!("\n[Cut at {MAX_CHARS} of {total} characters.]"));
-                    }
-                    parts.push(koda_core::untrusted::wrap(
-                        &format!("{server}:{uri}"),
-                        &text,
-                    ));
-                }
-                ResourceContent::Blob {
-                    mime_type: Some(mime),
-                    blob,
-                } if mime.starts_with("image/") => {
-                    images.push(ImageData {
-                        media_type: mime.clone(),
-                        base64: blob,
-                    });
-                    parts.push(format!("An image ({mime}), attached."));
-                }
-                ResourceContent::Blob { mime_type, blob } => parts.push(format!(
-                    "Binary content ({}, about {} bytes), not attached.",
-                    mime_type.as_deref().unwrap_or("unknown type"),
-                    blob.len() / 4 * 3
-                )),
-            }
-        }
-        if parts.is_empty() {
-            parts.push("It's empty.".to_string());
-        }
-        format!("{open}\n{}\n</resource>", parts.join("\n"))
-    }
-
-    /// The instruction files of the subfolders holding the mentioned paths
-    /// that this session hasn't sent yet, as Claude Code adds the `CLAUDE.md`
-    /// of an `@` file's folder and the folders above it: root first, each
-    /// once.
-    fn folder_instructions_for(&mut self, mentions: &[String]) -> Vec<String> {
-        let root = self.session.agent.project_root.clone();
-        let shown_root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        let mut found = Vec::new();
-        for mention in mentions {
-            let path = std::path::Path::new(mention);
-            for file in koda_core::memory::nested_instruction_files(&root, path) {
-                if !self.folder_instructions.insert(file.clone()) {
-                    continue;
-                }
-                let Ok(content) = std::fs::read_to_string(&file) else {
-                    continue;
-                };
-                let shown = file.strip_prefix(&shown_root).unwrap_or(&file);
-                let folder = shown.parent().unwrap_or(shown);
-                found.push(koda_core::prompt::folder_instructions_context(
-                    &shown.display().to_string(),
-                    &folder.display().to_string(),
-                    &content,
-                ));
-            }
-        }
-        found
-    }
-
-    /// `message` with the instructions of each skill the user named after it,
-    /// as Codex sends a `$name` skill: those picked (`skill` parts), then each
-    /// `$name` in `input` that names one. A model-only skill
-    /// (`user_invocable: false`) isn't the user's to load, and a `$name` that
-    /// names no skill stays text.
-    fn with_skills(&self, message: String, input: &str, picked: &[&str]) -> String {
-        let registry = &self.session.agent.tools.skill_registry;
-        let mut names: Vec<&str> = picked.to_vec();
-        for name in koda_core::skills::mentioned_names(input) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        let blocks: Vec<String> = names
-            .into_iter()
-            .filter_map(|name| registry.get(name))
-            .filter(|skill| skill.meta.user_invocable)
-            .map(koda_core::skills::mention_block)
-            .collect();
-        if blocks.is_empty() {
-            return message;
-        }
-        format!("{message}\n\n{}", blocks.join("\n\n"))
     }
 
     /// Run a turn to its end, reading the client's commands meanwhile.

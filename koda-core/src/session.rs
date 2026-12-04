@@ -293,6 +293,10 @@ pub struct KodaSession {
     /// `turn/start` that gave one (`koda exec --output-schema`); a
     /// `turn/start` without one clears it.
     pub output_schema: Option<serde_json::Value>,
+    /// The subfolders' instruction files already sent with a mentioned
+    /// path, each sent once while the session is open
+    /// ([`Self::user_message`]).
+    pub sent_folder_instructions: std::collections::HashSet<std::path::PathBuf>,
 }
 
 impl KodaSession {
@@ -398,6 +402,7 @@ impl KodaSession {
             event_forwarder: None,
             queued_steers: Vec::new(),
             output_schema: None,
+            sent_folder_instructions: Default::default(),
         }
     }
 
