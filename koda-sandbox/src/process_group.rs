@@ -318,11 +318,25 @@ mod tests {
     /// waited for the leader to die before killing again, which it can only
     /// see in a child of its own (and only for 100 ms), so such a group got
     /// one kill, and on macOS a job forked during it lived on.
+    ///
+    /// Bounded by time as well as count: 600 rounds took 39-45 s on macOS CI,
+    /// near nextest's 60 s limit, and timed out there. The bug showed in
+    /// about 6% of rounds, so the 100 rounds always run (four passes over
+    /// the delays) still catch it almost surely; on a fast machine all 600
+    /// run.
     #[test]
     fn a_group_led_by_another_s_child_killed_mid_fork_leaves_nothing() {
         use std::io::BufRead as _;
+        const ROUNDS: u64 = 600;
+        const AT_LEAST: u64 = 100;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut rounds = 0;
         // 81321 and 81322 s: no other test sleeps that long, so pgrep finds only these.
-        for i in 0..600u64 {
+        for i in 0..ROUNDS {
+            if i >= AT_LEAST && std::time::Instant::now() >= deadline {
+                break;
+            }
+            rounds += 1;
             // `set -m` gives the job a group of its own, led by the inner
             // shell: the outer shell's child, not ours. `$!` is that group.
             let mut outer = std::process::Command::new("bash")
@@ -345,6 +359,7 @@ mod tests {
             assert!(kill_group(leader), "the group was still running");
             outer.wait().unwrap();
         }
+        eprintln!("{rounds} rounds");
         assert_none_left("^sleep 8132[12]$");
     }
 }
