@@ -237,6 +237,12 @@ unknown key in `-c` stops the run instead.
 # macOS: let commands listen on any local port and reach any port on
 # localhost, not only the servers Koda started. Unset: false.
 # allow_local_binding = true
+
+# [sandbox.network.domains]
+# Hosts sandboxed commands reach without asking ("allow") or never reach
+# ("deny"), as Codex's network.domains. GitHub asks unless allowed here.
+# "github.com" = "allow"
+# "api.github.com" = "allow"
 ```
 
 ## A starting point

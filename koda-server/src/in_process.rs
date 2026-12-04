@@ -140,6 +140,8 @@ pub async fn launch(
     koda_core::sandbox::set_local_binding_configured(
         loaded.config.sandbox.allow_local_binding.unwrap_or(false),
     );
+    let (allowed, denied) = loaded.config.sandbox.network.split();
+    koda_core::sandbox::set_network_domains(allowed, denied);
     // Stored API keys reach the sessions through the environment; one
     // already set there wins.
     if let Err(e) = koda_core::keystore::inject_into_env(&db).await {

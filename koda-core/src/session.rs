@@ -326,9 +326,18 @@ impl KodaSession {
         // An unlisted host asks the session's client, for the command that
         // reached for it (`crate::network_approval`), as Codex's managed
         // proxy asks.
-        let filter = dev_allowlist_filter()
-            .clone()
-            .with_asker(agent.tools.network_approvals());
+        // The user's `[sandbox.network.domains]` go over the list; a bad
+        // pattern leaves them all out (the config warning names it).
+        let (allowed, denied) = crate::sandbox::network_domains();
+        let base = dev_allowlist_filter().clone();
+        let filter = match base.clone().with_domains(&allowed, &denied) {
+            Ok(filter) => filter,
+            Err(e) => {
+                tracing::warn!("[sandbox.network.domains] left out: {e:#}");
+                base
+            }
+        }
+        .with_asker(agent.tools.network_approvals());
         let proxy = match BuiltInProxy::new(filter.clone()).spawn().await {
             Ok(handle) => {
                 agent.tools.set_proxy_port(Some(handle.port));

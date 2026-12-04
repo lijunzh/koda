@@ -403,6 +403,32 @@ allow_local_binding = true
     assert!(err.contains("line 1"), "{err}");
 }
 
+/// `[sandbox.network.domains]`, as Codex's `network.domains`: a host
+/// pattern to `"allow"` or `"deny"`.
+#[test]
+fn network_domains_are_allowed_or_denied() {
+    let (_dir, file) = file_with(
+        r#"
+[sandbox.network.domains]
+"github.com" = "allow"
+"*.example.com" = "allow"
+"pypi.org" = "deny"
+"#,
+    );
+    let loaded = file.load().unwrap();
+    assert!(loaded.unknown_keys.is_empty(), "{:?}", loaded.unknown_keys);
+    let config = loaded.config;
+    let (allowed, denied) = config.sandbox.network.split();
+    assert_eq!(allowed, ["*.example.com", "github.com"]);
+    assert_eq!(denied, ["pypi.org"]);
+
+    let (_dir2, bad) = file_with(
+        "[sandbox.network.domains]
+\"github.com\" = \"maybe\"\n",
+    );
+    assert!(bad.load().is_err());
+}
+
 #[test]
 fn overrides_parse_as_toml_or_as_text() {
     let o = parse_override("model_context_window=65536").unwrap();
