@@ -269,8 +269,8 @@ async fn a_request_with_no_room_left_falls_back_to_text() {
 async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
     let env = env_with_history("high").await;
     let history = env.db.load_context(&env.session_id).await.unwrap();
-    // About 32,000 tokens of a 40,000 window: some 8,000 left, under the
-    // 10,000 the text keeps for the reply.
+    // About 32,000 tokens of a 44,000 window: some 12,000 left, enough to
+    // try the conversation, under the 11,000 cap's double for a retry.
     let system = ChatMessage::text("system", &"You are Koda. ".repeat(8_000));
     let messages =
         koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
@@ -282,7 +282,7 @@ async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
     let result = compact::compact_session_with_provider(
         &env.db,
         &env.session_id,
-        40_000,
+        44_000,
         &env.config.model_settings,
         &provider,
         Some(ConversationRequest {
@@ -373,4 +373,38 @@ async fn the_instruction_says_which_messages_stay() {
         text.contains("messages of the conversation, from the one that begins"),
         "{text}"
     );
+}
+
+/// A conversation that leaves the reply less than 8K tokens goes as text at
+/// once: on a local model the summary takes 2.5-4.6K tokens, and an attempt
+/// with less room was cut off every time, 40-70 s wasted before the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_leaving_under_8k_goes_as_text_at_once() {
+    let env = env_with_history("high").await;
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    // About 32,000 tokens of a 38,000 window: some 6,000 left.
+    let system = ChatMessage::text("system", &"You are Koda. ".repeat(8_000));
+    let messages =
+        koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
+    let provider = Recording::default();
+
+    compact::compact_session_with_provider(
+        &env.db,
+        &env.session_id,
+        38_000,
+        &env.config.model_settings,
+        &provider,
+        Some(ConversationRequest {
+            messages: &messages,
+            tool_defs: &[tool("Read")],
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let sent = provider.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "no conversation attempt first");
+    assert!(!sent[0].streamed);
+    assert_eq!(sent[0].messages.len(), 1, "the text, in one message");
 }

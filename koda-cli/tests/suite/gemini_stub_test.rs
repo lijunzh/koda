@@ -177,7 +177,9 @@ async fn compaction_leaves_the_system_prompt_alone() {
         .args(["exec", "Read the notes"])
         .args(["--provider", "gemini", "--model", "gemini-flash-latest"])
         .args(["--base-url", &server.url()])
-        .args(["--max-context-tokens", "32000"])
+        // Large enough that the summary has the 8K of room the conversation
+        // shape needs at the 85% trigger.
+        .args(["--max-context-tokens", "120000"])
         .arg("--project-root")
         .arg(tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path())
@@ -253,7 +255,7 @@ async fn compaction_leaves_the_system_prompt_alone() {
         &log,
         "context assembled",
         &[
-            "window=32000",
+            "window=120000",
             "percent=",
             "tool_chars=",
             "tool_calls_chars=",

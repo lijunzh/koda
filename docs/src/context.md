@@ -26,9 +26,10 @@ When usage reaches **85%**, Koda automatically compacts the session:
    summary after the conversation itself, with the same instructions, tools
    and effort, as Codex asks, so a model server reuses what it has already
    read instead of reading the whole conversation again. It is told which
-   newest messages stay, so its summary needn't repeat them. If the server
-   refuses that request as too long, or the summary is cut off with no room
-   left in the window to ask again, the older part goes as text instead:
+   newest messages stay, so its summary needn't repeat them. If that
+   request would leave the reply less than 8K tokens, if the server refuses
+   it as too long, or if the summary is cut off with no room left in the
+   window to ask again, the older part goes as text instead:
    oldest messages dropped until it fits beside a quarter of the window
    (4K to 32K tokens) kept for thinking and the summary
 3. The old messages are archived in the DB and the summary takes their place
