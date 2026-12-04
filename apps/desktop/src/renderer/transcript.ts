@@ -504,6 +504,30 @@ const words = (value: unknown) => (typeof value === 'string' ? value.trim() : ''
  * it: from the turn's last `WrapUp` call, once the turn has completed, and
  * only when it asks something (a recap alone draws no box, as in Claude's).
  */
+/** A plan Plan mode proposed: its text, in its reply's `<proposed_plan>` block, and its turn. */
+export interface ProposedPlan {
+  turnId: string;
+  text: string;
+}
+
+const PROPOSED_PLAN = /<proposed_plan>\s*([\s\S]*?)\s*<\/proposed_plan>/;
+
+/**
+ * The latest plan the model proposed, as the TUI draws a `<proposed_plan>`
+ * block (Codex's Plan mode): from a completed turn's last reply that has
+ * one, while no later turn has followed it.
+ */
+export function proposedPlan(turns: readonly TurnView[]): ProposedPlan | null {
+  const turn = turns.at(-1);
+  if (!turn || turn.status !== 'completed') return null;
+  for (const item of [...turn.items].reverse()) {
+    if (item.type !== 'agentMessage' || item.parentItemId) continue;
+    const found = PROPOSED_PLAN.exec(item.text);
+    if (found?.[1].trim()) return { turnId: turn.id, text: found[1].trim() };
+  }
+  return null;
+}
+
 export function nextStep(turns: readonly TurnView[]): NextStep | null {
   const turn = turns.at(-1);
   if (!turn || turn.status !== 'completed') return null;

@@ -278,8 +278,8 @@ Two buttons at the top right open what sits beside the conversation. The
 tab in front is outlined, and each closes from the ✕ that shows when you
 point at it. **+** lists every pane with its shortcut: **Changes**
 (Shift+Cmd+D), **Browser** (Shift+Cmd+B), **Files** (Shift+Cmd+F) and
-**Terminal** (Cmd+J), then **Side chat** (Cmd+;) and
-**Background tasks**; with none open, the panel lists them. A pane behind
+**Terminal** (Cmd+J), then **Side chat** (Cmd+;),
+**Background tasks** and **Plan**; with none open, the panel lists them. A pane behind
 another tab keeps going: a shell keeps running, a side chat keeps
 answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
@@ -293,6 +293,13 @@ red. A command's row opens to show the whole command and its folder, with
 **Stop** while it runs; ten finished show at first, then **Show more**, and
 the trash at the tab row's right clears them. Koda's server lists only what
 still runs, so the app keeps what finished while it is open.
+
+**Plan**, as Claude Code's Plan pane, holds the plan Plan mode proposed (the
+model's `<proposed_plan>`), and opens by itself when one comes, with the
+TUI's question, **Implement this plan?** **Yes, implement it** switches to
+Auto (the system dialog asks first, as switching always does) and sends
+"Implement the plan."; replying in the prompt box keeps planning. While a
+turn runs, the pane also shows its checklist.
 
 A sub-agent's row opens it in the **Sub-agent** pane, as Claude Code opens
 one: its own session, its prompt and what it does as it goes, drawn as the

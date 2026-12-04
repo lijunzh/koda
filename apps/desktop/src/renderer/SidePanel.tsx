@@ -8,7 +8,7 @@
 // be opened. Every open pane stays drawn, the ones behind hidden, so a
 // shell or a side chat goes on while another tab is in front. Koda's
 // panes, in Claude's order: Changes, Browser, Files, Terminal; Side chat,
-// Background tasks.
+// Background tasks, Plan.
 import type { ReactNode } from 'react';
 import {
   ChangesIcon,
@@ -18,6 +18,7 @@ import {
   ExpandIcon,
   FolderIcon,
   GlobeIcon,
+  ListIcon,
   PanelIcon,
   PlusIcon,
   TasksIcon,
@@ -25,7 +26,7 @@ import {
 } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
-export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'agent';
+export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'plan' | 'agent';
 
 export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: ReactNode; group: number }> = [
   { kind: 'changes', label: 'Changes', keys: '⇧⌘D', icon: <ChangesIcon />, group: 0 },
@@ -34,6 +35,7 @@ export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: R
   { kind: 'terminal', label: 'Terminal', keys: '⌘J', icon: <TerminalIcon />, group: 0 },
   { kind: 'side', label: 'Side chat', keys: '⌘;', icon: <ChatIcon />, group: 1 },
   { kind: 'background', label: 'Background tasks', keys: '', icon: <TasksIcon />, group: 1 },
+  { kind: 'plan', label: 'Plan', keys: '', icon: <ListIcon />, group: 1 },
 ];
 
 export interface SideState {
