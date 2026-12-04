@@ -127,9 +127,6 @@
 "Item.contextCompaction.status" = "Koda's compaction item says what it did"
 "Item.contextCompaction.summaryTokens" = "Koda's compaction item says what it did"
 "Item.contextCompaction.trigger" = "Koda's compaction item says what it did"
-"ItemStartedNotification.parentItemId" = "A sub-agent's items arrive in its parent's session, under the call that started it; Codex's sub-agents are threads of their own"
-"ItemCompletedNotification.parentItemId" = "A sub-agent's items arrive in its parent's session"
-"TurnItem.parentItemId" = "A sub-agent's items are stored in its parent's turn"
 # A stored item is flat, as Codex's ThreadItem, so it differs where an item
 # does (above).
 "TurnItem.userMessage.clientUserMessageIds" = "As Item.userMessage.clientUserMessageIds"

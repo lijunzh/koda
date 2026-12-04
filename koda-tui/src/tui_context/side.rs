@@ -74,7 +74,7 @@ impl SideState {
 const BACK_MESSAGE: &str = "Back in the main session; the side conversation is gone.";
 
 /// The session a host message belongs to, if it names one.
-fn session_of(message: &ServerEvent) -> Option<String> {
+pub(crate) fn session_of(message: &ServerEvent) -> Option<String> {
     let value = match message {
         ServerEvent::Request(request) => serde_json::to_value(request).ok()?,
         ServerEvent::Notification(notification) => serde_json::to_value(notification).ok()?,

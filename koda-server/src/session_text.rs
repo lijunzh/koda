@@ -162,7 +162,6 @@ mod tests {
             items: items
                 .into_iter()
                 .map(|item| TurnItem {
-                    parent_item_id: None,
                     item,
                     started_at_ms: None,
                     completed_at_ms: None,
@@ -187,6 +186,7 @@ mod tests {
             changes: Vec::new(),
             command_actions: Vec::new(),
             progress: Vec::new(),
+            receiver_session_ids: Vec::new(),
         }
     }
 

@@ -34,9 +34,13 @@
 //!
 //! ## Sub-agents
 //!
-//! A sub-agent's calls (`parentItemId` set) go in the full view only, as
-//! Claude Code lists them when expanded; the overlay shows the latest while
-//! it runs. When it ends, its call sums it up: `Done (3 tool uses · 12s)`.
+//! A sub-agent's turn is its own session's ([`TuiRenderer::render_child`]):
+//! the calls of a blocking one, whose turn has its call's id, go under that
+//! call in the full view only, as Claude Code lists them when expanded; the
+//! overlay shows the latest while it runs. When it ends, its call sums it up:
+//! `Done (3 tool uses · 12s)`. A session read back has its call alone: its
+//! turn is in the sub-agent's session, so the count is left out. A review's
+//! calls come in its own turn, as Codex's do, and fold under its banner.
 //!
 //! ## Folding (Normal and Verbose)
 //!
@@ -252,8 +256,9 @@ struct Thought {
 struct AgentRun {
     /// When its call started, in Unix milliseconds, if recorded.
     started_ms: Option<i64>,
-    /// Tool calls it has made.
-    calls: usize,
+    /// Tool calls it has made; `None` for a call read back, whose
+    /// sub-agent's calls are in its own session.
+    calls: Option<usize>,
     /// The item its calls' lines and its summary belong to.
     item: u64,
 }
@@ -321,6 +326,8 @@ pub struct TuiRenderer {
     /// The review running: its `enteredReviewMode` item and what it
     /// reviews.
     review: Option<(String, String)>,
+    /// A turn read back is being drawn, not one going on.
+    replaying: bool,
     /// A review's findings were drawn: the reply after them, which says
     /// the same, isn't.
     review_drawn: bool,
@@ -420,6 +427,7 @@ impl TuiRenderer {
             next_step: None,
             root: std::path::PathBuf::new(),
             review: None,
+            replaying: false,
             review_drawn: false,
         }
     }
@@ -569,6 +577,7 @@ impl TuiRenderer {
     /// item started and completed, then how the turn ended.
     pub fn replay_turn(&mut self, turn: &Turn, buffer: &mut ScrollBuffer) {
         self.start_turn();
+        self.replaying = true;
         let by_id: HashMap<&str, &TurnItem> = turn.items.iter().map(|t| (t.item.id(), t)).collect();
         let mut started = HashSet::new();
         for stored in &turn.items {
@@ -582,13 +591,15 @@ impl TuiRenderer {
                 }
                 _ => {}
             }
+            let parent = self.review_parent(&stored.item);
             self.item_completed(
-                stored.parent_item_id.as_deref(),
+                parent.as_deref(),
                 &stored.item,
                 stored.completed_at_ms,
                 buffer,
             );
         }
+        self.replaying = false;
         self.end_turn(buffer);
         match (&turn.status, &turn.error) {
             (TurnStatus::Failed, Some(error)) => {
@@ -607,9 +618,7 @@ impl TuiRenderer {
         }
     }
 
-    /// Start stored item `id` as it started live. Items are stored as they
-    /// complete, so a sub-agent's items come before its call: the call is
-    /// started first, as it was live.
+    /// Start stored item `id` as it started live, once.
     fn replay_start(
         &mut self,
         id: &str,
@@ -623,37 +632,74 @@ impl TuiRenderer {
         if !started.insert(id.to_string()) {
             return;
         }
-        if let Some(parent) = stored.parent_item_id.as_deref() {
-            self.replay_start(parent, by_id, started, buffer);
-        }
         match &stored.item {
             Item::UserMessage { content, .. } => {
                 buffer.push_lines(prompt_lines(&koda_client::protocol::turn::text_of(content)))
             }
-            item => self.item_started(
-                stored.parent_item_id.as_deref(),
-                item,
-                stored.started_at_ms,
-                buffer,
-            ),
+            item => {
+                let parent = self.review_parent(item);
+                self.item_started(parent.as_deref(), item, stored.started_at_ms, buffer)
+            }
+        }
+    }
+
+    /// A review's tool calls fold under its banner: they come in the turn
+    /// itself, as Codex's reviewer's do.
+    fn review_parent(&self, item: &Item) -> Option<String> {
+        match item {
+            Item::ToolCall { .. } => self.review.as_ref().map(|(id, _)| id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Draw one of a sub-agent's session's notifications: one of the turn
+    /// a blocking sub-agent runs for call `call`, under that call, as its
+    /// calls showed before it had a session of its own. A call this turn
+    /// doesn't have draws nothing.
+    pub fn render_child(
+        &mut self,
+        call: &str,
+        notification: &ServerNotification,
+        buffer: &mut ScrollBuffer,
+    ) {
+        if self.agents.contains_key(call) {
+            self.render_under(Some(call), notification, buffer);
         }
     }
 
     /// Draw one of the session's notifications.
     pub fn render(&mut self, notification: &ServerNotification, buffer: &mut ScrollBuffer) {
+        self.render_under(None, notification, buffer);
+    }
+
+    /// Draw `notification`, of the sub-agent whose call is `parent` if one.
+    fn render_under(
+        &mut self,
+        parent: Option<&str>,
+        notification: &ServerNotification,
+        buffer: &mut ScrollBuffer,
+    ) {
         self.turn_start.get_or_insert(buffer.next_seq());
         match notification {
             ServerNotification::ItemStarted(started) => {
+                let review = parent
+                    .is_none()
+                    .then(|| self.review_parent(&started.item))
+                    .flatten();
                 self.item_started(
-                    started.parent_item_id.as_deref(),
+                    parent.or(review.as_deref()),
                     &started.item,
                     Some(started.started_at_ms),
                     buffer,
                 );
             }
             ServerNotification::ItemCompleted(done) => {
+                let review = parent
+                    .is_none()
+                    .then(|| self.review_parent(&done.item))
+                    .flatten();
                 self.item_completed(
-                    done.parent_item_id.as_deref(),
+                    parent.or(review.as_deref()),
                     &done.item,
                     Some(done.completed_at_ms),
                     buffer,
@@ -814,7 +860,7 @@ impl TuiRenderer {
                         id.clone(),
                         AgentRun {
                             started_ms,
-                            calls: 0,
+                            calls: (!self.replaying).then_some(0),
                             item,
                         },
                     );
@@ -824,8 +870,12 @@ impl TuiRenderer {
                     // Code lists a sub-agent's calls when expanded; the
                     // overlay shows the latest while it runs.
                     Some(parent) => {
-                        if let Some(run) = self.agents.get_mut(parent) {
-                            run.calls += 1;
+                        if let Some(calls) = self
+                            .agents
+                            .get_mut(parent)
+                            .and_then(|run| run.calls.as_mut())
+                        {
+                            *calls += 1;
                         }
                         let line =
                             crate::tool_header::build_header_line("  ", tool, arguments, *effect);
@@ -865,7 +915,7 @@ impl TuiRenderer {
                     id.clone(),
                     AgentRun {
                         started_ms,
-                        calls: 0,
+                        calls: Some(0),
                         item,
                     },
                 );
@@ -1277,16 +1327,18 @@ fn push_changes(changes: &[FileUpdateChange], buffer: &mut ScrollBuffer) {
 /// What a finished sub-agent did, as Claude Code sums one up:
 /// `Done (3 tool uses · 12s)`. Without its call's times, as in a session
 /// stored before Koda recorded them, the time is left out.
-fn agent_summary(calls: usize, ms: Option<u64>, failed: bool) -> Line<'static> {
-    let uses = if calls == 1 {
-        "1 tool use".to_string()
-    } else {
-        format!("{calls} tool uses")
+fn agent_summary(calls: Option<usize>, ms: Option<u64>, failed: bool) -> Line<'static> {
+    let uses = match calls {
+        Some(1) => Some("1 tool use".to_string()),
+        Some(calls) => Some(format!("{calls} tool uses")),
+        None => None,
     };
     let what = if failed { "Failed" } else { "Done" };
-    let summary = match ms {
-        Some(ms) => format!("{what} ({uses} \u{00b7} {})", worked_for(ms)),
-        None => format!("{what} ({uses})"),
+    let summary = match (uses, ms) {
+        (Some(uses), Some(ms)) => format!("{what} ({uses} \u{00b7} {})", worked_for(ms)),
+        (Some(uses), None) => format!("{what} ({uses})"),
+        (None, Some(ms)) => format!("{what} ({})", worked_for(ms)),
+        (None, None) => what.to_string(),
     };
     Line::from(vec![
         Span::styled("  \u{2514} ", DIM),
@@ -1820,6 +1872,7 @@ mod tests {
             progress: Vec::new(),
             exit_code: None,
             duration_ms: None,
+            receiver_session_ids: Vec::new(),
         }
     }
 
@@ -1849,6 +1902,7 @@ mod tests {
                 progress,
                 exit_code: None,
                 duration_ms: None,
+                receiver_session_ids: Vec::new(),
             },
             other => other,
         }
@@ -1857,21 +1911,19 @@ mod tests {
     /// When every test item starts; each completes 2 s later.
     const STARTED_MS: i64 = 1_700_000_000_000;
 
-    fn started(parent: Option<&str>, item: Item) -> ServerNotification {
+    fn started(item: Item) -> ServerNotification {
         ServerNotification::ItemStarted(ItemStartedNotification {
             session_id: "s".into(),
             turn_id: "t".into(),
-            parent_item_id: parent.map(str::to_string),
             item,
             started_at_ms: STARTED_MS,
         })
     }
 
-    fn completed(parent: Option<&str>, item: Item) -> ServerNotification {
+    fn completed(item: Item) -> ServerNotification {
         ServerNotification::ItemCompleted(ItemCompletedNotification {
             session_id: "s".into(),
             turn_id: "t".into(),
-            parent_item_id: parent.map(str::to_string),
             item,
             completed_at_ms: STARTED_MS + 2_000,
         })
@@ -2061,19 +2113,16 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let bash = call("b1", "Bash", json!({ "command": "seq 20" }));
-        renderer.render(&started(None, bash.clone()), &mut buffer);
+        renderer.render(&started(bash.clone()), &mut buffer);
         for i in 1..=20 {
             renderer.render(&output("b1", &format!("{i}\n")), &mut buffer);
         }
         renderer.render(
-            &completed(
-                None,
-                finished(
-                    bash,
-                    ToolCallStatus::Completed,
-                    "Exit code: 0 | stdout: 20 lines",
-                ),
-            ),
+            &completed(finished(
+                bash,
+                ToolCallStatus::Completed,
+                "Exit code: 0 | stdout: 20 lines",
+            )),
             &mut buffer,
         );
         let folded = text(&buffer);
@@ -2091,14 +2140,14 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let bash = call("b1", "Bash", json!({ "command": "false" }));
-        renderer.render(&started(None, bash.clone()), &mut buffer);
+        renderer.render(&started(bash.clone()), &mut buffer);
         renderer.render(&output("b1", "oops\n"), &mut buffer);
         let done = finished(
             bash,
             ToolCallStatus::Failed,
             "Exit code: 1 | stdout: 1 lines",
         );
-        renderer.render(&completed(None, done), &mut buffer);
+        renderer.render(&completed(done), &mut buffer);
         assert_eq!(
             text(&buffer),
             vec![
@@ -2184,7 +2233,7 @@ mod tests {
             let mut renderer = TuiRenderer::new();
             let mut buffer = ScrollBuffer::new(256);
             let write = call("w1", "Write", json!({ "file_path": "a.txt" }));
-            renderer.render(&started(None, write.clone()), &mut buffer);
+            renderer.render(&started(write.clone()), &mut buffer);
             renderer.approval("w1", std::slice::from_ref(&change), &mut buffer);
             let before = buffer.all_lines().count();
             let Item::ToolCall {
@@ -2211,8 +2260,9 @@ mod tests {
                 changes: vec![change.clone()],
                 command_actions: Vec::new(),
                 progress: Vec::new(),
+                receiver_session_ids: Vec::new(),
             };
-            renderer.render(&completed(None, done), &mut buffer);
+            renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
             match says {
                 Some(says) => assert!(added.iter().any(|l| l.contains(says)), "{added:?}"),
@@ -2232,14 +2282,14 @@ mod tests {
         let mut buffer = ScrollBuffer::new(256);
         let first = call("b1", "Bash", json!({"command": "echo first"}));
         let second = call("b2", "Bash", json!({"command": "echo second"}));
-        renderer.render(&started(None, first.clone()), &mut buffer);
-        renderer.render(&started(None, second.clone()), &mut buffer);
+        renderer.render(&started(first.clone()), &mut buffer);
+        renderer.render(&started(second.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(first, ToolCallStatus::Completed, "out-one")),
+            &completed(finished(first, ToolCallStatus::Completed, "out-one")),
             &mut buffer,
         );
         renderer.render(
-            &completed(None, finished(second, ToolCallStatus::Completed, "out-two")),
+            &completed(finished(second, ToolCallStatus::Completed, "out-two")),
             &mut buffer,
         );
         let lines = text(&buffer);
@@ -2288,9 +2338,10 @@ mod tests {
             }],
             command_actions: Vec::new(),
             progress: Vec::new(),
+            receiver_session_ids: Vec::new(),
         };
-        renderer.render(&started(None, blocked.clone()), &mut buffer);
-        renderer.render(&completed(None, blocked), &mut buffer);
+        renderer.render(&started(blocked.clone()), &mut buffer);
+        renderer.render(&completed(blocked), &mut buffer);
         let lines = text(&buffer);
         assert!(
             lines
@@ -2308,7 +2359,7 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let edit = call("e1", "Edit", json!({ "file_path": "a.rs" }));
-        renderer.render(&started(None, edit.clone()), &mut buffer);
+        renderer.render(&started(edit.clone()), &mut buffer);
         let change = FileUpdateChange {
             path: "a.rs".into(),
             kind: PatchChangeKind::Update { move_path: None },
@@ -2316,10 +2367,7 @@ mod tests {
         };
         renderer.approval("e1", &[change], &mut buffer);
         renderer.render(
-            &completed(
-                None,
-                finished(edit, ToolCallStatus::Completed, "Edited a.rs"),
-            ),
+            &completed(finished(edit, ToolCallStatus::Completed, "Edited a.rs")),
             &mut buffer,
         );
         let lines = text(&buffer);
@@ -2339,21 +2387,20 @@ mod tests {
             "InvokeAgent",
             json!({ "agent_name": "explore", "prompt": "look" }),
         );
-        renderer.render(&started(None, agent.clone()), &mut buffer);
+        renderer.render(&started(agent.clone()), &mut buffer);
         for (id, file) in [("r1", "a.rs"), ("r2", "b.rs")] {
             let read = call(id, "Read", json!({ "file_path": file }));
-            renderer.render(&started(Some("a1"), read.clone()), &mut buffer);
-            renderer.render(&output(id, "line\n"), &mut buffer);
-            renderer.render(
-                &completed(Some("a1"), finished(read, ToolCallStatus::Completed, "x")),
+            // The sub-agent's turn, in its own session, has its call's id.
+            renderer.render_child("a1", &started(read.clone()), &mut buffer);
+            renderer.render_child("a1", &output(id, "line\n"), &mut buffer);
+            renderer.render_child(
+                "a1",
+                &completed(finished(read, ToolCallStatus::Completed, "x")),
                 &mut buffer,
             );
         }
         renderer.render(
-            &completed(
-                None,
-                finished(agent, ToolCallStatus::Completed, "Found it."),
-            ),
+            &completed(finished(agent, ToolCallStatus::Completed, "Found it.")),
             &mut buffer,
         );
         let folded = text(&buffer);
@@ -2408,6 +2455,7 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
+                receiver_session_ids: Vec::new(),
             },
             other => other,
         }
@@ -2440,11 +2488,8 @@ mod tests {
         out: &str,
     ) {
         let item = read_only(call(id, tool, arguments));
-        renderer.render(&started(None, item.clone()), buffer);
-        renderer.render(
-            &completed(None, read_only(finished(item, status, out))),
-            buffer,
-        );
+        renderer.render(&started(item.clone()), buffer);
+        renderer.render(&completed(read_only(finished(item, status, out))), buffer);
     }
 
     /// Thinking leaves one line in the folded view, as Claude Code's does;
@@ -2453,10 +2498,10 @@ mod tests {
     fn a_thought_folds_to_a_stub() {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
-        renderer.render(&started(None, thinking("r1")), &mut buffer);
+        renderer.render(&started(thinking("r1")), &mut buffer);
         assert_eq!(renderer.working.label(), "Thinking");
         renderer.render(&reasoning("r1", "Look at the plan.\nThen"), &mut buffer);
-        renderer.render(&completed(None, thinking("r1")), &mut buffer);
+        renderer.render(&completed(thinking("r1")), &mut buffer);
         // Nothing yet: the stub waits for what comes next.
         assert!(text(&buffer).is_empty(), "{:?}", text(&buffer));
         renderer.end_turn(&mut buffer);
@@ -2482,8 +2527,8 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let done = ToolCallStatus::Completed;
-        renderer.render(&started(None, thinking("r1")), &mut buffer);
-        renderer.render(&completed(None, thinking("r1")), &mut buffer);
+        renderer.render(&started(thinking("r1")), &mut buffer);
+        renderer.render(&completed(thinking("r1")), &mut buffer);
         let read = json!({"file_path": "Cargo.toml"});
         look(
             &mut renderer,
@@ -2494,8 +2539,8 @@ mod tests {
             done,
             "     1\t[package]",
         );
-        renderer.render(&started(None, thinking("r2")), &mut buffer);
-        renderer.render(&completed(None, thinking("r2")), &mut buffer);
+        renderer.render(&started(thinking("r2")), &mut buffer);
+        renderer.render(&completed(thinking("r2")), &mut buffer);
         let grep = json!({"pattern": "GUI"});
         look(
             &mut renderer,
@@ -2523,9 +2568,9 @@ mod tests {
             text: String::new(),
             phase: None,
         };
-        renderer.render(&started(None, note.clone()), &mut buffer);
+        renderer.render(&started(note.clone()), &mut buffer);
         renderer.render(&reply("m1", "Checking the docs next.\n"), &mut buffer);
-        renderer.render(&completed(None, note), &mut buffer);
+        renderer.render(&completed(note), &mut buffer);
         let list = json!({"path": "docs"});
         look(&mut renderer, &mut buffer, "c5", "List", list, done, "a.md");
         renderer.end_turn(&mut buffer);
@@ -2570,9 +2615,9 @@ mod tests {
             phase,
         };
         let note = message("m1", Some(MessagePhase::Commentary));
-        renderer.render(&started(None, message("m1", None)), &mut buffer);
+        renderer.render(&started(message("m1", None)), &mut buffer);
         renderer.render(&reply("m1", "Reading it first.\n"), &mut buffer);
-        renderer.render(&completed(None, note), &mut buffer);
+        renderer.render(&completed(note), &mut buffer);
         let read = json!({"file_path": "a.rs"});
         let done = ToolCallStatus::Completed;
         look(
@@ -2585,7 +2630,7 @@ mod tests {
             "     1\tb",
         );
         let edit = call("c2", "Edit", json!({"file_path": "a.rs"}));
-        renderer.render(&started(None, edit.clone()), &mut buffer);
+        renderer.render(&started(edit.clone()), &mut buffer);
         let mut edited = finished(edit, done, "ok");
         if let Item::ToolCall { changes, .. } = &mut edited {
             changes.push(FileUpdateChange {
@@ -2594,11 +2639,11 @@ mod tests {
                 diff: "--- a.rs\n+++ a.rs\n@@ -1 +1,2 @@\n-b\n+a\n+c".into(),
             });
         }
-        renderer.render(&completed(None, edited), &mut buffer);
+        renderer.render(&completed(edited), &mut buffer);
         let answer = message("m2", Some(MessagePhase::FinalAnswer));
-        renderer.render(&started(None, message("m2", None)), &mut buffer);
+        renderer.render(&started(message("m2", None)), &mut buffer);
         renderer.render(&reply("m2", "It works.\n"), &mut buffer);
-        renderer.render(&completed(None, answer), &mut buffer);
+        renderer.render(&completed(answer), &mut buffer);
         renderer.end_turn(&mut buffer);
         buffer.push(worked_for_line(125_000));
         renderer.fold_turn(Some(125_000), &mut buffer);
@@ -2672,9 +2717,9 @@ mod tests {
                 "answers": ["Yes, merge", "Not yet"]
             }),
         );
-        renderer.render(&started(None, wrap_up.clone()), &mut buffer);
+        renderer.render(&started(wrap_up.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(wrap_up, ToolCallStatus::Completed, "Shown.")),
+            &completed(finished(wrap_up, ToolCallStatus::Completed, "Shown.")),
             &mut buffer,
         );
         renderer.end_turn(&mut buffer);
@@ -2700,9 +2745,9 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(100);
         let recap = call("w2", "WrapUp", serde_json::json!({"recap": "Done."}));
-        renderer.render(&started(None, recap.clone()), &mut buffer);
+        renderer.render(&started(recap.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(recap, ToolCallStatus::Completed, "No box.")),
+            &completed(finished(recap, ToolCallStatus::Completed, "No box.")),
             &mut buffer,
         );
         renderer.end_turn(&mut buffer);
@@ -2721,9 +2766,9 @@ mod tests {
             text: String::new(),
             phase: Some(MessagePhase::FinalAnswer),
         };
-        renderer.render(&started(None, answer.clone()), &mut buffer);
+        renderer.render(&started(answer.clone()), &mut buffer);
         renderer.render(&reply("m1", "Hello.\n"), &mut buffer);
-        renderer.render(&completed(None, answer), &mut buffer);
+        renderer.render(&completed(answer), &mut buffer);
         renderer.end_turn(&mut buffer);
         buffer.push(worked_for_line(1_000));
         renderer.fold_turn(Some(1_000), &mut buffer);
@@ -2774,6 +2819,7 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
+                receiver_session_ids: Vec::new(),
             },
             other => other,
         };
@@ -2793,10 +2839,10 @@ mod tests {
                 },
             ],
         );
-        renderer.render(&started(None, both.clone()), &mut buffer);
+        renderer.render(&started(both.clone()), &mut buffer);
         assert_eq!(renderer.working.label(), "Reading Cargo.toml");
         renderer.render(
-            &completed(None, finished(both, ToolCallStatus::Completed, "x")),
+            &completed(finished(both, ToolCallStatus::Completed, "x")),
             &mut buffer,
         );
         let unknown = with_actions(
@@ -2806,9 +2852,9 @@ mod tests {
                 command: "jq . a.json".into(),
             }],
         );
-        renderer.render(&started(None, unknown.clone()), &mut buffer);
+        renderer.render(&started(unknown.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(unknown, ToolCallStatus::Completed, "{}")),
+            &completed(finished(unknown, ToolCallStatus::Completed, "{}")),
             &mut buffer,
         );
         assert_eq!(
@@ -2858,11 +2904,12 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
+                receiver_session_ids: Vec::new(),
             },
             other => other,
         };
         let run = |renderer: &mut TuiRenderer, buffer: &mut ScrollBuffer, item: Item| {
-            renderer.render(&started(None, item.clone()), buffer);
+            renderer.render(&started(item.clone()), buffer);
             let done = match finished(item, ToolCallStatus::Completed, "x") {
                 Item::ToolCall {
                     id,
@@ -2892,10 +2939,11 @@ mod tests {
                     progress,
                     exit_code,
                     duration_ms,
+                    receiver_session_ids: Vec::new(),
                 },
                 other => other,
             };
-            renderer.render(&completed(None, done), buffer);
+            renderer.render(&completed(done), buffer);
         };
         let ls = command(
             "c1",
@@ -2941,17 +2989,18 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let item = read_only(call("c1", "Read", json!({"file_path": "a.rs"})));
-        renderer.render(&started(None, item.clone()), &mut buffer);
+        renderer.render(&started(item.clone()), &mut buffer);
         assert_eq!(
             text(&buffer),
             vec!["\u{25cf} Reading 1 file\u{2026} (ctrl+o to expand)"]
         );
         assert_eq!(renderer.working.label(), "Reading a.rs");
         renderer.render(
-            &completed(
-                None,
-                read_only(finished(item, ToolCallStatus::Failed, "No such file")),
-            ),
+            &completed(read_only(finished(
+                item,
+                ToolCallStatus::Failed,
+                "No such file",
+            ))),
             &mut buffer,
         );
         assert_eq!(
@@ -2962,7 +3011,7 @@ mod tests {
 
         // A turn stopped while a lookup ran: its row stops saying so.
         let item = read_only(call("c2", "Grep", json!({"pattern": "x"})));
-        renderer.render(&started(None, item), &mut buffer);
+        renderer.render(&started(item), &mut buffer);
         renderer.end_turn(&mut buffer);
         assert_eq!(
             text(&buffer).last().unwrap(),
@@ -2978,22 +3027,20 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let ls = read_only(call("c1", "Bash", json!({"command": "ls"})));
-        renderer.render(&started(None, ls.clone()), &mut buffer);
+        renderer.render(&started(ls.clone()), &mut buffer);
         renderer.render(&output("c1", "a.rs\nb.rs\n"), &mut buffer);
         renderer.render(
-            &completed(
-                None,
-                read_only(finished(ls, ToolCallStatus::Completed, "Exit code: 0")),
-            ),
+            &completed(read_only(finished(
+                ls,
+                ToolCallStatus::Completed,
+                "Exit code: 0",
+            ))),
             &mut buffer,
         );
         let build = call("c2", "Bash", json!({"command": "cargo build"}));
-        renderer.render(&started(None, build.clone()), &mut buffer);
+        renderer.render(&started(build.clone()), &mut buffer);
         renderer.render(
-            &completed(
-                None,
-                finished(build, ToolCallStatus::Completed, "Finished dev"),
-            ),
+            &completed(finished(build, ToolCallStatus::Completed, "Finished dev")),
             &mut buffer,
         );
         let folded = text(&buffer);
@@ -3015,9 +3062,9 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let done = ToolCallStatus::Completed;
-        renderer.render(&started(None, thinking("r1")), &mut buffer);
+        renderer.render(&started(thinking("r1")), &mut buffer);
         renderer.render(&reasoning("r1", "First look.\n"), &mut buffer);
-        renderer.render(&completed(None, thinking("r1")), &mut buffer);
+        renderer.render(&completed(thinking("r1")), &mut buffer);
         let read = json!({"file_path": "a.rs"});
         look(
             &mut renderer,
@@ -3028,9 +3075,9 @@ mod tests {
             done,
             "     1\tx",
         );
-        renderer.render(&started(None, thinking("r2")), &mut buffer);
+        renderer.render(&started(thinking("r2")), &mut buffer);
         renderer.render(&reasoning("r2", "Now grep.\n"), &mut buffer);
-        renderer.render(&completed(None, thinking("r2")), &mut buffer);
+        renderer.render(&completed(thinking("r2")), &mut buffer);
         let grep = json!({"pattern": "GUI"});
         look(
             &mut renderer,
@@ -3043,9 +3090,9 @@ mod tests {
         );
         let out: String = (1..=20).map(|i| format!("out {i}\n")).collect();
         let build = call("c3", "Bash", json!({"command": "cargo build"}));
-        renderer.render(&started(None, build.clone()), &mut buffer);
+        renderer.render(&started(build.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(build, ToolCallStatus::Completed, &out)),
+            &completed(finished(build, ToolCallStatus::Completed, &out)),
             &mut buffer,
         );
         renderer.end_turn(&mut buffer);
@@ -3097,7 +3144,7 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let todo = call("c1", "TodoWrite", json!({"todos": []}));
-        renderer.render(&started(None, todo.clone()), &mut buffer);
+        renderer.render(&started(todo.clone()), &mut buffer);
         assert_eq!(renderer.working.label(), "Updating the plan");
         renderer.render(
             &ServerNotification::TurnPlanUpdated(TurnPlanUpdatedNotification {
@@ -3111,10 +3158,11 @@ mod tests {
             &mut buffer,
         );
         renderer.render(
-            &completed(
-                None,
-                finished(todo, ToolCallStatus::Completed, "1 task in progress"),
-            ),
+            &completed(finished(
+                todo,
+                ToolCallStatus::Completed,
+                "1 task in progress",
+            )),
             &mut buffer,
         );
         assert!(text(&buffer).is_empty(), "{:?}", text(&buffer));
@@ -3135,11 +3183,10 @@ mod tests {
                     ToolCallStatus::Completed,
                     "     1\tx",
                 ));
-                stored(None, item, Some((1_000, 2_000)))
+                stored(item, Some((1_000, 2_000)))
             })
             .collect();
         let mut items = vec![stored(
-            None,
             Item::Reasoning {
                 id: "r1".into(),
                 text: "Read both.".into(),
@@ -3148,7 +3195,6 @@ mod tests {
         )];
         items.extend(reads);
         items.push(stored(
-            None,
             Item::AgentMessage {
                 id: "m1".into(),
                 text: "Both fine.".into(),
@@ -3186,11 +3232,11 @@ mod tests {
             text: String::new(),
             phase: None,
         };
-        renderer.render(&started(None, message.clone()), &mut buffer);
+        renderer.render(&started(message.clone()), &mut buffer);
         renderer.render(&reply("m1", "\nHello"), &mut buffer);
         renderer.render(&reply("m1", " there\nsecond"), &mut buffer);
         assert_eq!(text(&buffer).len(), 2, "{:?}", text(&buffer));
-        renderer.render(&completed(None, message), &mut buffer);
+        renderer.render(&completed(message), &mut buffer);
         let lines = text(&buffer);
         assert_eq!(lines[0], "  \u{2500}\u{2500}\u{2500}");
         assert!(lines[1].contains("Hello there"), "{lines:?}");
@@ -3200,9 +3246,8 @@ mod tests {
         assert_eq!(text(&buffer).len(), 3);
     }
 
-    fn stored(parent: Option<&str>, item: Item, times: Option<(i64, i64)>) -> TurnItem {
+    fn stored(item: Item, times: Option<(i64, i64)>) -> TurnItem {
         TurnItem {
-            parent_item_id: parent.map(str::to_string),
             item,
             started_at_ms: times.map(|(s, _)| s),
             completed_at_ms: times.map(|(_, c)| c),
@@ -3223,9 +3268,8 @@ mod tests {
     }
 
     /// A stored turn is drawn as it was live: its prompt, reply, calls and
-    /// how long it worked. A sub-agent's items are stored before its call,
-    /// as they complete first, and still fold into its summary, timed from
-    /// the call's stored times.
+    /// how long it worked. A sub-agent's call sums it up from its stored
+    /// times; its calls are in its own session, so their count is left out.
     #[test]
     fn a_stored_turn_replays_as_it_was_drawn_live() {
         let agent = finished(
@@ -3237,14 +3281,8 @@ mod tests {
             ToolCallStatus::Completed,
             "Found it.",
         );
-        let read = finished(
-            call("r1", "Read", json!({"file_path": "WOMBAT.md"})),
-            ToolCallStatus::Completed,
-            "     1\tx",
-        );
         let items = vec![
             stored(
-                None,
                 Item::UserMessage {
                     id: "u1".into(),
                     content: vec![koda_client::protocol::turn::UserInput::text("look around")],
@@ -3252,10 +3290,8 @@ mod tests {
                 },
                 None,
             ),
-            stored(Some("a1"), read, Some((1_000, 2_000))),
-            stored(None, agent, Some((0, 12_000))),
+            stored(agent, Some((0, 12_000))),
             stored(
-                None,
                 Item::AgentMessage {
                     id: "m1".into(),
                     text: "All done.".into(),
@@ -3278,19 +3314,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {needle:?} in {folded:?}"))
         };
         assert!(at("\u{276f} look around") < at("InvokeAgent"));
-        assert!(at("InvokeAgent") < at("Done (1 tool use \u{00b7} 12s)"));
-        assert!(at("Done (1 tool use") < at("Found it."));
+        assert!(at("InvokeAgent") < at("Done (12s)"));
+        assert!(at("Done (12s)") < at("Found it."));
         assert!(at("Found it.") < at("All done."));
         assert!(at("All done.") < at("Worked for 13s"));
-        assert!(!folded.iter().any(|l| l.contains("WOMBAT")), "{folded:?}");
-        buffer.set_full(true);
-        let full = text(&buffer);
-        let header = full.iter().position(|l| l.contains("InvokeAgent")).unwrap();
-        let child = full.iter().position(|l| l.contains("WOMBAT")).unwrap();
-        assert!(
-            header < child,
-            "the call starts before its sub-agent's: {full:?}"
-        );
         // In focus view it folds as a live turn does; a sub-agent's calls
         // aren't the turn's own.
         buffer.set_full(false);
@@ -3330,8 +3357,9 @@ mod tests {
             }],
             command_actions: Vec::new(),
             progress: Vec::new(),
+            receiver_session_ids: Vec::new(),
         };
-        let mut failed = turn(vec![stored(None, refused, None)], TurnStatus::Failed, None);
+        let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {
             message: "the provider went away".into(),
             code: None,
@@ -3354,8 +3382,9 @@ mod tests {
         assert!(!lines.iter().any(|l| l.contains("Worked for")), "{lines:?}");
     }
 
-    /// A sub-agent stored without times, as before Koda recorded them, is
-    /// summed up without its time.
+    /// A sub-agent read back without times, as stored before Koda recorded
+    /// them, is summed up with neither its time nor its calls, which are in
+    /// its own session.
     #[test]
     fn a_sub_agent_without_times_is_summed_up_without_one() {
         let agent = finished(
@@ -3366,14 +3395,10 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         renderer.replay_turn(
-            &turn(vec![stored(None, agent, None)], TurnStatus::Completed, None),
+            &turn(vec![stored(agent, None)], TurnStatus::Completed, None),
             &mut buffer,
         );
-        assert!(
-            text(&buffer)
-                .iter()
-                .any(|l| l.ends_with("Done (0 tool uses)"))
-        );
+        assert!(text(&buffer).iter().any(|l| l.ends_with("\u{2514} Done")));
     }
 
     #[test]
@@ -3407,9 +3432,9 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let read = call("t1", "Read", json!({ "file_path": file_path }));
-        renderer.render(&started(None, read.clone()), &mut buffer);
+        renderer.render(&started(read.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(read, ToolCallStatus::Completed, content)),
+            &completed(finished(read, ToolCallStatus::Completed, content)),
             &mut buffer,
         );
         // The content is in the full view; a numbered read's folded view is
@@ -3430,9 +3455,9 @@ mod tests {
         let mut renderer = TuiRenderer::new();
         let mut buffer = ScrollBuffer::new(256);
         let item = call("t1", tool_name, args);
-        renderer.render(&started(None, item.clone()), &mut buffer);
+        renderer.render(&started(item.clone()), &mut buffer);
         renderer.render(
-            &completed(None, finished(item, ToolCallStatus::Completed, output)),
+            &completed(finished(item, ToolCallStatus::Completed, output)),
             &mut buffer,
         );
         buffer.all_lines().cloned().collect()

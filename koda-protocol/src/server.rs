@@ -368,7 +368,6 @@ mod tests {
         let n = ServerNotification::ItemStarted(ItemStartedNotification {
             session_id: "s".into(),
             turn_id: "t".into(),
-            parent_item_id: None,
             item: Item::ToolCall {
                 id: "c".into(),
                 tool: "Read".into(),
@@ -384,6 +383,7 @@ mod tests {
                 progress: Vec::new(),
                 exit_code: None,
                 duration_ms: None,
+                receiver_session_ids: Vec::new(),
             },
             started_at_ms: 1_700_000_000_000,
         });

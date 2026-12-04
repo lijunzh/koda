@@ -248,11 +248,24 @@ struct Interrupted {
 }
 
 impl Interrupted {
+    /// The run's session's one message with this method: a sub-agent's
+    /// turn comes in its own session.
     fn one(&self, method: &str) -> &Value {
+        let own = self
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["method"] == "exec/summary")
+            .and_then(|e| e["params"]["sessionId"].as_str());
         let found: Vec<_> = self
             .events
             .iter()
             .filter(|e| e["method"] == method)
+            .filter(|e| {
+                e["params"]["sessionId"]
+                    .as_str()
+                    .is_none_or(|s| Some(s) == own)
+            })
             .collect();
         assert_eq!(found.len(), 1, "{method}: {}", self.stdout);
         &found[0]["params"]

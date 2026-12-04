@@ -315,6 +315,7 @@ mod tests {
                 prompt: "write the tests\nand run them".into(),
                 started_at: 0,
                 waiting_for_approval: false,
+                session_id: None,
             }],
         );
         let (rows, total) = t.build_rows();
@@ -330,6 +331,7 @@ mod tests {
                 prompt: "write the tests".into(),
                 started_at: 0,
                 waiting_for_approval: true,
+                session_id: None,
             }],
         );
         let (rows, _) = t.build_rows();

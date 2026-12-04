@@ -208,6 +208,9 @@ pub struct SessionListQuery {
     pub after: Option<(i64, i64)>,
     /// How many at most.
     pub limit: i64,
+    /// Only the sub-agents' sessions this session started, as Codex's
+    /// `thread/list` takes `parentThreadId`.
+    pub parent_session_id: Option<String>,
 }
 
 /// How many terms at most narrow a search's candidates

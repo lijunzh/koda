@@ -566,6 +566,7 @@ pub(crate) async fn open(
             going_on: false,
             used_before: None,
             used: None,
+            children: HashMap::new(),
         }),
     });
     // Sub-agents ask the client through the sink too.

@@ -1100,6 +1100,7 @@ impl Host {
             ascending: listing.sort_direction == Some(SortDirection::Asc),
             after,
             limit: 0,
+            parent_session_id: None,
         })
     }
 
@@ -1109,7 +1110,26 @@ impl Host {
     ) -> Result<SessionListResponse, ErrorObject> {
         use koda_state::session_store::{SessionListQuery, SessionStore};
         let limit = i64::from(params.limit.unwrap_or(DEFAULT_LIST_LIMIT));
+        let listed = self.listing_query(Listing {
+            method: "session/list",
+            cwd: params.cwd.as_ref(),
+            source_kinds: params.source_kinds.as_deref(),
+            archived: params.archived,
+            sort_key: params.sort_key,
+            sort_direction: params.sort_direction,
+            cursor: params.cursor.as_deref(),
+        })?;
+        // A session's sub-agents are listed whatever their source, unless
+        // `sourceKinds` narrows them, as Codex's `parentThreadId`.
+        let children = params.parent_session_id.is_some()
+            && params.source_kinds.as_deref().is_none_or(<[_]>::is_empty);
         let query = SessionListQuery {
+            sources: if children {
+                None
+            } else {
+                listed.sources.clone()
+            },
+            parent_session_id: params.parent_session_id.clone(),
             providers: params
                 .model_providers
                 .filter(|providers| !providers.is_empty()),
@@ -1121,15 +1141,7 @@ impl Host {
                 .map(str::to_string),
             // One more than asked says whether there is another page.
             limit: limit + 1,
-            ..self.listing_query(Listing {
-                method: "session/list",
-                cwd: params.cwd.as_ref(),
-                source_kinds: params.source_kinds.as_deref(),
-                archived: params.archived,
-                sort_key: params.sort_key,
-                sort_direction: params.sort_direction,
-                cursor: params.cursor.as_deref(),
-            })?
+            ..listed
         };
         let mut stored = self
             .context

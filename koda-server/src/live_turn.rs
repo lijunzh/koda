@@ -59,7 +59,6 @@ impl LiveTurn {
             }
             ServerNotification::ItemStarted(n) if n.turn_id == live.turn.id => {
                 live.open.push(TurnItem {
-                    parent_item_id: n.parent_item_id.clone(),
                     item: n.item.clone(),
                     started_at_ms: Some(n.started_at_ms),
                     completed_at_ms: None,
@@ -72,7 +71,6 @@ impl LiveTurn {
                     .position(|open| open.item.id() == n.item.id())
                     .and_then(|at| live.open.remove(at).started_at_ms);
                 live.completed.push(TurnItem {
-                    parent_item_id: n.parent_item_id.clone(),
                     item: n.item.clone(),
                     started_at_ms,
                     completed_at_ms: Some(n.completed_at_ms),

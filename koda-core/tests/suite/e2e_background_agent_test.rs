@@ -268,10 +268,12 @@ async fn send_message_to_an_unknown_agent_says_so() {
     assert!(out.contains("No background agent a0123456789ab"), "{out}");
 }
 
-/// What a background agent spends reaches the session's sink, as one of its
-/// sub-agents', so the session's usage and its breakdown by agent count it.
+/// A background agent's events reach the session's sink, live, as one of
+/// its sub-agents': its run as its own session's turn (opened by
+/// `SubAgentSession`, ended by `SubAgentEnd`), and what it spends, so the
+/// session's usage and its breakdown by agent count it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_agents_usage_reaches_the_session() {
+async fn a_background_agents_run_reaches_the_session() {
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -336,7 +338,26 @@ async fn a_background_agents_usage_reaches_the_session() {
         1,
         "one model call, one usage: {seen:?}"
     );
-    assert_eq!(seen.len(), 2, "nothing else of its steps: {seen:?}");
+    // Its run, as a turn of its own session: opened, its reply, ended.
+    let at = |found: &dyn Fn(&EngineEvent) -> bool| {
+        seen.iter()
+            .position(|(_, e)| found(e))
+            .unwrap_or_else(|| panic!("{seen:?}"))
+    };
+    let opened = at(&|e| {
+        matches!(e, EngineEvent::SubAgentSession { agent_name, prompt, .. }
+            if agent_name == "echo-agent" && prompt == "look")
+    });
+    let said = at(&|e| matches!(e, EngineEvent::TextDelta { .. }));
+    let ended = at(&|e| {
+        matches!(
+            e,
+            EngineEvent::SubAgentEnd {
+                reason: koda_core::engine::TurnEndReason::Complete
+            }
+        )
+    });
+    assert!(opened < said && said < ended, "{seen:?}");
     drop(session);
 }
 

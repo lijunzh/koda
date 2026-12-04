@@ -125,6 +125,27 @@ pub enum EngineEvent {
         /// Name of the sub-agent being invoked.
         agent_name: String,
     },
+    /// A sub-agent's run has its session, as a Codex child has its own
+    /// thread: its events from here on are that session's turn, which the
+    /// server sends under the session's own id. Sent once per run, after
+    /// [`Self::SubAgentStart`]; a run answered from the cache has none.
+    SubAgentSession {
+        /// The sub-agent's own session.
+        session_id: String,
+        /// Its name (`explore`, `task`, ...).
+        agent_name: String,
+        /// What it was asked, its turn's prompt.
+        prompt: String,
+        /// The call that started a blocking run, whose id its turn has; a
+        /// background run outlives its call and has none.
+        call_id: Option<String>,
+    },
+    /// A sub-agent's run that had a session ([`Self::SubAgentSession`])
+    /// ended: its turn ends with it.
+    SubAgentEnd {
+        /// How it ended.
+        reason: TurnEndReason,
+    },
 
     // ── Review (`review/start`) ───────────────────────────────────────
     /// A review began, Codex's `EnteredReviewMode` item. The reviewer's

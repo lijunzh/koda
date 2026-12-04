@@ -131,6 +131,12 @@ pub enum Item {
         /// has completed, so it isn't here.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         progress: Vec<String>,
+        /// The sessions of the sub-agents the call ran, as Codex's
+        /// `collabAgentToolCall` item's `receiverThreadIds`: an
+        /// `InvokeAgent` call's, set once it completes. While it runs, the
+        /// sub-agent's turn in its session has the call's id.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        receiver_session_ids: Vec<String>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow,
     /// each with this item as its `parentItemId`. Codex's.
@@ -327,9 +333,6 @@ pub struct ItemStartedNotification {
     pub session_id: String,
     /// The turn.
     pub turn_id: String,
-    /// On a sub-agent's items: the tool call that started the sub-agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_item_id: Option<String>,
     /// The item as it starts.
     pub item: Item,
     /// When it started, in Unix milliseconds. Codex's `startedAtMs`.
@@ -344,9 +347,6 @@ pub struct ItemCompletedNotification {
     pub session_id: String,
     /// The turn.
     pub turn_id: String,
-    /// On a sub-agent's items: the tool call that started the sub-agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_item_id: Option<String>,
     /// The item, complete.
     pub item: Item,
     /// When it completed, in Unix milliseconds. Codex's `completedAtMs`.
@@ -360,10 +360,6 @@ pub struct ItemCompletedNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnItem {
-    /// On a sub-agent's items: the tool call that started the sub-agent.
-    /// Koda's own: Codex's sub-agents are threads of their own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_item_id: Option<String>,
     /// The item, its fields at this level.
     #[serde(flatten)]
     pub item: Item,
@@ -529,6 +525,9 @@ pub struct ApprovalAgent {
     /// A background agent's id; absent for one a turn is waiting on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The sub-agent's own session, where its turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// The answer to `item/toolCall/requestApproval`.

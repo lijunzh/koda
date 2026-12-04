@@ -43,6 +43,7 @@ const ITEM: &str = koda_state::session_store::ITEM_KIND;
 /// Stores one session's turns as the host sends them, in order, on a task
 /// of its own so the engine never waits on the database.
 pub(crate) struct HistoryWriter {
+    db: Database,
     writes: mpsc::UnboundedSender<Write>,
     /// When each item not yet completed started, for its record.
     started: std::sync::Mutex<HashMap<String, i64>>,
@@ -58,6 +59,7 @@ impl HistoryWriter {
     /// A writer for session `session_id`.
     pub(crate) fn spawn(db: Database, session_id: String) -> Self {
         let (writes, mut queue) = mpsc::unbounded_channel();
+        let store = db.clone();
         tokio::spawn(async move {
             while let Some(write) = queue.recv().await {
                 match write {
@@ -73,9 +75,16 @@ impl HistoryWriter {
             }
         });
         Self {
+            db: store,
             writes,
             started: std::sync::Mutex::default(),
         }
+    }
+
+    /// A writer for another session in the same database: a sub-agent's,
+    /// whose turns its parent's sink sends.
+    pub(crate) fn for_session(&self, session_id: &str) -> Self {
+        Self::spawn(self.db.clone(), session_id.to_string())
     }
 
     /// Store what `out` adds to the session's turns.
@@ -126,7 +135,6 @@ fn records_of(out: &[Outgoing], started: &mut HashMap<String, i64>) -> Vec<TurnR
                 &n.turn_id,
                 ITEM,
                 serde_json::to_string(&TurnItem {
-                    parent_item_id: n.parent_item_id.clone(),
                     item: n.item.clone(),
                     started_at_ms: started.remove(n.item.id()),
                     completed_at_ms: Some(n.completed_at_ms),
@@ -333,6 +341,10 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
                 }
                 Err(e) => tracing::warn!("skipped a stored turn: {e}"),
             },
+            // A sub-agent's item stored in its parent's turn, as they were
+            // before sub-agents' turns went to their own sessions: it
+            // belongs to that session, not to this one's conversation.
+            ITEM if stored_under_parent(&record.payload) => {}
             ITEM => match stored_item(&record.payload) {
                 Ok(item) => turns[at].items.push(item),
                 Err(e) => tracing::warn!("skipped a stored item: {e}"),
@@ -348,6 +360,16 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
         }
     }
     turns
+}
+
+/// Whether a stored item was a sub-agent's, kept in its parent's turn
+/// under the call that started it (`parentItemId`), as Koda stored them
+/// before a sub-agent's turn went to its own session.
+fn stored_under_parent(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload).is_ok_and(|item| {
+        item.get("parentItemId")
+            .is_some_and(|parent| !parent.is_null())
+    })
 }
 
 /// A stored item. One stored before 0.7.14 is nested under `item`, and
@@ -434,7 +456,6 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
     let push = |turns: &mut Vec<Turn>, item: Item| {
         if let Some(turn) = turns.last_mut() {
             turn.items.push(TurnItem {
-                parent_item_id: None,
                 item,
                 started_at_ms: None,
                 completed_at_ms: None,
@@ -541,6 +562,7 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
                         changes: Vec::new(),
                         exit_code: None,
                         duration_ms: None,
+                        receiver_session_ids: Vec::new(),
                     },
                 );
             }
@@ -636,20 +658,25 @@ mod tests {
     }
 
     fn item_record(turn: &str, parent: Option<&str>, text: &str) -> TurnRecord {
+        let mut payload = serde_json::to_value(TurnItem {
+            item: Item::AgentMessage {
+                id: format!("message-{text}"),
+                text: text.into(),
+                phase: None,
+            },
+            started_at_ms: None,
+            completed_at_ms: None,
+        })
+        .unwrap();
+        // As a sub-agent's item was stored in its parent's turn before
+        // sub-agents' turns went to their own sessions.
+        if let Some(parent) = parent {
+            payload["parentItemId"] = parent.into();
+        }
         TurnRecord {
             turn_id: turn.into(),
             kind: ITEM.into(),
-            payload: serde_json::to_string(&TurnItem {
-                parent_item_id: parent.map(str::to_string),
-                item: Item::AgentMessage {
-                    id: format!("message-{text}"),
-                    text: text.into(),
-                    phase: None,
-                },
-                started_at_ms: None,
-                completed_at_ms: None,
-            })
-            .unwrap(),
+            payload: payload.to_string(),
         }
     }
 
@@ -707,9 +734,10 @@ mod tests {
         );
     }
 
-    /// Records replay in order: a turn's end replaces its start, its items
-    /// keep their parents, and a turn that never ended is interrupted unless
-    /// it is the running one.
+    /// Records replay in order: a turn's end replaces its start, a
+    /// sub-agent's item stored in its parent's turn (as before sub-agents'
+    /// turns went to their own sessions) is left out, and a turn that never
+    /// ended is interrupted unless it is the running one.
     #[test]
     fn records_replay_as_the_turns_were_sent() {
         let records = [
@@ -724,8 +752,7 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].status, TurnStatus::Completed);
         assert_eq!(turns[0].duration_ms, Some(5));
-        assert_eq!(turns[0].items.len(), 2);
-        assert_eq!(turns[0].items[1].parent_item_id.as_deref(), Some("call-a"));
+        assert_eq!(turns[0].items.len(), 1);
         assert_eq!(turns[1].status, TurnStatus::Interrupted);
         assert_eq!(replay(&records, true)[1].status, TurnStatus::InProgress);
     }
@@ -917,7 +944,6 @@ mod tests {
             note(ServerNotification::ItemStarted(ItemStartedNotification {
                 session_id: session.clone(),
                 turn_id: "t1".into(),
-                parent_item_id: None,
                 item: item.clone(),
                 started_at_ms: 1_000,
             })),
@@ -925,7 +951,6 @@ mod tests {
                 ItemCompletedNotification {
                     session_id: session.clone(),
                     turn_id: "t1".into(),
-                    parent_item_id: None,
                     item: item.clone(),
                     completed_at_ms: 3_500,
                 },

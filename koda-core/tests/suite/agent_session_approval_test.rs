@@ -41,6 +41,7 @@ fn as_agent(env: &Env) {
     env.tools.set_asking_agent(AskingAgent {
         name: "writer".into(),
         id: Some("a1".into()),
+        session_id: Some("child".into()),
         waiting: None,
     });
 }

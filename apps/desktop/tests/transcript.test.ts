@@ -216,6 +216,30 @@ describe('events', () => {
     const joined = withEvents(state, [ev('item/agentMessage/delta', { turnId: 't9', itemId: 'm', delta: 'x' })]);
     expect(joined.turns[0]).toMatchObject({ id: 't9', status: 'inProgress' });
   });
+  it("shows a blocking sub-agent's calls, from its own session's turn, under the call that started it", () => {
+    let state = fromSession(session);
+    const t = { id: 't1', status: 'inProgress', items: [] };
+    const agent = call('InvokeAgent', { id: 'call-1', status: 'inProgress', arguments: { agent_name: 'explore', prompt: 'look' } });
+    // The sub-agent's session, whose turn has the call's id.
+    const child = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { sessionId: 'child', ...params } });
+    state = withEvents(state, [
+      ev('turn/started', { turn: t }),
+      ev('item/started', { turnId: 't1', item: agent, startedAtMs: 10 }),
+      child('turn/started', { turn: { id: 'call-1', status: 'inProgress', items: [] } }),
+      child('item/started', { turnId: 'call-1', item: call('Read', { id: 'r1', status: 'inProgress' }), startedAtMs: 20 }),
+      child('item/completed', { turnId: 'call-1', item: call('Read', { id: 'r1' }), completedAtMs: 30 }),
+      child('item/started', { turnId: 'call-1', item: say('found it'), startedAtMs: 31 }),
+      // Another session's turn that is no call here is left alone.
+      child('item/started', { turnId: 'elsewhere', item: call('Read', { id: 'r9' }), startedAtMs: 40 }),
+    ]);
+    expect(state.turns).toHaveLength(1);
+    const items = state.turns[0].items;
+    expect(items.map((i) => i.id)).toEqual(['call-1', 'r1', expect.any(String)]);
+    expect(items[1]).toMatchObject({ parentItemId: 'call-1', startedAtMs: 20, completedAtMs: 30 });
+    const rows = turnRows(state.turns[0], 'verbose');
+    expect(kinds(rows)).toEqual(['tool']);
+    expect((rows[0] as Extract<Row, { kind: 'tool' }>).children.map((c) => c.id)).toEqual(['r1']);
+  });
 });
 
 describe('tool output', () => {

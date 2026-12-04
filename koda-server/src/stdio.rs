@@ -127,6 +127,11 @@ where
         let outbox = Arc::clone(&outbox);
         tokio::spawn(async move {
             while let Some(message) = events.recv().await {
+                // A sub-agent's session's parent: the one client here hears
+                // every session's messages already.
+                if matches!(message, crate::events::Outgoing::ChildSession { .. }) {
+                    continue;
+                }
                 match message.to_json() {
                     Ok(line) => outbox.push(line),
                     Err(e) => tracing::error!("koda serve: a message didn't encode: {e}"),

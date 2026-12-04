@@ -306,6 +306,15 @@ async fn serve_on(
                     router.joined(token, *session, replay);
                     continue;
                 }
+                // A sub-agent's session: its turn goes to its parent's clients.
+                if let crate::events::Outgoing::ChildSession {
+                    session_id,
+                    parent_session_id,
+                } = message
+                {
+                    router.child_session(session_id, parent_session_id);
+                    continue;
+                }
                 match message.to_json() {
                     Ok(line) => router.deliver(line),
                     Err(e) => tracing::error!("koda serve: a message didn't encode: {e}"),
@@ -560,6 +569,10 @@ struct RouterState {
     /// Sessions deleted, or archived and not brought back: closed in the
     /// host, with no client to come for what their last moments still send.
     closed: HashSet<String>,
+    /// Sub-agents' sessions, each with the session that started it, whose
+    /// clients hear its turns, as Codex subscribes a parent's connections
+    /// to a new child thread.
+    parents: HashMap<String, String>,
 }
 
 /// What changes the list of sessions, which goes to every client, as Codex
@@ -590,6 +603,7 @@ impl RouterState {
             }
         }
         self.live.remove(session);
+        self.parents.retain(|_, parent| parent != session);
     }
 }
 
@@ -667,6 +681,33 @@ impl Router {
             }
             return;
         };
+        // A sub-agent's session: to its parent's clients, as its parent's
+        // own messages go, without counting as a session of its own here
+        // (it isn't open, runs no turn of the host's and asks nothing: its
+        // approvals are asked in its parent).
+        if let Some(parent) = state.parents.get(&session).cloned() {
+            if state.closed.contains(&parent) {
+                return;
+            }
+            let subscribers: Vec<Arc<Outbox>> = state
+                .subscribers
+                .get(&parent)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| state.connections.get(id).cloned())
+                .collect();
+            if !subscribers.is_empty() {
+                for outbox in subscribers {
+                    outbox.push(line.clone());
+                }
+            } else if !state.open.contains(&parent) {
+                let held = state.held.entry(parent).or_default();
+                if held.len() < HELD_LIMIT {
+                    held.push(line);
+                }
+            }
+            return;
+        }
         // A session deleted or archived was closed first, with everything
         // it had to say sent before. What still comes of it (a turn that
         // took too long to stop, a background agent's request withdrawn as
@@ -769,6 +810,12 @@ impl Router {
             drop(state);
             self.unload_if_idle(&session);
         }
+    }
+
+    /// Session `child` is a sub-agent's of session `parent`: its messages
+    /// go to `parent`'s clients from now on.
+    fn child_session(&self, child: String, parent: String) {
+        self.lock().parents.insert(child, parent);
     }
 
     /// Subscribe `connection` to `session`, sending it what the session
@@ -1794,6 +1841,34 @@ mod tests {
                 assert_eq!(kept(&router), 1, "unarchived, it is kept again");
             }
         }
+    }
+
+    /// A sub-agent's session sends its turn to its parent's clients, as
+    /// Codex subscribes a parent's connections to a new child thread: with
+    /// none yet, it waits with the parent's messages. It isn't a session of
+    /// its own here (no running turn to keep the server up), and a closed
+    /// parent takes its children with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agents_session_goes_to_its_parents_clients() {
+        let router = router();
+        let told = |method: &str, session: &str| {
+            serde_json::json!({"jsonrpc": "2.0", "method": method, "params": {"sessionId": session}})
+                .to_string()
+        };
+        router.child_session("child".into(), "parent".into());
+        router.deliver(told("turn/started", "child"));
+        router.deliver(told("item/started", "child"));
+        {
+            let state = router.lock();
+            assert_eq!(state.held.get("parent").map_or(0, Vec::len), 2);
+            assert!(!state.held.contains_key("child"));
+            assert!(!state.running.contains("child") && !state.running.contains("parent"));
+        }
+        router.deliver(told("session/deleted", "parent"));
+        router.deliver(told("turn/completed", "child"));
+        let state = router.lock();
+        assert!(state.parents.is_empty());
+        assert!(!state.held.contains_key("parent"));
     }
 
     fn router() -> Arc<Router> {

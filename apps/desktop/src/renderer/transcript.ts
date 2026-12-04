@@ -33,7 +33,11 @@ export function withoutBoundary(text: string): string {
 export type ItemView = Item & {
   startedAtMs?: number;
   completedAtMs?: number;
-  /** The sub-agent call it belongs to. */
+  /**
+   * The `InvokeAgent` call whose sub-agent made it. A sub-agent's turn is its
+   * own session's, as a Codex child thread's is; a blocking one's has the
+   * call's id, and its items are shown under the call.
+   */
   parentItemId?: string | null;
   /** A running command's output so far, from `item/toolCall/outputDelta`. */
   liveOutput?: string;
@@ -132,7 +136,17 @@ export function fromSession(session: Session): TranscriptState {
   return { sessionId: session.id, turns: (session.turns ?? []).map((turn) => turnView(turn)) };
 }
 
-/** Apply this session's events from `batch`; the same state if none was its. */
+/** What a blocking sub-agent's session sends that shows under its call. */
+const SUB_AGENT_METHODS = new Set([
+  'item/started',
+  'item/completed',
+  'item/agentMessage/delta',
+  'item/reasoning/textDelta',
+  'item/toolCall/outputDelta',
+  'item/toolCall/progress',
+]);
+
+/** Apply this session's events from `batch`, and its blocking sub-agents'; the same state if none was. */
 export function withEvents(state: TranscriptState, batch: readonly RpcMessage[]): TranscriptState {
   let turns: TurnView[] | null = null;
   const edit = () => (turns ??= state.turns.slice());
@@ -178,8 +192,19 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
 
   for (const message of batch) {
     const p = message.params as Record<string, unknown> | undefined;
-    if (!p || p.sessionId !== state.sessionId) continue;
-    const turnId = p.turnId as string;
+    if (!p) continue;
+    let turnId = p.turnId as string;
+    // A blocking sub-agent's turn, in its own session: its turn has the
+    // id of the `InvokeAgent` call that started it, and its items go
+    // under that call, in the turn the call is in.
+    let agentCall: string | null = null;
+    if (p.sessionId !== state.sessionId) {
+      if (!message.method || !SUB_AGENT_METHODS.has(message.method)) continue;
+      const at = (turns ?? state.turns).findIndex((t) => t.items.some((i) => i.id === turnId && i.type === 'toolCall'));
+      if (at < 0) continue;
+      agentCall = turnId;
+      turnId = (turns ?? state.turns)[at].id;
+    }
     switch (message.method) {
       // A retry is said as it happens; an error that ends a turn also ends
       // it failed, whose line says the same once.
@@ -223,7 +248,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         changeItem(turnId, (p.item as Item).id, (before) => ({
           ...(p.item as Item),
           startedAtMs: p.startedAtMs as number,
-          parentItemId: (p.parentItemId as string | null) ?? null,
+          parentItemId: agentCall,
           liveOutput: before?.liveOutput,
         }));
         break;
@@ -232,7 +257,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
           ...(p.item as Item),
           startedAtMs: before?.startedAtMs,
           completedAtMs: p.completedAtMs as number,
-          parentItemId: (p.parentItemId as string | null) ?? before?.parentItemId ?? null,
+          parentItemId: agentCall ?? before?.parentItemId ?? null,
         }));
         break;
       case 'item/agentMessage/delta':

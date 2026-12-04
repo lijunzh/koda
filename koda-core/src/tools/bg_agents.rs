@@ -108,6 +108,8 @@ pub struct AgentSnapshot {
     pub started: SystemTime,
     /// Whether it waits for the person to approve a call.
     pub waiting: bool,
+    /// Its own session, once its first run has one.
+    pub session_id: Option<String>,
 }
 
 struct Entry {
@@ -452,6 +454,7 @@ impl BgAgents {
                 started: e.started,
                 waiting: e.state == AgentState::Running
                     && e.waiting.load(std::sync::atomic::Ordering::Relaxed),
+                session_id: e.session.lock().clone(),
             })
             .collect();
         all.sort_by_key(|a| std::cmp::Reverse(a.started));

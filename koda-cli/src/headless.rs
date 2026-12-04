@@ -189,6 +189,7 @@ pub async fn run_headless(
         }
     };
     let session_id = opened.id;
+    view.session = session_id.clone();
     if let Some(on_session) = on_session {
         on_session(&session_id);
     }
@@ -251,8 +252,11 @@ pub async fn run_headless(
         tokio::select! {
             message = client.next_event() => match message {
                 Some(message) => {
+                    // The session's own: a sub-agent's turn, in its own
+                    // session, isn't the one a Ctrl+C stops.
                     if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) =
                         &message
+                        && started.session_id == session_id
                     {
                         running = Some(started.turn.id.clone());
                     }
@@ -595,6 +599,9 @@ struct View {
     /// Whether an error that ends the turn was printed, so a failed turn's
     /// own error isn't printed twice (the TUI's `error_shown`).
     error_shown: bool,
+    /// The run's session. A sub-agent's turn comes in its own session, as
+    /// a Codex child thread's does; empty until the session is open.
+    session: String,
 }
 
 impl View {
@@ -607,7 +614,13 @@ impl View {
             reply_chars: 0,
             agents: std::collections::HashMap::new(),
             error_shown: false,
+            session: String::new(),
         }
+    }
+
+    /// Whether `session` is the run's own, not a sub-agent's.
+    fn own(&self, session: &str) -> bool {
+        self.session.is_empty() || session == self.session
     }
 
     /// Write one protocol message to stdout. `println!` goes through Rust's
@@ -663,7 +676,11 @@ impl View {
             Output::Text => self.render(&message),
         }
         match message {
-            ServerEvent::Notification(ServerNotification::TurnCompleted(done)) => Some(done.turn),
+            ServerEvent::Notification(ServerNotification::TurnCompleted(done))
+                if self.own(&done.session_id) =>
+            {
+                Some(done.turn)
+            }
             _ => None,
         }
     }
@@ -672,7 +689,7 @@ impl View {
         match message {
             ServerEvent::Notification(ServerNotification::ItemStarted(started)) => {
                 if let Item::ToolCall { tool, .. } = &started.item {
-                    let counts = if started.parent_item_id.is_some() {
+                    let counts = if !self.own(&started.session_id) {
                         &mut self.stats.sub_agent_tool_calls
                     } else {
                         &mut self.stats.tool_calls
@@ -680,17 +697,21 @@ impl View {
                     *counts.entry(tool.clone()).or_default() += 1;
                 }
             }
-            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(updated)) => {
+            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(updated))
+                if self.own(&updated.session_id) =>
+            {
                 self.stats.usage = updated.token_usage.clone();
             }
             ServerEvent::Notification(ServerNotification::ItemCompleted(done))
-                if done.parent_item_id.is_none() =>
+                if self.own(&done.session_id) =>
             {
                 if let Item::AgentMessage { text, .. } = &done.item {
                     self.stats.last_reply = Some(text.clone());
                 }
             }
-            ServerEvent::Notification(ServerNotification::TurnCompleted(done)) => {
+            ServerEvent::Notification(ServerNotification::TurnCompleted(done))
+                if self.own(&done.session_id) =>
+            {
                 // Only a completed turn has a final reply, as in `codex
                 // exec`: a failed one's partial reply was discarded.
                 if done.turn.status != TurnStatus::Completed {
@@ -739,20 +760,22 @@ impl View {
             ServerEvent::Notification(notification) => notification,
         };
         match notification {
-            ServerNotification::AgentMessageDelta(delta) => {
+            ServerNotification::AgentMessageDelta(delta) if self.own(&delta.session_id) => {
                 self.reply_chars += delta.delta.chars().count();
                 print!("{}", delta.delta);
                 let _ = std::io::stdout().flush();
             }
-            ServerNotification::ItemStarted(started) => {
-                if let Some(parent) = &started.parent_item_id {
-                    self.name_agent(parent);
+            // A sub-agent's turn, in its own session: its calls only, under
+            // its call (whose id a blocking one's turn has).
+            ServerNotification::ItemStarted(started) if !self.own(&started.session_id) => {
+                self.name_agent(&started.turn_id);
+                if let Item::ToolCall { tool, .. } = &started.item {
+                    eprintln!("\x1b[36m    \u{26a1} {tool}\x1b[0m");
                 }
-                let indent = if started.parent_item_id.is_some() {
-                    "    "
-                } else {
-                    "  "
-                };
+            }
+            ServerNotification::ItemCompleted(done) if !self.own(&done.session_id) => {}
+            ServerNotification::ItemStarted(started) => {
+                let indent = "  ";
                 match &started.item {
                     Item::Reasoning { .. } => {
                         eprintln!("\x1b[90m  \u{1f4ad} thinking...\x1b[0m");
@@ -784,10 +807,6 @@ impl View {
                     if let Some(line) = protocol_text::compaction_done(item) {
                         notice(line);
                     }
-                }
-                // A sub-agent's results aren't shown: its answer is.
-                Item::ToolCall { id, .. } if done.parent_item_id.is_some() => {
-                    self.agents.remove(id);
                 }
                 Item::ToolCall {
                     id,
@@ -1013,11 +1032,12 @@ mod tests {
     use koda_client::protocol::item::ItemStartedNotification;
     use koda_client::protocol::turn::{TurnCompletedNotification, TurnError};
 
-    fn tool_start(name: &str, parent: Option<&str>) -> ServerEvent {
+    /// A call starting: the run's own, or a sub-agent's in its own session
+    /// (`s2`), whose turn has the sub-agent's call's id.
+    fn tool_start(name: &str, sub_agent: bool) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::ItemStarted(ItemStartedNotification {
-            session_id: "s1".into(),
-            turn_id: "t1".into(),
-            parent_item_id: parent.map(str::to_string),
+            session_id: if sub_agent { "s2" } else { "s1" }.into(),
+            turn_id: if sub_agent { "call-task" } else { "t1" }.into(),
             item: Item::ToolCall {
                 id: format!("call-{name}"),
                 tool: name.into(),
@@ -1033,6 +1053,7 @@ mod tests {
                 progress: Vec::new(),
                 exit_code: None,
                 duration_ms: None,
+                receiver_session_ids: Vec::new(),
             },
             started_at_ms: 0,
         }))
@@ -1062,11 +1083,12 @@ mod tests {
     #[test]
     fn stats_split_top_level_and_sub_agent_tool_calls() {
         let mut view = View::new(Output::Events { deltas: false });
+        view.session = "s1".into();
         for message in [
-            tool_start("Read", None),
-            tool_start("Read", None),
-            tool_start("Edit", None),
-            tool_start("Grep", Some("call-task")),
+            tool_start("Read", false),
+            tool_start("Read", false),
+            tool_start("Edit", false),
+            tool_start("Grep", true),
             turn_completed(TurnStatus::Completed, None),
         ] {
             view.record(&message);

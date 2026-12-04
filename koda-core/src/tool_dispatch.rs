@@ -969,6 +969,7 @@ pub(crate) async fn execute_tools_sequential(
                     let request = crate::approval_flow::AgentApproval {
                         agent_name: agent.name.clone(),
                         agent_id: agent.id.clone(),
+                        session_id: agent.session_id.clone(),
                         tool_call_id: tc.id.clone(),
                         tool_name: tc.function_name.clone(),
                         detail,

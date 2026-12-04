@@ -1,6 +1,7 @@
 use super::*;
 use koda_core::engine::TurnEndReason;
 use koda_core::tools::{OUTSIDE_SANDBOX_TAG, ToolEffect};
+use koda_protocol::item::Item;
 
 fn sink(
     answers: Option<mpsc::Sender<EngineCommand>>,
@@ -35,6 +36,7 @@ fn sink(
             going_on: false,
             used_before: None,
             used: None,
+            children: HashMap::new(),
         }),
     };
     (sink, rx)
@@ -71,6 +73,7 @@ fn agent_request(id: Option<&str>, effect: ToolEffect) -> koda_core::approval_fl
     koda_core::approval_flow::AgentApproval {
         agent_name: "task".into(),
         agent_id: id.map(str::to_string),
+        session_id: Some("child-session".into()),
         tool_call_id: "sub-call".into(),
         tool_name: "Write".into(),
         detail: "write a.txt".into(),
@@ -394,6 +397,7 @@ fn with_nobody_to_ask_koda_answers_by_its_policy() {
             Outgoing::Request(r) => r.method(),
             Outgoing::Notification(n) => n.method(),
             Outgoing::Joined { .. } => "joined",
+            Outgoing::ChildSession { .. } => "child",
         })
         .collect();
     let pairs = ["item/toolCall/requestApproval", "serverRequest/resolved"];
@@ -445,4 +449,177 @@ async fn a_turn_that_returns_an_error_says_so_on_turn_completed() {
         done.turn.error.as_ref().unwrap().message,
         "the turn did not stop within 5s of being cancelled"
     );
+}
+
+/// The session a message is about, as its `sessionId` names it.
+fn session_of(message: &Outgoing) -> Option<String> {
+    let line: serde_json::Value = serde_json::from_str(&message.to_json().ok()?).ok()?;
+    line["params"]["sessionId"].as_str().map(str::to_string)
+}
+
+fn call_start(id: &str, tool: &str, sub_agent: bool) -> EngineEvent {
+    EngineEvent::ToolCallStart {
+        id: id.into(),
+        name: tool.into(),
+        args: serde_json::json!({"agent_name": "explore", "prompt": "look", "file_path": "a.rs"}),
+        is_sub_agent: sub_agent,
+        preview: None,
+    }
+}
+
+fn call_end(id: &str, tool: &str) -> EngineEvent {
+    EngineEvent::ToolCallResult {
+        id: id.into(),
+        name: tool.into(),
+        output: "ok".into(),
+        outcome: koda_core::engine::ToolOutcome::Success,
+        exit_code: None,
+        duration_ms: Some(1),
+    }
+}
+
+fn opened(session: &str, call: Option<&str>) -> EngineEvent {
+    EngineEvent::SubAgentSession {
+        session_id: session.into(),
+        agent_name: "explore".into(),
+        prompt: "look".into(),
+        call_id: call.map(str::to_string),
+    }
+}
+
+/// A blocking sub-agent's run goes out as a turn of its own session, as a
+/// Codex child thread's does: the parent's clients are told of the session
+/// first, its turn has the call's id and its prompt, its calls and usage
+/// are its session's, and the parent's call names the session as it
+/// completes. The parent's turn has none of its steps.
+#[test]
+fn a_sub_agents_run_is_a_turn_of_its_own_session() {
+    let (sink, mut events) = sink(None);
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    sink.emit(call_start("call-1", "InvokeAgent", false));
+    sink.emit_child(
+        "call-1",
+        EngineEvent::SubAgentStart {
+            agent_name: "explore".into(),
+        },
+    );
+    sink.emit_child("call-1", opened("child", Some("call-1")));
+    sink.emit_child("call-1", call_start("read-1", "Read", true));
+    sink.emit_child("call-1", call_end("read-1", "Read"));
+    sink.emit_child(
+        "call-1",
+        EngineEvent::ModelUsage {
+            usage: koda_core::engine::UsageTotals {
+                prompt_tokens: 10,
+                ..Default::default()
+            },
+        },
+    );
+    sink.emit_child(
+        "call-1",
+        EngineEvent::SubAgentEnd {
+            reason: TurnEndReason::Complete,
+        },
+    );
+    sink.emit(call_end("call-1", "InvokeAgent"));
+    let sent = drain(&mut events);
+
+    let told = sent
+        .iter()
+        .position(|m| {
+            matches!(m, Outgoing::ChildSession { session_id, parent_session_id }
+                if session_id == "child" && parent_session_id == "s1")
+        })
+        .expect("the parent's clients are told of the session");
+    let child: Vec<&Outgoing> = sent
+        .iter()
+        .filter(|m| session_of(m).as_deref() == Some("child"))
+        .collect();
+    assert!(
+        sent.iter()
+            .position(|m| session_of(m).as_deref() == Some("child"))
+            > Some(told),
+        "told first: {sent:#?}"
+    );
+    let Outgoing::Notification(ServerNotification::TurnStarted(started)) = child[0] else {
+        panic!("the run opens a turn: {child:#?}");
+    };
+    assert_eq!(started.turn.id, "call-1");
+    assert!(child.iter().any(|m| matches!(m,
+        Outgoing::Notification(ServerNotification::ItemCompleted(done))
+            if matches!(&done.item, Item::UserMessage { .. }) && done.turn_id == "call-1")));
+    assert!(child.iter().any(|m| matches!(m,
+        Outgoing::Notification(ServerNotification::ItemCompleted(done))
+            if done.item.id() == "read-1")));
+    assert!(child.iter().any(|m| matches!(
+        m,
+        Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(_))
+    )));
+    let Some(Outgoing::Notification(ServerNotification::TurnCompleted(done))) = child.last() else {
+        panic!("the run ends its turn: {child:#?}");
+    };
+    assert_eq!(
+        (done.turn.id.as_str(), done.turn.status),
+        ("call-1", TurnStatus::Completed)
+    );
+
+    // The parent's own: its call names the session; none of the run's steps.
+    let own: Vec<&Outgoing> = sent
+        .iter()
+        .filter(|m| session_of(m).as_deref() == Some("s1"))
+        .collect();
+    assert!(!own.iter().any(|m| matches!(m,
+        Outgoing::Notification(ServerNotification::ItemStarted(n)) if n.item.id() == "read-1")));
+    assert!(own.iter().any(|m| matches!(m,
+        Outgoing::Notification(ServerNotification::ItemCompleted(n))
+            if matches!(&n.item, Item::ToolCall { id, receiver_session_ids, .. }
+                if id == "call-1" && *receiver_session_ids == vec!["child".to_string()]))));
+    // Its usage counts in the session's totals too, by agent.
+    assert!(own.iter().any(|m| matches!(m,
+        Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(n))
+            if n.token_usage.by_agent.contains_key("explore"))));
+}
+
+/// A background agent's runs outlive the call that started them: each is a
+/// turn of its session with an id of its own.
+#[test]
+fn a_background_agents_run_has_a_turn_id_of_its_own() {
+    let (sink, mut events) = sink(None);
+    sink.emit_child("agent-a1", opened("child", None));
+    sink.emit_child("agent-a1", call_start("read-1", "Read", true));
+    sink.emit_child(
+        "agent-a1",
+        EngineEvent::SubAgentEnd {
+            reason: TurnEndReason::Cancelled,
+        },
+    );
+    let sent = drain(&mut events);
+    let turns: Vec<&koda_protocol::turn::Turn> = sent
+        .iter()
+        .filter_map(|m| match m {
+            Outgoing::Notification(ServerNotification::TurnStarted(n))
+                if n.session_id == "child" =>
+            {
+                Some(&n.turn)
+            }
+            Outgoing::Notification(ServerNotification::TurnCompleted(n))
+                if n.session_id == "child" =>
+            {
+                Some(&n.turn)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns.len(), 2, "{sent:#?}");
+    assert_eq!(turns[0].id, turns[1].id);
+    assert_ne!(turns[0].id, "agent-a1");
+    assert_eq!(turns[1].status, TurnStatus::Interrupted);
+    // Not one of the parent's turns.
+    assert!(!sent.iter().any(|m| session_of(m).as_deref() == Some("s1")
+        && matches!(
+            m,
+            Outgoing::Notification(ServerNotification::TurnStarted(_))
+        )));
 }

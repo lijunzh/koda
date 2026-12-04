@@ -54,6 +54,10 @@ pub(super) struct SinkState {
     pub(super) turn_running: bool,
     /// What the session was last said to be doing.
     pub(super) status: koda_protocol::session::SessionStatus,
+    /// Sub-agents' runs going on, by the key their events come under (the
+    /// `InvokeAgent` call's id, or `agent-<id>` for a background agent):
+    /// each a turn of the sub-agent's own session.
+    pub(super) children: HashMap<String, ChildRun>,
     /// The session's task was stopped where it stood and its turn's end
     /// said for it ([`HostSink::cut_off`]): nothing more goes out.
     pub(super) cut: bool,
@@ -66,6 +70,15 @@ pub(super) struct SinkState {
     /// The turn's use and time as the engine last gave them, with
     /// `used_before` added.
     pub(super) used: Option<(koda_core::engine::UsageTotals, u64)>,
+}
+
+/// A sub-agent's run, sent as a turn of its own session, as a Codex child
+/// thread's turn goes out under its own id: its own projector, and its own
+/// history so the session reads back with its turns.
+pub(crate) struct ChildRun {
+    pub(super) turn_id: String,
+    pub(super) projector: EventProjector,
+    pub(super) history: Option<crate::history::HistoryWriter>,
 }
 
 /// A turn's prompt, waiting for the turn to start: its text, the client's
@@ -349,8 +362,17 @@ impl HostSink {
         Some(command)
     }
 
-    pub(super) fn handle(&self, parent: Option<&str>, mut event: EngineEvent) {
+    pub(super) fn handle(&self, parent: Option<&str>, event: EngineEvent) {
         let mut state = self.lock();
+        // A sub-agent's run with a session of its own goes out as that
+        // session's turn; only what its parent's view needs stays here.
+        let mut event = match parent {
+            Some(key) => match self.child_event(&mut state, key, event) {
+                Some(event) => event,
+                None => return,
+            },
+            None => event,
+        };
         // The engine counts from its own start. A turn that went on
         // ([`Self::go_on`]) has what it used before that added.
         if parent.is_none()
@@ -425,6 +447,111 @@ impl HostSink {
             if let Some(resolved) = state.projector.resolved(&engine_id) {
                 self.send(&mut state, vec![resolved]);
             }
+        }
+    }
+
+    /// Send `event` of the sub-agent whose events come under `key` as its
+    /// own session's turn, as Codex sends a child thread's events under
+    /// the child's id to its parent's clients. Returns what the parent's
+    /// own projector still takes: the sub-agent's start (whose usage its
+    /// calls are), its notices (shown on the parent's call), its usage (in
+    /// the session's totals by agent), and all of a sub-agent's events
+    /// that have no session (a review's, a cached answer's).
+    fn child_event(
+        &self,
+        state: &mut SinkState,
+        key: &str,
+        event: EngineEvent,
+    ) -> Option<EngineEvent> {
+        match event {
+            EngineEvent::SubAgentSession {
+                session_id,
+                agent_name: _,
+                prompt,
+                call_id,
+            } => {
+                // A blocking agent's turn has its call's id; a background
+                // agent's runs outlive the call, so each gets an id.
+                let turn_id = call_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                state.projector.agent_session(key, &session_id);
+                let mut projector = EventProjector::for_sub_agent(&session_id);
+                let mut out = projector.project(
+                    None,
+                    EngineEvent::TurnStart {
+                        turn_id: turn_id.clone(),
+                    },
+                );
+                out.extend(projector.user_message(vec![UserInput::text(prompt)], Vec::new()));
+                let run = ChildRun {
+                    history: self.history.as_ref().map(|h| h.for_session(&session_id)),
+                    turn_id,
+                    projector,
+                };
+                // Its clients are the parent's: told before its first message.
+                let _ = self.events.send(Outgoing::ChildSession {
+                    session_id,
+                    parent_session_id: self.session_id.clone(),
+                });
+                Self::send_child(state, &run, out, &self.events);
+                state.children.insert(key.to_string(), run);
+                None
+            }
+            EngineEvent::SubAgentEnd { reason } => {
+                if let Some(mut run) = state.children.remove(key) {
+                    let out = run.projector.project(
+                        None,
+                        EngineEvent::TurnEnd {
+                            turn_id: run.turn_id.clone(),
+                            reason,
+                        },
+                    );
+                    Self::send_child(state, &run, out, &self.events);
+                }
+                None
+            }
+            event @ (EngineEvent::SubAgentStart { .. } | EngineEvent::Info { .. }) => Some(event),
+            EngineEvent::ModelUsage { usage } => {
+                if let Some(mut run) = state.children.remove(key) {
+                    let out = run.projector.project(
+                        None,
+                        EngineEvent::ModelUsage {
+                            usage: usage.clone(),
+                        },
+                    );
+                    Self::send_child(state, &run, out, &self.events);
+                    state.children.insert(key.to_string(), run);
+                }
+                Some(EngineEvent::ModelUsage { usage })
+            }
+            event => match state.children.remove(key) {
+                Some(mut run) => {
+                    let out = run.projector.project(None, event);
+                    Self::send_child(state, &run, out, &self.events);
+                    state.children.insert(key.to_string(), run);
+                    None
+                }
+                None => Some(event),
+            },
+        }
+    }
+
+    /// Store `out`, a sub-agent's run's messages, in its session's history
+    /// and put them on the queue. Not through [`Self::send`], which keeps
+    /// the parent's turn, plan and diff.
+    fn send_child(
+        state: &SinkState,
+        run: &ChildRun,
+        out: Vec<Outgoing>,
+        events: &mpsc::UnboundedSender<Outgoing>,
+    ) {
+        if state.cut {
+            return;
+        }
+        if let Some(history) = &run.history {
+            history.record(&out);
+        }
+        for message in out {
+            let _ = events.send(message);
         }
     }
 
@@ -542,7 +669,9 @@ impl HostSink {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&resolved.request_id);
                 }
-                Outgoing::Notification(_) | Outgoing::Joined { .. } => {}
+                Outgoing::Notification(_)
+                | Outgoing::Joined { .. }
+                | Outgoing::ChildSession { .. } => {}
             }
             match &message {
                 Outgoing::Notification(ServerNotification::TurnStarted(_)) => {
