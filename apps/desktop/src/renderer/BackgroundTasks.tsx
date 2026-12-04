@@ -29,6 +29,10 @@ export interface Task {
   cwd?: string;
   agentName?: string;
   startedAt: number;
+  /** An agent's own session, where its runs are turns, once it has one. */
+  sessionId?: string | null;
+  /** A blocking sub-agent's, from the conversation: the turn waits on it. */
+  blocking?: boolean;
 }
 
 export interface FinishedTask extends Task {
@@ -64,6 +68,7 @@ export function runningTasks(list: BackgroundTerminalsListResponse | null): Task
         detail: a.prompt,
         agentName: a.agentName,
         startedAt: a.startedAt,
+        sessionId: a.sessionId ?? null,
       }),
     ),
   ];
@@ -90,9 +95,29 @@ export function update(sessionId: string, running: Task[], endings: ReadonlyMap<
   const before = bySession.get(sessionId) ?? NONE;
   const ids = new Set(running.map((t) => t.id));
   const ended = before.running
-    .filter((t) => !ids.has(t.id))
+    .filter((t) => !t.blocking && !ids.has(t.id))
     .map((t): FinishedTask => ({ ...t, endedAt: now, ending: endings.get(t.id) ?? { kind: 'done' } }));
-  set(sessionId, { running, finished: [...ended, ...before.finished] });
+  const blocking = before.running.filter((t) => t.blocking);
+  set(sessionId, { running: [...blocking, ...running], finished: [...ended, ...before.finished] });
+}
+
+/**
+ * The blocking sub-agents running now, as the conversation has them: they
+ * are listed with the background work, as Claude Code's tasks pane lists a
+ * session's sub-agents, and finish when their call does.
+ */
+export function updateBlocking(sessionId: string, blocking: Task[], now = Date.now()) {
+  const before = bySession.get(sessionId) ?? NONE;
+  const was = before.running.filter((t) => t.blocking);
+  const ids = new Set(blocking.map((t) => t.id));
+  if (was.length === blocking.length && was.every((t, i) => t.id === blocking[i].id && t.sessionId === blocking[i].sessionId)) {
+    return;
+  }
+  const ended = was
+    .filter((t) => !ids.has(t.id))
+    .map((t): FinishedTask => ({ ...t, endedAt: now, ending: { kind: 'done' } }));
+  const listed = before.running.filter((t) => !t.blocking);
+  set(sessionId, { running: [...blocking, ...listed], finished: [...ended, ...before.finished] });
 }
 
 /** What the session has now. */
@@ -177,7 +202,13 @@ export function ClearFinished({ sessionId }: { sessionId: string }) {
 
 const SHOWN = 10;
 
-export function BackgroundTasks({ sessionId }: { sessionId: string }) {
+interface Props {
+  sessionId: string;
+  /** Open an agent's run in the sub-agent pane, as Claude Code's tasks pane does. */
+  onOpenAgent?(task: Task): void;
+}
+
+export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
   const { running, finished } = useTasks(sessionId);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [groups, setGroups] = useState({ running: true, finished: true });
@@ -197,9 +228,16 @@ export function BackgroundTasks({ sessionId }: { sessionId: string }) {
   }
   const row = (task: Task, right: string, bad: boolean, live: boolean) => {
     const opened = open.has(task.id);
+    // An agent with a session opens it; anything else opens in place.
+    const agent = task.kind === 'agent' && task.sessionId && onOpenAgent;
     return (
       <li key={task.id} className="task" data-testid="background-task">
-        <button className="task-row" aria-expanded={opened} onClick={() => toggle(task.id)}>
+        <button
+          className="task-row"
+          aria-expanded={agent ? undefined : opened}
+          title={agent ? 'Open in the sub-agent pane' : undefined}
+          onClick={() => (agent ? onOpenAgent(task) : toggle(task.id))}
+        >
           <span className="chevron" aria-hidden>
             {opened ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
           </span>

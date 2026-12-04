@@ -25,7 +25,8 @@ import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
 import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
-import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
+import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking } from './BackgroundTasks';
+import { SubAgentPane } from './SubAgentPane';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
 import { McpDialog } from './McpDialog';
@@ -36,6 +37,7 @@ import {
   nextStep,
   promptOf,
   rewindTarget,
+  runningAgents,
   runningTurn,
   type TranscriptState,
   type TurnView,
@@ -216,6 +218,36 @@ export function SessionView({
   const working = useWorkingTree(selected.id, Boolean(session?.gitInfo) && !archived, transcript, diffs);
   // Its background work, kept whether the pane is open or not.
   useBackgroundTracking(selected.id, Boolean(session) && !archived);
+  // The blocking sub-agents running, listed with the background work, as
+  // Claude Code's tasks pane lists a session's sub-agents.
+  useEffect(() => {
+    if (!transcript) return;
+    updateBlocking(
+      selected.id,
+      runningAgents(transcript).map(({ call: agent, sessionId }): Task => {
+        const args = (agent.arguments ?? {}) as { agent_name?: string; prompt?: string };
+        const prompt = args.prompt ?? '';
+        return {
+          id: agent.id,
+          title: `${args.agent_name ?? 'agent'}: ${prompt.split('\n')[0]}`,
+          kind: 'agent',
+          detail: prompt,
+          agentName: args.agent_name,
+          startedAt: agent.startedAtMs ?? Date.now(),
+          sessionId,
+          blocking: true,
+        };
+      }),
+    );
+  }, [selected.id, transcript]);
+  // The sub-agent open in its pane, from Background tasks.
+  const [agentTask, setAgentTask] = useState<Task | null>(null);
+  useEffect(() => setAgentTask(null), [selected.id]);
+  const openAgent = (task: Task) => {
+    setAgentTask(task);
+    setSideState((state) => withPane(state, 'agent'));
+    setSideShown(true);
+  };
   const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
   // The next-step box under the last turn, until another starts or it is closed.
@@ -654,8 +686,14 @@ export function SessionView({
                   diffs={diffs}
                   working={working}
                 />
+              ) : kind === 'agent' ? (
+                agentTask?.sessionId ? (
+                  <SubAgentPane key={agentTask.sessionId} task={agentTask} view={view} />
+                ) : (
+                  <p className="review-empty">Open a sub-agent from Background tasks.</p>
+                )
               ) : (
-                <BackgroundTasks sessionId={selected.id} />
+                <BackgroundTasks sessionId={selected.id} onOpenAgent={openAgent} />
               )
             }
           />

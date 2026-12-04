@@ -25,7 +25,7 @@ import {
 } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 
-export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background';
+export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'agent';
 
 export const PANES: Array<{ kind: PaneKind; label: string; keys: string; icon: ReactNode; group: number }> = [
   { kind: 'changes', label: 'Changes', keys: '⇧⌘D', icon: <ChangesIcon />, group: 0 },
@@ -40,6 +40,14 @@ export interface SideState {
   /** The panes open, in the order they were opened. */
   tabs: PaneKind[];
   active: PaneKind | null;
+}
+
+/** The sub-agent pane: opened from Background tasks, so neither listed nor in the "+". */
+const AGENT_PANE = { kind: 'agent' as PaneKind, label: 'Sub-agent', keys: '', icon: <TasksIcon />, group: 1 };
+
+/** What a tab shows for `kind`. */
+function paneOf(kind: PaneKind) {
+  return PANES.find((p) => p.kind === kind) ?? AGENT_PANE;
 }
 
 /** Open `kind`, or go to it if it is open. */
@@ -85,7 +93,7 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
       <div className="side-tabs">
         <div className="side-tab-list" role="tablist">
           {state.tabs.map((kind) => {
-            const pane = PANES.find((p) => p.kind === kind)!;
+            const pane = paneOf(kind);
             return (
               <span key={kind} className={kind === state.active ? 'side-tab active' : 'side-tab'}>
                 <button role="tab" aria-selected={kind === state.active} onClick={() => onState({ ...state, active: kind })}>

@@ -84,6 +84,27 @@ export interface TranscriptState {
   notices?: (Notice & { afterTurns: number })[];
   /** The session's MCP servers' startup, by name. */
   mcp?: Record<string, McpStartup>;
+  /** The sessions of the blocking sub-agents its `InvokeAgent` calls ran, by call. */
+  agentSessions?: Record<string, string>;
+}
+
+/**
+ * The blocking sub-agents running in `state`'s turns: each `InvokeAgent`
+ * call still running that isn't a background one, with its session once
+ * its turn there has started.
+ */
+export function runningAgents(state: TranscriptState): Array<{ call: ToolCall; sessionId: string | null }> {
+  return state.turns.flatMap((turn) =>
+    turn.items.flatMap((item) =>
+      item.type === 'toolCall' &&
+      item.tool === 'InvokeAgent' &&
+      item.status === 'inProgress' &&
+      !item.parentItemId &&
+      !(item.arguments as { run_in_background?: boolean } | null)?.run_in_background
+        ? [{ call: item, sessionId: state.agentSessions?.[item.id] ?? null }]
+        : [],
+    ),
+  );
 }
 
 /** What `turn/loopGuard` says, in the TUI's words (`protocol_text::loop_guard`). */
@@ -172,6 +193,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
 
   let notices: TranscriptState['notices'] | null = null;
   let mcp: TranscriptState['mcp'] | null = null;
+  let agentSessions: Record<string, string> | null = null;
   /** A notice on turn `turnId`, after the items it has so far. */
   const turnNotice = (turnId: string, tone: Notice['tone'], text: string, more: Partial<Notice> = {}) => {
     const at = turnFor(turnId);
@@ -204,6 +226,10 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
       if (at < 0) continue;
       agentCall = turnId;
       turnId = (turns ?? state.turns)[at].id;
+      if (state.agentSessions?.[agentCall] !== p.sessionId && agentSessions?.[agentCall] !== p.sessionId) {
+        agentSessions ??= { ...(state.agentSessions ?? {}) };
+        agentSessions[agentCall] = p.sessionId as string;
+      }
     }
     switch (message.method) {
       // A retry is said as it happens; an error that ends a turn also ends
@@ -280,8 +306,14 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         break;
     }
   }
-  if (!turns && !notices && !mcp) return state;
-  return { ...state, turns: turns ?? state.turns, notices: notices ?? state.notices, mcp: mcp ?? state.mcp };
+  if (!turns && !notices && !mcp && !agentSessions) return state;
+  return {
+    ...state,
+    turns: turns ?? state.turns,
+    notices: notices ?? state.notices,
+    mcp: mcp ?? state.mcp,
+    agentSessions: agentSessions ?? state.agentSessions,
+  };
 }
 
 /** The goal's latest check in `state`, with its reason, for the goal's indicator. */

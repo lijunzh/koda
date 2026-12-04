@@ -20,6 +20,7 @@ import {
   statusLine,
   turnRows,
   type TurnView,
+  runningAgents,
   withEvents,
   workedFor,
 } from '../src/renderer/transcript';
@@ -236,6 +237,9 @@ describe('events', () => {
     const items = state.turns[0].items;
     expect(items.map((i) => i.id)).toEqual(['call-1', 'r1', expect.any(String)]);
     expect(items[1]).toMatchObject({ parentItemId: 'call-1', startedAtMs: 20, completedAtMs: 30 });
+    // The call's sub-agent's session, for Background tasks and its pane.
+    expect(state.agentSessions).toEqual({ 'call-1': 'child' });
+    expect(runningAgents(state)).toEqual([{ call: expect.objectContaining({ id: 'call-1' }), sessionId: 'child' }]);
     const rows = turnRows(state.turns[0], 'verbose');
     expect(kinds(rows)).toEqual(['tool']);
     expect((rows[0] as Extract<Row, { kind: 'tool' }>).children.map((c) => c.id)).toEqual(['r1']);

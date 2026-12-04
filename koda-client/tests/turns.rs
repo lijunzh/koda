@@ -5157,3 +5157,163 @@ async fn a_review_is_refused_as_codexs_is_and_an_interrupted_one_says_so() {
     assert!(next.contains("Review was interrupted."), "{next}");
     koda.client.shutdown().await;
 }
+
+// ── A sub-agent's session ───────────────────────────────────────────────
+
+impl Koda {
+    /// The first turn of a sub-agent's session: its session and turn ids.
+    async fn sub_agent_turn(&mut self) -> (String, String) {
+        loop {
+            let message = tokio::time::timeout(WAIT, self.client.next_event())
+                .await
+                .expect("no sub-agent turn")
+                .expect("the host stopped");
+            if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) = &message
+                && started.session_id != self.session
+            {
+                return (started.session_id.clone(), started.turn.id.clone());
+            }
+        }
+    }
+}
+
+/// What a client sends to a running blocking sub-agent's session reaches it
+/// at its next step, as Codex's `turn/steer` reaches a child thread, and as
+/// Claude Code sends what you type in a sub-agent's view to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
+    use koda_client::protocol::turn::TurnSteerParams;
+    let (server, let_go) = model_holding(
+        vec![
+            tool_call(
+                "call_agent",
+                "InvokeAgent",
+                json!({"agent_name": "explore", "prompt": "What does notes.txt say?"}),
+            ),
+            // The sub-agent's first call, held while the message is sent.
+            whole(json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_read",
+                    "type": "function",
+                    "function": {"name": "Read", "arguments": json!({"file_path": "notes.txt"}).to_string()},
+                }],
+            })),
+            whole(json!({"role": "assistant", "content": "It says 42."})),
+            text("The notes say 42."),
+        ],
+        1,
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("project")).unwrap();
+    std::fs::write(dir.path().join("project/notes.txt"), "42\n").unwrap();
+    let mut koda = Koda::start_in(config(&server), dir).await;
+    koda.turn("Ask a sub-agent about the notes").await;
+    let (child, turn) = koda.sub_agent_turn().await;
+    assert_eq!(turn, "call_agent");
+    let steered = koda
+        .client
+        .request::<methods::TurnSteer>(TurnSteerParams {
+            session_id: child.clone(),
+            expected_turn_id: turn.clone(),
+            input: vec![UserInput::text("Also say how many lines it has.")],
+            client_user_message_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(steered.turn_id, turn);
+    drop(let_go);
+    let done = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&done).status, TurnStatus::Completed);
+    // Its turn shows it as a message of the user's, as it reached it.
+    assert!(
+        done.iter().any(|m| matches!(m,
+            ServerEvent::Notification(ServerNotification::ItemCompleted(n))
+                if n.session_id == child
+                    && matches!(&n.item, Item::UserMessage { content, .. }
+                        if koda_client::protocol::turn::text_of(content).contains("how many lines")))),
+        "{}",
+        names(&done)
+    );
+    // The sub-agent's next request carries it.
+    let requests = chat_requests(&server).await;
+    assert!(
+        requests[2]["messages"]
+            .to_string()
+            .contains("Also say how many lines it has."),
+        "{}",
+        requests[2]["messages"]
+    );
+    // Once its run has ended, there is nothing to send to.
+    let error = server_error(
+        koda.client
+            .request::<methods::TurnSteer>(TurnSteerParams {
+                session_id: child,
+                expected_turn_id: turn,
+                input: vec![UserInput::text("And?")],
+                client_user_message_id: None,
+            })
+            .await,
+    );
+    assert!(
+        error.message.contains("no turn is running"),
+        "{}",
+        error.message
+    );
+    koda.client.shutdown().await;
+}
+
+/// `turn/interrupt` to a running blocking sub-agent's session stops the
+/// sub-agent alone: its turn ends interrupted, and the turn that called it
+/// goes on with its call's answer saying it was stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_sub_agent_stops_when_its_session_is_interrupted() {
+    use koda_client::protocol::turn::TurnInterruptParams;
+    let (server, let_go) = model_holding(
+        vec![
+            tool_call(
+                "call_agent",
+                "InvokeAgent",
+                json!({"agent_name": "explore", "prompt": "Look around."}),
+            ),
+            // The sub-agent's call, held until it is stopped.
+            text("never read"),
+            text("It was stopped."),
+        ],
+        1,
+    )
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.turn("Ask a sub-agent").await;
+    let (child, turn) = koda.sub_agent_turn().await;
+    koda.client
+        .request::<methods::TurnInterrupt>(TurnInterruptParams {
+            session_id: child.clone(),
+            turn_id: turn,
+        })
+        .await
+        .unwrap();
+    drop(let_go);
+    let done = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&done).status, TurnStatus::Completed);
+    let child_end = done.iter().find_map(|m| match m {
+        ServerEvent::Notification(ServerNotification::TurnCompleted(n))
+            if n.session_id == child =>
+        {
+            Some(n.turn.status)
+        }
+        _ => None,
+    });
+    assert_eq!(child_end, Some(TurnStatus::Interrupted), "{}", names(&done));
+    let output = completed(&done).into_iter().find_map(|item| match item {
+        Item::ToolCall { id, output, .. } if id == "call_agent" => output.clone(),
+        _ => None,
+    });
+    assert!(
+        output.as_deref().is_some_and(|o| o.contains("[stopped")),
+        "{output:?}"
+    );
+    koda.client.shutdown().await;
+}
