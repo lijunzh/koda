@@ -41,6 +41,7 @@ export interface ConnectionDeps {
  */
 export class Connection extends EventEmitter {
   private client?: KodaClient;
+  private notes: RpcMessage[] = [];
   private current: ServerStatus = { state: 'starting' };
   /** Set by `serve/updating` for a newer Koda: this app can't go on with it. */
   private updatedTo?: string;
@@ -110,6 +111,14 @@ export class Connection extends EventEmitter {
 
   private async connect(socket: string): Promise<boolean> {
     const client = this.newClient();
+    // Listened to before `initialize`: the server says its config warnings
+    // right after answering it, in the same read, which a listener added
+    // after the answer misses.
+    let early: RpcMessage[] | null = [];
+    client.on('messages', (batch: RpcMessage[]) => {
+      if (early) early.push(...batch);
+      else this.received(batch);
+    });
     try {
       await client.connect(socket);
       const init = await client.request<{ serverInfo: { version: string } }>('initialize', {
@@ -128,9 +137,12 @@ export class Connection extends EventEmitter {
         return false;
       }
       this.client = client;
-      client.on('messages', (batch: RpcMessage[]) => this.received(batch));
+      this.notes = [];
       client.on('close', () => this.lost(client));
       this.set({ state: 'connected', socket, serverVersion, appVersion: this.deps.appVersion });
+      const said = early;
+      early = null;
+      if (said.length) this.received(said);
       return true;
     } catch (error) {
       client.close();
@@ -139,7 +151,26 @@ export class Connection extends EventEmitter {
     }
   }
 
+  /**
+   * What this connection's server said that belongs to no session (config
+   * warnings, a warning about no session, an MCP sign-in's end), for a
+   * window that wasn't listening yet when it came (`serverNotes.ts`).
+   */
+  get serverNotes(): RpcMessage[] {
+    return this.notes.slice();
+  }
+
   private received(batch: RpcMessage[]) {
+    for (const message of batch) {
+      const params = message.params as { sessionId?: string } | undefined;
+      if (
+        message.method === 'configWarning' ||
+        message.method === 'mcpServer/oauthLogin/completed' ||
+        (message.method === 'warning' && !params?.sessionId)
+      ) {
+        this.notes.push(message);
+      }
+    }
     for (const message of batch) {
       if (message.method !== 'serve/updating') continue;
       const version = (message.params as { version?: string } | undefined)?.version;

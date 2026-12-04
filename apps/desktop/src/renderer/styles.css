@@ -689,6 +689,12 @@ textarea {
   color: var(--muted);
   font-size: 13px;
 }
+.row.note.warn {
+  color: var(--amber);
+}
+.row.note.ok {
+  color: var(--green);
+}
 .tool-head code {
   font-size: 13px;
 }
@@ -2819,4 +2825,50 @@ button.link {
   gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid var(--border);
+}
+
+/* What the server says that belongs to no session: a config warning, a sign-in's end. */
+.banner.server-note.warn p {
+  color: var(--amber);
+}
+.banner.server-note.ok p {
+  color: var(--green);
+}
+.banner.server-note .detail {
+  display: block;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+/* Why an MCP server failed to start, under its name in the MCP card. */
+.mcp-error {
+  display: block;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* The goal's indicator above the prompt box, as Claude Code's `◎ /goal active`. */
+.goal-indicator {
+  margin: 0 0 6px;
+}
+.goal-pill {
+  border: none;
+  background: none;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.goal-pill:hover {
+  color: var(--text);
+}
+.goal-details {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.goal-details p {
+  margin: 0 0 4px;
 }

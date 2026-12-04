@@ -5,7 +5,11 @@ import type { Session } from '../src/protocol/types.gen';
 import {
   commandOutput,
   fromSession,
+  goalHeldText,
+  goalVerdictText,
+  lastGoalCheck,
   lookupLabel,
+  loopGuardText,
   nextStep,
   plain,
   type Row,
@@ -269,3 +273,77 @@ describe('the next-step box', () => {
     expect(turnRows(t, 'verbose').some((r) => r.kind === 'tool' && r.call.tool === 'WrapUp')).toBe(true);
   });
 });
+
+describe('what the server says about the session', () => {
+  const started = (turnId: string) =>
+    ev('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } });
+  const completed = (turnId: string, status = 'completed', error?: string) =>
+    ev('turn/completed', { turn: { id: turnId, status, items: [], ...(error ? { error: { message: error } } : {}) } });
+  const empty = () => ({ sessionId: S, turns: [] });
+
+  it("shows a retry, the loop guard and the goal's check where they came, in the TUI's words", () => {
+    const read = call('Read');
+    const grep = call('Grep');
+    let state = withEvents(empty(), [
+      started('t1'),
+      ev('item/started', { turnId: 't1', item: read, startedAtMs: 1 }),
+      ev('error', { turnId: 't1', error: { message: 'Rate limited; retrying in 2s' }, willRetry: true }),
+      ev('item/started', { turnId: 't1', item: grep, startedAtMs: 2 }),
+      ev('turn/loopGuard', { turnId: 't1', action: 'feedback', detail: 'Grep called 3 times' }),
+      ev('session/goal/judged', { turnId: 't1', verdict: 'notYet', reason: 'tests fail' }),
+    ]);
+    state = withEvents(state, [completed('t1')]);
+    const rows = turnRows(state.turns[0], 'normal');
+    expect(rows.map((r) => (r.kind === 'note' ? `${r.tone}:${r.text}` : r.kind))).toEqual([
+      'lookups',
+      'warn:Rate limited; retrying in 2s',
+      'lookups',
+      `warn:${loopGuardText('feedback', 'Grep called 3 times')}`,
+      'info:Goal check: not met yet.',
+    ]);
+    // The check's reason shows in Verbose, as Claude Code shows it behind Ctrl+O.
+    const verbose = turnRows(state.turns[0], 'verbose').filter((r) => r.kind === 'note');
+    expect(verbose.at(-1)).toMatchObject({ text: 'Goal check: not met yet. tests fail' });
+    expect(lastGoalCheck(state)).toMatchObject({ text: goalVerdictText('notYet'), detail: 'tests fail' });
+    expect(loopGuardText('feedback', 'x')).toBe('Loop detected: x. Asking the model to change course.');
+  });
+
+  it("says once the error that ended a turn", () => {
+    const state = withEvents(empty(), [
+      started('t1'),
+      ev('error', { turnId: 't1', error: { message: 'Provider returned a server error' }, willRetry: false }),
+      completed('t1', 'failed', 'Provider returned a server error'),
+    ]);
+    const notes = turnRows(state.turns[0], 'normal').filter((r) => r.kind === 'note');
+    expect(notes.map((r) => r.kind === 'note' && r.tone)).toEqual(['error']);
+  });
+
+  it('keeps notices when the turn is sent again, and a held goal says how it goes on', () => {
+    const state = withEvents(empty(), [
+      started('t1'),
+      ev('session/goal/held', { turnId: 't1', turns: 3 }),
+      completed('t1'),
+    ]);
+    expect(state.turns[0].notices?.map((n) => n.text)).toEqual([goalHeldText(3)]);
+    expect(goalHeldText(3)).toContain('/goal resume');
+  });
+
+  it('puts a warning between turns after the turn before it, and one during a turn in that turn', () => {
+    let state = withEvents(empty(), [started('t1'), completed('t1')]);
+    state = withEvents(state, [ev('warning', { message: 'Assumed a 32K window' })]);
+    expect(state.notices).toMatchObject([{ text: 'Assumed a 32K window', afterTurns: 1, tone: 'warn' }]);
+    state = withEvents(state, [started('t2'), ev('warning', { message: 'Slow reply' })]);
+    expect(state.notices).toHaveLength(1);
+    expect(state.turns[1].notices?.map((n) => n.text)).toEqual(['Slow reply']);
+  });
+
+  it("follows the session's MCP servers' startup, and leaves another session's alone", () => {
+    const state = withEvents(empty(), [
+      ev('mcpServer/startupStatus/updated', { name: 'docs', status: 'failed', error: 'spawn ENOENT' }),
+      { jsonrpc: '2.0' as const, method: 'warning', params: { sessionId: 'other', message: 'not this one' } },
+    ]);
+    expect(state.mcp).toEqual({ docs: { status: 'failed', error: 'spawn ENOENT' } });
+    expect(state.notices).toBeUndefined();
+  });
+});
+

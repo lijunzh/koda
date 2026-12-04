@@ -9,6 +9,7 @@ import {
   menuFor,
   type MenuItem,
   notHere,
+  parseTokens,
   pickable,
   rank,
   replaceWord,
@@ -148,3 +149,16 @@ describe('the shared table', () => {
     expect(focus?.description).toMatch(/finished turn/);
   });
 });
+
+describe('/goal budget', () => {
+  it("reads tokens as the TUI does", () => {
+    expect(parseTokens('200000')).toBe(200000);
+    expect(parseTokens('200k')).toBe(200000);
+    expect(parseTokens('1.5M')).toBe(1500000);
+    expect(parseTokens('2_000')).toBe(2000);
+    expect(parseTokens('lots')).toBeNull();
+    expect(parseTokens('0')).toBeNull();
+    expect(parseTokens('')).toBeNull();
+  });
+});
+

@@ -4,7 +4,7 @@
 // result shows the item that matched. A file a row of work changed shows
 // its counts, which open it in the side panel's Changes, as Claude Code's
 // "created side-chat.ts +61" does.
-import { createContext, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { FileIcon, ImageIcon } from './Icons';
 import { CopyButton, DiffText, Markdown } from './Markdown';
@@ -100,15 +100,34 @@ export function Conversation({ transcript, view, at, after }: Props) {
         if (!held.current) pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       }}
     >
-      {transcript.turns.map((turn) => (
-        <section key={turn.id} className="turn">
-          {turnRows(turn, view).map((row) => (
-            <RowView key={row.key} row={row} open={open} toggle={toggle} full={view === 'verbose'} />
-          ))}
-        </section>
+      {betweenTurns(transcript, 0)}
+      {transcript.turns.map((turn, i) => (
+        <Fragment key={turn.id}>
+          <section className="turn">
+            {turnRows(turn, view).map((row) => (
+              <RowView key={row.key} row={row} open={open} toggle={toggle} full={view === 'verbose'} />
+            ))}
+          </section>
+          {betweenTurns(transcript, i + 1)}
+        </Fragment>
       ))}
       {after && <div className="after-turns">{after}</div>}
     </div>
+  );
+}
+
+/** What the server said about the session when `turns` turns had come and none ran. */
+function betweenTurns(transcript: TranscriptState, turns: number) {
+  const said = (transcript.notices ?? []).filter((n) => n.afterTurns === turns);
+  if (!said.length) return null;
+  return (
+    <section className="turn">
+      {said.map((n) => (
+        <div key={n.key} className={`row note ${n.tone}`} data-testid="turn-note">
+          {n.text}
+        </div>
+      ))}
+    </section>
   );
 }
 

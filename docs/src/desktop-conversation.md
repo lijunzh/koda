@@ -17,6 +17,18 @@ process") and Verbose (every tool call on its own). Ctrl+O cycles them; they're 
 The model's plan shows as a checklist above the prompt box while a turn
 runs; Ctrl+T hides or shows it.
 
+What Koda says about the session shows where it happened, in the TUI's
+words: a retry ("Rate limited. Retrying in 2s (attempt 1/5)..."), a warning, the loop guard
+nudging or stopping the model, an error, and, with a goal set, each check
+("Goal check: not met yet.") and a goal put on hold. A check's reason shows in
+the Verbose view, as Claude Code shows it behind Ctrl+O. These lines are live:
+a session opened again later doesn't show them.
+
+A goal set with `/goal` shows above the prompt box as Claude Code shows one,
+`◎ /goal active · 12m`, while it is set and not yet met. Click it, or type
+`/goal` alone, to see the goal, its time and tokens and its last check, with
+**Pause**, **Resume** and **Clear**.
+
 ## The prompt box
 
 Enter sends, Shift+Enter adds a line. While a turn
@@ -60,7 +72,7 @@ these itself:
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
 | `/status`, `/context`, `/mcp` | Shows the Activity panel (`/mcp reconnect` isn't in the app yet) |
-| `/goal` `[objective \| pause \| resume \| clear \| budget]` | Sets or changes the goal (its budget is set on the Activity panel's Goal card); alone, shows the Activity panel |
+| `/goal` `[objective \| pause \| resume \| clear \| budget]` | Sets or changes the goal; `/goal budget 200k` (or `off`) sets its token budget; alone, shows the goal above the prompt box |
 | `/copy` `[n]` | Copies Koda's last reply, or the nth from last |
 | `/stop` | Stops the background commands |
 | `/verbose` `[on \| off]` | Switches between the Normal and Verbose views, or sets one |
@@ -288,6 +300,5 @@ side panel opens or closes. Widening the window doesn't bring it back:
 | Environment | Where the session works, as Claude Code's Environment card shows it: its folder, the git branch (or the commit, when `HEAD` is detached, as in a worktree Koda made) and your [notes vault](./approval.md#the-notes-vault) when one is set. Click a row for **Show in Finder**, **Copy path** (**Copy branch name** for the branch) and **Open in terminal**. The branch is the one checked out when the session opened. The model shows under the prompt box |
 | Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates scaled to the provider's count and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
 | Changes | The files the last changes touched; click one to [review it](./desktop-changes.md) |
-| Goal | What the session works toward, with an optional token budget |
 | Background | Commands running in the background, each with Stop |
-| MCP servers | The servers Koda is connected to |
+| MCP servers | The session's MCP servers and how each stands (starting, connected, failed), with why one failed; it changes as they start |

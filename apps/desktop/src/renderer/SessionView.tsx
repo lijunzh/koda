@@ -3,7 +3,7 @@ import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
 import { appAction } from './appActions';
-import { type Command, COMMANDS } from './commands';
+import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
 import { Conversation, ShowChange } from './Conversation';
@@ -25,7 +25,8 @@ import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
-import { nextStep, runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
+import { GoalIndicator } from './SessionExtras';
+import { lastGoalCheck, nextStep, runningTurn, type TranscriptState, type TurnView, type View, VIEWS } from './transcript';
 import { useWorkingTree } from './workingTree';
 
 /** Claude Code's names for its desktop views. */
@@ -314,12 +315,20 @@ export function SessionView({
         return null;
       case 'goal': {
         const [word, ...rest] = args.split(/\s+/);
-        if (!args) showDetails();
-        else if (word === 'pause' && !rest.length) shown(call('session/goal/set', { sessionId: id, status: 'paused' }));
+        if (!args) {
+          // Alone, it shows the goal, as Claude Code's `/goal` does.
+          if (!controls?.goal || controls.goal.status === 'complete') return 'No goal is set. `/goal <condition>` sets one.';
+          window.dispatchEvent(new CustomEvent(SHOW_GOAL, { detail: id }));
+        } else if (word === 'pause' && !rest.length) shown(call('session/goal/set', { sessionId: id, status: 'paused' }));
         else if (word === 'resume' && !rest.length) shown(call('session/goal/set', { sessionId: id, status: 'active' }));
         else if (word === 'clear' && !rest.length) shown(call('session/goal/clear', { sessionId: id }));
-        else if (word === 'budget') return "Set the goal's budget in the Activity panel's Goal card.";
-        else shown(call('session/goal/set', { sessionId: id, objective: args }));
+        else if (word === 'budget') {
+          // As the TUI's: `/goal budget 200k`, or `off`.
+          const given = rest.join(' ');
+          const tokens = given === 'off' ? null : parseTokens(given);
+          if (given !== 'off' && tokens === null) return 'Give the budget in tokens, such as 200000 or 200k, or `off`.';
+          shown(call('session/goal/set', { sessionId: id, tokenBudget: tokens }));
+        } else shown(call('session/goal/set', { sessionId: id, objective: args }));
         return null;
       }
       case 'copy': {
@@ -441,6 +450,7 @@ export function SessionView({
             </div>
           ) : (
           <div className="bottom">
+            {controls && <GoalIndicator sessionId={selected.id} goal={controls.goal} lastCheck={lastGoalCheck(transcript)} />}
             {controls && <PlanPanel controls={controls} shown={planShown} />}
             <Requests requests={requests} onAnswer={onAnswer} />
             <Composer

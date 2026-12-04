@@ -1,7 +1,8 @@
 // The session details panel, at the right of the conversation, as Claude
 // Code's desktop app has it: cards for where the session works, how full its
-// context is, what it changed, what runs in the background, its goal and its
-// MCP servers. It replaces the bar that sat above the conversation.
+// context is, what it changed, what runs in the background and its MCP
+// servers. The goal shows above the prompt box (`GoalIndicator`), as Claude
+// Code shows its own. It replaces the bar that sat above the conversation.
 import { useEffect, useMemo, useState } from 'react';
 import type { ContextBreakdown, GitInfo, McpServerStatus } from '../protocol/types.gen';
 import { call } from './bridge';
@@ -12,9 +13,9 @@ import { treeLabel, type WorkingTreeState } from './workingTree';
 import { environmentRows, type EnvironmentRow } from './environment';
 import { BranchIcon, FolderIcon } from './Icons';
 import { MenuButton } from './Menu';
-import { Background, GoalLine } from './SessionExtras';
+import { Background } from './SessionExtras';
 import { folderName } from './sessions';
-import type { TranscriptState } from './transcript';
+import type { McpStartup, TranscriptState } from './transcript';
 
 interface Props {
   sessionId: string;
@@ -37,16 +38,21 @@ interface Props {
 export function SessionDetails({ sessionId, folder, gitInfo, controls, transcript, diffs, working, onChanges, archived, floating }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
+  // The session's servers, as they stand; listed again as one starts, is
+  // ready or fails (`mcpServer/startupStatus/updated`), for its tools. An
+  // archived session isn't open: its configured servers, none started.
+  const startup = transcript?.mcp;
+  const startupKey = JSON.stringify(startup ?? {});
   useEffect(() => {
     let live = true;
-    call('mcpServerStatus/list', {}).then(
+    call('mcpServerStatus/list', archived ? {} : { sessionId }).then(
       (answer) => live && setServers(answer.data ?? []),
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [sessionId]);
+  }, [sessionId, archived, startupKey]);
 
   // The working tree's changed files, as Claude's card lists them; outside a
   // repository, the files of the latest turn that changed something.
@@ -140,13 +146,6 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
       </section>
 
       {!archived && (
-        <section className="card">
-          <h2>Goal</h2>
-          <GoalLine sessionId={sessionId} goal={controls.goal} />
-        </section>
-      )}
-
-      {!archived && (
         <section className="card background-card">
           <h2>Background</h2>
           <Background sessionId={sessionId} />
@@ -157,17 +156,47 @@ export function SessionDetails({ sessionId, folder, gitInfo, controls, transcrip
         <section className="card">
           <h2>MCP servers</h2>
           <ul className="card-list">
-            {servers.map((server) => (
-              <li key={server.name} className="card-row between">
-                <span>{server.name}</span>
-                <span className="meta">{typeof server.runtimeStatus === 'string' ? server.runtimeStatus : ''}</span>
-              </li>
-            ))}
+            {servers.map((server) => {
+              const { label, failed, error } = mcpState(server, startup?.[server.name]);
+              return (
+                <li key={server.name} className="card-row between" data-testid="mcp-server">
+                  <span>
+                    {server.name}
+                    {error && <span className="mcp-error">{error}</span>}
+                  </span>
+                  <span className={failed ? 'meta failed' : 'meta'}>{label}</span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
     </aside>
   );
+}
+
+/**
+ * How a server's row reads: the live startup report when there is one,
+ * else the listing's status, in the TUI's `/mcp` words; a failure's reason
+ * under its name.
+ */
+export function mcpState(
+  server: McpServerStatus,
+  startup: McpStartup | undefined,
+): { label: string; failed: boolean; error: string | null } {
+  const status = startup?.status ?? server.runtimeStatus;
+  const label =
+    status === 'ready' || status === 'connected'
+      ? 'connected'
+      : status === 'starting'
+        ? 'starting…'
+        : status === 'failed'
+          ? 'failed'
+          : status === 'cancelled'
+            ? 'stopped'
+            : 'not started';
+  const failed = status === 'failed';
+  return { label, failed, error: failed ? (startup?.error ?? server.toolsError ?? null) : null };
 }
 
 /** The Context card's body, as Claude Code's: how much is used, a bar, a row per category, then the MCP tools and memory files. */

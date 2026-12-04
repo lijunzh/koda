@@ -170,6 +170,7 @@ async function main() {
   conn.on('messages', (batch) => win?.webContents.send('koda:messages', batch));
 
   ipcMain.handle('koda:status', guarded(() => conn.status));
+  ipcMain.handle('koda:serverNotes', guarded(() => conn.serverNotes));
   // The files this window may attach to a prompt (`attachments.ts`).
   const vouched = new Vouched();
   ipcMain.handle(

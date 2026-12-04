@@ -86,36 +86,34 @@ describe.skipIf(!koda)('session extras', () => {
     // on an idle session, and no turn of the user's is counted toward it later.
     const send = page.getByRole('button', { name: 'Send', exact: true });
     await send.waitFor({ timeout: 30_000 });
-    await page.getByRole('button', { name: 'Set a goal' }).click();
+    // Set with `/goal`, as in Claude Code: the indicator above the prompt box
+    // shows once the server has set it and said so.
+    await box.fill('/goal Keep the tests green');
+    await box.press('Enter');
+    await mark('goal set');
     const goal = page.getByTestId('goal');
-    // The form the goal is typed in is not the goal: nothing is set yet.
-    const form = page.getByTestId('goal-form');
-    await form.getByRole('textbox', { name: 'Goal' }).fill('Keep the tests green');
-    expect(await goal.count()).toBe(0);
-    await form.getByRole('button', { name: 'Set goal' }).click();
-    await mark('set clicked');
-    // The goal's line is there once the server has set the goal and said so.
-    await expect.poll(() => goal.textContent(), { timeout: 30_000 }).toContain('Keep the tests green');
-    const pause = goal.getByRole('button', { name: 'Pause' });
+    await expect.poll(() => goal.textContent(), { timeout: 30_000 }).toContain('◎ /goal active');
+    await goal.getByRole('button', { name: /goal active/ }).click();
+    const details = page.getByTestId('goal-details');
+    expect(await details.textContent()).toContain('Keep the tests green');
+    const pause = details.getByRole('button', { name: 'Pause' });
     await pause.waitFor({ timeout: 30_000 });
     await pause.click();
     await mark('pause clicked');
     // Resume is there once the server has paused it: the line has been redrawn, and Clear is where it stays.
-    await goal.getByRole('button', { name: 'Resume' }).waitFor({ timeout: 30_000 });
-    expect(await goal.textContent()).toMatch(/paused/);
-    await goal.getByRole('button', { name: 'Clear' }).click();
+    await details.getByRole('button', { name: 'Resume' }).waitFor({ timeout: 30_000 });
+    expect(await goal.textContent()).toMatch(/goal paused/);
+    await details.getByRole('button', { name: 'Clear' }).click();
     await mark('clear clicked');
-    const setAGoal = page.getByRole('button', { name: 'Set a goal' });
     try {
-      await setAGoal.waitFor({ timeout: 30_000 });
+      await expect.poll(() => goal.count(), { timeout: 30_000 }).toBe(0);
       // The turn that waited ends now, with its goal gone: it doesn't bring the goal back.
       goalTurn.open();
       await send.waitFor({ timeout: 30_000 });
-      expect(await setAGoal.count()).toBe(1);
+      expect(await goal.count()).toBe(0);
     } catch (error) {
-      const bar = await page.getByTestId('details').textContent();
       const log = await open!.app.evaluate(() => (globalThis as unknown as { goalLog: string[] }).goalLog.join('\n'));
-      throw new Error(`"Set a goal" didn't come back after Clear, or didn't stay: ${(error as Error).message}\nThe details panel: ${bar}\nWhat the app heard:\n${log}`);
+      throw new Error(`The goal's indicator didn't go after Clear, or came back: ${(error as Error).message}\nWhat the app heard:\n${log}`);
     } finally {
       goalTurn.open();
     }
