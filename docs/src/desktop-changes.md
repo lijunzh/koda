@@ -27,7 +27,7 @@ the left marks each added or removed line.
 
 At the right of the pane's header, as in Claude Code's:
 
-- **Find in changes** (Cmd+F) finds text in the changes, ignoring case, and
+- **Find in changes** (Cmd+F, with the keyboard in the pane) finds text in the changes, ignoring case, and
   says which match of how many is shown. Enter goes to the next,
   Shift+Enter to the one before; Esc closes it. A folded file opens when a
   match in it comes up.

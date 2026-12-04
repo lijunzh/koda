@@ -8,6 +8,7 @@ import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEff
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
 import { FileIcon, ImageIcon } from './Icons';
+import { ConversationFind } from './ConversationFind';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import { byFile, parseReview, shownPath } from './codeReview';
 import {
@@ -159,7 +160,16 @@ export function Conversation({ transcript, view, at, after }: Props) {
     held.current = false;
   };
   return (
-    <div
+    <>
+      <ConversationFind
+        scroller={scroller}
+        version={transcript}
+        onJump={() => {
+          pinned.current = false;
+          held.current = true;
+        }}
+      />
+      <div
       className="transcript"
       ref={scroller}
       data-testid="transcript"
@@ -184,7 +194,8 @@ export function Conversation({ transcript, view, at, after }: Props) {
         </Fragment>
       ))}
       {after && <div className="after-turns">{after}</div>}
-    </div>
+      </div>
+    </>
   );
 }
 
