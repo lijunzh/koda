@@ -72,7 +72,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.100.0 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
       # A prebuilt cargo-audit; it reads Cargo.lock and builds nothing.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
@@ -101,7 +101,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.100.0 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
       - name: Set up Linux sandbox (bubblewrap) and poppler (Read's PDF tests)
         if: runner.os == 'Linux'
@@ -158,7 +158,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.100.0 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
         with:
@@ -225,7 +225,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.100.0 # = rust-toolchain.toml (pin guarded in ci.yml)
+          toolchain: 1.100.1 # = rust-toolchain.toml (pin guarded in ci.yml)
       # Every publishable crate not yet on crates.io, in dependency order,
       # trying again while the index lags; see the script. If this job
       # still fails, run the "Publish crates" workflow for the tag.
