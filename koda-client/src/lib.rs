@@ -10,14 +10,11 @@
 //! A session opens with `session/start` and closes with
 //! `session/unsubscribe`; `turn/start`, `turn/interrupt` and `turn/steer`
 //! drive its turns. What a turn does arrives on one ordered
-//! queue, [`InProcessClient::next_event`]: notifications, and the server
+//! queue, [`InProcessClient::next_event`], as [`ServerEvent`]s: notifications, and the server
 //! requests (approvals, questions, the loop cap) the client answers with
 //! [`InProcessClient::resolve_server_request`] or
 //! [`InProcessClient::reject_server_request`]. The queue is unbounded, as
 //! Codex's client queue is, so unread events never hold up a response.
-//!
-//! [`events::EventProjector`] turns a session's engine events into those
-//! messages; `koda exec --json` prints them.
 //!
 //! [`stdio::serve`] runs the same host for a client on the other end of a
 //! pipe, `koda serve --stdio`, as `codex app-server` serves stdio. It and
@@ -45,7 +42,7 @@ pub use koda_protocol as protocol;
 pub use koda_server::in_process::{RequestError, RequestHandle};
 #[cfg(unix)]
 pub use koda_server::socket;
-pub use koda_server::{builtin_skills, earlier_input_history, events, feedback, stdio};
+pub use koda_server::{builtin_skills, earlier_input_history, feedback, stdio};
 
 /// Making sure the shared server is up at this client's version.
 pub mod ensure;
@@ -56,8 +53,55 @@ pub mod reconnect;
 /// Whether a server's version is this client's: Koda runs one version.
 pub mod version;
 
-use events::Outgoing;
+use koda_protocol::{ServerNotification, ServerRequest};
+use koda_server::events::Outgoing;
 use koda_server::in_process::{HostStart, launch};
+
+/// What reaches a client from Koda: a notification, or a request the client
+/// answers. Codex's client hands its TUI its own `AppServerEvent`, not the
+/// server's queue type; this is that, so the server's own messages (a
+/// session's answer to a join) never reach a client.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerEvent {
+    /// Something happened.
+    Notification(ServerNotification),
+    /// Koda needs an answer.
+    Request(ServerRequest),
+}
+
+impl ServerEvent {
+    /// The server's message as a client gets it; `None` for the server's
+    /// own, which only the host reads.
+    fn from_outgoing(message: Outgoing) -> Option<Self> {
+        match message {
+            Outgoing::Notification(n) => Some(Self::Notification(n)),
+            Outgoing::Request(r) => Some(Self::Request(r)),
+            // A session's answer to a join, which only the host reads.
+            _ => None,
+        }
+    }
+
+    /// The message as one JSON-RPC line, as it goes over stdio or a socket.
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        match self {
+            Self::Notification(n) => serde_json::to_string(&n.to_rpc()?),
+            Self::Request(r) => serde_json::to_string(&r.to_rpc()?),
+        }
+    }
+
+    /// Whether this is a delta: more text or output for an item already
+    /// started. `koda exec --json` leaves them out unless asked.
+    pub fn is_delta(&self) -> bool {
+        matches!(
+            self,
+            Self::Notification(
+                ServerNotification::AgentMessageDelta(_)
+                    | ServerNotification::ReasoningTextDelta(_)
+                    | ServerNotification::ToolCallOutputDelta(_)
+            )
+        )
+    }
+}
 
 /// What [`InProcessClient::start`] needs.
 pub struct StartArgs {
@@ -231,13 +275,23 @@ impl InProcessClient {
 
     /// The next notification or server request, in the order Koda produced
     /// them. `None` once the host has stopped.
-    pub async fn next_event(&mut self) -> Option<Outgoing> {
-        self.events.recv().await
+    pub async fn next_event(&mut self) -> Option<ServerEvent> {
+        loop {
+            let message = self.events.recv().await?;
+            if let Some(event) = ServerEvent::from_outgoing(message) {
+                return Some(event);
+            }
+        }
     }
 
     /// The next notification or server request if one is already queued.
-    pub fn try_next_event(&mut self) -> Option<Outgoing> {
-        self.events.try_recv().ok()
+    pub fn try_next_event(&mut self) -> Option<ServerEvent> {
+        loop {
+            let message = self.events.try_recv().ok()?;
+            if let Some(event) = ServerEvent::from_outgoing(message) {
+                return Some(event);
+            }
+        }
     }
 
     /// Answer the server request `id` with `result`, the request's response
@@ -342,7 +396,8 @@ mod tests {
         let event = tokio::time::timeout(Duration::from_secs(30), client.next_event())
             .await
             .unwrap();
-        let Some(Outgoing::Notification(ServerNotification::ConfigWarning(warning))) = event else {
+        let Some(ServerEvent::Notification(ServerNotification::ConfigWarning(warning))) = event
+        else {
             panic!("expected a config warning, got {event:?}");
         };
         assert!(warning.summary.contains("`modle`"), "{warning:?}");

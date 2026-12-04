@@ -22,7 +22,7 @@
 //!   the answer Koda took, and `exec/summary` last. Deltas only with
 //!   `--json-deltas`.
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::background::BackgroundTerminalsListParams;
 use koda_client::protocol::goal::GoalStatus;
 use koda_client::protocol::initialize::ClientInfo;
@@ -251,13 +251,13 @@ pub async fn run_headless(
         tokio::select! {
             message = client.next_event() => match message {
                 Some(message) => {
-                    if let Outgoing::Notification(ServerNotification::TurnStarted(started)) =
+                    if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) =
                         &message
                     {
                         running = Some(started.turn.id.clone());
                     }
                     let goal_ended = match &message {
-                        Outgoing::Notification(ServerNotification::SessionGoalUpdated(update))
+                        ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
                             if update.session_id == session_id =>
                         {
                             goal_active = update.goal.status == GoalStatus::Active;
@@ -265,7 +265,7 @@ pub async fn run_headless(
                         }
                         // Koda stopped starting the goal's turns: nobody is
                         // here to send the next message, so the run ends.
-                        Outgoing::Notification(ServerNotification::SessionGoalHeld(held))
+                        ServerEvent::Notification(ServerNotification::SessionGoalHeld(held))
                             if held.session_id == session_id =>
                         {
                             goal_active = false;
@@ -398,7 +398,7 @@ pub async fn run_headless(
             elapsed_ms,
             stats: &view.stats,
         };
-        view.print(&Outgoing::Notification(ServerNotification::ExecSummary(
+        view.print(&ServerEvent::Notification(ServerNotification::ExecSummary(
             exec_summary(outcome),
         )));
     }
@@ -612,7 +612,7 @@ impl View {
 
     /// Write one protocol message to stdout. `println!` goes through Rust's
     /// line-buffered stdout, so it reaches a piped reader as soon as it ends.
-    fn print(&self, message: &Outgoing) {
+    fn print(&self, message: &ServerEvent) {
         if let Output::Events { deltas: false } = self.output
             && message.is_delta()
         {
@@ -622,7 +622,7 @@ impl View {
         // turn's start and end say the same.
         if matches!(
             message,
-            Outgoing::Notification(ServerNotification::SessionStatusChanged(_))
+            ServerEvent::Notification(ServerNotification::SessionStatusChanged(_))
         ) {
             return;
         }
@@ -634,20 +634,20 @@ impl View {
 
     /// What starting the session said. Text shows its warnings on stderr,
     /// like every other notice: stdout carries only the answer.
-    fn before_turn(&mut self, message: &Outgoing) {
+    fn before_turn(&mut self, message: &ServerEvent) {
         // A resumed session's stored counts come as it opens.
         self.record(message);
         match (self.output, message) {
             (Output::Events { .. }, _) => self.print(message),
-            (Output::Text, Outgoing::Notification(ServerNotification::Warning(w))) => {
+            (Output::Text, ServerEvent::Notification(ServerNotification::Warning(w))) => {
                 eprintln!("\x1b[33m  \u{26a0} {}\x1b[0m", w.message);
             }
-            (Output::Text, Outgoing::Notification(ServerNotification::ConfigWarning(w))) => {
+            (Output::Text, ServerEvent::Notification(ServerNotification::ConfigWarning(w))) => {
                 eprintln!("\x1b[33m  \u{26a0} {}\x1b[0m", w.summary);
             }
             (
                 Output::Text,
-                Outgoing::Notification(ServerNotification::McpServerStatusUpdated(update)),
+                ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(update)),
             ) => mcp_unavailable(update),
             (Output::Text, _) => {}
         }
@@ -656,21 +656,21 @@ impl View {
     /// One protocol message during the turn: counted for the summary, and
     /// printed as JSON or drawn as text. Returns the turn once it has
     /// completed.
-    fn protocol(&mut self, message: Outgoing) -> Option<Turn> {
+    fn protocol(&mut self, message: ServerEvent) -> Option<Turn> {
         self.record(&message);
         match self.output {
             Output::Events { .. } => self.print(&message),
             Output::Text => self.render(&message),
         }
         match message {
-            Outgoing::Notification(ServerNotification::TurnCompleted(done)) => Some(done.turn),
+            ServerEvent::Notification(ServerNotification::TurnCompleted(done)) => Some(done.turn),
             _ => None,
         }
     }
 
-    fn record(&mut self, message: &Outgoing) {
+    fn record(&mut self, message: &ServerEvent) {
         match message {
-            Outgoing::Notification(ServerNotification::ItemStarted(started)) => {
+            ServerEvent::Notification(ServerNotification::ItemStarted(started)) => {
                 if let Item::ToolCall { tool, .. } = &started.item {
                     let counts = if started.parent_item_id.is_some() {
                         &mut self.stats.sub_agent_tool_calls
@@ -680,17 +680,17 @@ impl View {
                     *counts.entry(tool.clone()).or_default() += 1;
                 }
             }
-            Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(updated)) => {
+            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(updated)) => {
                 self.stats.usage = updated.token_usage.clone();
             }
-            Outgoing::Notification(ServerNotification::ItemCompleted(done))
+            ServerEvent::Notification(ServerNotification::ItemCompleted(done))
                 if done.parent_item_id.is_none() =>
             {
                 if let Item::AgentMessage { text, .. } = &done.item {
                     self.stats.last_reply = Some(text.clone());
                 }
             }
-            Outgoing::Notification(ServerNotification::TurnCompleted(done)) => {
+            ServerEvent::Notification(ServerNotification::TurnCompleted(done)) => {
                 // Only a completed turn has a final reply, as in `codex
                 // exec`: a failed one's partial reply was discarded.
                 if done.turn.status != TurnStatus::Completed {
@@ -707,9 +707,9 @@ impl View {
 
     /// The text output. The streamed reply goes to stdout; everything else
     /// to stderr.
-    fn render(&mut self, message: &Outgoing) {
+    fn render(&mut self, message: &ServerEvent) {
         let notification = match message {
-            Outgoing::Request(ServerRequest::ToolCallApproval { params, .. }) => {
+            ServerEvent::Request(ServerRequest::ToolCallApproval { params, .. }) => {
                 self.asked.insert(params.item_id.clone());
                 // Koda refuses these itself when nobody is there to ask.
                 if params.effect == ToolEffect::Destructive {
@@ -720,24 +720,23 @@ impl View {
                 }
                 return;
             }
-            Outgoing::Request(ServerRequest::UserInput { params, .. }) => {
+            ServerEvent::Request(ServerRequest::UserInput { params, .. }) => {
                 eprintln!(
                     "[koda] AskUser (no interactive session): {}",
                     params.question
                 );
                 return;
             }
-            Outgoing::Request(ServerRequest::LoopCap { .. }) => return,
+            ServerEvent::Request(ServerRequest::LoopCap { .. }) => return,
             // The host declines these itself when nobody is there to ask.
-            Outgoing::Request(ServerRequest::McpServerElicitation { params, .. }) => {
+            ServerEvent::Request(ServerRequest::McpServerElicitation { params, .. }) => {
                 eprintln!(
                     "[koda] {} asked for input (no interactive session): {}",
                     params.server_name, params.message
                 );
                 return;
             }
-            Outgoing::Notification(notification) => notification,
-            _ => return,
+            ServerEvent::Notification(notification) => notification,
         };
         match notification {
             ServerNotification::AgentMessageDelta(delta) => {
@@ -1014,8 +1013,8 @@ mod tests {
     use koda_client::protocol::item::ItemStartedNotification;
     use koda_client::protocol::turn::{TurnCompletedNotification, TurnError};
 
-    fn tool_start(name: &str, parent: Option<&str>) -> Outgoing {
-        Outgoing::Notification(ServerNotification::ItemStarted(ItemStartedNotification {
+    fn tool_start(name: &str, parent: Option<&str>) -> ServerEvent {
+        ServerEvent::Notification(ServerNotification::ItemStarted(ItemStartedNotification {
             session_id: "s1".into(),
             turn_id: "t1".into(),
             parent_item_id: parent.map(str::to_string),
@@ -1038,8 +1037,8 @@ mod tests {
         }))
     }
 
-    fn turn_completed(status: TurnStatus, error: Option<&str>) -> Outgoing {
-        Outgoing::Notification(ServerNotification::TurnCompleted(
+    fn turn_completed(status: TurnStatus, error: Option<&str>) -> ServerEvent {
+        ServerEvent::Notification(ServerNotification::TurnCompleted(
             TurnCompletedNotification {
                 session_id: "s1".into(),
                 turn: Turn {

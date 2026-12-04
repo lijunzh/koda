@@ -11,7 +11,7 @@
 //! turn ends. A session's provider never changes; switching provider opens
 //! a new one, and the one left stays in `/resume`.
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::model::ModelProviderSummary;
 use koda_client::protocol::model::{Model, ModelListParams};
 use koda_client::protocol::session::{
@@ -72,8 +72,9 @@ impl TuiContext {
 
     /// The session's `session/settings/updated`, wherever it arrives. True
     /// when it was one, for the caller to drop.
-    pub(crate) fn mirror_settings(&mut self, message: &Outgoing) -> bool {
-        let Outgoing::Notification(ServerNotification::SessionSettingsUpdated(n)) = message else {
+    pub(crate) fn mirror_settings(&mut self, message: &ServerEvent) -> bool {
+        let ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(n)) = message
+        else {
             return false;
         };
         if n.session_id != self.session.id {

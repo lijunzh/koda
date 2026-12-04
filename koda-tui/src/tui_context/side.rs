@@ -13,7 +13,7 @@
 //! `/side` works at the prompt and while a turn runs; mid-turn, the TUI
 //! leaves the turn running and opens the side conversation.
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::methods;
 use koda_client::protocol::session::SessionSettings;
 use koda_client::protocol::{ServerNotification, ServerRequest};
@@ -74,11 +74,10 @@ impl SideState {
 const BACK_MESSAGE: &str = "Back in the main session; the side conversation is gone.";
 
 /// The session a host message belongs to, if it names one.
-fn session_of(message: &Outgoing) -> Option<String> {
+fn session_of(message: &ServerEvent) -> Option<String> {
     let value = match message {
-        Outgoing::Request(request) => serde_json::to_value(request).ok()?,
-        Outgoing::Notification(notification) => serde_json::to_value(notification).ok()?,
-        _ => return None,
+        ServerEvent::Request(request) => serde_json::to_value(request).ok()?,
+        ServerEvent::Notification(notification) => serde_json::to_value(notification).ok()?,
     };
     let params = &value["params"];
     params["sessionId"]
@@ -201,7 +200,7 @@ impl TuiContext {
     /// A message of the main session while the TUI is in a side
     /// conversation: what it asks is kept for the return, and its turn's end
     /// noted. True when it was the main session's, for the caller to drop.
-    pub(crate) fn note_main_session(&mut self, message: &Outgoing) -> bool {
+    pub(crate) fn note_main_session(&mut self, message: &ServerEvent) -> bool {
         let Some(side) = self.side.as_mut() else {
             return false;
         };
@@ -209,7 +208,7 @@ impl TuiContext {
             return false;
         }
         match message {
-            Outgoing::Request(request) => {
+            ServerEvent::Request(request) => {
                 let first = side.waiting.is_empty();
                 side.waiting.push(request.clone());
                 if first {
@@ -221,28 +220,28 @@ impl TuiContext {
                     );
                 }
             }
-            Outgoing::Notification(ServerNotification::TurnStarted(started)) => {
+            ServerEvent::Notification(ServerNotification::TurnStarted(started)) => {
                 side.main_turn = Some(started.turn.id.clone());
             }
             // A turn's own requests are withdrawn with `serverRequest/resolved`
             // (below); a background agent's outlives the turn and stays.
-            Outgoing::Notification(ServerNotification::TurnCompleted(_)) => {
+            ServerEvent::Notification(ServerNotification::TurnCompleted(_)) => {
                 side.main_turn = None;
                 tui_output::dim_msg(
                     &mut self.scroll_buffer,
                     "The main session's turn has ended.".to_string(),
                 );
             }
-            Outgoing::Notification(ServerNotification::ServerRequestResolved(resolved)) => {
+            ServerEvent::Notification(ServerNotification::ServerRequestResolved(resolved)) => {
                 side.waiting
                     .retain(|request| request.id() != &resolved.request_id);
             }
             // A change made during its turn, applied once it ended.
-            Outgoing::Notification(ServerNotification::SessionSettingsUpdated(updated)) => {
+            ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(updated)) => {
                 side.main_settings = updated.session_settings.clone();
             }
             // Another client archived it: the host has closed it.
-            Outgoing::Notification(ServerNotification::SessionArchived(_)) => {
+            ServerEvent::Notification(ServerNotification::SessionArchived(_)) => {
                 side.main_archived = true;
                 side.main_turn = None;
                 side.waiting.clear();
@@ -264,7 +263,7 @@ impl TuiContext {
     /// and say which turn to follow there, with what it asked meanwhile.
     /// Nothing waits on a turn still running there: its settings come back
     /// as they were left, and the host applies the mode once it ends.
-    pub(crate) async fn leave_side(&mut self) -> Option<(String, Vec<Outgoing>)> {
+    pub(crate) async fn leave_side(&mut self) -> Option<(String, Vec<ServerEvent>)> {
         use koda_client::protocol::session::SessionDeleteParams;
         let side = self.side.take()?;
         let left = std::mem::replace(&mut self.session, side.main);
@@ -286,7 +285,8 @@ impl TuiContext {
             tracing::warn!("couldn't delete the side conversation: {e}");
         }
         self.redraw_main().await;
-        let waiting: Vec<Outgoing> = side.waiting.into_iter().map(Outgoing::Request).collect();
+        let waiting: Vec<ServerEvent> =
+            side.waiting.into_iter().map(ServerEvent::Request).collect();
         // Its settings as last reported, and the TUI's mode, which the host
         // applies once a turn running there ends.
         self.opened(Some(Box::new(side.main_settings))).await;

@@ -15,7 +15,7 @@
 //! user, the model, or Koda as it stops a goal that can't go on.
 
 use koda_client::RequestHandle;
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::goal::{
     Goal, GoalStatus, GoalVerdict, SessionGoalClearParams, SessionGoalGetParams,
@@ -240,8 +240,8 @@ impl TuiContext {
     /// Say what changed when the host reports the session's goal changed,
     /// that background commands exited (the model is being told), or that
     /// the session was archived.
-    pub(crate) fn note_session(&mut self, message: &Outgoing) {
-        let Outgoing::Notification(notification) = message else {
+    pub(crate) fn note_session(&mut self, message: &ServerEvent) {
+        let ServerEvent::Notification(notification) = message else {
             return;
         };
         match notification {

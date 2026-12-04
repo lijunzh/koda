@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::Item;
 use koda_client::protocol::turn::Turn;
@@ -44,9 +44,9 @@ impl TurnTracker {
 
     /// Take note of a protocol message. Messages about other turns don't
     /// touch this one.
-    pub(crate) fn observe_message(&mut self, message: &Outgoing) {
+    pub(crate) fn observe_message(&mut self, message: &ServerEvent) {
         match message {
-            Outgoing::Notification(ServerNotification::ItemCompleted(done))
+            ServerEvent::Notification(ServerNotification::ItemCompleted(done))
                 if done.turn_id == self.turn_id =>
             {
                 if let Item::AgentMessage { text, .. } = &done.item
@@ -66,7 +66,7 @@ impl TurnTracker {
                         .retain(|(id, _)| !client_user_message_ids.contains(id));
                 }
             }
-            Outgoing::Notification(ServerNotification::TurnCompleted(done))
+            ServerEvent::Notification(ServerNotification::TurnCompleted(done))
                 if done.turn.id == self.turn_id =>
             {
                 self.completed = Some(done.turn.clone());
@@ -116,8 +116,8 @@ mod tests {
     use koda_client::protocol::item::ItemCompletedNotification;
     use koda_client::protocol::turn::{TurnCompletedNotification, TurnStatus};
 
-    fn delivered(turn: &str, ids: &[&str]) -> Outgoing {
-        Outgoing::Notification(ServerNotification::ItemCompleted(
+    fn delivered(turn: &str, ids: &[&str]) -> ServerEvent {
+        ServerEvent::Notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
                 session_id: "s".into(),
                 turn_id: turn.into(),
@@ -132,8 +132,8 @@ mod tests {
         ))
     }
 
-    fn reply(turn: &str, parent: Option<&str>, text: &str) -> Outgoing {
-        Outgoing::Notification(ServerNotification::ItemCompleted(
+    fn reply(turn: &str, parent: Option<&str>, text: &str) -> ServerEvent {
+        ServerEvent::Notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
                 session_id: "s".into(),
                 turn_id: turn.into(),
@@ -192,7 +192,7 @@ mod tests {
     fn turn_completed_is_kept_for_this_turn_only() {
         let mut tracker = TurnTracker::new("t1".into());
         let done = |id: &str| {
-            Outgoing::Notification(ServerNotification::TurnCompleted(
+            ServerEvent::Notification(ServerNotification::TurnCompleted(
                 TurnCompletedNotification {
                     session_id: "s".into(),
                     turn: Turn {

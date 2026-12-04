@@ -33,7 +33,7 @@ use crate::tui_types::{MenuContent, TuiState};
 use crate::tui_viewport::draw_viewport;
 
 use futures_util::StreamExt;
-use koda_client::events::Outgoing;
+use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::{Item, ToolCallStatus};
 use koda_client::protocol::methods;
@@ -53,7 +53,7 @@ enum SelectArm {
     Draw,
     /// A message from the host; `None` once it has stopped. Boxed: a
     /// message is far larger than the other arms.
-    Host(Option<Box<Outgoing>>),
+    Host(Option<Box<ServerEvent>>),
     /// An answer or steering text from the key handlers.
     Command(TurnCommand),
 }
@@ -205,7 +205,7 @@ impl TuiContext {
         // it with `session/settings/update` (`tui_context::settings`).
         let watched = watch.as_ref().map(|(turn_id, _)| turn_id.clone());
         // What a goal turn the prompt joined sent before the prompt did.
-        let mut joined: Vec<Outgoing> = Vec::new();
+        let mut joined: Vec<ServerEvent> = Vec::new();
         let started = async {
             // A turn already running is followed, not started.
             if let Some(turn_id) = watched {
@@ -220,13 +220,13 @@ impl TuiContext {
             // joins it.
             // `sent` holds the turn's `turn/started` first when this client
             // saw it; a turn running when the session was opened has none.
-            let mut running: Option<(String, Vec<Outgoing>)> =
+            let mut running: Option<(String, Vec<ServerEvent>)> =
                 already_running.map(|turn_id| (turn_id, Vec::new()));
             while let Some(message) = self.try_next_host_event() {
                 if let Some((turn_id, sent)) = &mut running {
                     let ended = matches!(
                         &message,
-                        Outgoing::Notification(ServerNotification::TurnCompleted(done))
+                        ServerEvent::Notification(ServerNotification::TurnCompleted(done))
                             if done.turn.id == *turn_id
                     );
                     sent.push(message);
@@ -727,7 +727,7 @@ impl TuiContext {
 
     /// The session's next `turn/started`, with what came after it, waiting
     /// a few seconds at most. What comes before it is the idle loop's.
-    pub(crate) async fn next_turn_started(&mut self) -> anyhow::Result<(String, Vec<Outgoing>)> {
+    pub(crate) async fn next_turn_started(&mut self) -> anyhow::Result<(String, Vec<ServerEvent>)> {
         let wait = async {
             loop {
                 let message =
@@ -754,7 +754,7 @@ impl TuiContext {
         Ok((turn_id, sent))
     }
 
-    fn absorb_host_message(&mut self, message: Outgoing, tracker: &mut TurnTracker) {
+    fn absorb_host_message(&mut self, message: ServerEvent, tracker: &mut TurnTracker) {
         if self.note_main_session(&message) {
             return;
         }
@@ -773,7 +773,7 @@ impl TuiContext {
             return;
         }
         let notification = match &message {
-            Outgoing::Notification(notification) => notification,
+            ServerEvent::Notification(notification) => notification,
             _ => return,
         };
         match notification {
@@ -901,7 +901,7 @@ impl TuiContext {
 
 /// `sent` without the `turn/started` of `turn_id` at its head, when it's
 /// there: once the turn is joined, the rest is the turn's to follow.
-fn without_start(mut sent: Vec<Outgoing>, turn_id: &str, session_id: &str) -> Vec<Outgoing> {
+fn without_start(mut sent: Vec<ServerEvent>, turn_id: &str, session_id: &str) -> Vec<ServerEvent> {
     if sent
         .first()
         .and_then(|first| crate::tui_context::turn_started(first, session_id))
