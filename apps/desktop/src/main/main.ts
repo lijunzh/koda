@@ -33,6 +33,7 @@ import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } 
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
 import { removeApiKey, setApiKey } from './keys';
 import { mcpSignIn } from './mcp';
+import { startReview } from './review';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
@@ -317,6 +318,15 @@ async function main() {
   };
   ipcMain.handle('koda:setApiKey', guarded((target: unknown, key: unknown) => setApiKey(keyDeps, target, key)));
   ipcMain.handle('koda:removeApiKey', guarded((target: unknown) => removeApiKey(keyDeps, target)));
+  // `/review [target]`: the target read with git in the session's folder (`main/review.ts`).
+  const reviewDeps = {
+    ...folderDeps,
+    git: (cwd: string, args: string[]) =>
+      new Promise<string | null>((resolve) =>
+        execFile('git', args, { cwd, timeout: 10_000 }, (error, stdout) => resolve(error ? null : stdout.trim() || null)),
+      ),
+  };
+  ipcMain.handle('koda:startReview', guarded((sessionId: unknown, arg: unknown) => startReview(reviewDeps, sessionId, arg)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
   // Files attached to a prompt: picked, dropped, pasted or found by `@`.
   const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');

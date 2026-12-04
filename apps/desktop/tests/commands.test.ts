@@ -75,7 +75,7 @@ describe('menuFor', () => {
     const all = menuFor(slash(''), 'commands', SKILLS, COMMANDS)[0].items;
     expect(names(all)).toContain('/compact');
     expect(names(all)).not.toContain('/vim');
-    expect(names(all)).not.toContain('/review');
+    expect(names(all)).not.toContain('/resume');
   });
 
   it('$, or / after other text, lists only skills', () => {
@@ -103,7 +103,7 @@ describe('commandOf', () => {
 
   it("says why one doesn't run here", () => {
     expect(notHere(commandOf('/vim', COMMANDS)!.command)).toBe('/vim only works in Koda in a terminal.');
-    expect(notHere(commandOf('/review', COMMANDS)!.command)).toMatch(/isn't available in the app yet/);
+    expect(notHere(commandOf('/resume', COMMANDS)!.command)).toMatch(/isn't available in the app yet/);
     expect(notHere(commandOf('/compact', COMMANDS)!.command)).toBeNull();
   });
 });

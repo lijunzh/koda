@@ -79,6 +79,8 @@ interface KodaBridge {
   setApiKey(target: string, key: string): Promise<void>;
   /** Forget a stored key once the user confirms it in a system dialog; whether it was removed. */
   removeApiKey(target: string): Promise<boolean>;
+  /** Start a code review of what `/review`'s words name: the changes, a branch, a commit, or instructions. */
+  startReview(sessionId: string, arg: string): Promise<void>;
   revealFolder(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   openTerminal(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;

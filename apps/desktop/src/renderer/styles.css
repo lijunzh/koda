@@ -3014,3 +3014,91 @@ button.link {
   border-top: 1px solid var(--border);
 }
 
+
+/* A finished code review, as Claude Code's Code review card: the verdict,
+   the findings grouped by file, Walk through in changes and Apply fixes. */
+.review-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+.review-card-head {
+  margin-bottom: 6px;
+}
+.review-card-file {
+  margin-top: 10px;
+}
+.review-card-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-card-path code {
+  font-size: 13px;
+}
+.review-card ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.review-card li {
+  margin: 6px 0;
+}
+.review-card li.dismissed .review-finding-title {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.review-finding-title {
+  font-weight: 600;
+}
+.review-finding-body {
+  white-space: pre-wrap;
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 2px;
+}
+.review-card .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Walk through in changes: the bar that steps through the findings, and
+   each finding at its line. */
+.review-walk {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.review-walk .spacer {
+  flex: 1;
+}
+.review-finding-line td {
+  padding: 0;
+}
+.review-finding {
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  white-space: normal;
+}
+.review-finding.current {
+  border-left-color: var(--amber);
+}
+.review-finding.dismissed {
+  color: var(--muted);
+}
+.review-finding .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.review-finding-away {
+  border-bottom: 1px solid var(--border);
+}

@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld('koda', {
   setApiKey: (target: string, key: string) => ipcRenderer.invoke('koda:setApiKey', target, key),
   /** Forget a stored API key once the user confirms it; whether it was removed. */
   removeApiKey: (target: string) => ipcRenderer.invoke('koda:removeApiKey', target),
+  /** Review what `/review`'s words name in the session (`main/review.ts`). */
+  startReview: (sessionId: string, arg: string) => ipcRenderer.invoke('koda:startReview', sessionId, arg),
   revealFolder: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
     ipcRenderer.invoke('koda:revealFolder', target),
   /** Open a terminal in a session's folder: where it works, or the notes vault. */

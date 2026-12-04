@@ -74,6 +74,7 @@ these itself:
 | `/rewind` `[n]` | Takes the last turn (or the last n) out of the conversation; alone, lists the session's prompts to pick the one to go back before. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
+| `/review` `[branch \| commit \| instructions]` | Reviews the working tree's changes, or the branch, commit or instructions named, as the TUI's [`/review`](./commands.md#review). The findings come back as a [Code review card](./desktop-changes.md#code-review) |
 | `/status`, `/context` | Shows the Activity panel |
 | `/mcp` `[verbose \| reconnect]` | Opens the **MCP servers** dialog, as Claude Code's: each server's state (Connected, Starting, Failed to connect, with why), **View details** (its tools), **Reconnect** for one that isn't connected, and **Sign in** or **Sign out** for an HTTP server; sign-in opens in your browser. `/mcp verbose` opens every server's details; `/mcp reconnect` reloads them at once. Add or remove servers with `koda mcp` in a terminal |
 | `/goal` `[objective \| pause \| resume \| clear \| budget]` | Sets or changes the goal; `/goal budget 200k` (or `off`) sets its token budget; alone, shows the goal above the prompt box |
@@ -86,7 +87,7 @@ these itself:
 A command typed with nothing else runs; a word that isn't a command, or a
 command in the middle of a message, goes to Koda as text. TUI commands about
 the terminal (`/vim`, `/expand`, `/exit`) say they only work in Koda in a
-terminal, and `/review`, `/resume`, `/agents`,
+terminal, and `/resume`, `/agents`,
 `/feedback` and `/focus` say they aren't in the app yet.
 
 **`$`** lists the skills alone, as in the TUI and Codex. A picked skill goes

@@ -477,6 +477,8 @@ export type Row =
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
   | { kind: 'message'; key: string; text: string; streaming: boolean }
   | { kind: 'compaction'; key: string; text: string }
+  /** A finished review, as Claude Code's Code review card: its text, and what was reviewed. */
+  | { kind: 'review'; key: string; text: string; hint: string | null }
   | { kind: 'note'; key: string; text: string; tone: 'stopped' | Notice['tone'] };
 
 /** Claude Code's desktop views, which Ctrl+O cycles. */
@@ -525,12 +527,28 @@ function itemMs(item: ItemView): number | null {
   return item.startedAtMs && item.completedAtMs ? item.completedAtMs - item.startedAtMs : null;
 }
 
+/**
+ * Whether item `i` is the reply after a review, which says what the review's
+ * card shows (Codex's `exit_review_mode` sends the review as the turn's
+ * answer): the card stands for it, while it streams too.
+ */
+function repeatsReview(items: readonly ItemView[], i: number): boolean {
+  const item = items[i];
+  if (item.type !== 'agentMessage') return false;
+  const exited = items.slice(0, i).findLast((before) => before.type === 'exitedReviewMode');
+  return exited?.type === 'exitedReviewMode' && exited.review.trim().startsWith(item.text.trim());
+}
+
 /** The rows of one turn, in the view asked for. */
 export function turnRows(turn: TurnView, view: View): Row[] {
   // A review's calls are the turn's own work (Codex forwards them flat):
   // shown as top-level calls, after the review's marker.
   const reviews = new Set(turn.items.filter((item) => item.type === 'enteredReviewMode').map((item) => item.id));
-  const top = turn.items.filter((item) => !item.parentItemId || reviews.has(item.parentItemId));
+  const hint = turn.items.find((item) => item.type === 'enteredReviewMode');
+  const reviewHint = hint?.type === 'enteredReviewMode' ? hint.review : null;
+  const top = turn.items.filter(
+    (item, i) => (!item.parentItemId || reviews.has(item.parentItemId)) && !repeatsReview(turn.items, i),
+  );
   const children = (id: string) =>
     turn.items.filter((item): item is ToolCall => item.parentItemId === id && item.type === 'toolCall');
   const running = turn.status === 'inProgress';
@@ -552,7 +570,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   if (view === 'verbose') {
     for (const item of top) {
       noticesBefore(indexOf(item), () => {});
-      rows.push(...verboseRows(item, children));
+      rows.push(...verboseRows(item, children, reviewHint));
     }
     noticesBefore(Number.POSITIVE_INFINITY, () => {});
   } else {
@@ -612,8 +630,9 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         rows.push({ kind: 'compaction', key: item.id, text: 'Context compacted' });
       } else if (item.type === 'enteredReviewMode') {
         rows.push({ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` });
+      } else if (item.type === 'exitedReviewMode') {
+        rows.push({ kind: 'review', key: item.id, text: item.review, hint: reviewHint });
       }
-      // `exitedReviewMode` repeats the findings the reply after it gives.
     }
     closeGroup();
     noticesBefore(Number.POSITIVE_INFINITY, closeGroup);
@@ -630,7 +649,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   return rows;
 }
 
-function verboseRows(item: ItemView, children: (id: string) => ToolCall[]): Row[] {
+function verboseRows(item: ItemView, children: (id: string) => ToolCall[], reviewHint: string | null): Row[] {
   switch (item.type) {
     case 'userMessage':
       return [userRow(item)];
@@ -645,8 +664,7 @@ function verboseRows(item: ItemView, children: (id: string) => ToolCall[]): Row[
     case 'enteredReviewMode':
       return [{ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` }];
     case 'exitedReviewMode':
-      // The findings: the reply after it gives them.
-      return [];
+      return [{ kind: 'review', key: item.id, text: item.review, hint: reviewHint }];
   }
 }
 
