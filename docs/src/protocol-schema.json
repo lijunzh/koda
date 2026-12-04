@@ -2560,6 +2560,13 @@
             "null"
           ]
         },
+        "prompt_suggestions": {
+          "description": "Whether a user's turn ends with a suggested next prompt\n(`session/promptSuggestion`), as Claude Code's prompt suggestions;\non when unset.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "review_model": {
           "description": "The model `/review` runs on, as Codex's `review_model`; the\nsession's own when unset.",
           "type": [
@@ -5004,6 +5011,29 @@
       "required": [
         "sessionId",
         "sessionName"
+      ],
+      "type": "object"
+    },
+    "SessionPromptSuggestionNotification": {
+      "description": "`session/promptSuggestion`: what the user may type next, as Claude\nCode's prompt suggestions. Sent after a user's turn ends with a reply,\nin a session a client of the server started (not a side chat or a\nsub-agent's), unless `prompt_suggestions = false`. It comes after\n`turn/completed`, from one short request on the turn's conversation;\na turn that starts before it arrives drops it.",
+      "properties": {
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        },
+        "suggestion": {
+          "description": "The suggested prompt: one line.",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "The turn it follows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "turnId",
+        "suggestion"
       ],
       "type": "object"
     },
@@ -8096,6 +8126,11 @@
     "session/name/updated": {
       "params": {
         "$ref": "#/$defs/SessionNameUpdatedNotification"
+      }
+    },
+    "session/promptSuggestion": {
+      "params": {
+        "$ref": "#/$defs/SessionPromptSuggestionNotification"
       }
     },
     "session/reverted": {

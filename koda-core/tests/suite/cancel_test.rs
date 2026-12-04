@@ -136,6 +136,7 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
         sub_agent_cache: &koda_core::sub_agent_cache::SubAgentCache::new(),
         output_schema: None,
         caller_spawner: None,
+        suggestion: None,
         session_allows: &koda_core::trust::SessionAllows::default(),
     })
     .await;

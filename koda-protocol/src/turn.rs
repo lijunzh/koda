@@ -431,3 +431,20 @@ pub enum LoopCapDecision {
     /// Stop the turn.
     Stop,
 }
+
+/// `session/promptSuggestion`: what the user may type next, as Claude
+/// Code's prompt suggestions. Sent after a user's turn ends with a reply,
+/// in a session a client of the server started (not a side chat or a
+/// sub-agent's), unless `prompt_suggestions = false`. It comes after
+/// `turn/completed`, from one short request on the turn's conversation;
+/// a turn that starts before it arrives drops it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPromptSuggestionNotification {
+    /// The session.
+    pub session_id: String,
+    /// The turn it follows.
+    pub turn_id: String,
+    /// The suggested prompt: one line.
+    pub suggestion: String,
+}

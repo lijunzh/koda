@@ -140,6 +140,9 @@ server_notifications! {
     SessionGoalCleared => "session/goal/cleared" (crate::goal::SessionGoalClearedNotification),
     SessionGoalJudged => "session/goal/judged" (crate::goal::SessionGoalJudgedNotification),
     SessionGoalHeld => "session/goal/held" (crate::goal::SessionGoalHeldNotification),
+    /// What the user may type next, after a turn of theirs, as Claude
+    /// Code's prompt suggestions.
+    SessionPromptSuggestion => "session/promptSuggestion" (crate::turn::SessionPromptSuggestionNotification),
     SessionBackgroundTerminalsExited => "session/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.

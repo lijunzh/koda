@@ -49,6 +49,22 @@ still opening, the line above the box says so, and the message is sent once
 the session is open. Esc, or changing the text, takes it back. If the session
 can't be opened, the text stays in the box and the reason shows.
 
+### A suggested prompt
+
+As in Claude Code's desktop app, after Koda replies the empty box can show
+a suggested next prompt in gray. **Tab** or **→** puts it in the box, to
+edit or send with Enter; Enter alone doesn't send it, and typing your own
+hides it. It shows only while the box is empty, with nothing attached, and
+goes once the next turn starts. Koda makes each suggestion with one short
+request to the session's model after the reply, on the turn's own
+conversation so the provider's prompt cache covers it: on a paid model it
+costs that request, on a local one it takes the model for a moment.
+A new turn stops a request still running. Turn them off with **Prompt
+suggestions** in **Settings > Conversation** (`prompt_suggestions = false`
+in `config.toml`); a session takes the change when it next starts or
+resumes. Sessions started in the terminal UI, side chats and sub-agents get
+none.
+
 ### Commands and skills: `/` and `$`
 
 As in Claude Code's desktop app, **`/`** at the start of the box (or after a

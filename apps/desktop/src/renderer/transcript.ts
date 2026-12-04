@@ -86,6 +86,18 @@ export interface TranscriptState {
   mcp?: Record<string, McpStartup>;
   /** The sessions of the blocking sub-agents its `InvokeAgent` calls ran, by call. */
   agentSessions?: Record<string, string>;
+  /** The next prompt the server suggested, after the turn it follows. */
+  suggestion?: { turnId: string; text: string };
+}
+
+/**
+ * The suggested next prompt, as Claude Code's: only while the turn it
+ * follows is the last and has completed; a turn that starts ends it.
+ */
+export function suggestedPrompt(state: TranscriptState | null): string | null {
+  const last = state?.turns.at(-1);
+  const suggestion = state?.suggestion;
+  return suggestion && last?.id === suggestion.turnId && last.status === 'completed' ? suggestion.text : null;
 }
 
 /**
@@ -194,6 +206,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
   let notices: TranscriptState['notices'] | null = null;
   let mcp: TranscriptState['mcp'] | null = null;
   let agentSessions: Record<string, string> | null = null;
+  let suggestion: TranscriptState['suggestion'] | null = null;
   /** A notice on turn `turnId`, after the items it has so far. */
   const turnNotice = (turnId: string, tone: Notice['tone'], text: string, more: Partial<Notice> = {}) => {
     const at = turnFor(turnId);
@@ -258,6 +271,9 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
       case 'session/goal/held':
         turnNotice(turnId, 'warn', goalHeldText(p.turns as number));
         break;
+      case 'session/promptSuggestion':
+        suggestion = { turnId, text: p.suggestion as string };
+        break;
       case 'mcpServer/startupStatus/updated':
         mcp ??= { ...(state.mcp ?? {}) };
         mcp[p.name as string] = { status: p.status as McpServerStartupState, error: (p.error as string | null) ?? null };
@@ -306,13 +322,14 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         break;
     }
   }
-  if (!turns && !notices && !mcp && !agentSessions) return state;
+  if (!turns && !notices && !mcp && !agentSessions && !suggestion) return state;
   return {
     ...state,
     turns: turns ?? state.turns,
     notices: notices ?? state.notices,
     mcp: mcp ?? state.mcp,
     agentSessions: agentSessions ?? state.agentSessions,
+    suggestion: suggestion ?? state.suggestion,
   };
 }
 

@@ -495,6 +495,21 @@ turn ends, or at once after a `session/goal/set` (such as `status: "active"`).
 `turn/start` during one of Koda's own turns is refused as during any turn: send
 `turn/steer` instead.
 
+## A suggested next prompt
+
+After a user's turn ends with a reply, in a session a client of the server
+started, `session/promptSuggestion` (Koda's own, as Claude Code's prompt
+suggestions) brings what the user may type next, with the `turnId` of the
+turn it follows. It comes after `turn/completed`, from one short request on
+the turn's conversation; a turn that starts first drops it, and none comes
+for a side chat, a sub-agent or a session the terminal UI started.
+`prompt_suggestions = false` in `config.toml` stops it for sessions that
+start or resume after.
+
+```json
+{"jsonrpc":"2.0","method":"session/promptSuggestion","params":{"sessionId":"a3f8bc12-…","turnId":"7c1e…","suggestion":"Run the tests"}}
+```
+
 ## Reviewing changes
 
 `review/start` reviews the session's changes as a turn of the session, as

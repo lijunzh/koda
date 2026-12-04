@@ -149,6 +149,33 @@ function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle(
   );
 }
 
+/** Prompt suggestions, in Koda's config.toml through the main process. */
+function PromptSuggestions() {
+  // `undefined` until read.
+  const [on, setOn] = useState<boolean | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: () => Promise<boolean>) => {
+    setError(null);
+    action().then(setOn, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  useEffect(() => run(() => window.koda.promptSuggestions()), []);
+  return (
+    <>
+      <Setting
+        label="Prompt suggestions"
+        description="After Koda replies, suggest your next prompt as gray text in the empty prompt box; Tab or → takes it. Each suggestion is one short extra request to the model. Sessions use the change when they next start or resume."
+      >
+        <Switch label="Prompt suggestions" on={on ?? true} onToggle={(next) => run(() => window.koda.setPromptSuggestions(next))} />
+      </Setting>
+      {error && (
+        <p className="meta" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 /**
  * The notes vault, from Koda's config.toml through the main process: the
  * folder is picked in the system's dialog, and Clear removes the setting.
@@ -238,6 +265,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
               <Setting label="Default transcript view" description="How much detail the app shows when it opens. Ctrl+O changes it at any time.">
                 <Choice label="Default transcript view" value={prefs.view} choices={VIEWS} onPick={(view) => onPrefs({ ...prefs, view })} />
               </Setting>
+              <PromptSuggestions />
             </section>
           )}
           {section === 'notes' && (

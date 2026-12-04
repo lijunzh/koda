@@ -128,6 +128,10 @@ contextBridge.exposeInMainWorld('koda', {
   pickNotesVault: () => ipcRenderer.invoke('koda:pickNotesVault'),
   /** Forget the notes vault; resolves with null. */
   clearNotesVault: () => ipcRenderer.invoke('koda:clearNotesVault'),
+  /** Whether new sessions suggest the next prompt (config.toml's `prompt_suggestions`). */
+  promptSuggestions: () => ipcRenderer.invoke('koda:promptSuggestions'),
+  /** Turn prompt suggestions on or off; resolves with the setting now. */
+  setPromptSuggestions: (on: boolean) => ipcRenderer.invoke('koda:setPromptSuggestions', on),
   /** Show a session's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),

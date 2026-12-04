@@ -41,6 +41,7 @@ import {
   rewindTarget,
   runningAgents,
   runningTurn,
+  suggestedPrompt,
   type TranscriptState,
   type TurnView,
   type View,
@@ -655,6 +656,7 @@ export function SessionView({
               commands={COMMANDS}
               onCommand={runCommand}
               refill={refill}
+              suggestion={suggestedPrompt(transcript)}
               foot={
                 controls && (
                   <SessionControls

@@ -116,6 +116,7 @@ async fn make_session_with_mcp(
         session_allows: Default::default(),
         event_forwarder: None,
         queued_steers: Vec::new(),
+        suggestion: Default::default(),
         output_schema: None,
         sent_folder_instructions: Default::default(),
     };

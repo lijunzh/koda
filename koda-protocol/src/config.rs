@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Koda takes `model_providers.<id>.<key>` ([`PROVIDERS_KEY`]),
 /// `mcp_servers.<name>`, `tui.<key>` and `sandbox.<key>`; any other is
 /// refused.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 14] = [
     "model",
     "model_provider",
     "model_reasoning_effort",
@@ -29,6 +29,7 @@ pub const KEYS: [&str; 13] = [
     "mode",
     "agent",
     "notes_vault",
+    "prompt_suggestions",
 ];
 
 /// The config key that holds per-provider settings:
@@ -137,6 +138,11 @@ pub struct KodaConfigValues {
     /// or only its path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_mentions: Option<bool>,
+    /// Whether a user's turn ends with a suggested next prompt
+    /// (`session/promptSuggestion`), as Claude Code's prompt suggestions;
+    /// on when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions: Option<bool>,
     /// What the model takes besides text, `text`, `image` or `pdf`,
     /// replacing Koda's table for it; unset for the table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
