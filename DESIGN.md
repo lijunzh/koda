@@ -46,12 +46,13 @@ principle.
 ## Execution Modes
 
 ```bash
-koda                      # Auto-starts embedded engine + CLI client (default)
-koda exec "fix the bug"   # Headless mode (direct engine, no server)
+koda                      # TUI on the shared `koda serve`, started if none answers (default)
+koda --no-daemon          # TUI with the host in its own process
+koda exec "fix the bug"   # Headless: a host in its own process, no shared server
 ```
 
 A one-shot run is `koda exec` and nothing else, as in Codex: `koda "..."`
-doesn't run a prompt and `koda` with stdin piped stops, since the TUI needs a
+opens the TUI with that prompt rather than running it once, and `koda` with stdin piped stops, since the TUI needs a
 terminal. `koda -p` and its `--output-format` were removed in 0.7.0: one way
 in keeps one path to maintain, and `koda exec --json` already carries the
 summary `--output-format json` printed.
@@ -84,10 +85,10 @@ and a recompile.
   - `--mcp-config` — the MCP servers for one run, for scripts and evals that
     need exactly those servers. It's endpoint data (P1 below), and nothing is
     saved.
-  - `--max-tokens` / `--temperature` / `--thinking-budget` /
-    `--reasoning-effort` — model-call parameters needed when scripting
-    headless against a model whose defaults don't fit the task. Interactive
-    sessions ignore these in favor of agent JSON config.
+  - `--reasoning-effort` / `--max-context-tokens`, and `-c key=value` for
+    any other setting — a run's values over `config.toml`, for scripting
+    against a model whose defaults don't fit the task. The host reads them
+    for every session of that run; nothing is saved.
   
   Any new flag that doesn't map to one of these scenario carve-outs is a
   P1 violation and should be rejected at PR review.
@@ -206,11 +207,12 @@ build it on a branch and let the eval harness decide.
 
 ### Engine as a Library, Not a Process (P2, P3)
 
-The engine is a Rust library crate (`koda-core`). It communicates
-exclusively through `EngineEvent` (output) and `EngineCommand` (input)
-enums — it never touches stdout, stdin, or stderr. Filesystem access
-for configuration, memory, and tool execution is direct (assumes POSIX).
-See `koda-core/src/engine/event.rs` for the protocol definition.
+The engine is a Rust library crate (`koda-core`). It reports through
+`EngineEvent` and takes commands mid-turn through `EngineCommand` — it never
+touches stdout, stdin, or stderr. A turn's input is made into the model's
+message by `KodaSession::user_message` (`koda-core/src/user_input.rs`).
+Filesystem and network access for configuration, memory and tools is direct
+(assumes POSIX). See `koda-core/src/engine/event.rs` for both enums.
 
 Studied four projects:
 - **xi-editor**: Used stdio JSON-RPC. Discontinued. Lesson: protocol becomes
@@ -224,11 +226,12 @@ Studied four projects:
 
 **Zed's approach inspires; Koda finishes the job**: engine and primary client
 in the same binary. But Koda goes one step further than
-Zed — `koda-core` has zero IO, all output goes through `EngineSink`, all
-input arrives via `EngineCommand` over `mpsc::Receiver`, and `EngineEvent` is
-`Serialize`. The proof is `koda-core/src/engine/wire.rs`: headless output is a
-small projection of the same events the TUI renders, because the engine
-boundary is a serializable enum, not a bridge between a UI framework's world
+Zed — `koda-core` has no terminal IO, all output goes through `EngineSink`,
+and mid-turn input arrives as `EngineCommand` over an `mpsc::Receiver`. Every
+client reads the same projection of those events: `koda-server`'s
+`EventProjector` (`koda-server/src/events.rs`) turns them into protocol
+messages for the TUI, the desktop app and `koda exec --json` alike, because
+the engine boundary is an enum, not a bridge between a UI framework's world
 and the wire protocol.
 
 **Concrete consequence**: `KodaAgent` (immutable, `Arc`-shared) is separated
@@ -237,25 +240,22 @@ from `KodaSession` (per-conversation, mutable). Zed conflates these into
 shares the agent definition by `Arc` and has its own session for state. No
 `Arc<RwLock<>>` everywhere.
 
-**Background-task status routing** (#1076, fixed). Bg-task lifecycle
+**Sub-agent status routing** (#1076, #1321). A sub-agent's lifecycle
 transitions (`Pending` → `Running { iter }` → terminal) flow through
-`EngineEvent::BgTaskUpdate` like every other engine output. The
-fan-out helper [`BgStatusEmitter`] writes each transition to two
-places: the per-task `watch::Sender<AgentStatus>` (read by
-`/agents` snapshots and the status-bar pill) AND the registry's
-status-event queue (drained by the inference loop alongside
-[`BgAgentRegistry::drain_completed`] and forwarded to the active
-`EngineSink`). Same drain, same FIFO ordering, same sink — the
-TUI and headless mode see identical event streams.
-The TUI's bg-task panel still uses `snapshot()` for its primary
-render, but that is now a presentational choice (snapshot is
-cheaper for a panel that re-renders every frame), not the
-documented carve-out it used to be.
+`EngineEvent::ChildTaskUpdate` (wire tag `bg_task_update`) like every other
+engine output. [`ChildStatusEmitter`] writes each transition to the task's
+`watch::Sender<AgentStatus>` and to the [`ChildAgentRegistry`]'s status-event
+queue. A session's forwarder task (`KodaSession::event_forwarder`, attached
+with `attach_event_sink`) passes that queue to its sink as events arrive; the
+inference loop drains it between steps (`drain_status_events`) only for a
+sink with no forwarder. Clients see the result as protocol items: the TUI's
+activity overlay is built from them and from
+`session/backgroundTerminals/list`, not from the registry.
 
 ### The Client Protocol: A Projection of the Engine (P2, P3)
 
-`EngineEvent` is the engine's internal enum and the TUI's in-process interface.
-External clients read the client protocol (`koda-protocol`): sessions, turns,
+`EngineEvent` is the engine's internal enum. Every client, the TUI included,
+reads the client protocol (`koda-protocol`): sessions, turns,
 and items that start, stream and complete, as in Codex's app-server protocol.
 `koda-server`'s `EventProjector` builds protocol messages from engine events;
 because engine events are flat and items aren't, it keeps the open items, the
@@ -282,8 +282,10 @@ keeps its messages in its own session, linked to its parent by the
 
 ### One Client Protocol, and ACP Removed (P2)
 
-Koda has one client protocol, `koda-protocol` (below). The TUI and `koda exec`
-speak it to a host in their own process, `koda exec --json` prints it, and
+Koda has one client protocol, `koda-protocol` (below). The TUI and the desktop
+app speak it to the shared `koda serve` over its socket (the TUI to a host in
+its own process with `--no-daemon`), `koda exec` speaks it to a host in its own
+process and `--json` prints it, and
 `koda serve --stdio` serves it to another program on stdin and stdout, as
 `codex app-server` does. It replaced `stream-json` in 0.7.0.
 
@@ -304,10 +306,13 @@ if it's ever wanted, is an adapter outside the core.
 Every client is to reach Koda through one API, as every Codex front end goes
 through its app-server. `koda-protocol` defines the messages; `koda-server` is
 Koda's host, which owns the engine, as Codex's `app-server`; `koda-client`
-starts the host in process and talks to it, as Codex's `app-server-client`. A
-client sends requests and reads answers. In process, a request and its response still pass
-through their JSON form, so the TUI, `koda serve --stdio` and a later shared server
-keep one contract.
+starts the host in process or connects to the shared server (`ensure`,
+`reconnect`) and talks to it, as Codex's `app-server-client`. A client sends
+requests and reads [`ServerEvent`]s, notifications and server requests, as
+Codex's client hands out its own `AppServerEvent`, never the server's queue
+type. In process, a request and its response still pass through their JSON
+form, so the TUI, `koda serve --stdio` and the shared server keep one
+contract.
 
 The framing is JSON-RPC 2.0 with Codex's conventions: `initialize` first,
 `noun/verb` method names, camelCase fields, and Codex's error codes. Two things
@@ -318,30 +323,26 @@ response; a client names the method's type and gets the response type back, so
 the two can't disagree. `docs/src/protocol-schema.json` is generated from the
 types, and a test fails when it's stale.
 
-The protocol grows with the code that serves it. It has `initialize`,
-`state/read`, `session/start`, `session/list`, `session/search`,
-`session/delete`,
-`session/archive`, `session/unarchive`,
-`session/name/set`, `session/fork`,
-`session/compact/start`, `review/start`, `session/settings/update`,
-`session/unsubscribe`,
-`model/list`, `modelProvider/list`, `modelProvider/apiKey/set`,
-`modelProvider/apiKey/remove`, `webSearch/apiKey/read`, `webSearch/apiKey/set`,
-`webSearch/apiKey/remove`, `config/read`, `config/batchWrite`,
-`storage/read`, `storage/purge`,
-`turn/start`,
-`turn/interrupt` and `turn/steer`,
-a session's notifications (session, turn, items, errors and warnings) and the
-server requests for approvals, questions and the loop cap. `koda exec` runs
+The protocol grows with the code that serves it; `docs/src/protocol-schema.json`
+lists every method. In short: `initialize` and `serve/stop`; sessions
+(`session/start`, `resume`, `read`, `list`, `search`, `turns/list`, `fork`,
+`revert`, `delete`, `archive`, `unarchive`, `name/set`, `settings/update`,
+`compact/start`, `unsubscribe`, and a session's goal, memory, context and
+background terminals); turns (`turn/start`, `turn/interrupt`, `turn/steer`) and
+`review/start`; models, providers and keys; config and MCP servers; skills and
+agents; the client's own file, command and search requests (`fs/*`,
+`command/exec*`, `fuzzyFileSearch`, `gitDiffToRemote`); and `feedback/save`.
+The host sends a session's notifications (session, turn, items, errors and
+warnings) and server requests for approvals, questions, the loop cap and MCP
+elicitation. `koda exec` runs
 through the client in process: it opens its session with `approvalPolicy:
 never` (Codex's name), so the host answers each request itself, as one-shot
 runs always have, and says so with `serverRequest/resolved`; `--json` prints
 what the host sends, so the eval harness reads the same messages any client
 gets. The TUI is a client too: the host runs its turns, and it answers the
 host's requests from its dialogs, steers with `turn/steer` and stops with
-`turn/interrupt`. Its renderer still reads the engine's own events, which the
-client hands out in process until the TUI renders items, as Codex's TUI read
-its old events while it moved onto its app-server. Input history is the
+`turn/interrupt`, and it renders the protocol's items, as Codex's TUI renders
+its app-server's. Input history is the
 TUI's own, as it is Codex's TUI's: a `history.jsonl` beside the database, in
 Codex's record shape (`session_id`, `ts`, `text`), written whole under a lock
 and readable by its owner only, which the host never reads. Codex caps its file
@@ -353,16 +354,10 @@ reports; another provider means a new session (`session/start`), as in
 Codex. Its remembered choice and keys go through the host too
 (`config/batchWrite`, `modelProvider/apiKey/set`): at startup it names only
 the flags given, the host fills in the saved choice, and the TUI builds its
-banner from what the session reports. The CLI still loads stored keys early,
-to resolve a `--model` alias against the Models API before the host starts;
-that only reads them. Because one agent serves turns on several models, the
-system prompt's model line is the turn's own
-(`KodaAgent::system_prompt_for_model`). For the same move, two more
-things stay in process only, each until the protocol has requests for it: a
-front end that builds its own agent hands it to the host, which every
-session then uses; and a session's sub-agent registry, for showing and
-stopping sub-agents. `configure_session`, which set a session's whole config
-before each turn, is no longer used by the TUI.
+banner from what the session reports. Because one agent serves turns on
+several models, the system prompt's model line is the turn's own
+(`KodaAgent::system_prompt_for_model`). The host builds every session's
+agent; a front end never hands it one.
 
 On the host, each open session has a task that owns it and runs its turns, as
 Codex's turn requests behave: `turn/start` is answered at once with the turn in
@@ -388,7 +383,7 @@ keeps Koda's config in `~/.config/koda/config.toml` (the `koda-config` crate),
 which a person can also edit, and clients read it with `config/read` (with each
 value's origin and the file's `sha256:` version) and change it with
 `config/batchWrite` (Codex's edit shape, `expectedVersion` included), which
-keeps the file's comments. It holds the choice a new session starts from,
+keeps the file's comments. Among its settings is the choice a new session starts from,
 `model` (an alias kept as an alias) and `model_provider`, each provider's
 endpoint (`model_providers.<id>.base_url`) and the MCP servers. A new session
 that names nothing starts from it, as a Codex thread starts from
@@ -424,11 +419,9 @@ The core binary contains only essential tools (file ops, shell, search, web
 fetch, memory, agents). Domain-specific capabilities are split into first-party
 library crates:
 
-- **First-party libraries** (AST analysis, email): Ship in the same workspace
-  as library crates with standalone MCP binary wrappers. `koda-core` calls the
-  library functions directly — zero IPC, zero process management. The MCP
-  binaries remain available for external consumers (other editors, standalone
-  use).
+- **First-party libraries** ship in the same workspace as library crates, and
+  `koda-core` calls them directly — zero IPC, zero process management. The
+  two this policy produced (AST analysis, email) were later deleted, below.
 
 **Principle evolution**: Early v0.1.x compiled everything into one binary.
 As the vision expanded beyond coding, we initially adopted MCP for all
@@ -446,9 +439,9 @@ exclusively for extending Koda with capabilities outside the workspace.
 
 **Dependency graph**:
 ```
-koda-cli → koda-core  (inference engine + first-party tool calls)
-                    → McpManager (optional; connects to third-party MCP servers)
-                          → [playwright, db-tools, slack, …] (external, via stdio or HTTP)
+koda-cli → koda-tui → koda-client → koda-server (host) → koda-core (engine, tools)
+                                                                → koda-mcp's McpManager (optional)
+                                                                      → [playwright, db-tools, slack, …] (external, via stdio or HTTP)
 ```
 
 Koda used to ship two first-party in-repo capability crates (`koda-ast` for
@@ -458,7 +451,7 @@ in-tree consumers were removed in earlier refactors (#611 for AstAnalysis,
 for either standalone MCP binary. The graveyard — marked `publish = false`,
 not bundled into any release artifact, with no `~/.config/koda/mcp.json` users
 on record — was a textbook violation of "features built but not used should be
-deleted" (this very document, line 71). Git preserves the work if any of those
+deleted" (P2, "Build only what we need"). Git preserves the work if any of those
 capabilities are revived.
 
 **Future first-party capabilities**: should new in-repo capability crates be
@@ -473,11 +466,12 @@ See [#123](https://github.com/lijunzh/koda/issues/123) for tradeoff analysis.
 
 ### Monolithic Database Module (P2)
 
-`db/` stays as a cohesive module. Do not split into sub-modules by domain
-(sessions, messages, compaction, metadata). The code is tightly cohesive:
-one `Database` struct, one `SqlitePool`, one `impl` block. Splitting into
-`db/sessions.rs`, `db/messages.rs`, etc. added boilerplate for zero behavior
-change (attempted and reverted in v0.1.2).
+`koda-state/src/db/` stays one module: one `Database` struct over one
+`SqlitePool`. Its methods sit in a few files by concern (`mod.rs` for opening
+and migrations, `queries.rs`, `goals.rs`, `context_cache.rs`), not in
+sub-modules per domain with types of their own; splitting into
+`db/sessions.rs`, `db/messages.rs` and so on added boilerplate for zero
+behavior change (attempted and reverted in v0.1.2).
 
 **Future trigger**: If v0.2.x adds genuinely new persistence domains (vector
 embeddings, knowledge graph, email/calendar), those should be *new files*
@@ -488,7 +482,7 @@ Split by domain divergence, not by line count.
 
 Keep SQLite for now. The `SessionStore` trait (Codex's `ThreadStore`;
 Koda says session where Codex says thread) lets the backend be swapped
-later and enables trait-based testing (mock DB). Cost is minimal (~50 lines).
+later; `Database` is its only implementation.
 
 As Codex does, each kind of stored data gets its own SQLite file and, once
 it needs a second backend, its own trait (`SessionStore`, later others).
@@ -498,7 +492,7 @@ share is how they are opened. Diagnostic logs stay concrete SQLite, as
 Codex's do; logs leave the machine through an exporter, not a different
 database.
 
-SQLite is excellent for conversations, sessions, and AST cache. But email,
+SQLite is excellent for conversations and sessions. But email,
 calendar, documents, and knowledge graphs may require full-text search (FTS5),
 vector embeddings, graph relationships, or multi-device sync.
 
@@ -511,12 +505,15 @@ vector embeddings, graph relationships, or multi-device sync.
 Tool approval is an async request/response, not a blocking function call.
 The engine
 emits `EngineEvent::ApprovalRequest` and awaits
-`EngineCommand::ApprovalResponse` — the TUI answers over an in-process
-channel, and nothing in the engine depends on that.
+`EngineCommand::ApprovalResponse`. The host's session sink sends the request
+to the client as the `item/toolCall/requestApproval` server request
+(`koda-server/src/session/sink.rs`) and turns the answer back into the
+command; nothing in the engine depends on who answers.
 
 **Decision variants distinguish the source of "no" (#1022 B15)**.
-`ApprovalDecision` has `Approve`, `ApproveForSession`, `Reject`,
-`RejectWithFeedback { feedback }` and `RejectAuto { reason }`. The split
+`ApprovalDecision` has `Approve`, `ApproveForSession`, `Reject`, `Cancel`
+(reject and stop the turn, Codex's `cancel`), `RejectWithFeedback { feedback }`
+and `RejectAuto { reason }`. The split
 between `Reject` (interactive: a human said no) and `RejectAuto`
 (structural: no human is in the loop, e.g. headless mode refuses
 destructive ops by policy) matters because the model adapts
@@ -531,18 +528,22 @@ signal is uniform across all auto-reject paths. Wire format is
 `{"decision":"reject_auto","reason":"…"}` (snake_case, pinned by
 `test_reject_auto_wire_tag_is_snake_case`).
 
-### Tool Dispatch: Match Statement, Not Trait Registry (P2)
+### Tool Dispatch: A `Tool` Trait Behind a Catalog (P2)
 
-Tools are dispatched via a `match` statement in `ToolRegistry::execute()`,
-not via a `Tool` trait with dynamic dispatch. Rust's exhaustive matching
-catches missing tool handlers at compile time — adding a tool without a
-match arm is a compile error. A `HashMap<String, Box<dyn Tool>>` would move
-this to a runtime error. The match statement works well at the current
-scale (~20 tools).
+Each built-in tool is a type implementing the `Tool` trait
+(`tools/tool_trait.rs`): its definition, its effect (read-only, local
+mutation, destructive) and its execution in one place, as Codex's
+`ToolHandler`, Claude Code's `Tool` and Gemini CLI's `DeclarativeTool` keep
+them. `ToolCatalog` (`tools/catalog.rs`) maps names to the 33 built-ins, and
+`ToolRegistry::execute` looks the name up there; MCP tools and unknown names
+fall through to their own handling. It replaced a `match` in
+`ToolRegistry::execute` (#1265), when adding one tool meant editing four
+places, two of which had already drifted apart.
 
-InvokeAgent is handled at the dispatch level (`tool_dispatch.rs`) before
-reaching the registry. RecallContext uses an optional `db` + `session_id`
-on the ToolRegistry, set via `.with_session()`. No sentinel strings.
+`InvokeAgent` is handled at the dispatch level (`tool_dispatch.rs`) before
+reaching the registry. `RecallContext` reads the session's history through a
+database and session id the registry is given with `set_session()`. No
+sentinel strings.
 
 `SearchSessions` and `ReadSession`, which read the user's other sessions,
 hold no database handle. `koda-core` defines a trait, `SessionArchive`
@@ -554,10 +555,6 @@ the same text, so the protocol and the tools can't drift apart, and the
 rule for which sessions a model may see is written once, in the host. The
 core formats and bounds the result, since that text is prompt. A sub-agent's
 registry gets no archive and isn't offered the tools.
-
-**Future trigger**: When tool additions become frequent enough that editing 3
-locations per tool (definitions, match arm, module import) is a bottleneck,
-convert to a `Tool` trait + `ToolContext`. Do both together, not piecemeal.
 
 ### Tool Name Normalization (P2, documented exception to P3)
 
@@ -601,8 +598,9 @@ value counts as unknown).
 
 **Precedence**: API value > hardcoded lookup > MIN_CONTEXT (4096).
 
-`query_and_apply_capabilities()` runs in all entry points (TUI, headless,
-model switch, provider setup).
+`query_and_apply_capabilities()` runs on the host when a session opens and
+when its model changes, so every client gets it (and for the memory
+extraction model).
 
 ### Claude Family Aliases Follow the Models API (P1, P3)
 
@@ -621,9 +619,9 @@ stale between releases (P1: latest dependencies, one environment). The
 API knows the lines, so Koda asks it rather than guessing from the id
 (P3: adapt to servers rather than models).
 
-**When**: at TUI start, when an Anthropic key is configured. The request
-starts as the TUI launches and the startup joins it, capped at 5 s; its
-outcome, success or failure, is kept for the run, so `/model` costs
+**When**: on the host, once a client has initialized, when an Anthropic key
+is configured. The request is capped at 5 s (`LIVE_LOOKUP_TIMEOUT`); its
+outcome, success or failure, is kept for the host's run, so `/model` costs
 nothing more. Headless asks only when `--model` names an alias. Without an
 Anthropic key nothing is sent.
 
@@ -653,23 +651,17 @@ Koda follows Codex's limits rather than inventing its own: four retries of a req
 
 **A cut-off reply starts over, even after text was shown.** Codex, Gemini CLI and Pi all do this; Goose stops at the first item. It is safe because Koda only runs read-only tools during streaming, and anything that changes files waits for the whole reply. The partial text stays on screen, marked as starting over, and is never stored.
 
-### Compaction: Two Layers (P2, P3)
+### Compaction (P2, P3)
 
-Koda has two distinct context-reclaim mechanisms that fire at different
-thresholds and have different costs:
+Koda reclaims context one way: full compaction (`compact.rs`). It runs when
+context usage reaches 85% before a model call (auto), past
+`model_post_turn_compact_threshold_percent` after a final reply (off by
+default), or on `/compact` (manual). It costs one LLM call on the session's
+model, at the session's effort. A microcompact layer that cleared old tool
+results without a model call, after Claude Code's, was removed; the
+`RecallContext` tool still reads history a summary replaced.
 
-| Layer | Trigger | Cost | Mechanism |
-|---|---|---|---|
-| **Microcompact** (`microcompact.rs`) | Time gap since last assistant msg > 5min, AND old tool results exist | Zero LLM tokens — SQL `UPDATE` only | Replaces stale tool result bodies with `[Old tool result content cleared]` stub. Reversible by `RecallContext`. |
-| **Full compact** (`compact.rs`) | Context usage ≥ 85% before a model call (auto), past `model_post_turn_compact_threshold_percent` after a final reply (off by default), or `/compact` (manual) | One LLM call on the session's model, at the session's effort | Replaces everything but the newest 30% (by size, at least 4 messages) with a single synthesis message; archives originals in DB. The call is the request the main loop would send next with the summary instruction after it, as Codex's is, so a prompt cache reuses the conversation; it also carries the conversation's tools, which Codex leaves out (below). The model sees the whole conversation, the kept 30% included, and the instruction names where that part starts so the summary needn't repeat it (Codex keeps no tail but recent user messages, and summarizes all). The older part goes as text instead, oldest messages dropped until it fits beside a quarter of the window (4K-32K) kept for the reply: after a context overflow, where the request is what didn't fit; when the request would leave the reply less than 8K tokens (measured on Flash-Next: summaries took 2.5-4.6K, and every attempt with 1.2-2.5K of room was cut off, 40-70 s wasted; a window of about 55K or more still gets the conversation at the 85% trigger); when the server refuses the summary request as too long; and when the summary is cut off with no room left in the conversation's window to ask again (auto-compaction starts at 85%, so a small window leaves the conversation's summary little room). Codex instead drops its oldest item and resends; Koda's text shape already drops oldest messages and keeps each tool call with its result. In the text, user and assistant messages go whole and each tool result's first 2,000 characters. Stored as a `system` row and sent as the first user message, as Codex carries its summary. |
-
-Both are inspired by Claude Code's identically-named layers. We adopt the
-two-layer approach because:
-
-- **Microcompact alone is insufficient**: clearing tool results doesn't
-  reclaim the *messages* themselves; long sessions still blow the budget.
-- **Full compact alone is too expensive**: every long pause would trigger
-  an LLM round-trip just to age out a `Bash` output.
+It replaces everything but the newest 30% (by size, at least 4 messages) with a single synthesis message; archives originals in DB. The call is the request the main loop would send next with the summary instruction after it, as Codex's is, so a prompt cache reuses the conversation; it also carries the conversation's tools, which Codex leaves out (below). The model sees the whole conversation, the kept 30% included, and the instruction names where that part starts so the summary needn't repeat it (Codex keeps no tail but recent user messages, and summarizes all). The older part goes as text instead, oldest messages dropped until it fits beside a quarter of the window (4K-32K) kept for the reply: after a context overflow, where the request is what didn't fit; when the request would leave the reply less than 8K tokens (measured on Flash-Next: summaries took 2.5-4.6K, and every attempt with 1.2-2.5K of room was cut off, 40-70 s wasted; a window of about 55K or more still gets the conversation at the 85% trigger); when the server refuses the summary request as too long; and when the summary is cut off with no room left in the conversation's window to ask again (auto-compaction starts at 85%, so a small window leaves the conversation's summary little room). Codex instead drops its oldest item and resends; Koda's text shape already drops oldest messages and keeps each tool call with its result. In the text, user and assistant messages go whole and each tool result's first 2,000 characters. Stored as a `system` row and sent as the first user message, as Codex carries its summary.
 
 **The summary call keeps the conversation's tools, unlike Codex's (decided
 by Lijun, 2026-12-03).** A prompt cache reuses only an identical start, and
@@ -705,12 +697,6 @@ from a real run or from what most peer agents do:
 A history under a fifth of the window is left alone: the system prompt and
 tools can't shrink, so compacting would free nothing and fire again next call.
 
-**`COMPACTABLE_TOOLS` lists both PascalCase and snake_case** (`"Read", "read",
-"Bash", "bash"`) as defense-in-depth even though `tool_normalize.rs` should
-make snake_case unreachable in new sessions. The dual-case list protects
-legacy DB rows from before normalization existed. Acceptable redundancy;
-delete after a full schema migration if/when one happens.
-
 ### Git Context in the Prompt
 
 The system prompt carries a snapshot of the git state, taken once per session and labelled as a snapshot. It does not update as the session goes on: the prompt sits at the front of every request, so changing it would invalidate the provider's prompt cache for the whole conversation behind it. On local Ornith runs that cost up to 40% of wall time (#1451). The model runs git when it needs the current state.
@@ -721,9 +707,9 @@ The prompt, with project memory, is the largest fixed cost per model call, on a 
 
 - **Say each rule once, next to what it governs.** Skill rules sit under the skill listing, sub-agent rules under the agent listing. ActivateSkill was stated twice and called in 0 of 594 eval runs, so repetition isn't what makes a rule work.
 - **Instruction files are instructions, and they are capped.** Project memory is the project's `AGENTS.md` or `CLAUDE.md`, so the prompt says to follow it, that it overrides the default guidance, and that the user overrides it. Codex ranks these files the same way. They stop at 32,768 characters with a notice, Codex's 32 KiB, because every model call pays for them. It was 16,000, an eighth of a 32K window, until a 28K `AGENTS.md` lost its last six sections, Git rules included, in a test of the 0.6.0 candidate; Codex would have sent it whole, and Claude Code has no hard cap. The cap stays on the prompt, not in `memory::load`, so `MemoryRead` still returns everything.
-- **Koda's notes are background, sent apart from the instructions.** `memory::load` returns the two as separate texts, and the request carries two `<system-reminder>` blocks: `## Project Memory` with the instruction files, then `## Koda's Notes`. The notes' block says they were saved in earlier sessions by Koda or the user, that they are background and not instructions, that a note can be out of date and should be checked against the project where being wrong would matter, and that the project's instructions and the user's requests come first. It has its own cap, 10,000 characters. Both follow Codex, which sends `AGENTS.md` as instructions and its memory summary as a fragment of its own, framed as historical context ("Memory is not proof of current behavior") and cut at 2,500 tokens, about 10,000 bytes; Claude Code also loads `CLAUDE.md` and its auto-memory `MEMORY.md` apart, each under its own limit. Until November 2026 the notes were appended to the instructions inside one block: what a model had jotted down, unreviewed, outranked the system prompt, and under the one cap the notes came last and were cut first, so full instruction files left no room for a note. With no notes there is no second block and the request is byte for byte what it was, which the eval baselines rely on; tests pin it against the 0.8.3 text. A sub-agent gets the same two blocks, and the turn's stored `project_memory_sha256` is the hash of both as sent.
+- **Koda's notes are background, sent apart from the instructions.** `memory::load` returns the two as separate texts, and the request carries two `<system-reminder>` blocks: `## Project Memory` with the instruction files, then `## Koda's Notes`; with a notes vault set, a third, `## Notes Vault`, sits between them (`memory_context_with_vault`). The notes' block says they were saved in earlier sessions by Koda or the user, that they are background and not instructions, that a note can be out of date and should be checked against the project where being wrong would matter, and that the project's instructions and the user's requests come first. It has its own cap, 10,000 characters. Both follow Codex, which sends `AGENTS.md` as instructions and its memory summary as a fragment of its own, framed as historical context ("Memory is not proof of current behavior") and cut at 2,500 tokens, about 10,000 bytes; Claude Code also loads `CLAUDE.md` and its auto-memory `MEMORY.md` apart, each under its own limit. Until November 2026 the notes were appended to the instructions inside one block: what a model had jotted down, unreviewed, outranked the system prompt, and under the one cap the notes came last and were cut first, so full instruction files left no room for a note. With no notes there is no second block and the request is byte for byte what it was, which the eval baselines rely on; tests pin it against the 0.8.3 text. A sub-agent gets the same blocks, and the turn's stored `project_memory_sha256` is the hash of them as sent.
 - **Memory is a user message, not system prompt.** It opens the first user message, wrapped in `<system-reminder>`, added per request and never stored, so it survives compaction. It is read again at the start of each turn (unchanged files come from a cache), so a `/memory add`, a note the model saves or an edit to the file applies from the next turn; until November 2026 it was read once at start, and a note waited for a restart. Claude Code sends `CLAUDE.md` the same way; Codex sends `AGENTS.md` as a user message of its own. The instructions' framing follows Codex: instructions and tips, above the built-in guidance and below the user's request. Claude Code's "OVERRIDE any default behavior" was not copied. Measured on one task (November 2026), the move changed nothing for Haiku 5.5; the length of the file is what costs small models, wherever it sits.
-- **Instructions are `AGENTS.md`; Koda's own notes live outside the project.** Codex reads `AGENTS.md`, one per folder from the git root down (`AGENTS.override.md` first), and Claude Code reads `AGENTS.md` where a folder has no `CLAUDE.md`. Koda does the same with the names swapped: `AGENTS.md` first, `CLAUDE.md` as the fallback, one file per folder. One file per folder matters to the eval harness, which writes the same instructions under both names. What the agent writes for itself never goes in the repo: Codex keeps it in `~/.codex/memories`, Claude Code under `~/.claude/projects/<project>/memory/`, Qwen Code outside the repo unless a team tier is switched on. Koda uses Codex's layout, `<config>/memories/<project>/MEMORY.md`. Before, `MemoryWrite` added sections to the project's `CLAUDE.md` or `AGENTS.md`, a file the whole team and every other agent read. Memory generated from past sessions is a separate pipeline, after Codex's memories v2; its first phase, extraction, is built and off by default (see [Memory from Past Sessions](#memory-from-past-sessions-extraction-p1-p3)).
+- **Instructions are `AGENTS.md`; Koda's own notes live outside the project.** Codex reads `AGENTS.md`, one per folder from the git root down (`AGENTS.override.md` first), and Claude Code reads `AGENTS.md` where a folder has no `CLAUDE.md`. Koda does the same with Claude Code's name as the fallback: `AGENTS.override.md`, then `AGENTS.md`, then `CLAUDE.md`, one file per folder, under a global `<config>/AGENTS.override.md` or `AGENTS.md` (`koda-memory`). One file per folder matters to the eval harness, which writes the same instructions under both names. What the agent writes for itself never goes in the repo: Codex keeps it in `~/.codex/memories`, Claude Code under `~/.claude/projects/<project>/memory/`, Qwen Code outside the repo unless a team tier is switched on. Koda uses Codex's layout, `<config>/memories/<project>/MEMORY.md`. Before, `MemoryWrite` added sections to the project's `CLAUDE.md` or `AGENTS.md`, a file the whole team and every other agent read. Memory generated from past sessions is a separate pipeline, after Codex's memories v2; its first phase, extraction, is built and off by default (see [Memory from Past Sessions](#memory-from-past-sessions-extraction-p1-p3)).
 - **A notes file has one writer.** Every save (`MemoryWrite`, `session/memory/add`) goes through one function in `koda-memory` (`update.rs`) that changes the file as a function of its current text. It holds an exclusive advisory lock over the read, the merge and the publish, waits five seconds for it (the session database's busy timeout) and then fails naming the file, and publishes by temp file, flush and rename. The lock is on `MEMORY.md.lock` beside the notes, because a rename replaces the notes file and a lock on it would stay with the old one; each call opens the lock file itself, so two writers in one process exclude each other as two processes do. It is the pattern of the session writer locks and the TUI's input history, both Codex's. Before, a save read the file, merged in memory and wrote in place with no lock: of 80 notes saved by 8 threads at once, 1 to 3 survived, and two `MemoryWrite` calls of one approved batch are such writers. Readers take no lock, since a rename shows them the old file or the new.
 - **No required second verification.** The prompt asks the model to run the relevant tests, linter or type-checker after a non-trivial change, and stops there. It used to add an adversarial `verify` sub-agent for complex changes, with "fix them and re-verify before reporting success". Neither Codex nor Qwen Code asks for one: Codex's built-in agents are `default`, `explorer` and `worker`, and Qwen Code's review agent runs only inside its `/review` skill. On local models the step was where long tasks stalled. Koda on Qwen3.8-27B called it in all three of the tasks it failed at a two-hour limit, after its own checks had passed; on one of them the fix and its tests were done at 55 minutes. Qwen Code on the same model ran the same checks, stopped, and passed. Across the eval history, Koda runs that called `verify` hit the time limit in 38% of runs (12 of 31), others in 10%. The `verify` agent went with it, and so did `plan`, never called in 1,345 eval runs and covered by the Plan trust mode: the built-ins are now `explore`, `task` and `fork`, the shape Codex (`explorer`, `worker`), Claude Code and Qwen Code (`Explore`, `general-purpose`) ship.
 - **The quick reference is for the REPL.** Runs with no REPL pay nothing for it. Neither peer lists its commands; `/help` and the `koda-docs` skill answer the rare question.
@@ -823,7 +809,7 @@ this design:
 |---|---|---|
 | Persist latest list in engine? | Split: CC yes, Codex/Zed/Gemini no | **Yes** — keyed by `session_id`, for clients reconnecting mid-session. Persistence ≠ re-injection. |
 | Validate "max 1 in_progress" in tool? | Only Gemini does | **Yes** — small, deterministic, removes one class of model mistake |
-| Diff-in-tool-result for UI animation? | Only Claude Code | **Yes** — return `{added, changed, removed}` so UI can highlight transitions; model still gets a plain reminder string |
+| Diff-in-tool-result for UI animation? | Only Claude Code | **Yes** — the diff (`{added, changed, removed}`) travels in `EngineEvent::TodoUpdate` so the UI can highlight transitions; the model's tool result is the plain list |
 | `FileTracker` summarized into prompt? | None do this | **No** — same anti-pattern as `progress.rs`. (`FileTracker` was later removed with the `Delete` tool.) |
 
 **Current reality (pre-fix).** Koda today has **four** mechanisms
@@ -885,7 +871,7 @@ calls to potentially different providers.
 > (#1957, #1961–#1963). `prepare()` (`sub_agent_dispatch.rs`) builds its run:
 > config from the fork or agent file with trust clamped, its own session,
 > workspace, tools (the session's MCP tools included) and prompt; then
-> `inference_loop` runs it. The separate sub-agent loop had drifted: no
+> `inference_loop_outcome` runs it. The separate sub-agent loop had drifted: no
 > provider retries, thinking dropped (it read replies with the non-streaming
 > call, which on Anthropic also missed the prompt cache), no loop guard, tools
 > one at a time, no compaction. Folding it gives sub-agents all of them and
@@ -901,7 +887,9 @@ calls to potentially different providers.
 > text through its loop's command channel. The status notes below record
 > how it got here.
 >
-> **Status (2026-10-27).** The two sections below ("Sub-Agent Lifecycle" and
+> **Status (2026-10-27), superseded in part by 0.7.11 above:** background
+> sub-agents, `SendMessage` and `TaskStop` came back, without a mailbox.
+> The two sections below ("Sub-Agent Lifecycle" and
 > "Background-task management surface") record the asynchronous design of
 > #1163 and #1325. Sub-agents have been synchronous since #1366: `InvokeAgent`
 > and its alias `SpawnAgent` block and return the sub-agent's final answer as
@@ -964,8 +952,16 @@ shapes remain, distinguished only by what the model writes:
    is the only fork-copy path; the row-by-row loop it replaced was a
    hot path the user waits on synchronously, and partial writes on
    error are impossible because the transaction is dropped without
+   `commit()` on any `?`.
 
 #### Internals (single shared spawn path)
+
+> **Historical.** This describes the #1163 spawn path. `BgAgentRegistry`,
+> `drain_completed`, `run_bg_agent`, `inline_only`, `ForwardingChildSink` and
+> `BgPayload` are gone: `KodaSession.bg_agents` is a `ChildAgentRegistry` that
+> tracks only the sub-agent running inside the turn, and background agents
+> live in `tools::bg_agents::BgAgents`, their results reaching the model at
+> its next step. `execute_sub_agent` still returns `impl Future + Send`.
 
 The registry **lives on `KodaSession`**, not inside `inference_loop`,
 so bg agents survive across turns: the model can spawn a long-running
@@ -1003,9 +999,22 @@ progress without polling. `NullSink` is preserved for tests and any
 future fully-detached path. Streaming text (`TextDelta`/`TextDone`)
 is intentionally *not* captured — the final output already crosses
 the oneshot, so capturing would duplicate.
-   `commit()` on any `?`.
 
 ### Background-task management surface (#996)
+
+> **Status (checked 2026-12-04).** The layers below are the history. Now:
+> background shell commands (`Bash { background: true }`, `Monitor`) and
+> background sub-agents (`InvokeAgent { run_in_background: true }`, as in
+> Claude Code) are one surface for the model: a command is named by its PID
+> and an agent by an `a<12 hex>` id (`tools/bg_agents.rs`); `TaskStop` stops
+> either, `SendMessage` reaches a running agent at its next step or runs a
+> finished one again, and each finish reaches the model as a notice at its
+> next step. Background agents live in `BgAgents`, held by
+> `BgRegistry::agents()`; at most `MAX_RUNNING` (6) run at once, Codex's
+> `agent_max_threads`. For the user, `/stop` (alias `/clean`) stops every
+> background command, `/agents` lists the agent definitions, and the TUI's
+> activity overlay and the app's panel show what runs. There is no
+> `/cancel`, no `agent:N`/`process:N` id and no `parse_task_id`.
 
 Both spawned sub-agents and background shell processes
 (`Bash { background: true }`) need a runtime surface for
@@ -1024,29 +1033,31 @@ layer** (the `ListBackgroundTasks` / `CancelTask` / `WaitTask` trio) in
 favor of `WaitForMail` once the mailbox bridge from #1336 made every
 bg-agent completion visible as mail — see "#1325 mailbox surface"
 below. The TUI slash commands (`/agents`, `/cancel`) and the underlying
-registries (`BgAgentRegistry`, `BgRegistry`, `ChildAgentRegistry`)
-stayed; only the model-facing tools went away.
+registries (then `BgAgentRegistry`, `BgRegistry`, `ChildAgentRegistry`)
+stayed at the time; only the model-facing tools went away.
 
 - **Layer 0** (#1041): `AgentStatus` enum + `tokio::sync::watch`
   channel per task + per-task `CancellationToken`. Foundation; no
   user-visible change.
 - **Layer 1** (#1042): `/agents` and `/cancel <id>` slash commands
-  for sub-agents only. Closes #996 P0 for the TUI. Still active.
+  for sub-agents only. Closes #996 P0 for the TUI. `/cancel` is gone;
+  `/agents` now lists agent definitions.
 - **Layer 2** (#1043, retired #1325 Phase 5b): `ListBackgroundTasks`,
   `CancelTask`, `WaitTask` LLM tools so the model could manage *its
   own* background work (spawner-scoped via `caller_spawner:
   Option<u32>`). Added shared `parse_task_id` accepting `agent:N` /
-  `process:N` / bare-numeric — the parser survives in `tools/task_id.rs`
-  for the TUI slash commands.
+  `process:N` / bare-numeric; it and `tools/task_id.rs` are gone.
 - **Phase F** (#1058): `/agents` and `/cancel` extended to cover
   background processes too — same parser, same registry-routing
-  logic as the LLM tools, one unified table in the TUI. Still active.
+  logic as the LLM tools, one unified table in the TUI. Retired with
+  `/cancel`.
 - **Phase G** (#1058, retired #1325 Phase 5b): `ListBackgroundTasks`,
   `CancelTask`, `WaitTask` added to `META_TOOLS` in `skill_scope` so
   a skill-scoped agent could still see / wait / cancel its own
-  background work. Removed alongside the tools themselves; the
-  meta-tool slot now belongs to `WaitForMail` / `SendMessage` /
-  `SpawnAgent` from #1325 Phases 3 and 5a.
+  background work. Removed alongside the tools themselves. `META_TOOLS`
+  (`skill_scope.rs`) is now `ActivateSkill`, `ListSkills`, `ListAgents`,
+  `InvokeAgent`, `SpawnAgent`, `SendMessage`, `AskUser` and `WrapUp`;
+  `WaitForMail` went with the mailbox.
 
 **A background process is a process group** (2026-11, following Codex,
 whose exec sessions own their group and close it with the session). Each
@@ -1096,8 +1107,8 @@ the user's config file (it was `KODA_ALLOW_LOCAL_BINDING=1` until CF-3b) sets
 of the same name. Before, the flag added only the wildcard bind and nothing
 set it, so a test that starts a server and connects to it failed whatever
 the user wanted; in evals of Koda's own history it cost models calls on 2 of
-5 core tasks. It is an environment variable because Koda has no settings
-file, and so a repository can't open it; sandbox-runtime asks the same of
+5 core tasks. It is `[sandbox] allow_local_binding` in the user's own
+config file, which a repository can't set; sandbox-runtime asks the same of
 whoever embeds it. Off by default, since it exposes every service listening
 on the machine. Linux ignores it, as sandbox-runtime does: each command's
 loopback is its own.
@@ -1118,7 +1129,7 @@ from the sandbox back to Koda; none of the peers has one.
 `Option<u32>` spawner id — the sub-agent invocation id of whoever
 kicked it off, or `None` for the top-level inference loop. The LLM
 tools filter visibility through `snapshot_for_caller(caller_spawner)`
-(plus matching `cancel_as_caller` / `kill_as_caller` paths) so a
+(plus the matching `kill_as_caller` path) so a
 sub-agent only sees tasks *it* spawned, not its siblings' or its
 parent's. The TUI is the top-level caller (`caller_spawner = None`)
 so the user sees everything regardless of who spawned what — they
@@ -1128,17 +1139,8 @@ are the human in the loop.
 Code all converge on a unified "background work" surface; splitting
 by spawn mechanism (`/agents` vs `/processes`) would push the user
 to remember which command launched which task — exactly the friction
-the unified view fixes. The `agent:` / `process:` prefix
-disambiguates routing in `parse_task_id` so the dispatch layer
-knows which registry to hit without re-parsing in three places.
-
-**Bare-numeric back-compat**. The original #1042 `/cancel <id>`
-accepted only bare integers (treated as agent ids). Phase F
-preserves that form — `/cancel 7` still means `agent:7` — so users
-who memorized the old UX don't break. The LLM tool descriptions
-*require* the prefix to avoid implicit-routing bugs in agent
-workflows, but the shared parser tolerates the bare form for the
-TUI path.
+the unified view fixes. `TaskStop` tells the two apart by the id's form:
+a number is a command's PID, `a<12 hex>` an agent.
 
 **Why bg-task tools were meta** (Phase G, retired #1325 Phase 5b).
 `ListBackgroundTasks`, `CancelTask`, and `WaitTask` were added to
@@ -1146,9 +1148,8 @@ TUI path.
 `AskUser` because background work outlives any single `ActivateSkill`
 boundary: a skill that scoped to e.g. `["Read", "Grep"]` would
 otherwise lose the ability to wait on or cancel a process the agent
-kicked off before activation. After Phase 5b the meta slot belongs to
-`WaitForMail` (every bg-agent completion arrives as mail via the
-#1336 bridge), `SendMessage`, and `SpawnAgent` — same rationale,
+kicked off before activation. Today `SendMessage` and `SpawnAgent` hold
+that slot for background agents, beside `InvokeAgent` — same rationale,
 different set.
 
 **Invariants** — enforced consistently across all four modes:
@@ -1207,7 +1208,7 @@ different set.
   without standing up the full sub-agent harness.
 - **Result caching** (P1, cost lever). `SubAgentCache` keyed by
   `(agent_name, prompt_hash)`. Cache hits = no LLM call. Lives on
-  `KodaSession` (sibling of `BgAgentRegistry`) so cross-turn hits
+  `KodaSession` (beside its `ChildAgentRegistry`) so cross-turn hits
   work — the natural "explore X / read result / explore X again"
   follow-up flow doesn't pay LLM cost twice. Invalidated on any
   mutating tool — including mutations performed *inside* a sub-agent
@@ -1286,9 +1287,15 @@ different set.
   `/root`, so the mailbox, `AgentPath`, `SendMessage` and `WaitForMail`
   were deleted. If a Codex-style asynchronous agent experiment is ever run,
   rebuild the smallest piece it needs rather than restoring this surface.
-- **Codex's `agent_max_depth` + `agent_max_threads` atomic CAS reservations**.
-  Koda hardcodes "sub-agents cannot spawn sub-agents" (depth = exactly 1
-  for any worker) and adds a per-agent iteration cap. Removes the entire
+  **Then 0.7.11:** background agents returned in Claude Code's shape
+  (`InvokeAgent { run_in_background }`, `SendMessage`, `TaskStop`), with
+  no mailbox: a message reaches a running agent as steering at its next
+  step.
+- **Codex's `agent_max_depth` as a setting, and its atomic CAS
+  reservations**. Koda hardcodes "sub-agents cannot spawn sub-agents"
+  (depth = exactly 1 for any worker) and adds a per-agent iteration cap.
+  Codex's `agent_max_threads` was adopted as a constant: at most
+  `MAX_RUNNING` (6) background agents run at once (`bg_agents.rs`). Removes the entire
   class of recursion-depth footguns at zero cost. Revisit only if a real
   use case for depth ≥ 2 ever surfaces — fan-out at depth 1 has covered
   every workflow we've tried.
@@ -1303,9 +1310,9 @@ different set.
   sub-agents.
 - **Claude Code's seven-typed `Task` taxonomy**
   (`local_bash | local_agent | remote_agent | in_process_teammate | ...`).
-  Exactly the "feature surface for many users" P1 rejects. `BgAgentRegistry`
-  + `BgRegistry` (for bash) cover the "long-running thing with a result"
-  case as two cohesive registries. Don't grow a `trait Task`.
+  Exactly the "feature surface for many users" P1 rejects. `BgRegistry`,
+  with its `BgAgents` table for agents, covers the "long-running thing with
+  a result" case. Don't grow a `trait Task`.
 - **Gemini CLI's LLM-based loop detection** (asks the model "are you stuck?"
   every 10–15 turns at extra token cost). Apex form of the anti-pattern P3
   warns about — "don't scaffold around weakness". Frontier models won't need
@@ -1353,37 +1360,27 @@ notes instead.
 - The issue links throughout this file still point at the history behind
   each decision.
 
-### docs.rs as the Documentation Site (P1, P2)
+### The Manual Is an mdBook; Rustdoc Is for Developers (P1, P2)
 
-Koda uses `cargo doc` / docs.rs as its documentation site. There is no
-separate docs website to build, host, or maintain.
-
-Claude Code hosts a separate docs site at `code.claude.com/docs` and ships
-a `claude_code_docs_map.md` index file that the guide agent fetches at
-runtime to answer user questions. This requires a docs build pipeline,
-hosting infrastructure, and a separate content workflow.
-
-Koda takes a different approach: `koda-core` (engine library) exposes
-its modules as `pub mod` so that `cargo doc` renders them. The guide
-agent fetches these pages the same way CC's guide agent fetches
-`code.claude.com` — but the content comes from rustdoc, not a custom
-site.
+The user manual is an mdBook in `docs/src/`, published to GitHub Pages
+(`https://lijunzh.github.io/koda/`) by `.github/workflows/docs.yml` on each
+push to `main`. The built-in `koda-docs` skill (`koda-server/src/builtin_skills.rs`)
+points the agent at it, and the agent reads a page with `WebFetch` to answer
+"how do I use Koda?", as Claude Code's agent reads `code.claude.com/docs`.
+The manual replaced the earlier plan of using docs.rs as the site, with a
+guide agent reading rustdoc: user docs need screens, examples and settings
+tables that module docs don't hold.
 
 This means:
 
-- **Module-level `//!` docs are user-facing documentation**, not just
-  developer notes. They should explain *what the feature does and how to
-  use it*, not just implementation details.
-- **`koda-core` modules are `pub`.** The engine library has real
-  external consumers (tests, the CLI crate, future server mode) so `pub`
-  visibility is correct.
-- **`koda-cli` modules are `pub(crate)`.** `koda-cli` is a binary, not
-  a library. Its API surface is exactly one function: `run()`. Slash
-  command docs, TUI keybindings, and onboarding flow are user docs that
-  belong in the README and `koda-core` rustdoc, not in binary internals.
-- **Zero infrastructure.** `cargo doc --open` works offline. docs.rs
-  publishes automatically on `cargo publish`. No CI pipeline for docs.
-- **Single source of truth.** Docs live next to code, never drift.
+- **Module-level `//!` docs are developer documentation.** They say what a
+  module does and why, for whoever changes it; users read the manual.
+- **`koda-cli` modules are `pub(crate)`.** `koda-cli` is a binary, not a
+  library. Its API surface is exactly one function: `run()`. Slash commands
+  come from `koda-protocol/src/slash_commands.json`, and the manual describes
+  them (`docs/src/commands.md`).
+- **The protocol is documented by its schema.** `docs/src/protocol-schema.json`
+  is generated from the types, and a test fails when it is stale.
 
 ---
 
@@ -1395,8 +1392,9 @@ Koda will NOT introduce a `.koda.md` project rules file. User-authored
 project instructions go in `AGENTS.md`, the file Codex, Qwen Code and Claude
 Code also read.
 
-Koda reads `AGENTS.md` in each folder from the git root down, with
-`CLAUDE.md` as the fallback (`memory.rs`). Adding `.koda.md` would:
+Koda reads `AGENTS.override.md` or `AGENTS.md` in each folder from the git
+root down, with `CLAUDE.md` as the fallback, and a global one in its config
+folder (`koda-memory`). Adding `.koda.md` would:
 - Create a redundant magic filename with confusing priority semantics
 - Force users to maintain two files with overlapping content
 - Violate DRY at the ecosystem level — one file should serve both tools
@@ -1417,8 +1415,9 @@ users find them tedious and disorienting.
 - Power-user escape hatch: positional args skip wizards entirely
 - No "go back" — Esc to cancel and restart is fine for 2–4 step flows
 - Render cache backed by DB — scrollback is a `VecDeque<Line>` viewport
-  cache, not a standalone buffer. DB is the source of truth. Virtual scroll
-  fetches older messages from DB on demand. No arbitrary buffer cap.
+  cache of at most 10,000 lines (`MAX_CACHE_LINES`); the session's history
+  is in the database. Paging older messages back in from it when you scroll
+  to the top isn't wired yet.
 - Single rendering path: all output → render cache → `draw()` (no dual-path)
 - Native clipboard (`arboard`) for copy — essential UX since alternate screen
   breaks terminal-native mouse selection for multi-page content
@@ -1432,13 +1431,12 @@ For the viewport layout diagram and interaction patterns, run `/help` in the REP
 
 ### The Dropdown Is Help (P1, P2)
 
-Removed the `?` keyboard shortcut overlay and `/help` command. The slash
-dropdown with descriptions IS the help system.
-
-Three overlapping discovery mechanisms (`?` overlay, `/help` modal, `/`
-auto-dropdown) created redundant complexity and viewport resize bugs. The
-auto-dropdown on `/` shows all commands with descriptions — that is help.
-Keyboard shortcuts moved to the startup banner header.
+The `/` dropdown, with each command's description, is the main help. `/help`
+prints the same commands (from the shared table) with the keyboard
+shortcuts, and `?` on an empty prompt toggles the shortcuts overlay, as
+Codex's footer and Claude Code's prompt do. An earlier version removed `?`
+and `/help` to keep one mechanism; both came back as the peers' shape, the
+overlay drawn in the menu area so it doesn't resize the viewport.
 
 ### Fullscreen Viewport (P2)
 
@@ -1461,7 +1459,8 @@ inline model:
 - `mouse_select.rs`: click-drag text selection + `arboard` clipboard copy
   (essential — alternate screen disables terminal mouse selection)
 - `ansi_parse.rs`: ANSI escape → ratatui Span conversion for tool output
-- `history_render.rs`: session history replay into scroll buffer
+- `tui_render.rs`: a session's turns, live or replayed on resume, from the
+  protocol's items into the scroll buffer
 - Single rendering path: all output → `ScrollBuffer` → `draw_viewport()`
 
 **What didn't change**: The interaction model. Conversation is still the
@@ -1478,11 +1477,11 @@ The layout is the same — just managed by the app instead of the terminal.
 ### Folder-Scoped Permissions (P2)
 
 Writes outside `project_root` always require explicit confirmation,
-regardless of trust mode. Bash commands are linted for path escapes
-before execution.
+regardless of trust mode. A Bash command's paths aren't checked: the kernel
+sandbox bounds what it can write.
 
 Defense in depth with three layers — path resolution at execution, path
-checks at approval, and heuristic bash linting. The LLM is semi-trusted
+checks at approval, and the kernel sandbox around every command. The LLM is semi-trusted
 (can make mistakes, not adversarial). The concern is accidental blast
 radius, not targeted attacks.
 
@@ -1535,7 +1534,7 @@ never gets it. Another session has its own allows and isn't affected.
 
 **Defense in depth.** The trust layer decides that a vault edit asks
 (`trust::check_tool`); the file tools accept a vault path only when the
-dispatcher says this call asked and was approved (`CallApproval::confirmed`,
+dispatcher says this call asked and was approved (`CallApproval`'s `confirmed`,
 `tools::resolve_write_path`), and `verify_mutation_safe` gets the vault as a
 root only then. So a path through the dispatcher that skipped the approval
 would still be refused, rather than the vault becoming a silently writable
@@ -1667,10 +1666,12 @@ user-facing mental-model doc).
   (seatbelt); Linux uses `bwrap` (bubblewrap). Credential directories
   are always protected.
 - **One command can leave the sandbox, with the user's yes.** Inside it,
-  Bash reaches the network only through the egress proxy's allowlist
-  (GitHub and the main package registries over HTTP(S)), so `git push`
-  over SSH, other hosts and the local network fail, and `~/.ssh` can't be
-  read. Before 2026-11-08 the model wasn't told, and had no way out: in a
+  Bash reaches the network only through the egress proxy: the main package
+  registries and GitHub's file CDN pass, any other host over HTTP(S),
+  GitHub itself included, asks the user first (once or for the session,
+  `network_approval.rs`), and `[sandbox.network.domains]` in the user's
+  config allows or denies more. `git push` over SSH and the local network
+  fail, and `~/.ssh` can't be read. Before 2026-11-08 the model wasn't told, and had no way out: in a
   test of the 0.6.0 candidate, Flash-Next took a blocked connection to the
   user's git server to mean they were off their home network, and never
   pushed. Bash now says what the sandbox allows, and takes
@@ -1734,7 +1735,7 @@ user-facing mental-model doc).
 **Accepted risks**:
 1. Destructive detection in shell commands is heuristic — complex syntax can
    hide a destructive command, which Auto then runs inside the sandbox
-2. Inside the sandbox the network is the proxy's allowlist, which covers `cargo fetch` and `npm install`; anything else needs an approved `outside_sandbox` call, which runs with the user's full network
+2. Inside the sandbox the network is the proxy's: its allowlist covers `cargo fetch` and `npm install`, another HTTP(S) host asks first, and anything that isn't HTTP(S) (SSH, the local network) needs an approved `outside_sandbox` call, which runs with the user's full network
 3. If the sandbox backend is unavailable (e.g. no bwrap on Linux), nothing
    contains a command: Auto asks before every command and edit, and Plan
    refuses commands. A headless run refuses every command and edit there
@@ -1743,7 +1744,7 @@ user-facing mental-model doc).
 
 Web pages, search results, MCP results and what `SearchSessions` and
 `ReadSession` return from other sessions are wrapped before the model sees
-them (`koda-core/src/untrusted.rs`): one line saying the content is data whose
+them (`koda-providers/src/untrusted.rs`, re-exported as `koda_core::untrusted`): one line saying the content is data whose
 instructions carry no authority beyond the user's request, then the content
 between `<<<EXTERNAL_CONTENT>>>` markers with a random id. Marker look-alikes
 and chat-template tokens inside are broken up. The system prompt says every
