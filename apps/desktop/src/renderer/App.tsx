@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session, UserInput } from '../protocol/types.gen';
 import { onAppAction } from './appActions';
+import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
@@ -70,7 +71,13 @@ export function App() {
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs(window.localStorage));
   // The view the app opens in is a setting; Ctrl+O changes it for now.
   const [view, setView] = useState<View>(prefs.view);
+  // Settings, and the section it opens at (API keys for `/key`, shortcuts for Cmd+/).
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsAt, setSettingsAt] = useState<Section | undefined>(undefined);
+  const openSettings = (at?: Section) => {
+    setSettingsAt(at);
+    setSettingsOpen(true);
+  };
   // Where the window has been, for Back and Forward.
   const [history, setHistory] = useState<History>(START);
   // On a Mac the window's own buttons sit in the app's top bar, except in
@@ -294,7 +301,7 @@ export function App() {
   const toggleSidebar = useCallback(() => setPrefs((p) => ({ ...p, sidebar: !p.sidebar })), []);
 
   // `/new` and `/key` in a prompt box, as Cmd+N and Cmd+, below.
-  useEffect(() => onAppAction((action) => (action === 'new' ? start() : setSettingsOpen(true))), [start]);
+  useEffect(() => onAppAction((action) => (action === 'new' ? start() : openSettings(action === 'keys' ? 'keys' : undefined))), [start]);
 
   // Cmd+N starts a session and Cmd+Ctrl+W takes the focused one out of
   // split view, as in Claude Code's desktop app; so do Cmd+B for the
@@ -308,7 +315,12 @@ export function App() {
       // Cmd+, opens Settings, as everywhere on a Mac.
       if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === ',') {
         e.preventDefault();
-        setSettingsOpen(true);
+        openSettings();
+      }
+      // Cmd+/ shows the keyboard shortcuts, as in Claude Code's desktop app.
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === '/') {
+        e.preventDefault();
+        openSettings('shortcuts');
       }
       if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
         const act = e.key.toLowerCase() === 'b' ? toggleSidebar : e.key === '[' ? () => travel(back) : e.key === ']' ? () => travel(forward) : null;
@@ -377,7 +389,7 @@ export function App() {
         archiveTick={archiveTick}
         onNew={start}
         onMore={more}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => openSettings()}
         connectedTo={connected ? status.serverVersion : null}
       />
       {settingsOpen && (
@@ -391,6 +403,7 @@ export function App() {
           appVersion={status?.state === 'connected' ? status.appVersion : null}
           version={connected ? status.serverVersion : null}
           onClose={() => setSettingsOpen(false)}
+          initialSection={settingsAt}
         />
       )}
       <div className="main-column">

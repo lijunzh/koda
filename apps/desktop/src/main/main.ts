@@ -31,6 +31,7 @@ import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { deleteSession, pickFolder, type PickedFolders, startSession, type SessionActionDeps, setMode } from './sessions';
+import { removeApiKey, setApiKey } from './keys';
 import { mcpSignIn } from './mcp';
 import { findKoda, type RunningTurns } from './server';
 import { loginShellPath } from './shell-path';
@@ -298,6 +299,24 @@ async function main() {
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
   const mcpDeps = { request: (method: string, params: unknown) => conn.request(method, params), openExternal: (url: string) => shell.openExternal(url) };
   ipcMain.handle('koda:mcpSignIn', guarded((name: unknown) => mcpSignIn(mcpDeps, name)));
+  // Settings' API keys (`main/keys.ts`): removing one waits for a yes here.
+  const keyDeps = {
+    request: (method: string, params: unknown) => conn.request(method, params),
+    confirmRemove: async (name: string, envKey: string) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: `Remove the stored key for ${name}?`,
+        detail: `Koda forgets it; to use ${name} again you enter the key again. A key set in ${envKey} in your shell still counts.`,
+        buttons: ['Remove', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+  };
+  ipcMain.handle('koda:setApiKey', guarded((target: unknown, key: unknown) => setApiKey(keyDeps, target, key)));
+  ipcMain.handle('koda:removeApiKey', guarded((target: unknown) => removeApiKey(keyDeps, target)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
   // Files attached to a prompt: picked, dropped, pasted or found by `@`.
   const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');

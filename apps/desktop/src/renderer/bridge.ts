@@ -75,6 +75,10 @@ interface KodaBridge {
   clearNotesVault(): Promise<string | null>;
   /** Sign in to MCP server `name`: its page opens in the browser. */
   mcpSignIn(name: string): Promise<void>;
+  /** Store an API key for a provider's id, or `webSearch`. */
+  setApiKey(target: string, key: string): Promise<void>;
+  /** Forget a stored key once the user confirms it in a system dialog; whether it was removed. */
+  removeApiKey(target: string): Promise<boolean>;
   revealFolder(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   openTerminal(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;

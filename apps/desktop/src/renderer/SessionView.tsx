@@ -432,7 +432,8 @@ export function SessionView({
         appAction('new');
         return null;
       case 'key':
-        appAction('settings');
+        // Settings' API keys, as the TUI's `/key` sets them.
+        appAction('keys');
         return null;
       default:
         return `/${command.name} isn't available in the app yet.`;

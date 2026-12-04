@@ -116,6 +116,10 @@ contextBridge.exposeInMainWorld('koda', {
   /** Show a session's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),
+  /** Store an API key for a provider, or `webSearch` (`main/keys.ts`). */
+  setApiKey: (target: string, key: string) => ipcRenderer.invoke('koda:setApiKey', target, key),
+  /** Forget a stored API key once the user confirms it; whether it was removed. */
+  removeApiKey: (target: string) => ipcRenderer.invoke('koda:removeApiKey', target),
   revealFolder: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
     ipcRenderer.invoke('koda:revealFolder', target),
   /** Open a terminal in a session's folder: where it works, or the notes vault. */
