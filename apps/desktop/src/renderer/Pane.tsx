@@ -8,6 +8,7 @@ import type { Place, Selected } from './App';
 import { call, type RpcMessage } from './bridge';
 import { type ControlsState, controlsFor, withControls } from './controls';
 import { type TurnDiffs, withDiffs } from './diffs';
+import { useReconnects } from './reconnects';
 import { forSession, type Pending } from './requests';
 import type { ListedSession } from './sessions';
 import { SessionView } from './SessionView';
@@ -70,10 +71,24 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
     [id, subscribe],
   );
 
-  // Opening joins the session on the server; closing the pane leaves it (a
-  // turn running in it goes on, as when a window closes).
+  // Opening joins the session on the server, and so does each reconnect,
+  // since the server drops a connection's sessions with it; the snapshot it
+  // answers with replaces the transcript, and the requests still waiting
+  // come again. Closing the pane leaves it (a turn running in it goes on, as
+  // when a window closes).
+  const reconnects = useReconnects();
+  const first = useRef(true);
+  useEffect(
+    () => () => {
+      void call('session/unsubscribe', { sessionId: id }).catch(() => {});
+    },
+    [id],
+  );
   useEffect(() => {
     let open = true;
+    // The pane's first state and prompt are for its first opening only.
+    const isFirst = first.current;
+    first.current = false;
     const opened = (session: Session) => {
       if (!open) return;
       setSelected({ id, session });
@@ -88,7 +103,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       setTranscript(withEvents(fromSession(session), early.current));
       early.current = [];
       // Only now, so the pane sees the turn from its start.
-      if (firstPrompt) {
+      if (firstPrompt && isFirst) {
         call('turn/start', { sessionId: id, input: firstPrompt }).catch(
           (error: Error) => open && setSelected({ id, session, error: error.message }),
         );
@@ -105,7 +120,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
         open = false;
       };
     }
-    if (initial) opened(initial);
+    if (initial && isFirst) opened(initial);
     else {
       call('session/resume', { sessionId: id }).then(
         (answer) => opened(answer.session),
@@ -114,11 +129,10 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
     }
     return () => {
       open = false;
-      void call('session/unsubscribe', { sessionId: id }).catch(() => {});
     };
     // `initial` and `firstPrompt` are only the session's first state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, reconnects]);
 
   return (
     <SessionView

@@ -5,6 +5,7 @@ import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
+import { Reconnects } from './reconnects';
 import { ServerLine, UpdateBanner } from './ServerLine';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewSession } from './NewSession';
@@ -181,10 +182,17 @@ export function App() {
   }, []);
 
   const connected = status?.state === 'connected';
+  // Each time the connection comes back after it was lost, everything tied to
+  // the old one is made again ([`Reconnects`]).
+  const [reconnects, setReconnects] = useState(0);
+  const everConnected = useRef(false);
   // The list, afresh each time the app (re)connects; requests from before are
-  // gone with the connection, and opening a session sends its own again.
+  // gone with the connection, and each open pane joins its session again,
+  // which has the server send the ones still waiting.
   useEffect(() => {
     if (!connected) return;
+    if (everConnected.current) setReconnects((n) => n + 1);
+    everConnected.current = true;
     setPending([]);
     void call('session/list', { limit: PAGE, sortKey: 'updated_at' }).then((page) =>
       setSessions((state) => withPage(state, page, true)),
@@ -331,6 +339,7 @@ export function App() {
   }
   const openIds = panes.flatMap((p) => (p.id ? [p.id] : []));
   return (
+    <Reconnects.Provider value={reconnects}>
     <div className={prefs.sidebar ? 'layout' : 'layout no-sidebar'}>
       <div className="window-band" />
       <WindowTools
@@ -433,5 +442,6 @@ export function App() {
         </div>
       </div>
     </div>
+    </Reconnects.Provider>
   );
 }

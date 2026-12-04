@@ -68,7 +68,10 @@ newer `koda` replaces the server first (you started the TUI, say), the app
 can't go on with it: it says Koda was updated, and offers Restart now.
 
 If the server goes away, the app reconnects on its own and starts a new
-server if none answers. Closing the app stops nothing: a running turn goes
+server if none answers. Once it is back, each open session joins again, as
+Codex's TUI does: the conversation catches up, and an approval or question
+still waiting shows again. A Terminal shell ends with the connection (Restart
+starts another), and Files reads the folder again. Closing the app stops nothing: a running turn goes
 on in the server, and you can open it again in the app or the TUI. See
 [The background server](background-server.md) for the whole picture.
 

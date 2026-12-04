@@ -9,6 +9,7 @@ import { SIDE_BOUNDARY } from '../protocol/side.gen';
 import type { UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import type { Listener } from './Pane';
+import { useReconnects } from './reconnects';
 import { fromSession, type TranscriptState, withEvents } from './transcript';
 
 export interface SideChatState {
@@ -63,6 +64,20 @@ export function useSideChat(sessionId: string, subscribe: (listener: Listener) =
       ),
     [subscribe],
   );
+
+  // The server drops a connection's sessions with it: after a reconnect an
+  // open side chat joins its fork again, and the snapshot it answers with
+  // replaces the transcript.
+  const reconnects = useReconnects();
+  useEffect(() => {
+    const id = now.current.id;
+    if (reconnects === 0 || !id) return;
+    call('session/resume', { sessionId: id }).then(
+      (answer) =>
+        setState((s) => (s.id === id ? { ...s, transcript: fromSession(answer.session), error: null } : s)),
+      (e: Error) => setState((s) => (s.id === id ? { ...s, error: e.message } : s)),
+    );
+  }, [reconnects]);
 
   const prepare = useCallback((input: UserInput[]) => {
     if (bounded.current) return input;
