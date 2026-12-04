@@ -3182,3 +3182,32 @@ button.link {
   display: flex;
   gap: 8px;
 }
+/* Find in the conversation (Cmd+F), over its top right, as Codex's. */
+.conversation-find {
+  position: absolute;
+  top: 8px;
+  right: 24px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+.conversation-find input {
+  width: 200px;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+::highlight(koda-find) {
+  background: rgba(255, 200, 0, 0.35);
+}
+::highlight(koda-find-current) {
+  background: rgba(255, 150, 0, 0.75);
+}

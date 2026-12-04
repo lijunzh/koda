@@ -208,6 +208,8 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
       if (!find && !list) return;
       // Behind another tab of the side panel: not this pane's keys.
       if (!root.current || root.current.offsetParent === null) return;
+      // Cmd+F with the keyboard in the conversation finds there instead.
+      if (find && document.activeElement?.closest('.conversation-column')) return;
       const pane = root.current.closest('.pane');
       if (pane && !pane.classList.contains('focused') && document.querySelectorAll('.pane').length > 1) return;
       e.preventDefault();

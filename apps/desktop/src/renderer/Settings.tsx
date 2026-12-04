@@ -70,7 +70,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ['⇧⌘F', 'Open Files'],
   ['⌘J', 'Open the Terminal'],
   ['⌘;', 'Open a side chat'],
-  ['⌘F', 'Find in changes, in the Changes pane'],
+  ['⌘F', 'Find in the conversation; in a side pane (Changes, Terminal), find there'],
   ['⇧⌘Y', "Show or hide the Changes pane's file list"],
   ['⌥ click', 'Open a session in split view'],
   ['⌘⌃W', 'Take the session out of split view'],

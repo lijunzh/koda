@@ -39,7 +39,7 @@ everything else about Koda itself are still set with `koda` (`/provider`,
 | Shift+Cmd+F | Open Files |
 | Cmd+J | Open the Terminal |
 | Cmd+; | Open a side chat |
-| Cmd+F | Find in changes, in the Changes pane |
+| Cmd+F | Find in the conversation; with the keyboard in a side pane (Changes, Terminal), find there |
 | Shift+Cmd+Y | Show or hide the Changes pane's file list |
 | Option-click a session | Open it in split view |
 | Cmd+Ctrl+W | Take the session out of split view |

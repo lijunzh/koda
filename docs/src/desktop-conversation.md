@@ -29,6 +29,13 @@ A goal set with `/goal` shows above the prompt box as Claude Code shows one,
 `/goal` alone, to see the goal, its time and tokens and its last check, with
 **Pause**, **Resume** and **Clear**.
 
+**Cmd+F** finds in the conversation, as Codex's app finds in a thread: a bar
+over its top right says how many matches there are and which one is shown;
+Enter or the arrows go to the next, Shift+Enter to the one before, and Esc
+closes it. It finds what the conversation shows, so Verbose (Ctrl+O) finds in
+every call's output too. With the keyboard in a side pane (Changes,
+Terminal), Cmd+F finds there instead.
+
 ## The prompt box
 
 Enter sends, Shift+Enter adds a line. While a turn
