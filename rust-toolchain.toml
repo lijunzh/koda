@@ -7,10 +7,13 @@
 # upgrade. With the pin, toolchain bumps are a deliberate one-line PR
 # that fixes whatever new lints the bump surfaces.
 #
-# To bump: change `channel` here, the `toolchain:` input on every
-# `dtolnay/rust-toolchain` step in `.github/workflows/`, and
-# `rust-version` in the workspace Cargo.toml. The "Check toolchain pin"
-# step in ci.yml's Format job fails if the workflows drift.
+# Bumps come by themselves: `.github/workflows/rust-bump.yml` checks
+# weekly for a newer stable Rust and opens "Toolchain: Rust X.Y.Z", which
+# merges once CI is green; new lints keep it open for the fix. By hand:
+# `scripts/rust_bump.sh` (or change `channel` here and `rust-version` in
+# the workspace Cargo.toml). Every workflow reads `channel` from this file;
+# the "Check toolchain pin" step in ci.yml's Format job fails if a
+# workflow or `rust-version` drifts from it.
 #
 # This is also the MSRV. `rust-version` in the workspace Cargo.toml
 # equals this channel and moves with it: koda supports one environment,
