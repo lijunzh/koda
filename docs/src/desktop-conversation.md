@@ -74,7 +74,8 @@ these itself:
 | `/rewind` `[n]` | Takes the last turn (or the last n) out of the conversation; alone, lists the session's prompts to pick the one to go back before. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
-| `/status`, `/context`, `/mcp` | Shows the Activity panel (`/mcp reconnect` isn't in the app yet) |
+| `/status`, `/context` | Shows the Activity panel |
+| `/mcp` `[verbose \| reconnect]` | Opens the **MCP servers** dialog, as Claude Code's: each server's state (Connected, Starting, Failed to connect, with why), **View details** (its tools), **Reconnect** for one that isn't connected, and **Sign in** or **Sign out** for an HTTP server; sign-in opens in your browser. `/mcp verbose` opens every server's details; `/mcp reconnect` reloads them at once. Add or remove servers with `koda mcp` in a terminal |
 | `/goal` `[objective \| pause \| resume \| clear \| budget]` | Sets or changes the goal; `/goal budget 200k` (or `off`) sets its token budget; alone, shows the goal above the prompt box |
 | `/copy` `[n]` | Copies Koda's last reply, or the nth from last |
 | `/stop` | Stops the background commands |
@@ -304,4 +305,3 @@ side panel opens or closes. Widening the window doesn't bring it back:
 | Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates scaled to the provider's count and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
 | Changes | The files the last changes touched; click one to [review it](./desktop-changes.md) |
 | Background | Commands running in the background, each with Stop |
-| MCP servers | The session's MCP servers and how each stands (starting, connected, failed), with why one failed; it changes as they start |

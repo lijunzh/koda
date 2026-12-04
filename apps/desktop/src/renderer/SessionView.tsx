@@ -27,6 +27,7 @@ import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, useBackgroundTracking } from './BackgroundTasks';
 import { type ListedSession, statusLabel, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
+import { McpDialog } from './McpDialog';
 import { folderInstructionFile, NotesEditor } from './NotesEditor';
 import { RewindPicker } from './Rewind';
 import {
@@ -106,6 +107,8 @@ export function SessionView({
   const [rewinding, setRewinding] = useState(false);
   // A prompt that goes back into the box, as after a rewind.
   const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
+  // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
+  const [mcpOpen, setMcpOpen] = useState<'list' | 'verbose' | null>(null);
   // Koda's notes, open to edit (the Environment card's Memory, `/memory`).
   const [notesOpen, setNotesOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
@@ -374,8 +377,14 @@ export function SessionView({
         showChanges();
         return null;
       case 'mcp':
-        if (args === 'reconnect') return "Reconnecting MCP servers isn't in the app yet. It works in Koda in a terminal.";
-        showDetails();
+        // As Claude Code's app: the MCP servers dialog. `reconnect` reloads
+        // them at once, as the TUI's; `verbose` opens every server's details.
+        if (args === 'reconnect') {
+          shown(call('config/mcpServer/reload', {}));
+          return null;
+        }
+        if (args && args !== 'verbose') return 'Use /mcp, /mcp verbose or /mcp reconnect.';
+        setMcpOpen(args === 'verbose' ? 'verbose' : 'list');
         return null;
       case 'status':
       case 'context':
@@ -433,6 +442,9 @@ export function SessionView({
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
       {notesOpen && <NotesEditor sessionId={selected.id} onClose={() => setNotesOpen(false)} />}
+      {mcpOpen && (
+        <McpDialog sessionId={selected.id} startup={transcript?.mcp} verbose={mcpOpen === 'verbose'} onClose={() => setMcpOpen(null)} />
+      )}
       <header>
         <div className="heading">
           <div className="title-row">

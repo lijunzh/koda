@@ -1,10 +1,10 @@
 // The session details panel, at the right of the conversation, as Claude
 // Code's desktop app has it: cards for where the session works, how full its
-// context is, what it changed, what runs in the background and its MCP
-// servers. The goal shows above the prompt box (`GoalIndicator`), as Claude
+// context is, what it changed and what runs in the background. MCP servers
+// are in the `/mcp` dialog (`McpDialog`), as in Claude Code's app. The goal shows above the prompt box (`GoalIndicator`), as Claude
 // Code shows its own. It replaces the bar that sat above the conversation.
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import type { ContextBreakdown, GitInfo, McpServerStatus } from '../protocol/types.gen';
+import type { ContextBreakdown, GitInfo } from '../protocol/types.gen';
 import { call } from './bridge';
 import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
@@ -15,7 +15,7 @@ import { BranchIcon, FolderIcon } from './Icons';
 import { MenuButton } from './Menu';
 import { Background } from './SessionExtras';
 import { folderName } from './sessions';
-import type { McpStartup, TranscriptState } from './transcript';
+import type { TranscriptState } from './transcript';
 
 interface Props {
   sessionId: string;
@@ -58,22 +58,6 @@ export function SessionDetails({
   onMemory,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
-  const [servers, setServers] = useState<McpServerStatus[]>([]);
-  // The session's servers, as they stand; listed again as one starts, is
-  // ready or fails (`mcpServer/startupStatus/updated`), for its tools. An
-  // archived session isn't open: its configured servers, none started.
-  const startup = transcript?.mcp;
-  const startupKey = JSON.stringify(startup ?? {});
-  useEffect(() => {
-    let live = true;
-    call('mcpServerStatus/list', archived ? {} : { sessionId }).then(
-      (answer) => live && setServers(answer.data ?? []),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [sessionId, archived, startupKey]);
 
   // The working tree's changed files, as Claude's card lists them; outside a
   // repository, the files of the latest turn that changed something.
@@ -193,51 +177,8 @@ export function SessionDetails({
         </section>
       )}
 
-      {servers.length > 0 && (
-        <section className="card">
-          <h2>MCP servers</h2>
-          <ul className="card-list">
-            {servers.map((server) => {
-              const { label, failed, error } = mcpState(server, startup?.[server.name]);
-              return (
-                <li key={server.name} className="card-row between" data-testid="mcp-server">
-                  <span>
-                    {server.name}
-                    {error && <span className="mcp-error">{error}</span>}
-                  </span>
-                  <span className={failed ? 'meta failed' : 'meta'}>{label}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
     </aside>
   );
-}
-
-/**
- * How a server's row reads: the live startup report when there is one,
- * else the listing's status, in the TUI's `/mcp` words; a failure's reason
- * under its name.
- */
-export function mcpState(
-  server: McpServerStatus,
-  startup: McpStartup | undefined,
-): { label: string; failed: boolean; error: string | null } {
-  const status = startup?.status ?? server.runtimeStatus;
-  const label =
-    status === 'ready' || status === 'connected'
-      ? 'connected'
-      : status === 'starting'
-        ? 'starting…'
-        : status === 'failed'
-          ? 'failed'
-          : status === 'cancelled'
-            ? 'stopped'
-            : 'not started';
-  const failed = status === 'failed';
-  return { label, failed, error: failed ? (startup?.error ?? server.toolsError ?? null) : null };
 }
 
 /** The Context card's body, as Claude Code's: how much is used, a bar, a row per category, then the MCP tools and memory files. */
