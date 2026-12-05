@@ -1626,6 +1626,16 @@ textarea {
   white-space: nowrap;
   font-size: 12px;
 }
+/* "370K until auto-compact" gives way before Compact session, as Claude's */
+.compact-row > .meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-row > button {
+  flex: none;
+}
 .context-note {
   margin-top: 8px !important;
   font-size: 12px;
