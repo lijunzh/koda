@@ -131,6 +131,78 @@ impl TuiContext {
             .map(|turn| turn.id.clone())
     }
 
+    /// The sub-agents running in the session's turn, from the host, as
+    /// Codex's TUI backfills its agent list from the server when it resumes
+    /// or switches threads (`backfill_loaded_subagent_threads`). A turn the
+    /// TUI follows again after leaving it, for a sub-agent's session or a
+    /// side conversation, or that was running when the session was opened,
+    /// started its agents unseen, so the panel had no row to open. The host
+    /// lists the session's sub-agent sessions with what each is doing; a
+    /// blocking one's running turn has its `InvokeAgent` call's id, which
+    /// the row goes by, as the turn's own events name it. Background agents
+    /// keep their own rows.
+    pub(crate) async fn backfill_agents(&mut self) {
+        use koda_client::protocol::session::{
+            SessionListParams, SessionReadParams, SessionSortKey, SessionStatus,
+        };
+        use koda_client::protocol::turn::TurnStatus;
+        let listed = self
+            .client
+            .request::<methods::SessionList>(SessionListParams {
+                parent_session_id: Some(self.session.id.clone()),
+                sort_key: Some(SessionSortKey::UpdatedAt),
+                ..Default::default()
+            })
+            .await;
+        let listed = match listed {
+            Ok(listed) => listed.data,
+            Err(e) => {
+                tracing::warn!("couldn't list the session's sub-agents: {e}");
+                return;
+            }
+        };
+        let background: Vec<String> = self
+            .child_activity
+            .background_sessions()
+            .map(str::to_string)
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        for child in listed {
+            if !matches!(child.status, Some(SessionStatus::Active { .. }))
+                || background.contains(&child.id)
+            {
+                continue;
+            }
+            let read = self
+                .client
+                .request::<methods::SessionRead>(SessionReadParams {
+                    session_id: child.id.clone(),
+                    include_turns: true,
+                })
+                .await;
+            let Some(turn) = read.ok().and_then(|read| {
+                read.session
+                    .turns
+                    .into_iter()
+                    .last()
+                    .filter(|turn| turn.status == TurnStatus::InProgress)
+            }) else {
+                continue;
+            };
+            let ran = turn
+                .started_at
+                .map_or(0, |started| now.saturating_sub(started).max(0) as u64);
+            self.child_activity.agent_running(
+                &turn.id,
+                child.agent_role.as_deref().unwrap_or("agent"),
+                &child.id,
+                std::time::Duration::from_secs(ran),
+            );
+        }
+    }
+
     /// Stop `target`: a sub-agent's run (`turn/interrupt` to its session,
     /// or a background agent not started yet by its id), or a background
     /// process, as `x` on its row does.

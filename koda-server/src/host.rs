@@ -2065,22 +2065,41 @@ impl Host {
         self.closed(id);
     }
 
-    /// `session` with what it is doing now: an open session's own account,
-    /// or not loaded.
+    /// `session` with what it is doing now: an open session's own account;
+    /// a sub-agent's session active while its run goes on in the session
+    /// that started it, as a Codex sub-agent's thread is a loaded thread
+    /// with its own status; otherwise not loaded.
     fn with_status(
         &self,
         mut session: koda_protocol::session::Session,
     ) -> koda_protocol::session::Session {
         use koda_protocol::session::SessionStatus;
-        session.status = Some(
-            self.context
-                .statuses
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&session.id)
-                .cloned()
-                .unwrap_or(SessionStatus::NotLoaded),
-        );
+        let open = self
+            .context
+            .statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&session.id)
+            .cloned();
+        let running = || {
+            session.parent_session_id.as_deref().is_some_and(|parent| {
+                self.agent(parent).is_ok_and(|agent| {
+                    agent
+                        .tools
+                        .bg_registry
+                        .agents()
+                        .session_running(&session.id)
+                })
+            })
+        };
+        let status = match open {
+            Some(status) => status,
+            None if running() => SessionStatus::Active {
+                active_flags: Vec::new(),
+            },
+            None => SessionStatus::NotLoaded,
+        };
+        session.status = Some(status);
         session
     }
 

@@ -4206,6 +4206,13 @@
     "Session": {
       "description": "A session: one stored conversation. Codex's `Thread`. What it's running\nwith (`model` through `instruction_sources`) is there only while it is\nopen, as from `session/start`; `session/list` gives stored sessions\nwithout it.",
       "properties": {
+        "agentRole": {
+          "description": "Which agent a sub-agent's session runs (`explore`, `task`, ...), as\nCodex's `agentRole`. Absent for any other session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "contextWindow": {
           "description": "The context window in tokens.",
           "format": "uint64",

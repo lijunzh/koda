@@ -207,8 +207,10 @@ impl TuiContext {
         // What a goal turn the prompt joined sent before the prompt did.
         let mut joined: Vec<ServerEvent> = Vec::new();
         let started = async {
-            // A turn already running is followed, not started.
+            // A turn already running is followed, not started; the
+            // sub-agents it started unseen get their rows.
             if let Some(turn_id) = watched {
+                self.backfill_agents().await;
                 return anyhow::Ok(turn_id);
             }
             let already_running = self.sync_host_session().await?;

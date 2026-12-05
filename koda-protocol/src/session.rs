@@ -74,6 +74,10 @@ pub struct Session {
     /// The session whose sub-agent it is, as Codex's `parentThreadId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// Which agent a sub-agent's session runs (`explore`, `task`, ...), as
+    /// Codex's `agentRole`. Absent for any other session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
     /// A side conversation or a review, started with `ephemeral`: its
     /// client deletes it, and `session/list` leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

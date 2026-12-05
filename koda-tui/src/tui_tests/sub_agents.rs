@@ -411,6 +411,57 @@ async fn ctrl_c_in_a_running_sub_agents_session_goes_back_and_stops_nothing() {
     .await;
 }
 
+/// Back in the main session from a running sub-agent's session, `↓` still
+/// finds the agent and Enter opens it again. The TUI had stopped following
+/// the main turn to open the agent, which dropped the turn's rows, and the
+/// agent had started before it came back, so the panel was empty while the
+/// agent ran (found in the 0.8.9 manual tests). The rows now come from the
+/// host whenever the TUI follows a turn already running, as Codex's TUI
+/// backfills its agent list from the server on a switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn back_from_a_running_sub_agent_the_panel_opens_it_again() {
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let tui = TestTui::start_on(server).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        driver
+            .wait_for_screen_that(
+                |screen| screen.contains("explore") && screen.contains("while"),
+                "the sub-agent runs its command",
+            )
+            .await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("Enter to open").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("explore (sub-agent)").await;
+        driver.wait_for_screen("Message explore...").await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session.").await;
+        // The agent still runs: its row is back, and opens again.
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("Enter to open").await;
+        let screen = driver.screen();
+        assert!(screen.contains("explore"), "{screen}");
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("explore (sub-agent)").await;
+        driver.wait_for_screen("Message explore...").await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session.").await;
+        go(&driver);
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
 /// `x` on a running sub-agent's row stops it alone, as Claude Code's
 /// panel does: the turn that called it goes on, told it was stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
