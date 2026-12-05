@@ -51,6 +51,21 @@ export function forSession(pending: readonly Pending[], sessionId: string): Pend
   return pending.filter((p) => p.params.sessionId === sessionId);
 }
 
+/**
+ * What "Yes, and don't ask again for …" covers, in three parts around the
+ * one name shown as code: a network request's host for the rest of the
+ * session (as the TUI's "[s] github.com this session"), a command prefix,
+ * the notes vault an edit is in (Codex's grant root), or else the same call
+ * for the session.
+ */
+export function sessionGrant(params: ToolCallApprovalParams): { before: string; code?: string; after: string } {
+  const host = params.networkApprovalContext?.host;
+  if (host) return { before: '', code: host, after: ' this session' };
+  if (params.sessionPrefix?.length) return { before: '', code: params.sessionPrefix.join(' '), after: '' };
+  if (params.grantRoot) return { before: 'edits in ', code: params.grantRoot, after: '' };
+  return { before: 'this session', after: '' };
+}
+
 /** A form's fields, from the flat schema an MCP server asks with. */
 export interface Field {
   name: string;

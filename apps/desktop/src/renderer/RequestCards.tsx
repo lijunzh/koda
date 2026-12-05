@@ -3,7 +3,7 @@
 // TUI's (y, s, n, f, esc), as buttons.
 import { useEffect, useState } from 'react';
 import { DiffText } from './Markdown';
-import { formContent, formFields, type Pending } from './requests';
+import { formContent, formFields, sessionGrant, type Pending } from './requests';
 
 interface Props {
   requests: Pending[];
@@ -73,13 +73,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
   // Esc stops the turn, or for a sub-agent's request refuses just that call.
   useEscape(() => void send({ decision: params.agent ? 'decline' : 'cancel' }));
   const what = params.command ?? params.detail;
-  // What "for the session" covers: a command prefix, the notes vault an
-  // edit is in (Codex's grant root), or the same call.
-  const forSession = params.sessionPrefix?.length
-    ? params.sessionPrefix.join(' ')
-    : params.grantRoot
-      ? `edits in ${params.grantRoot}`
-      : 'this session';
+  const grant = sessionGrant(params);
   return (
     <>
       {params.agent && <div className="request-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}
@@ -109,7 +103,9 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
           </button>
           {params.allowForSession && (
             <button onClick={() => void send({ decision: 'acceptForSession' })}>
-              Yes, and don't ask again for <code>{forSession}</code>
+              Yes, and don't ask again for {grant.before}
+              {grant.code && <code>{grant.code}</code>}
+              {grant.after}
             </button>
           )}
           <button onClick={() => void send({ decision: 'decline' })}>No</button>
