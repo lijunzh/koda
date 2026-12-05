@@ -596,6 +596,38 @@ impl KodaConfig {
         self.model_settings.max_context_tokens = new_ctx;
     }
 
+    /// Take what `parent` found out about its model when this config runs
+    /// the same model at the same endpoint: its context window, its output
+    /// cap and whether it takes images, as Codex builds a sub-agent's config
+    /// from its parent's turn, with the same model info
+    /// (`build_agent_shared_config`). A window this config pinned, as an
+    /// agent file's `max_context_tokens` does, stays, and so does an output
+    /// cap it set. False, changing nothing, for another model or endpoint,
+    /// whose own provider is asked instead.
+    ///
+    /// Without it a named sub-agent kept the window Koda's table guesses
+    /// from the model's name: 32,000 for any Qwen model on LM Studio, which
+    /// reported 262,144 to the main session, so the agent compacted every
+    /// few steps.
+    pub fn inherit_model_facts(&mut self, parent: &KodaConfig) -> bool {
+        if self.provider_type != parent.provider_type
+            || self.base_url != parent.base_url
+            || self.model != parent.model
+        {
+            return false;
+        }
+        if self.context_override.is_none() {
+            self.max_context_tokens = parent.max_context_tokens;
+            self.model_settings.max_context_tokens = parent.max_context_tokens;
+        }
+        if self.model_settings.max_tokens.is_none() {
+            self.model_settings.max_tokens = parent.model_settings.max_tokens;
+        }
+        self.reported_vision = parent.reported_vision.clone();
+        self.reported_tool_images = parent.reported_tool_images.clone();
+        true
+    }
+
     /// Apply capabilities queried from the provider API.
     ///
     /// Overrides the hardcoded context window and max output tokens with
@@ -1496,6 +1528,50 @@ mod tests {
         assert_eq!(config.max_context_tokens, 65_536);
         let config = config.with_overrides(None, Some("flint".into()), None);
         assert_eq!(config.max_context_tokens, 65_536);
+    }
+
+    /// A sub-agent on its parent's model takes what the parent's provider
+    /// reported, as a Codex sub-agent shares its parent's model info; a
+    /// window its agent file pinned stays; another model takes nothing.
+    #[test]
+    fn a_sub_agent_on_the_parents_model_takes_its_window() {
+        let mut parent = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        parent.model = "qwen3.8-flash-next".into();
+        parent.apply_provider_capabilities(&crate::providers::ModelCapabilities {
+            context_window: Some(262_144),
+            max_output_tokens: Some(32_768),
+            vision: Some(true),
+            tool_result_images: None,
+        });
+        parent.reported_vision = Some((parent.model.clone(), true));
+        let child = || {
+            let mut child = KodaConfig::default_for_testing(ProviderType::LMStudio);
+            child.model = "qwen3.8-flash-next".into();
+            child.recalculate_model_derived();
+            child
+        };
+        assert_eq!(child().max_context_tokens, 32_000, "the table's guess");
+
+        let mut same = child();
+        assert!(same.inherit_model_facts(&parent));
+        assert_eq!(same.max_context_tokens, 262_144);
+        assert_eq!(same.model_settings.max_context_tokens, 262_144);
+        assert_eq!(same.model_settings.max_tokens, Some(32_768));
+        assert_eq!(same.reported_vision, parent.reported_vision);
+
+        let mut pinned = child();
+        pinned.context_override = Some(65_536);
+        pinned.max_context_tokens = 65_536;
+        assert!(pinned.inherit_model_facts(&parent));
+        assert_eq!(pinned.max_context_tokens, 65_536);
+
+        let mut other = child();
+        other.model = "qwen3-coder".into();
+        assert!(!other.inherit_model_facts(&parent));
+        assert_eq!(other.reported_vision, None);
+        let mut elsewhere = child();
+        elsewhere.base_url = "http://other:1234/v1".into();
+        assert!(!elsewhere.inherit_model_facts(&parent));
     }
 
     #[test]
