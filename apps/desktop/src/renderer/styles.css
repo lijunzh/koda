@@ -22,6 +22,11 @@
   --border: rgb(0 0 0 / 0.11);
   --text: #1c1c1b;
   --muted: #6e6e6b;
+  /* Claude's Browser: the address field's fill, its button grey, and an
+     empty pane's picture (sampled from its window, 2026-12-05). */
+  --field: #f3f3f3;
+  --icon-faint: #999999;
+  --empty-icon: #ababab;
   --accent: #2f6fed;
   --problem: #b45309;
   --danger: #c93a32;
@@ -45,6 +50,9 @@
     --border: rgb(255 255 255 / 0.1);
     --text: #ecebe8;
     --muted: #a09e98;
+  --field: #2b2b2a;
+  --icon-faint: #7d7b76;
+  --empty-icon: #6b6a66;
     --accent: #4f8df7;
     --problem: #e0a84a;
     --danger: #f2726b;
@@ -68,6 +76,9 @@
   --border: rgb(255 255 255 / 0.1);
   --text: #ecebe8;
   --muted: #a09e98;
+  --field: #2b2b2a;
+  --icon-faint: #7d7b76;
+  --empty-icon: #6b6a66;
   --accent: #4f8df7;
   --problem: #e0a84a;
   --danger: #f2726b;
@@ -314,14 +325,15 @@ textarea {
    this strip drags it, the system's buttons sit at its left, and the app's
    (sidebar, Back, Forward) beside them. */
 :root {
-  --bar: 40px;
+  /* Claude Code's: 44 pixels, the window's buttons centred in it. */
+  --bar: 44px;
   /* Room for the system's window buttons. */
   --lights: 0px;
   /* The app's three buttons and the space around them. */
   --tools: 104px;
 }
 :root[data-platform='darwin']:not([data-fullscreen]) {
-  --lights: 70px;
+  --lights: 72px;
 }
 .window-band {
   position: fixed;
@@ -349,7 +361,7 @@ textarea {
 .window-tools {
   position: fixed;
   z-index: 3;
-  top: 6px;
+  top: 8px;
   left: calc(var(--lights) + 8px);
   display: flex;
   gap: 2px;
@@ -2134,10 +2146,17 @@ kbd {
   color: var(--muted);
 }
 .side-tab.active {
-  background: var(--raised);
+  /* Claude's tab in front: a white pill with a faint edge and shadow */
+  background: var(--surface);
   color: var(--text);
-  /* Claude outlines the tab in front */
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.05),
+    0 1px 2px rgb(0 0 0 / 0.08);
+}
+/* Its icon at Claude's size, 16 pixels drawn */
+.side-tab .icon {
+  width: 20px;
+  height: 20px;
 }
 .menu .menu-icon {
   display: inline-flex;
@@ -2214,14 +2233,35 @@ button.change-counts:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border);
 }
+/* Claude's grey, the same whether the button can be used or not */
+.browser-bar .icon-button {
+  color: var(--icon-faint);
+  padding: 3px 6px;
+}
+.browser-bar .icon-button:disabled {
+  opacity: 1;
+}
+.browser-bar .icon-button:hover:not(:disabled) {
+  color: var(--text);
+}
+/* Claude's address field: filled, no border */
 .browser-url {
   flex: 1;
   min-width: 0;
   margin-left: 4px;
   box-sizing: border-box;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: var(--field);
+  padding: 0 10px;
+}
+.browser-url:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 .browser-page {
   flex: 1;
@@ -2284,6 +2324,15 @@ button.link {
 }
 .files-empty p {
   margin: 0;
+}
+/* The empty pane's picture, at Claude's size: 24 pixels drawn, light, thin */
+.files-empty .empty-icon {
+  display: inline-flex;
+  color: var(--empty-icon);
+  margin-bottom: 8px;
+}
+.files-empty .empty-icon svg {
+  stroke-width: 0.8;
 }
 .files-empty p:first-of-type {
   color: var(--text);

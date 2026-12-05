@@ -143,6 +143,25 @@ export const ForwardIcon = () => (
     <path d="m6.2 3.8 4.2 4.2-4.2 4.2" />
   </Icon>
 );
+/** The Browser's Back and Forward: arrows with a shaft, as Claude Code's
+ * (14 by 12 pixels drawn), not the window's chevrons. */
+export const ArrowLeftIcon = () => (
+  <Icon>
+    <path d="M14.2 8H1.8M6.6 2.65 1.8 8l4.8 5.35" />
+  </Icon>
+);
+export const ArrowRightIcon = () => (
+  <Icon>
+    <path d="M1.8 8h12.4M9.4 2.65 14.2 8l-4.8 5.35" />
+  </Icon>
+);
+/** Reload: a circle that ends in an arrowhead, as Claude Code's Browser. */
+export const ReloadIcon = () => (
+  <Icon>
+    <path d="M13.4 8.4a5.4 5.4 0 1 1-1.6-4.2" />
+    <path d="M12.6 1.6v3h-3" />
+  </Icon>
+);
 /** A page with its corner folded: an attached file. */
 export const FileIcon = ({ size = 18 }: { size?: number }) => (
   <Icon size={size}>
@@ -176,8 +195,8 @@ export const TerminalIcon = () => (
   </Icon>
 );
 /** The browser: a globe. */
-export const GlobeIcon = () => (
-  <Icon>
+export const GlobeIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <circle cx="8" cy="8" r="5.5" />
     <path d="M2.5 8h11M8 2.5c-1.8 1.6-2.6 3.4-2.6 5.5s.8 3.9 2.6 5.5M8 2.5c1.8 1.6 2.6 3.4 2.6 5.5s-.8 3.9-2.6 5.5" />
   </Icon>
