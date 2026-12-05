@@ -133,8 +133,6 @@ export function SessionView({
   // What a pane puts at the tab row's right (the Terminal's "⋯").
   const [paneActions, setPaneActions] = useState<Partial<Record<PaneKind, ReactNode>>>({});
   const terminalActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, terminal: actions })), []);
-  const filesActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, files: actions })), []);
-  const browserActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, browser: actions })), []);
   const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
   // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
   const setSide = (next: SideState | ((state: SideState) => SideState)) =>
@@ -713,9 +711,9 @@ export function SessionView({
             actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : (paneActions[kind] ?? null))}
             render={(kind) =>
               kind === 'browser' ? (
-                <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} onActions={browserActions} />
+                <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} />
               ) : kind === 'files' ? (
-                <FilesPane key={selected.id} sessionId={selected.id} onActions={filesActions} openPath={filesOpen} />
+                <FilesPane key={selected.id} sessionId={selected.id} openPath={filesOpen} />
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (

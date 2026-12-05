@@ -15,8 +15,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { BackgroundTerminalsListResponse } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
-import { ChevronDownIcon, ChevronRightIcon, TrashIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, TasksIcon, TrashIcon } from './Icons';
 import { workedFor } from './transcript';
+import { EmptyPane } from './EmptyPane';
 
 /** A task, running or finished, as a row shows it. */
 export interface Task {
@@ -224,7 +225,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
     });
 
   if (!running.length && !finished.length) {
-    return <p className="review-empty">Nothing is running in the background.</p>;
+    return <EmptyPane icon={<TasksIcon />}>Nothing is running in the background.</EmptyPane>;
   }
   const row = (task: Task, right: string, bad: boolean, live: boolean) => {
     const opened = open.has(task.id);

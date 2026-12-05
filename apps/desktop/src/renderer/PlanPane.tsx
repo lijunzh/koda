@@ -9,6 +9,8 @@ import { call } from './bridge';
 import type { ControlsState } from './controls';
 import { Markdown } from './Markdown';
 import type { ProposedPlan } from './transcript';
+import { ListIcon } from './Icons';
+import { EmptyPane } from './EmptyPane';
 
 interface Props {
   sessionId: string;
@@ -37,7 +39,9 @@ export function PlanPane({ sessionId, controls, plan }: Props) {
     }
   };
   if (!plan && !steps.length) {
-    return <p className="review-empty">No plan yet. In Plan mode, Koda proposes one here before it changes anything.</p>;
+    return (
+      <EmptyPane icon={<ListIcon />}>No plan yet. In Plan mode, Koda proposes one here before it changes anything.</EmptyPane>
+    );
   }
   return (
     <div className="plan-pane" data-testid="plan-pane">

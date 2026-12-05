@@ -404,7 +404,7 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
               >
                 <button role="tab" aria-selected={kind === active} onClick={() => onState({ ...state, active: kind })}>
                   {pane.icon}
-                  {pane.label}
+                  <span className="side-tab-label">{pane.label}</span>
                 </button>
                 <button className="tab-close" aria-label={`Close ${pane.label}`} onClick={() => onState(withoutPane(state, kind))}>
                   <CloseIcon />

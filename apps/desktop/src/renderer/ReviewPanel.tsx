@@ -22,9 +22,10 @@ import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessag
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
 import { findMatches, type Match, pieces } from './find';
-import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
+import { ChangesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type ChangesPrefs, loadChangesPrefs, saveChangesPrefs } from './prefs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
+import { EmptyPane } from './EmptyPane';
 
 interface Props {
   sessionId: string;
@@ -382,13 +383,13 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
         </div>
       )}
       {!turn && tree && tree.files.length === 0 && (
-        <p className="review-empty">No changes against {tree.baseRef ?? 'the last commit'}.</p>
+        <EmptyPane icon={<ChangesIcon />}>No changes against {tree.baseRef ?? 'the last commit'}.</EmptyPane>
       )}
       {!heading && (
-        <p className="review-empty">
+        <EmptyPane icon={<ChangesIcon />}>
           {cwd && working.error ? working.error : 'No changes to show.'} Outside a git repository, only Koda's own edits show
           here, by turn.
-        </p>
+        </EmptyPane>
       )}
       {walk && (
         <div className="review-walk" data-testid="review-walk">
