@@ -284,6 +284,16 @@ async fn a_sub_agents_refused_call_says_what_was_refused() {
     sink.emit(EngineEvent::TurnStart {
         turn_id: "t1".into(),
     });
+    // Its run is a turn of its own session, as every sub-agent's is.
+    sink.emit_child(
+        "agent",
+        EngineEvent::SubAgentSession {
+            session_id: "child".into(),
+            agent_name: "explore".into(),
+            prompt: "look".into(),
+            call_id: Some("agent".into()),
+        },
+    );
     sink.emit_child(
         "agent",
         EngineEvent::ToolCallStart {
@@ -322,13 +332,18 @@ async fn a_sub_agents_refused_call_says_what_was_refused() {
             duration_ms: None,
         },
     );
-    let completed = drain(&mut events)
+    let (session, completed) = drain(&mut events)
         .into_iter()
         .find_map(|message| match message {
-            Outgoing::Notification(ServerNotification::ItemCompleted(n)) => Some(n.item),
+            Outgoing::Notification(ServerNotification::ItemCompleted(n))
+                if matches!(n.item, koda_protocol::item::Item::ToolCall { .. }) =>
+            {
+                Some((n.session_id, n.item))
+            }
             _ => None,
         })
         .expect("the call completed");
+    assert_eq!(session, "child", "an item of the sub-agent's own session");
     let koda_protocol::item::Item::ToolCall { detail, .. } = completed else {
         panic!("{completed:?}");
     };
