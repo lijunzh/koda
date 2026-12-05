@@ -1,7 +1,7 @@
 // What the server waits on the user for, and the answers the main process lets through.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { formContent, formFields, forSession, sessionGrant, withRequests, without } from '../src/renderer/requests';
+import { formContent, formFields, forSession, networkAnswers, sessionGrant, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -43,6 +43,39 @@ describe('requests', () => {
     expect(formContent(fields, { name: ' Ada ', count: '3', color: 'red' })).toEqual({ name: 'Ada', count: 3, ok: false, color: 'red' });
     expect(formContent(fields, { count: '3' })).toBeNull();
     expect(formContent(fields, { name: 'a', count: '3.5' })).toBeNull();
+  });
+});
+
+describe("a network request's answers, as Claude Code words them", () => {
+  const network = (extra: Record<string, unknown>) =>
+    ({
+      sessionId: 's1',
+      turnId: 't1',
+      itemId: 'c1',
+      tool: 'Bash',
+      detail: 'x',
+      allowForSession: true,
+      networkApprovalContext: { host: 'github.com', protocol: 'https' },
+      ...extra,
+    }) as unknown as Parameters<typeof networkAnswers>[0];
+  const amendments = [
+    { host: 'github.com', action: 'allow' },
+    { host: 'github.com', action: 'deny' },
+  ];
+
+  it("lets Yes cover the session and saves the host on don't ask again", () => {
+    const answers = networkAnswers(network({ proposedNetworkPolicyAmendments: amendments }));
+    expect(answers?.host).toBe('github.com');
+    expect(answers?.yes).toEqual({ decision: 'acceptForSession' });
+    expect(answers?.always).toEqual({
+      decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: { host: 'github.com', action: 'allow' } } },
+    });
+  });
+
+  it('is none without a proposed allow, or for another request', () => {
+    expect(networkAnswers(network({}))).toBeNull();
+    expect(networkAnswers(network({ proposedNetworkPolicyAmendments: [{ host: 'github.com', action: 'deny' }] }))).toBeNull();
+    expect(networkAnswers(network({ networkApprovalContext: undefined, proposedNetworkPolicyAmendments: amendments }))).toBeNull();
   });
 });
 

@@ -220,6 +220,7 @@ async fn handle_inference_key_inline(
     if let MenuContent::Approval {
         id,
         allow_for_session,
+        always,
         background,
         ..
     } = menu
@@ -232,6 +233,14 @@ async fn handle_inference_key_inline(
             // file. Offered only for local changes inside the project.
             KeyCode::Char('s') | KeyCode::Char('S') if *allow_for_session => {
                 Some(ApprovalDecision::AcceptForSession)
+            }
+            // A host for good: Claude Code's "Yes, and don't ask again".
+            KeyCode::Char('a') | KeyCode::Char('A') if always.is_some() => {
+                always
+                    .clone()
+                    .map(|amendment| ApprovalDecision::ApplyNetworkPolicyAmendment {
+                        network_policy_amendment: amendment,
+                    })
             }
             KeyCode::Char('n') | KeyCode::Char('N') => Some(ApprovalDecision::Decline),
             KeyCode::Char('f') | KeyCode::Char('F') if !background => {

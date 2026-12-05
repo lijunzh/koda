@@ -23,12 +23,13 @@ interface Props {
   initialSection?: Section;
 }
 
-export type Section = 'appearance' | 'conversation' | 'notes' | 'keys' | 'browser' | 'app' | 'shortcuts';
+export type Section = 'appearance' | 'conversation' | 'notes' | 'network' | 'keys' | 'browser' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
   { id: 'notes', label: 'Notes' },
+  { id: 'network', label: 'Network' },
   { id: 'keys', label: 'API keys' },
   { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
@@ -210,6 +211,54 @@ function NotesVault() {
   );
 }
 
+/**
+ * The hosts commands reach or are refused without asking: what a network
+ * approval's "Yes, and don't ask again" saved, and any set in config.toml.
+ * Removing one makes commands ask about it again.
+ */
+function NetworkHosts() {
+  const [hosts, setHosts] = useState<Array<{ host: string; permission: 'allow' | 'deny' }> | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: () => Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>) => {
+    setError(null);
+    action().then(setHosts, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  useEffect(() => run(() => window.koda.networkHosts()), []);
+  return (
+    <>
+      <Setting
+        label="Allowed and refused hosts"
+        description="Sandboxed commands reach an allowed host without asking, and never reach a refused one. “Yes, and don't ask again” on a network request adds a host here. Remove one to be asked again; sessions that are open keep it until they end."
+      >
+        {hosts === undefined ? (
+          <span className="meta">…</span>
+        ) : hosts.length === 0 ? (
+          <span className="meta" data-testid="network-hosts-empty">
+            None yet
+          </span>
+        ) : (
+          <ul className="network-hosts" data-testid="network-hosts">
+            {hosts.map(({ host, permission }) => (
+              <li key={host}>
+                <code>{host}</code>
+                <span className="meta">{permission === 'allow' ? 'Allowed' : 'Refused'}</span>
+                <button aria-label={`Remove ${host}`} onClick={() => run(() => window.koda.removeNetworkHost(host))}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Setting>
+      {error && (
+        <p className="meta" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function Settings({ prefs, onPrefs, appVersion, version, onClose, initialSection }: Props) {
   const [section, setSection] = useState<Section>(initialSection ?? 'appearance');
   useEffect(() => {
@@ -272,6 +321,12 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
             <section>
               <h2>Notes</h2>
               <NotesVault />
+            </section>
+          )}
+          {section === 'network' && (
+            <section>
+              <h2>Network</h2>
+              <NetworkHosts />
             </section>
           )}
           {section === 'keys' && <ApiKeys />}

@@ -8,6 +8,8 @@ use super::*;
 /// Claude Code and Codex ask for a sub-agent in the main session.
 pub(super) struct HostApprover {
     pub(super) sink: std::sync::Weak<HostSink>,
+    /// Where a network approval's "don't ask again" saves the host.
+    pub(super) config_file: Option<koda_config::ConfigFile>,
 }
 
 /// Withdraws a request when its sub-agent stops waiting for it.
@@ -40,8 +42,33 @@ impl koda_core::approval_flow::Approver for HostApprover {
         request: koda_core::network_approval::NetworkApproval,
     ) -> Option<ApprovalDecision> {
         let sink = self.sink.upgrade()?;
+        let host = request.host.clone();
         let asked = sink.ask_for_network(request);
-        wait_for(sink, asked).await
+        let (decision, answer) = wait_for_answer(sink, asked).await?;
+        // "Don't ask again": the host is saved for good, and every session
+        // in the process takes it (`config_file::save_host`), as Codex's
+        // `applyNetworkPolicyAmendment`.
+        let amendment = answer
+            .and_then(|answer| answer.ok())
+            .and_then(|value| serde_json::from_value::<ToolCallApprovalResponse>(value).ok())
+            .and_then(|answer| match answer.decision {
+                koda_protocol::item::ApprovalDecision::ApplyNetworkPolicyAmendment {
+                    network_policy_amendment,
+                } => Some(network_policy_amendment),
+                _ => None,
+            })
+            .filter(|amendment| amendment.host.eq_ignore_ascii_case(&host));
+        if let (Some(amendment), Some(file)) = (amendment, &self.config_file) {
+            let allow = amendment.action == koda_protocol::item::NetworkPolicyRuleAction::Allow;
+            if let Err(error) = crate::config_file::save_host(file, &amendment.host, allow) {
+                tracing::warn!(
+                    "couldn't save {} for good: {}",
+                    amendment.host,
+                    error.message
+                );
+            }
+        }
+        Some(decision)
     }
 }
 
@@ -51,8 +78,18 @@ pub(super) async fn wait_for(
     sink: Arc<HostSink>,
     asked: Result<ApprovalDecision, (RequestId, oneshot::Receiver<Answer>)>,
 ) -> Option<ApprovalDecision> {
+    wait_for_answer(sink, asked)
+        .await
+        .map(|(decision, _)| decision)
+}
+
+/// [`wait_for`], with the client's answer as it came, when there was one.
+async fn wait_for_answer(
+    sink: Arc<HostSink>,
+    asked: Result<ApprovalDecision, (RequestId, oneshot::Receiver<Answer>)>,
+) -> Option<(ApprovalDecision, Option<Answer>)> {
     let (id, answer) = match asked {
-        Ok(decision) => return Some(decision),
+        Ok(decision) => return Some((decision, None)),
         Err(asked) => asked,
     };
     let mut asked = Asked {
@@ -62,8 +99,9 @@ pub(super) async fn wait_for(
     let result = answer.await.ok()?;
     // Answered: nothing to withdraw.
     asked.id = None;
+    let kept = result.clone();
     match engine_command(RequestKind::Approval, String::new(), result) {
-        EngineCommand::ApprovalResponse { decision, .. } => Some(decision),
+        EngineCommand::ApprovalResponse { decision, .. } => Some((decision, Some(kept))),
         _ => None,
     }
 }

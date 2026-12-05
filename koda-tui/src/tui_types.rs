@@ -222,6 +222,10 @@ pub enum MenuContent {
         /// prefix (`` `git commit …` this session ``) or a host
         /// (`example.com this session`).
         session_label: Option<String>,
+        /// A network request's host, when the request offers to allow it
+        /// for good: `a` then saves it, as Claude Code's "Yes, and don't ask
+        /// again" and Codex's `applyNetworkPolicyAmendment`.
+        always: Option<koda_client::protocol::item::NetworkPolicyAmendment>,
         /// The sub-agent asking (`explore` or `explore a1b2…`), when it isn't
         /// the main agent: Esc then refuses only this call, as in Claude Code.
         agent: Option<String>,

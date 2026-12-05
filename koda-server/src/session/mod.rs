@@ -592,6 +592,7 @@ pub(crate) async fn open(
     // Sub-agents ask the client through the sink too.
     session.agent.tools.set_approver(Arc::new(HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: Some(context_file.clone()),
     }));
     // Background agents' token usage reaches the session through it too.
     let session_sink: Arc<dyn EngineSink> = sink.clone();

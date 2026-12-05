@@ -136,6 +136,10 @@ contextBridge.exposeInMainWorld('koda', {
   autoCompactLimit: () => ipcRenderer.invoke('koda:autoCompactLimit'),
   /** Set where sessions compact, or null for Koda's own; resolves with the setting now. */
   setAutoCompactLimit: (tokens: number | null) => ipcRenderer.invoke('koda:setAutoCompactLimit', tokens),
+  /** The hosts allowed or refused for good (config.toml's `[sandbox.network.domains]`). */
+  networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
+  /** Forget a host; resolves with the hosts left. */
+  removeNetworkHost: (host: string) => ipcRenderer.invoke('koda:removeNetworkHost', host),
   /** Show a session's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),

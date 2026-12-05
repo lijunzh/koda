@@ -794,6 +794,7 @@ impl EventProjector {
                             session_prefix: None,
                             grant_root: grant_root_of(allow_for_session, grant_root),
                             network_approval_context: None,
+                            proposed_network_policy_amendments: Vec::new(),
                         },
                         command,
                     ),
@@ -1172,6 +1173,7 @@ impl EventProjector {
             session_prefix: None,
             grant_root: grant_root_of(request.allow_for_session, request.grant_root),
             network_approval_context: None,
+            proposed_network_policy_amendments: Vec::new(),
         };
         (id, with_command(params, request.command))
     }
@@ -1182,7 +1184,10 @@ impl EventProjector {
         &mut self,
         request: koda_core::network_approval::NetworkApproval,
     ) -> (RequestId, ToolCallApprovalParams) {
-        use koda_protocol::item::{NetworkApprovalContext, NetworkApprovalProtocol};
+        use koda_protocol::item::{
+            NetworkApprovalContext, NetworkApprovalProtocol, NetworkPolicyAmendment,
+            NetworkPolicyRuleAction,
+        };
         let id = self.new_request_id();
         let protocol = match request.protocol {
             koda_sandbox::NetworkProtocol::Https => NetworkApprovalProtocol::Https,
@@ -1212,6 +1217,17 @@ impl EventProjector {
                 allow_for_session: true,
                 session_prefix: None,
                 grant_root: None,
+                // As Codex proposes: allow the host for good, or refuse it.
+                proposed_network_policy_amendments: [
+                    NetworkPolicyRuleAction::Allow,
+                    NetworkPolicyRuleAction::Deny,
+                ]
+                .into_iter()
+                .map(|action| NetworkPolicyAmendment {
+                    host: request.host.clone(),
+                    action,
+                })
+                .collect(),
                 network_approval_context: Some(NetworkApprovalContext {
                     host: request.host,
                     protocol,

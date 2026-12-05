@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A network request can allow its host for good, as Claude Code's "Yes, and don't ask again".** The request proposes Codex's network policy amendments (`proposedNetworkPolicyAmendments`), and `applyNetworkPolicyAmendment` saves the host to `[sandbox.network.domains]` in `config.toml`; every session running stops asking about it, and later ones read it from the file. In the app, **Yes** lets the host through for the session and **Yes, and don't ask again for `github.com`** saves it; in the TUI, `a`. **Settings > Network** lists the hosts allowed or refused for good, with Remove. Before, `git push` and `gh` asked in every new session unless the host was written into the file by hand.
+
 ## [0.8.9] - 2026-12-05
 
 ### Added

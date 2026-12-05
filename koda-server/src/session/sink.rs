@@ -938,6 +938,14 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                         ApprovalDecision::RejectWithFeedback { feedback }
                     }
                     item::ApprovalDecision::Decline => ApprovalDecision::Reject,
+                    // Saved by the approver that asked ([`super::asking`]);
+                    // the call runs, or not, as the rule says.
+                    item::ApprovalDecision::ApplyNetworkPolicyAmendment {
+                        network_policy_amendment,
+                    } => match network_policy_amendment.action {
+                        item::NetworkPolicyRuleAction::Allow => ApprovalDecision::ApproveForSession,
+                        item::NetworkPolicyRuleAction::Deny => ApprovalDecision::Reject,
+                    },
                     item::ApprovalDecision::Cancel => ApprovalDecision::Cancel,
                 },
                 Ok(Err(error)) => {

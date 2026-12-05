@@ -86,6 +86,8 @@ interface KodaBridge {
   setPromptSuggestions(on: boolean): Promise<boolean>;
   autoCompactLimit(): Promise<number | null>;
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
+  networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
+  removeNetworkHost(host: string): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
   /** Sign in to MCP server `name`: its page opens in the browser. */
   mcpSignIn(name: string): Promise<void>;
   /** Store an API key for a provider's id, or `webSearch`. */

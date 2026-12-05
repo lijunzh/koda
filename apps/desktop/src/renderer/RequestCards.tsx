@@ -3,7 +3,7 @@
 // TUI's (y, s, n, f, esc), as buttons.
 import { useEffect, useState } from 'react';
 import { DiffText } from './Markdown';
-import { formContent, formFields, sessionGrant, type Pending } from './requests';
+import { formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
 
 interface Props {
   requests: Pending[];
@@ -74,6 +74,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
   useEscape(() => void send({ decision: params.agent ? 'decline' : 'cancel' }));
   const what = params.command ?? params.detail;
   const grant = sessionGrant(params);
+  const network = networkAnswers(params);
   return (
     <>
       {params.agent && <div className="request-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}
@@ -98,10 +99,14 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
       ))}
       {feedback === null ? (
         <div className="actions">
-          <button className="primary" onClick={() => void send({ decision: 'accept' })}>
+          <button className="primary" onClick={() => void send(network ? network.yes : { decision: 'accept' })}>
             Yes
           </button>
-          {params.allowForSession && (
+          {network ? (
+            <button onClick={() => void send(network.always)}>
+              Yes, and don't ask again for <code>{network.host}</code>
+            </button>
+          ) : params.allowForSession && (
             <button onClick={() => void send({ decision: 'acceptForSession' })}>
               Yes, and don't ask again for {grant.before}
               {grant.code && <code>{grant.code}</code>}

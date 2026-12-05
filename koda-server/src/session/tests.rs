@@ -94,6 +94,7 @@ async fn a_sub_agents_request_names_it_and_gets_its_answer() {
     let sink = Arc::new(sink);
     let approver = HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: None,
     };
     let asked = tokio::spawn(async move {
         approver
@@ -143,6 +144,7 @@ async fn a_stopped_sub_agent_withdraws_its_request() {
     let sink = Arc::new(sink);
     let approver = HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: None,
     };
     let asking = tokio::spawn(async move {
         approver
@@ -186,6 +188,7 @@ async fn an_unowned_host_is_asked_about_only_during_a_turn() {
     let sink = Arc::new(sink);
     let approver = HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: None,
     };
     assert_eq!(
         approver.approve_network(request()).await,
@@ -215,6 +218,74 @@ async fn an_unowned_host_is_asked_about_only_during_a_turn() {
     asking.abort();
 }
 
+/// "Don't ask again" on a network request, Codex's
+/// `applyNetworkPolicyAmendment`: the request proposes allowing and refusing
+/// the host for good; the answer allowing it runs the connection, and the
+/// host is saved in `[sandbox.network.domains]`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dont_ask_again_saves_the_host_for_good() {
+    use koda_core::approval_flow::Approver;
+    use koda_protocol::item::{NetworkPolicyAmendment, NetworkPolicyRuleAction};
+    let dir = tempfile::tempdir().unwrap();
+    let file = koda_config::ConfigFile::new(dir.path().join("config.toml"));
+    let (sink, mut events) = sink(None);
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+        config_file: Some(file.clone()),
+    };
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    let asking = tokio::spawn(async move {
+        approver
+            .approve_network(koda_core::network_approval::NetworkApproval {
+                tool_call_id: None,
+                command: None,
+                host: "saved.example".into(),
+                port: 443,
+                protocol: koda_sandbox::NetworkProtocol::Https,
+            })
+            .await
+    });
+    let (id, asked) = loop {
+        if let Outgoing::Request(ServerRequest::ToolCallApproval { id, params }) =
+            events.recv().await.unwrap()
+        {
+            break (id, params);
+        }
+    };
+    let amendment = |action| NetworkPolicyAmendment {
+        host: "saved.example".into(),
+        action,
+    };
+    assert_eq!(
+        asked.proposed_network_policy_amendments,
+        vec![
+            amendment(NetworkPolicyRuleAction::Allow),
+            amendment(NetworkPolicyRuleAction::Deny)
+        ]
+    );
+    sink.answer(
+        &id,
+        Ok(
+            serde_json::json!({"decision": {"applyNetworkPolicyAmendment": {
+                "networkPolicyAmendment": {"host": "saved.example", "action": "allow"}
+            }}}),
+        ),
+    );
+    assert_eq!(
+        asking.await.unwrap(),
+        Some(ApprovalDecision::ApproveForSession)
+    );
+    let saved = file.load().unwrap().config.sandbox.network.domains;
+    assert_eq!(
+        saved.get("saved.example"),
+        Some(&koda_config::DomainPermission::Allow)
+    );
+    koda_core::network_approval::remember_hosts([]);
+}
+
 /// With nobody to ask (`koda exec`), Koda answers a sub-agent as it does
 /// the main agent: commands go ahead where the sandbox holds them, and
 /// are refused on a machine with none; an edit that asks (Koda's
@@ -227,6 +298,7 @@ async fn with_nobody_to_ask_a_sub_agent_gets_the_policy_answer() {
     let sink = Arc::new(sink);
     let approver = HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: None,
     };
     let mut command = agent_request(None, ToolEffect::LocalMutation);
     command.tool_name = "Bash".into();
@@ -306,6 +378,7 @@ async fn a_sub_agents_refused_call_says_what_was_refused() {
     );
     let approver = HostApprover {
         sink: Arc::downgrade(&sink),
+        config_file: None,
     };
     let mut request = agent_request(None, ToolEffect::Destructive);
     request.tool_name = "Bash".into();

@@ -1627,6 +1627,24 @@ textarea {
   font-size: 12px;
 }
 /* Claude's "Auto-compact at" row: the limit in a small grey menu button */
+/* Settings > Network: one host a row, its state, Remove at the right */
+.network-hosts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+}
+.network-hosts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.network-hosts li code {
+  flex: 1;
+}
 .auto-compact {
   margin: 8px 0 4px;
 }
