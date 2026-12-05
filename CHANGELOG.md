@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-04
+
 ### Added
 
 - **A suggested next prompt in the desktop app, as Claude Code's prompt suggestions.** After Koda replies, the empty prompt box shows what you may type next in gray; Tab or → puts it in the box, and Enter alone doesn't send it. The server asks the session's model in one short request after the turn, on the turn's own conversation so the provider's prompt cache covers it, and sends `session/promptSuggestion` after `turn/completed`; a new turn drops it. On by default; **Prompt suggestions** in Settings > Conversation, or `prompt_suggestions = false`, turns it off for sessions that start or resume after. Not for terminal UI sessions, side chats or sub-agents. See [A suggested prompt](docs/src/desktop-conversation.md#a-suggested-prompt).
