@@ -107,8 +107,8 @@ export const TrashIcon = () => (
     <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9M6.8 7v4M9.2 7v4" />
   </Icon>
 );
-export const FolderIcon = () => (
-  <Icon>
+export const FolderIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <path d="M2 5.2c0-.9.7-1.6 1.6-1.6h2.5l1.5 1.6h4.8c.9 0 1.6.7 1.6 1.6v4.4c0 .9-.7 1.6-1.6 1.6H3.6c-.9 0-1.6-.7-1.6-1.6z" />
   </Icon>
 );

@@ -2345,10 +2345,31 @@ button.link {
   border-left: 1px solid var(--border);
   padding: 6px;
 }
+/* Claude's filter: filled, borderless, a search icon inside */
+.files-filter-box {
+  position: relative;
+  display: block;
+  margin-bottom: 6px;
+}
+.files-filter-box > .icon {
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  color: var(--muted);
+  pointer-events: none;
+}
 .files-filter {
   width: 100%;
   box-sizing: border-box;
-  margin-bottom: 6px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: var(--field);
+  padding: 0 8px 0 28px;
+}
+.files-filter:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 .tree-row {
   display: flex;
@@ -2366,7 +2387,8 @@ button.link {
 }
 .tree-row .chevron {
   display: inline-flex;
-  width: 12px;
+  justify-content: center;
+  width: 16px;
   flex: none;
   color: var(--muted);
 }
