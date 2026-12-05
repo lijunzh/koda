@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../protocol/types.gen';
 import { call } from './bridge';
+import { onAppAction } from './appActions';
 import { ArchiveIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
@@ -45,6 +46,8 @@ interface Props {
 
 export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpenSession, onOpenArchived, onOpenFound, archiveTick, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
   const [query, setQuery] = useState<string | null>(null);
+  // `/resume` alone opens the search, where any session can be found.
+  useEffect(() => onAppAction((action) => action === 'search' && setQuery('')), []);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A right-click opens the session's menu at the pointer.

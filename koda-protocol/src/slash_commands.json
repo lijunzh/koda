@@ -2,7 +2,7 @@
   {
     "name": "agents",
     "description": "List the sub-agents Koda can invoke",
-    "app": "later"
+    "app": "yes"
   },
   {
     "name": "archive",
@@ -135,7 +135,7 @@
     "name": "resume",
     "description": "Open or delete an earlier session",
     "argumentHint": "[id | delete <id>]",
-    "app": "later"
+    "app": "yes"
   },
   {
     "name": "side",

@@ -31,6 +31,7 @@ import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroun
 import { SubAgentPane } from './SubAgentPane';
 import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
+import { AgentsDialog } from './AgentsDialog';
 import { McpDialog } from './McpDialog';
 import { folderInstructionFile, NotesEditor } from './NotesEditor';
 import { RewindPicker } from './Rewind';
@@ -116,6 +117,7 @@ export function SessionView({
   const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
   // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
   const [mcpOpen, setMcpOpen] = useState<'list' | 'verbose' | null>(null);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   // Koda's notes, open to edit (the Environment card's Memory, `/memory`).
   const [notesOpen, setNotesOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
@@ -426,6 +428,18 @@ export function SessionView({
         openSideChat(args || undefined);
         return null;
       case 'model':
+        // `/model <name>`, as Claude Code's: that model for the session, and
+        // the default for new ones, as the model menu saves it.
+        if (args && command.name === 'model') {
+          const provider = controls?.settings?.modelProvider;
+          shown(
+            call('session/settings/update', { sessionId: id, model: args }).then(() =>
+              provider ? window.koda.saveDefaultModel({ provider, model: args }) : null,
+            ),
+          );
+          return null;
+        }
+      // falls through: alone, it opens the menu.
       case 'provider': {
         // The model menu, whose "More models" lists the other providers'.
         const button = view$.current?.querySelector<HTMLButtonElement>('.composer-foot button[aria-label="Model"]');
@@ -458,10 +472,53 @@ export function SessionView({
         shown(rewind(target));
         return null;
       }
-      case 'memory':
-        // Koda's notes, to view and edit, as Claude Code's Memory.
+      case 'memory': {
+        // `/memory add <text>` saves a note to the project's notes, `/memory
+        // global <text>` to yours, as the TUI's; alone, the notes to view
+        // and edit, as Claude Code's Memory.
+        const [word, ...rest] = args.split(/\s+/);
+        if (word === 'add' || word === 'global') {
+          const text = rest.join(' ').trim();
+          if (!text) return `Give /memory ${word} the note to save.`;
+          shown(call('session/memory/add', { sessionId: id, scope: word === 'add' ? 'project' : 'global', text }));
+          return null;
+        }
+        if (args) return 'Use /memory, /memory add <note> or /memory global <note>.';
         setNotesOpen(true);
         return null;
+      }
+      case 'agents':
+        // The sub-agents the model can call, as Claude Code's /agents.
+        setAgentsOpen(true);
+        return null;
+      case 'resume': {
+        // `/resume <id>` opens that session, as the TUI's; alone, the
+        // sidebar's search, where any session can be found.
+        if (!args) {
+          appAction('search');
+          return null;
+        }
+        // `/resume delete <id>`: deleted after the system's dialog, as from the session's menu.
+        if (args.startsWith('delete ')) {
+          const target = args.slice('delete '.length).trim();
+          if (!target) return 'Give /resume delete the session id.';
+          shown(window.koda.deleteSession(target));
+          return null;
+        }
+        shown(
+          call('session/read', { sessionId: args }).then(
+            (answer) => onOpen(answer.session),
+            async () => {
+              // A shortened id: the listed session it starts.
+              const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
+              const found = page.data.filter((s) => s.id.startsWith(args));
+              if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
+              onOpen((await call('session/read', { sessionId: found[0].id })).session);
+            },
+          ),
+        );
+        return null;
+      }
       case 'init':
         // As the TUI's: an instruction file there already is left as it is.
         if (instructionFile) return `${instructionFile} already exists; /init leaves it as it is.`;
@@ -477,6 +534,26 @@ export function SessionView({
         shown(window.koda.archiveSession(id));
         return null;
       case 'diff':
+        // `/diff commit`, as the TUI's: the model drafts a commit message for
+        // the uncommitted changes; alone, the Changes pane.
+        if (args === 'commit') {
+          if (running) return 'A turn is running: ask when it ends.';
+          shown(
+            call('turn/start', {
+              sessionId: id,
+              input: [
+                {
+                  type: 'text',
+                  text:
+                    'Write a conventional commit message for the uncommitted changes (read them with `git diff` and `git diff --cached`). ' +
+                    'Use the format: type: description\n\nInclude a body with bullet points for each logical change. Don\'t commit.',
+                },
+              ],
+            }),
+          );
+          return null;
+        }
+        if (args) return 'Use /diff or /diff commit.';
         showChanges();
         return null;
       case 'review':
@@ -551,6 +628,7 @@ export function SessionView({
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
       {notesOpen && <NotesEditor sessionId={selected.id} onClose={() => setNotesOpen(false)} />}
+      {agentsOpen && <AgentsDialog sessionId={selected.id} onClose={() => setAgentsOpen(false)} />}
       {mcpOpen && (
         <McpDialog sessionId={selected.id} startup={transcript?.mcp} verbose={mcpOpen === 'verbose'} onClose={() => setMcpOpen(null)} />
       )}

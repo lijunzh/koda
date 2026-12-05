@@ -309,7 +309,16 @@ export function App() {
     void window.koda.setAttention({ sessions: listed, viewing }).catch(() => {});
   }, [sessions, panes]);
   useEffect(() => window.koda.onOpenSession((id) => open(id)), [open]);
-  useEffect(() => onAppAction((action) => (action === 'new' ? start() : openSettings(action === 'keys' ? 'keys' : undefined))), [start]);
+  // `search` is the sidebar's (`/resume` alone).
+  useEffect(
+    () =>
+      onAppAction((action) => {
+        if (action === 'search') return;
+        if (action === 'new') start();
+        else openSettings(action === 'keys' ? 'keys' : undefined);
+      }),
+    [start],
+  );
 
   // Cmd+N starts a session and Cmd+Ctrl+W takes the focused one out of
   // split view, as in Claude Code's desktop app; so do Cmd+B for the
