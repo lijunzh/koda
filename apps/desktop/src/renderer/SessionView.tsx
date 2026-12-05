@@ -8,6 +8,7 @@ import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
 import type { ControlsState } from './controls';
 import { CodeReview, Conversation, type ReviewActions, ShowChange } from './Conversation';
+import { OpenFile } from './Markdown';
 import { type Finding, fixMessage, loadDismissed, parseReview, saveDismissed, sendText } from './codeReview';
 import type { TurnDiffs } from './diffs';
 import { type Entry, MenuButton } from './Menu';
@@ -270,11 +271,14 @@ export function SessionView({
   // The folder's instruction file, as Claude Code's Instructions shows its
   // `CLAUDE.md`: opened in Files to edit; with none, the model drafts one.
   const instructionFile = folderInstructionFile(session?.instructionSources, folder);
-  const openInFiles = (file: string) => {
+  const openInFiles = useCallback((file: string) => {
     setFilesOpen({ path: file, at: Date.now() });
     setSideState((state) => withPane(state, 'files'));
     setSideShown(true);
-  };
+  }, [setSideState, setSideShown]);
+  // A file path clicked in the conversation opens in Files, as in Claude
+  // Code's desktop app.
+  const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
   /** `/init`'s prompt, the TUI's words; null, or why it couldn't start. */
   // Code reviews' cards and their walk through Changes, as Claude Code's:
   // the findings dismissed (kept by review), and the review being walked.
@@ -626,6 +630,7 @@ export function SessionView({
           <div className="transcript-area">
             {floatingDetails && details(true)}
             {transcript && (
+              <OpenFile.Provider value={openFile}>
               <ShowChange.Provider value={showChange}>
                 <CodeReview.Provider value={reviewActions}>
                 <Conversation
@@ -638,6 +643,7 @@ export function SessionView({
                 />
                 </CodeReview.Provider>
               </ShowChange.Provider>
+              </OpenFile.Provider>
             )}
           </div>
           {archived ? (

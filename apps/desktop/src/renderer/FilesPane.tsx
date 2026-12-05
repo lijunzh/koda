@@ -15,7 +15,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
-import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
 
@@ -338,14 +338,17 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
             aria-expanded={item.kind === 'dir' ? isOpen : undefined}
             onClick={() => (item.kind === 'dir' ? toggle(item.path) : open(item.path))}
           >
-            {item.kind === 'dir' ? (
-              <span className="chevron" aria-hidden>
-                {isOpen ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-              </span>
-            ) : (
-              <span className="chevron" aria-hidden />
-            )}
-            {item.kind === 'dir' ? <FolderIcon /> : <FileIcon size={14} />}
+            {/* As Claude's tree: a folder is its chevron alone, a file its
+                icon in the chevron's place. */}
+            <span className="chevron" aria-hidden>
+              {item.kind !== 'dir' ? (
+                <FileIcon size={18} />
+              ) : isOpen ? (
+                <ChevronDownIcon size={12} />
+              ) : (
+                <ChevronRightIcon size={12} />
+              )}
+            </span>
             <span className="tree-name">{item.name}</span>
           </button>
         );
@@ -396,30 +399,37 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
           </>
         ) : (
           <div className="files-empty">
-            <FolderIcon />
+            <span className="empty-icon">
+              <FolderIcon size={31} />
+            </span>
             <p>Open files appear here</p>
-            <p className="meta">Pick a file in the tree.</p>
+            <p className="meta">Pick a file in the tree, or click a file path in the conversation.</p>
           </div>
         )}
         {error && <p className="problem">{error}</p>}
       </div>
       {prefs.tree && (
         <nav className="files-tree" aria-label="Files">
-          <input
-            ref={filterBox}
-            className="files-filter"
-            aria-label="Filter files"
-            placeholder="Filter, or ? to search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setFilter('');
-            }}
-          />
+          <label className="files-filter-box">
+            <SearchIcon />
+            <input
+              ref={filterBox}
+              className="files-filter"
+              aria-label="Filter files"
+              placeholder="Filter, or ? to search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setFilter('');
+              }}
+            />
+          </label>
           {found
             ? found.map((f) => (
                 <button key={f.relative} className="tree-row" title={f.relative} onClick={() => open(f.relative)}>
-                  <FileIcon size={14} />
+                  <span className="chevron" aria-hidden>
+                    <FileIcon size={18} />
+                  </span>
                   <span className="tree-name">{f.relative}</span>
                 </button>
               ))

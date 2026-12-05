@@ -551,7 +551,7 @@ async function main() {
     // app's top bar, beside the sidebar, Back and Forward buttons, as in
     // Claude Code's desktop app.
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 15 } }
       : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),

@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A file path in the conversation opens the file in Files, as in Claude Code's desktop app.** Inline code or a link in a reply that names a file of the session's folder (`src/main.ts`, `src/main.ts:42`, an absolute path inside the folder, a dotfile) is a link; clicking it opens the side panel's Files pane on that file. Commands, URLs, globs, versions and paths outside the folder stay plain text. The line number isn't jumped to yet.
+
 ### Fixed
 
+- **The desktop app's Browser and Files panes, the tab in front and the title row at Claude Code's sizes,** measured against a capture of its window. Browser: Back and Forward are arrows and Reload a circular arrow at Claude's size and grey (they were small, light chevrons and a text glyph), and the address field is filled and borderless. Files: a folder in the tree is its chevron alone and a file its icon in the chevron's place, and the filter is filled with a search icon. An empty pane's picture is Claude's size, light and thin. The tab in front is a white pill, and the title row is 44 pixels with the window's buttons centred in it.
 - **`Ctrl+C` in a running sub-agent's session returns to the main session, as it does once the agent has finished.** Opened from the TUI's sub-agents panel while the agent ran, `Ctrl+C` on the empty prompt stopped the agent, as `Esc` does, so there was no way back short of stopping it. It now goes back and leaves the agent and the main turn running; `Esc` still stops the agent.
 - **The desktop app's side panel runs the window's full height beside the title bar, as Claude Code's does.** The session's title bar spanned the side panel too, which started below it. The title bar now covers only the conversation (and the details beside it), one row high with the title alone, as Claude Code's (the folder is the sidebar group's and the Environment card's, and its full path shows on hovering the title); the side panel reaches the top of the window with its tab row level with the title, and its own Hide at the end of that row replaces the title bar's side panel button while it's open.
 - **The desktop app's network approval names the host its "don't ask again" covers, as the TUI does.** A command reaching a host off the allowed list offered "Yes, and don't ask again for `this session`", with no host and "this session" set as code. It now reads "Yes, and don't ask again for `github.com` this session"; a command prefix or the notes vault is named as before, and "this session" alone is plain words.

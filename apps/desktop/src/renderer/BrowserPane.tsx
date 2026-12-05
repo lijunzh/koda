@@ -11,7 +11,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
-import { BackIcon, ForwardIcon, GlobeIcon, MoreIcon } from './Icons';
+import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, GlobeIcon, MoreIcon, ReloadIcon } from './Icons';
 import { ImportCookies, ManageImported } from './ImportCookies';
 import { type Entry, MenuButton } from './Menu';
 
@@ -177,7 +177,7 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
     <div className="browser-pane" data-testid="browser-pane">
       <div className="browser-bar">
         <button className="icon-button" aria-label="Back" disabled={!state?.canGoBack} onClick={() => void window.koda.browserAct(id, 'back')}>
-          <BackIcon />
+          <ArrowLeftIcon />
         </button>
         <button
           className="icon-button"
@@ -185,7 +185,7 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
           disabled={!state?.canGoForward}
           onClick={() => void window.koda.browserAct(id, 'forward')}
         >
-          <ForwardIcon />
+          <ArrowRightIcon />
         </button>
         <button
           className="icon-button"
@@ -193,7 +193,7 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
           disabled={!shown}
           onClick={() => void window.koda.browserAct(id, state?.loading ? 'stop' : 'reload')}
         >
-          {state?.loading ? '✕' : '↻'}
+          {state?.loading ? <CloseIcon /> : <ReloadIcon />}
         </button>
         <input
           className="browser-url"
@@ -211,7 +211,9 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
       <div className="browser-page" ref={place} data-testid="browser-page">
         {!shown && (
           <div className="files-empty">
-            <GlobeIcon />
+            <span className="empty-icon">
+              <GlobeIcon size={31} />
+            </span>
             <p>Browse</p>
             <p className="meta">Type a URL to open a site. Koda's model doesn't use this page; it's yours.</p>
             <p className="meta">
