@@ -87,6 +87,8 @@ interface KodaBridge {
   /** Resolve with a note when a value given to this run wins over the saved one. */
   saveDefaultModel(choice: { provider: string; model: string; effort?: string | null }): Promise<string | null>;
   saveDefaultEffort(effort: string | null): Promise<string | null>;
+  history(): Promise<string[]>;
+  appendHistory(entry: { sessionId: string; text: string }): Promise<void>;
   autoCompactLimit(): Promise<number | null>;
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;

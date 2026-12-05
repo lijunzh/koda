@@ -44,6 +44,7 @@ import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
 import { saveDefaultEffort, saveDefaultModel } from './default-model';
+import { appendHistory, historyFile, readHistory } from './history';
 import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
@@ -359,6 +360,9 @@ async function main() {
   // The model new sessions start on, which the model menu saves.
   ipcMain.handle('koda:saveDefaultModel', guarded((sent: unknown) => saveDefaultModel(vaultDeps, sent)));
   ipcMain.handle('koda:saveDefaultEffort', guarded((sent: unknown) => saveDefaultEffort(vaultDeps, sent)));
+  // What was typed, shared with the TUI's history file, for ↑/↓ and Ctrl+R.
+  ipcMain.handle('koda:history', guarded(() => readHistory(historyFile())));
+  ipcMain.handle('koda:appendHistory', guarded((sent: unknown) => appendHistory(historyFile(), sent)));
   // Where sessions compact, which the Context card's menu sets in config.toml.
   ipcMain.handle('koda:autoCompactLimit', guarded(() => readAutoCompactLimit(vaultDeps)));
   ipcMain.handle('koda:setAutoCompactLimit', guarded((sent: unknown) => setAutoCompactLimit(vaultDeps, sent)));

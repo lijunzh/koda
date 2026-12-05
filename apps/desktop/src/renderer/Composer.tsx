@@ -12,6 +12,7 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type SentSteer, settle, steerId, withDropped } from './steers';
@@ -108,6 +109,11 @@ export function Composer({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [text]);
+  // What was typed before, shared with the TUI: ↑/↓ and Ctrl+R, as Claude Code's prompt box.
+  const recallHistory = usePromptHistory((typed: string) => {
+    setText(typed);
+    setCursorAt(typed.length);
+  }, box);
   // Where the cursor goes once the text `@` changed is drawn.
   const [cursorAt, setCursorAt] = useState<number | null>(null);
   useEffect(() => {
@@ -160,6 +166,7 @@ export function Composer({
   const send = () => {
     const prompt = text.trim();
     if (!prompt && !attach.any) return;
+    if (prompt) recallHistory.remember(prompt, sessionId);
     const typed = attach.any ? null : commandOf(prompt, commands);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.
@@ -249,7 +256,7 @@ export function Composer({
       <MentionList attach={attach} onPick={pickMention} />
       <CommandList menu={menu} onPick={pickItem} />
       <AttachmentChips attach={attach} />
-      {/* Claude Code's prompt box: one row, "+" at its left and send at its right. */}
+      {recallHistory.search}
       <div className="composer-row">
         <AttachButton attach={attach} />
         <textarea
@@ -262,6 +269,7 @@ export function Composer({
           onPaste={attach.onPaste}
           onChange={(e) => {
             setText(e.target.value);
+            recallHistory.typed();
             attach.typed(e.target.value, e.target.selectionStart);
             menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.
@@ -285,6 +293,7 @@ export function Composer({
               }
               return;
             }
+            if (recallHistory.key(e, text)) return;
             // Tab or → takes the suggestion; Enter alone doesn't send it.
             if (offered && ((e.key === 'Tab' && !e.shiftKey) || e.key === 'ArrowRight') && !e.altKey && !e.metaKey && !e.ctrlKey) {
               e.preventDefault();
