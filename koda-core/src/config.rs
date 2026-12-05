@@ -499,6 +499,95 @@ impl KodaConfig {
         })
     }
 
+    /// A named sub-agent's config: its parent's, as the session runs it now,
+    /// with the agent file laid over it, as Codex builds a spawned agent's
+    /// config from its parent's turn and applies the role on top
+    /// (`build_agent_spawn_config`, `apply_role_to_config`).
+    ///
+    /// From the agent file: its name, prompt, tools, memory, declared mode
+    /// (which dispatch still clamps to the parent's) and turn limit, and
+    /// only the model settings it names (output cap, temperature, thinking
+    /// budget, effort, a pinned window). Everything else is the parent's:
+    /// the config file's settings (auto-compact limit, developer
+    /// instructions, notes vault, shell search, attribution, retries and the
+    /// rest), the model the session runs on, its effort and what the
+    /// provider reported about it. Built from the agent file alone, as
+    /// before, a sub-agent lost all of those, its window included: 32,000
+    /// from Koda's table for any Qwen model while LM Studio reported
+    /// 262,144 to the session.
+    ///
+    /// An agent file that names another provider, endpoint or model gets
+    /// that model's own settings (the table's window until its provider is
+    /// asked, which dispatch does) and the provider's default retries; the
+    /// parent's effort and any window the user pinned stay, as they do on a
+    /// model switch.
+    pub fn for_sub_agent(
+        parent: &KodaConfig,
+        project_root: &Path,
+        agent_name: &str,
+    ) -> Result<Self> {
+        let agent = Self::load_agent_json(project_root, agent_name)?;
+        // The persona as the loader reads it: mode, default-deny, agents dir.
+        let persona = Self::load(project_root, agent_name)?;
+        let mut cfg = parent.clone();
+        cfg.agent_name = persona.agent_name;
+        cfg.system_prompt = persona.system_prompt;
+        cfg.allowed_tools = persona.allowed_tools;
+        cfg.disallowed_tools = persona.disallowed_tools;
+        cfg.skip_memory = persona.skip_memory;
+        cfg.trust = persona.trust;
+        cfg.agents_dir = persona.agents_dir;
+        if let Some(turns) = agent.max_iterations {
+            cfg.max_iterations = turns;
+        }
+        // A sub-agent's session isn't mined for memories.
+        cfg.memories = koda_config::MemoriesConfig::default();
+        // Request-scoped settings are set per call, never inherited.
+        cfg.model_settings.task_budget = None;
+        cfg.model_settings.deferred_tools = Vec::new();
+        cfg.model_settings.no_tool_calls = false;
+        cfg.model_settings.output_schema = None;
+
+        let own_endpoint = agent.provider.is_some() || agent.base_url.is_some();
+        if own_endpoint {
+            cfg.provider_type = persona.provider_type;
+            cfg.base_url = persona.base_url;
+            cfg.request_max_retries = crate::inference_helpers::DEFAULT_REQUEST_MAX_RETRIES;
+            cfg.stream_max_retries = crate::inference_helpers::DEFAULT_STREAM_MAX_RETRIES;
+            cfg.stream_idle_timeout_ms = None;
+        }
+        let model = if own_endpoint {
+            persona.model
+        } else {
+            agent.model.clone().unwrap_or_else(|| parent.model.clone())
+        };
+        if own_endpoint || model != parent.model {
+            let effort = cfg.model_settings.reasoning_effort.take();
+            cfg.model = model;
+            cfg.model_settings = ModelSettings::defaults_for(&cfg.model, &cfg.provider_type);
+            cfg.model_settings.reasoning_effort = effort;
+            cfg.recalculate_model_derived();
+        }
+        if let Some(window) = agent.max_context_tokens {
+            cfg.context_override = Some(window);
+            cfg.max_context_tokens = window;
+            cfg.model_settings.max_context_tokens = window;
+        }
+        if let Some(cap) = agent.max_tokens {
+            cfg.model_settings.max_tokens = Some(cap);
+        }
+        if let Some(t) = agent.temperature {
+            cfg.model_settings.temperature = Some(t);
+        }
+        if let Some(budget) = agent.thinking_budget {
+            cfg.model_settings.thinking_budget = Some(budget);
+        }
+        if let Some(effort) = agent.reasoning_effort {
+            cfg.model_settings.reasoning_effort = Some(effort);
+        }
+        Ok(cfg)
+    }
+
     /// Write tools that are blocked by default for sub-agents.
     /// Sub-agents must opt in with `"write_access": true` in their JSON config.
     const WRITE_TOOLS: &'static [&'static str] = &["Write", "Edit"];
@@ -1009,6 +1098,120 @@ mod tests {
         std::fs::create_dir_all(&agents_dir).unwrap();
         std::fs::write(agents_dir.join("bad.json"), "NOT JSON").unwrap();
         assert!(KodaConfig::load(tmp.path(), "bad").is_err());
+    }
+
+    // ── A sub-agent's config: its parent's, with the agent file on top ──
+
+    /// The session's config as the config file and the provider left it.
+    fn a_configured_parent() -> KodaConfig {
+        let mut parent = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        parent.model = "qwen3.8-flash-next".into();
+        parent.model_settings = ModelSettings::defaults_for(&parent.model, &parent.provider_type);
+        parent.apply_provider_capabilities(&caps(262_144));
+        parent.model_settings.reasoning_effort = Some("high".into());
+        parent.auto_compact_token_limit = Some(200_000);
+        parent.post_turn_compact_percent = 70;
+        parent.developer_instructions = Some("Answer in British English.".into());
+        parent.notes_vault = Some(PathBuf::from("/vault"));
+        parent.shell_search = false;
+        parent.commit_attribution = false;
+        parent.request_max_retries = 9;
+        parent.stream_idle_timeout_ms = Some(600_000);
+        parent.reported_vision = Some((parent.model.clone(), true));
+        parent
+    }
+
+    /// A built-in agent on the session's model is the session's config with
+    /// its persona on top, as a Codex spawned agent's is its parent's with
+    /// the role applied: the config file's settings, the model and what
+    /// the provider reported all carry over. Built from the agent file
+    /// alone, it had none of them, and a 32,000 window for a Qwen model.
+    #[test]
+    fn a_sub_agent_is_its_parents_config_with_its_persona_on_top() {
+        let tmp = TempDir::new().unwrap();
+        let parent = a_configured_parent();
+        let explore = KodaConfig::for_sub_agent(&parent, tmp.path(), "explore").unwrap();
+
+        // Its persona.
+        assert_eq!(explore.agent_name, "explore");
+        assert!(explore.system_prompt.contains("exploration agent"));
+        assert_eq!(explore.trust, crate::trust::TrustMode::Plan);
+        assert!(explore.skip_memory);
+        assert!(
+            explore
+                .disallowed_tools
+                .contains(&"InvokeAgent".to_string())
+        );
+        // The parent's model and what the provider said about it.
+        assert_eq!(explore.model, "qwen3.8-flash-next");
+        assert_eq!(explore.provider_type, parent.provider_type);
+        assert_eq!(explore.base_url, parent.base_url);
+        assert_eq!(explore.max_context_tokens, 262_144);
+        assert_eq!(explore.model_settings.max_context_tokens, 262_144);
+        assert_eq!(
+            explore.model_settings.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(explore.reported_vision, parent.reported_vision);
+        // The config file's settings.
+        assert_eq!(explore.auto_compact_token_limit, Some(200_000));
+        assert_eq!(explore.post_turn_compact_percent, 70);
+        assert_eq!(
+            explore.developer_instructions.as_deref(),
+            Some("Answer in British English.")
+        );
+        assert_eq!(explore.notes_vault, parent.notes_vault);
+        assert!(!explore.shell_search);
+        assert!(!explore.commit_attribution);
+        assert_eq!(explore.request_max_retries, 9);
+        assert_eq!(explore.stream_idle_timeout_ms, Some(600_000));
+        assert_eq!(explore.max_iterations, parent.max_iterations);
+    }
+
+    /// What an agent file names wins: another model gets its own settings
+    /// (the table's window until its provider is asked), keeping the
+    /// session's effort unless the file names one; a pinned window, an
+    /// output cap and a turn limit are the file's.
+    #[test]
+    fn what_the_agent_file_names_wins() {
+        let tmp = TempDir::new().unwrap();
+        write_agent(
+            &tmp.path().join(PROJECT_AGENTS_DIR),
+            "coder",
+            r#", "model": "qwen3-coder", "max_tokens": 4096, "max_iterations": 12, "trust": "auto""#,
+        );
+        let parent = a_configured_parent();
+        let coder = KodaConfig::for_sub_agent(&parent, tmp.path(), "coder").unwrap();
+        assert_eq!(coder.model, "qwen3-coder");
+        assert_eq!(coder.model_settings.model, "qwen3-coder");
+        assert_eq!(
+            coder.max_context_tokens, 32_000,
+            "the table, until the provider is asked"
+        );
+        assert_eq!(coder.model_settings.max_tokens, Some(4096));
+        assert_eq!(
+            coder.model_settings.reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(coder.max_iterations, 12);
+        assert_eq!(coder.trust, crate::trust::TrustMode::Auto);
+        // Still the session's endpoint and config-file settings.
+        assert_eq!(coder.base_url, parent.base_url);
+        assert_eq!(coder.auto_compact_token_limit, Some(200_000));
+
+        write_agent(
+            &tmp.path().join(PROJECT_AGENTS_DIR),
+            "pinned",
+            r#", "max_context_tokens": 65536, "reasoning_effort": "low""#,
+        );
+        let pinned = KodaConfig::for_sub_agent(&parent, tmp.path(), "pinned").unwrap();
+        assert_eq!(pinned.model, "qwen3.8-flash-next");
+        assert_eq!(pinned.max_context_tokens, 65_536);
+        assert_eq!(pinned.context_override, Some(65_536));
+        assert_eq!(
+            pinned.model_settings.reasoning_effort.as_deref(),
+            Some("low")
+        );
     }
 
     // ── Where agent files live ────────────────────────────────
