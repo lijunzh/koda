@@ -43,6 +43,7 @@ import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
+import { saveDefaultEffort, saveDefaultModel } from './default-model';
 import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
@@ -355,6 +356,9 @@ async function main() {
   // Prompt suggestions, which Settings turns on and off in config.toml.
   ipcMain.handle('koda:promptSuggestions', guarded(() => readPromptSuggestions(vaultDeps)));
   ipcMain.handle('koda:setPromptSuggestions', guarded((sent: unknown) => setPromptSuggestions(vaultDeps, sent)));
+  // The model new sessions start on, which the model menu saves.
+  ipcMain.handle('koda:saveDefaultModel', guarded((sent: unknown) => saveDefaultModel(vaultDeps, sent)));
+  ipcMain.handle('koda:saveDefaultEffort', guarded((sent: unknown) => saveDefaultEffort(vaultDeps, sent)));
   // Where sessions compact, which the Context card's menu sets in config.toml.
   ipcMain.handle('koda:autoCompactLimit', guarded(() => readAutoCompactLimit(vaultDeps)));
   ipcMain.handle('koda:setAutoCompactLimit', guarded((sent: unknown) => setAutoCompactLimit(vaultDeps, sent)));

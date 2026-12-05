@@ -2400,9 +2400,30 @@ impl Host {
 
     async fn state(&self) -> Result<StateReadResponse, ErrorObject> {
         let config = &self.context.config;
+        // The model a new session would start on: the one config.toml saves,
+        // read now, as a session start reads it (`with_saved`), so a model
+        // a client saved as the default since Koda started shows.
+        let host_provider = config.provider_type.to_string();
+        let saved = crate::config_file::load(&self.context.config_file)
+            .map(|loaded| crate::config_file::values(&loaded))
+            .ok();
+        let (model_provider, model) = match saved.as_ref().and_then(|s| s.model_provider.clone()) {
+            Some(provider) if provider == host_provider => (
+                provider,
+                saved
+                    .as_ref()
+                    .and_then(|s| s.model.clone())
+                    .unwrap_or_else(|| config.model.clone()),
+            ),
+            Some(provider) => match saved.as_ref().and_then(|s| s.model.clone()) {
+                Some(model) => (provider, model),
+                None => (host_provider, config.model.clone()),
+            },
+            None => (host_provider, config.model.clone()),
+        };
         Ok(StateReadResponse {
-            model: config.model.clone(),
-            model_provider: config.provider_type.to_string(),
+            model,
+            model_provider,
             base_url: config.base_url.clone(),
             context_window: config.max_context_tokens as u64,
             mode: self.new_session_mode(),

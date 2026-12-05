@@ -251,9 +251,18 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                     provider={choice.provider}
                     model={choice.model}
                     effort={choice.effort}
-                    onModel={(model) => setChoice({ ...choice, model, effort: null })}
-                    onEffort={(effort) => setChoice({ ...choice, effort })}
-                    onOther={(provider, model) => setChoice({ ...choice, provider, model, effort: null })}
+                    onModel={(model) => {
+                      setChoice({ ...choice, model, effort: null });
+                      void window.koda.saveDefaultModel({ provider: choice.provider, model }).catch(() => {});
+                    }}
+                    onEffort={(effort) => {
+                      setChoice({ ...choice, effort });
+                      void window.koda.saveDefaultEffort(effort).catch(() => {});
+                    }}
+                    onOther={(provider, model) => {
+                      setChoice({ ...choice, provider, model, effort: null });
+                      void window.koda.saveDefaultModel({ provider, model }).catch(() => {});
+                    }}
                   />
                   <ModeMenu mode={choice.mode} onMode={(mode) => setChoice({ ...choice, mode })} />
                 </>

@@ -84,6 +84,9 @@ interface KodaBridge {
   clearNotesVault(): Promise<string | null>;
   promptSuggestions(): Promise<boolean>;
   setPromptSuggestions(on: boolean): Promise<boolean>;
+  /** Resolve with a note when a value given to this run wins over the saved one. */
+  saveDefaultModel(choice: { provider: string; model: string; effort?: string | null }): Promise<string | null>;
+  saveDefaultEffort(effort: string | null): Promise<string | null>;
   autoCompactLimit(): Promise<number | null>;
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
