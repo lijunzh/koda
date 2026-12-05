@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-05
+
 ### Added
 
 - **Where a session compacts can be set, as Codex's `model_auto_compact_token_limit` and Claude Code's "Auto-compact at".** In `config.toml`, a number of tokens at which a request compacts, never past 90% of the window (unset: Koda's 85%). The desktop app's Context card sets it: Auto, the whole window, and the three steps below it, with those at or under what is used marked "Would compact now". Open sessions take a change at once, or when their turn ends. See [Context](docs/src/context.md).
