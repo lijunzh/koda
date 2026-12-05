@@ -382,7 +382,8 @@ opens its own session: its prompt and what it does as it goes. What you type
 there goes to the sub-agent, which reads it at its next step, as Claude Code
 sends follow-up messages to an open sub-agent; `Esc` while it runs stops it;
 `Ctrl+C` on an empty prompt returns to the main session, whose turn went on
-meanwhile. Slash commands wait for the return.
+meanwhile, and leaves a sub-agent still running to go on too. Slash commands
+wait for the return.
 
 ## `/expand [<n>]`
 

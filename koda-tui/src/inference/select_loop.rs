@@ -536,6 +536,16 @@ impl TuiContext {
                         self.frame_requester
                             .schedule_frame_in(std::time::Duration::from_secs(1));
                     }
+                    // In a sub-agent's session opened mid-turn, Ctrl+C on an
+                    // empty prompt goes back to the main session, as it does
+                    // once the agent has finished; the agent and the turn
+                    // that called it go on. Esc still stops the agent.
+                    SelectArm::Crossterm(crossterm::event::Event::Key(key))
+                        if self.leaves_agent_view(key) =>
+                    {
+                        self.leave_side_requested = true;
+                        break false;
+                    }
                     SelectArm::Crossterm(ev) => {
                         quit_requested |= super::crossterm_handler::handle_crossterm_event_inline(
                             ev,

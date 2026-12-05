@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`Ctrl+C` in a running sub-agent's session returns to the main session, as it does once the agent has finished.** Opened from the TUI's sub-agents panel while the agent ran, `Ctrl+C` on the empty prompt stopped the agent, as `Esc` does, so there was no way back short of stopping it. It now goes back and leaves the agent and the main turn running; `Esc` still stops the agent.
 - **The desktop app's network approval names the host its "don't ask again" covers, as the TUI does.** A command reaching a host off the allowed list offered "Yes, and don't ask again for `this session`", with no host and "this session" set as code. It now reads "Yes, and don't ask again for `github.com` this session"; a command prefix or the notes vault is named as before, and "this session" alone is plain words.
 
 ## [0.8.8] - 2026-12-04
