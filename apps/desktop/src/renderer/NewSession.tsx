@@ -11,6 +11,7 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import { usePromptHistory } from './HistoryRecall';
 import { type Command, type MenuItem, skillParts } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
@@ -69,6 +70,11 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
   const attach = useAttachments({ folder }, box);
   const menu = usePromptMenu(folder, NO_COMMANDS, box);
   const [cursorAt, setCursorAt] = useState<number | null>(null);
+  // What was typed before, shared with sessions and the TUI: ↑/↓ and Ctrl+R.
+  const recallHistory = usePromptHistory((typed: string) => {
+    setText(typed);
+    setCursorAt(typed.length);
+  }, box);
   useEffect(() => {
     if (cursorAt === null) return;
     box.current?.setSelectionRange(cursorAt, cursorAt);
@@ -137,6 +143,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       if (choice?.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
       const mode = session.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (choice && choice.mode !== mode) await window.koda.setMode(session.id, choice.mode);
+      if (prompt) recallHistory.remember(prompt, session.id);
       onStarted(session, [...attach.input(prompt), ...skillParts(prompt, menu.skills)]);
     } catch (e) {
       setError((e as Error).message);
@@ -175,6 +182,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
             }}
           />
           <AttachmentChips attach={attach} />
+          {recallHistory.search}
           <div className="composer-row">
             <textarea
               ref={box}
@@ -185,6 +193,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
               onPaste={attach.onPaste}
               onChange={(e) => {
                 setText(e.target.value);
+                recallHistory.typed();
                 attach.typed(e.target.value, e.target.selectionStart);
                 menu.typed(e.target.value, e.target.selectionStart);
               }}
@@ -206,6 +215,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                   }
                   return;
                 }
+                if (recallHistory.key(e, text)) return;
                 // Enter that confirms an input method's candidate doesn't send.
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();

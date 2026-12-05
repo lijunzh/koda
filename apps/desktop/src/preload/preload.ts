@@ -136,6 +136,10 @@ contextBridge.exposeInMainWorld('koda', {
   saveDefaultModel: (choice: { provider: string; model: string; effort?: string | null }) => ipcRenderer.invoke('koda:saveDefaultModel', choice),
   /** Save the effort new sessions start with. */
   saveDefaultEffort: (effort: string | null) => ipcRenderer.invoke('koda:saveDefaultEffort', effort),
+  /** What was typed, oldest first (Koda's history.jsonl, shared with the TUI). */
+  history: () => ipcRenderer.invoke('koda:history'),
+  /** Add what was typed to that history. */
+  appendHistory: (entry: { sessionId: string; text: string }) => ipcRenderer.invoke('koda:appendHistory', entry),
   /** Where sessions compact, in tokens (config.toml's `model_auto_compact_token_limit`); null is Koda's own. */
   autoCompactLimit: () => ipcRenderer.invoke('koda:autoCompactLimit'),
   /** Set where sessions compact, or null for Koda's own; resolves with the setting now. */
