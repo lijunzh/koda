@@ -2371,6 +2371,156 @@ async fn a_resume_naming_a_model_keeps_the_session_s_provider() {
     koda.client.shutdown().await;
 }
 
+/// A session keeps the effort it was given: resumed on its own model, or
+/// forked, it runs with it again, as Codex's `thread/resume` applies the
+/// thread's stored effort with its model. A resume naming another model
+/// starts from the config file's effort instead. It used to go back to the
+/// config file's effort every time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_keeps_its_effort_on_resume_and_fork() {
+    use koda_client::protocol::session::SessionForkParams;
+    let server = model(vec![text("Here.")]).await;
+    let mut koda = Koda::start(config(&server)).await;
+    let effort_of = |settings: Option<Box<SessionSettings>>| settings.and_then(|s| s.effort);
+    koda.client
+        .request::<methods::SessionSettingsUpdate>(SessionSettingsUpdateParams {
+            session_id: koda.session.clone(),
+            effort: Some("high".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    koda.turn("hello").await;
+    koda.until("turn/completed").await;
+    koda.unsubscribe().await;
+    let id = koda.session.clone();
+
+    let resumed = koda
+        .client
+        .request::<methods::SessionResume>(SessionResumeParams {
+            session_id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(effort_of(resumed.session.settings).as_deref(), Some("high"));
+    koda.unsubscribe().await;
+
+    let forked = koda
+        .client
+        .request::<methods::SessionFork>(SessionForkParams {
+            session_id: id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(effort_of(forked.session.settings).as_deref(), Some("high"));
+
+    let other_model = koda
+        .client
+        .request::<methods::SessionResume>(SessionResumeParams {
+            session_id: id,
+            model: Some("another-model".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(effort_of(other_model.session.settings), None);
+    koda.client.shutdown().await;
+}
+
+/// The window LM Studio reports for a model it has loaded is the session's
+/// and its sub-agents': no eval or test answered the probe as the server
+/// does, so a session on the table's guess (32,000 for any Qwen model)
+/// looked the same as one on the reported 262,144. Up to 0.8.9 a named
+/// sub-agent ran on the guess while its session had the report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lm_studio_s_reported_window_reaches_the_session_and_its_sub_agents() {
+    use koda_state::session_store::TurnContextItem;
+    let server = model(vec![
+        tool_call(
+            "call_agent",
+            "InvokeAgent",
+            json!({"agent_name": "explore", "prompt": "Say hello."}),
+        ),
+        text("Hello."),
+        text("The agent said hello."),
+    ])
+    .await;
+    server
+        .mount_fn("GET", r".*/api/v0/models$", |_| {
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{
+                "id": "qwen3.8-flash-next",
+                "state": "loaded",
+                "max_context_length": 262_144,
+                "loaded_context_length": 262_144,
+            }]}))
+        })
+        .await;
+    let mut config = config(&server);
+    config.model = "qwen3.8-flash-next".to_string();
+    config.model_settings.model = config.model.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let client = client(config, &dir).await;
+    let started = client
+        .request::<methods::SessionStart>(SessionStartParams::default())
+        .await
+        .unwrap();
+    let settings = started
+        .session
+        .settings
+        .clone()
+        .expect("an open session's settings");
+    assert_eq!(settings.context_window, 262_144);
+    let mut koda = Koda {
+        client,
+        session: started.session.id.clone(),
+        opened: started.session,
+        project: dir.path().join("project"),
+        _dir: dir,
+    };
+    koda.turn("Ask the explore agent to say hello").await;
+    koda.until("turn/completed").await;
+
+    // Every turn's stored context, the sub-agent's in its own session.
+    let config_dir = koda._dir.path().join("config");
+    let mut windows = Vec::new();
+    for session in std::iter::once(koda.session.clone())
+        .chain(sub_agent_sessions(&config_dir, &koda.session).await)
+    {
+        for record in stored_records(&config_dir, &session).await {
+            if let Ok(context) = serde_json::from_str::<TurnContextItem>(&record.payload) {
+                windows.push((context.agent_name, context.context_window));
+            }
+        }
+    }
+    assert!(
+        windows.iter().any(|(agent, _)| agent == "explore"),
+        "{windows:?}"
+    );
+    assert!(
+        windows.iter().all(|(_, window)| *window == 262_144),
+        "{windows:?}"
+    );
+    koda.client.shutdown().await;
+}
+
+/// The sessions `parent` started for its sub-agents.
+async fn sub_agent_sessions(config_dir: &std::path::Path, parent: &str) -> Vec<String> {
+    use koda_state::session_store::{SessionListQuery, SessionStore};
+    let db = Database::init(config_dir).await.unwrap();
+    db.list_sessions_page(&SessionListQuery {
+        parent_session_id: Some(parent.to_string()),
+        limit: 50,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|session| session.id)
+    .collect()
+}
+
 /// `model/list` gives a provider's models; `modelProvider/list` the
 /// providers, with whether a key is set, never the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
