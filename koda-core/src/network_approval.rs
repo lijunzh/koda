@@ -24,7 +24,7 @@
 //!
 //! - **"Don't ask again"** (Codex's network policy amendment): the host
 //!   saves to `[sandbox.network.domains]`, read by sessions that start
-//!   later, and [`remember_hosts`] gives it to every session running in this
+//!   later, and [`remember_hosts`](crate::network_approval::remember_hosts) gives it to every session running in this
 //!   process at once, as Codex adds it to the running proxy
 //!   (`apply_network_rule_and_persist`). Allowed for every port; refused
 //!   without asking.
