@@ -6,7 +6,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { ContextBreakdown, GitInfo } from '../protocol/types.gen';
 import { call } from './bridge';
-import { contextRows, shownPath, tokenCount, updatedAgo, usedPercent } from './context';
+import { contextRows, lastCompactedAt, shownPath, tokenCount, untilAutoCompact, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
@@ -132,16 +132,17 @@ export function SessionDetails({
             </div>
           </>
         )}
-        {!archived && (
-          <p className="card-row end">
-            <button
-              title="Summarize the conversation so far, to free context"
-              onClick={() => void call('session/compact/start', { sessionId }).then(() => setError(null), (e: Error) => setError(e.message))}
-            >
-              Compact session
-            </button>
-          </p>
-        )}
+        {/* Claude's: what is left before the automatic compaction, beside
+            Compact session, and when the session last compacted. */}
+        <CompactRow
+          until={untilAutoCompact(context?.breakdown ?? null, controls.tokens, controls.window)}
+          compactedAt={transcript ? lastCompactedAt(transcript.turns) : null}
+          onCompact={
+            archived
+              ? null
+              : () => void call('session/compact/start', { sessionId }).then(() => setError(null), (e: Error) => setError(e.message))
+          }
+        />
         {error && <p className="problem">{error}</p>}
       </section>
 
@@ -257,6 +258,39 @@ const ACTION_LABELS: Record<EnvironmentRow['actions'][number], (row: Environment
   copy: (row) => (row.key === 'branch' ? 'Copy branch name' : 'Copy path'),
   terminal: () => 'Open in terminal',
 };
+
+/** "370K until auto-compact" and Compact session; then "Compacted 4 hours ago". */
+function CompactRow({ until, compactedAt, onCompact }: { until: number | null; compactedAt: number | null; onCompact: (() => void) | null }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
+  if (until === null && !onCompact && compactedAt === null) return null;
+  return (
+    <>
+      <p className="card-row between compact-row">
+        {until !== null ? (
+          <span className="meta" data-testid="until-compact" title="Koda compacts the conversation once it reaches 85% of the window">
+            {tokenCount(until)} until auto-compact
+          </span>
+        ) : (
+          <span />
+        )}
+        {onCompact && (
+          <button title="Summarize the conversation so far, to free context" onClick={onCompact}>
+            Compact session
+          </button>
+        )}
+      </p>
+      {compactedAt !== null && (
+        <p className="meta context-note" data-testid="compacted-at">
+          Compacted {updatedAgo(Math.max(0, now - compactedAt))}
+        </p>
+      )}
+    </>
+  );
+}
 
 function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; readAt: number; folder: string | null }) {
   // "Last updated", kept current while the card shows.

@@ -95,5 +95,48 @@ export function updatedAgo(ms: number): string {
   if (minutes < 1) return 'just now';
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.floor(minutes / 60);
-  return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  if (hours < 48) return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  return `${Math.floor(hours / 24)} days ago`;
+}
+
+/**
+ * Koda compacts once a request would reach into the last 15% of the window
+ * (`AUTO_COMPACT_THRESHOLD`, 85%, in koda-core): the buffer the Context card
+ * reports, used here before the breakdown has come.
+ */
+const AUTO_COMPACT_SHARE = 0.85;
+
+/**
+ * The tokens left before Koda compacts, as Claude Code's Context card says
+ * "370K until auto-compact": the window, less the autocompact buffer, less
+ * what is used. From the breakdown when there is one, else from the window
+ * and the tokens counted.
+ */
+export function untilAutoCompact(
+  context: Pick<ContextBreakdown, 'contextWindow' | 'used' | 'categories'> | null,
+  tokens: number | null,
+  window: number | null,
+): number | null {
+  if (context) return Math.max(0, context.contextWindow - context.categories.autocompactBuffer - context.used);
+  if (tokens === null || window === null || window <= 0) return null;
+  return Math.max(0, Math.floor(window * AUTO_COMPACT_SHARE) - tokens);
+}
+
+/**
+ * When the session last compacted, in milliseconds, as Claude Code's
+ * "Compacted 4 hours ago": the last compaction item's end, else its start,
+ * else its turn's start; null when it never has.
+ */
+export function lastCompactedAt(
+  turns: ReadonlyArray<{ startedAt: number | null; items: ReadonlyArray<{ type: string; startedAtMs?: number; completedAtMs?: number }> }>,
+): number | null {
+  for (let t = turns.length - 1; t >= 0; t--) {
+    const turn = turns[t];
+    for (let i = turn.items.length - 1; i >= 0; i--) {
+      const item = turn.items[i];
+      if (item.type !== 'contextCompaction') continue;
+      return item.completedAtMs ?? item.startedAtMs ?? (turn.startedAt !== null ? turn.startedAt * 1000 : null);
+    }
+  }
+  return null;
 }
