@@ -153,7 +153,14 @@ koda --agent testgen     ← run the session as a named agent
 ```
 
 The main model dispatches to sub-agents via the `InvokeAgent` tool. Each
-sub-agent gets its own model, tools, and session. Its tools include the
+sub-agent gets its own tools and session, and starts from the session's
+settings, as a Codex sub-agent starts from its parent's: the model and the
+window and output cap its server reported, the reasoning effort, and the
+config file's settings (the auto-compact limit, developer instructions, the
+notes vault, retries and the rest). Its agent file then sets its persona and
+whatever model settings it names (`model`, `max_tokens`, `temperature`,
+`thinking_budget`, `reasoning_effort`, `max_context_tokens`); an agent on
+another model asks that model's server for its window. Its tools include the
 session's MCP servers' tools, with each server's instructions in its system
 prompt, as Codex's and Claude Code's sub-agents have them; `allowed_tools`
 and `disallowed_tools` apply to them too. On a Claude model that searches for

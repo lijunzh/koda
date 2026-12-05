@@ -397,22 +397,14 @@ pub(crate) async fn prepare(
     parent_cache: Option<crate::tools::FileReadCache>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 ) -> Result<Setup> {
-    // Fork inherits parent config; named agents load their own persona
-    // but fall back to the parent's provider and model for anything not
-    // explicitly set in the agent JSON.
+    // A fork inherits the parent's config; a named agent starts from it too
+    // and takes its persona and the model settings it names from its agent
+    // file (`KodaConfig::for_sub_agent`), as a Codex spawned agent's config
+    // is its parent's with the role on top. An agent naming another
+    // provider, endpoint or model gets that model's settings; model names
+    // aren't portable across providers ("gemini-2.0-flash" means nothing on
+    // Anthropic), so an agent naming a provider takes its model from there.
     //
-    // Inheritance rules (applied only when the agent JSON leaves a field None):
-    //
-    // provider + base_url — inherited from parent when the agent JSON sets
-    //   neither. If the agent sets its own provider or base_url (e.g. a
-    //   test-only "mock" agent or a specialist routed to a different endpoint)
-    //   we respect that and leave it alone.
-    //
-    // model — inherited from parent only when (a) the agent JSON left it
-    //   unset AND (b) we are also inheriting the provider. Cross-provider
-    //   model names are not portable ("gemini-2.0-flash" means nothing on
-    //   Anthropic), so if the agent has its own provider we leave the model
-    //   resolved from that provider's defaults.
     // #1135: per-agent turn cap. Computed alongside `sub_config`
     // because for non-fork agents we need the **raw** JSON to
     // distinguish "explicit max_iterations" from "defaulted to 200
@@ -465,23 +457,13 @@ pub(crate) async fn prepare(
         let raw = crate::config::KodaConfig::load_agent_json(project_root, agent_name)
             .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
 
-        let mut cfg = crate::config::KodaConfig::load(project_root, agent_name)
-            .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
-
-        let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
-
-        if !agent_has_own_provider {
-            // Inherit parent's provider, base_url, and (if unset) model.
-            // All three travel together: model names are provider-scoped.
-            let model_override = raw.model.is_none().then(|| parent_config.model.clone());
-            cfg = cfg.with_overrides(
-                Some(parent_config.base_url.clone()),
-                model_override,
-                Some(parent_config.provider_type.to_string()),
-            );
-        }
-        // else: agent opted into its own provider — use its resolved config
-        // as-is. The agent JSON is responsible for any model it needs.
+        // The parent's config with the agent file over it, as Codex builds
+        // a spawned agent's from its parent's turn: the session's provider,
+        // model, effort and config-file settings, unless the agent names
+        // its own (`KodaConfig::for_sub_agent`).
+        let mut cfg =
+            crate::config::KodaConfig::for_sub_agent(parent_config, project_root, agent_name)
+                .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
 
         // Inherit trust: child can never exceed parent's *runtime*
         // trust (#845, #1022 B19). Same pattern as Codex's
