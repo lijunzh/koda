@@ -502,9 +502,9 @@ textarea {
   color: var(--muted);
   padding: 24px 32px;
 }
-/* The title bar, as Claude Code's: one row the window band's height, over
-   the conversation only, level with the side panel's tab row. The folder
-   and state follow the title on the same row. */
+/* The title bar, as Claude Code's: the title alone, one row the window
+   band's height, over the conversation only, level with the side panel's
+   tab row. */
 .session-header {
   display: flex;
   align-items: center;
@@ -518,9 +518,6 @@ textarea {
 .heading {
   flex: 1 1 180px;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 .session-view h1 {
   font-size: 15px;
@@ -538,17 +535,6 @@ textarea {
   font-weight: 600;
   width: 100%;
   box-sizing: border-box;
-}
-.subtitle {
-  /* Only the room the title leaves: the path gives way before the title. */
-  flex: 1 1 0;
-  min-width: 0;
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .session-main > .problem,
 .session-main > .detail {

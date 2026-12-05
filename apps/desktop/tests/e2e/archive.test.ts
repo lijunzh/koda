@@ -67,7 +67,6 @@ describe.skipIf(!koda)('archive', () => {
     const bar = page.getByTestId('archived-bar');
     await bar.waitFor();
     expect(await page.getByRole('textbox', { name: 'Prompt' }).count()).toBe(0);
-    expect(await page.getByTestId('session-status').textContent()).toContain('archived');
 
     // Unarchive: the session opens for work again, and is listed again.
     await bar.getByRole('button', { name: 'Unarchive' }).click();

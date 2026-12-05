@@ -28,7 +28,7 @@ import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
-import { type ListedSession, statusLabel, title } from './sessions';
+import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
 import { McpDialog } from './McpDialog';
 import { folderInstructionFile, NotesEditor } from './NotesEditor';
@@ -251,7 +251,6 @@ export function SessionView({
     setSideState((state) => withPane(state, 'agent'));
     setSideShown(true);
   };
-  const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
@@ -560,7 +559,13 @@ export function SessionView({
             <div className="heading">
               <div className="title-row">
                 {renaming === null ? (
-                  <h1 title="Click to rename" onClick={() => setRenaming(listed?.name ?? session?.name ?? '')}>
+                  // The title alone, as Claude Code's: the folder is the
+                  // sidebar group's and the Environment card's, and the full
+                  // path is here on hover.
+                  <h1
+                    title={folder ? `${folder}\nClick to rename` : 'Click to rename'}
+                    onClick={() => setRenaming(listed?.name ?? session?.name ?? '')}
+                  >
                     {name}
                   </h1>
                 ) : (
@@ -584,10 +589,6 @@ export function SessionView({
                   <ChevronDownIcon />
                 </MenuButton>
               </div>
-              <p className="subtitle">
-                {folder && <code data-testid="session-folder">{folder}</code>}
-                {label && <span data-testid="session-status"> · {label}</span>}
-              </p>
             </div>
             <button
               className="icon-button"
