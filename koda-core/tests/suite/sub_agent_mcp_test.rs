@@ -96,7 +96,9 @@ async fn a_sub_agent_is_offered_the_sessions_mcp_tools() {
         .received_requests()
         .await
         .iter()
-        .filter(|r| !r.body.is_empty())
+        // Its model calls: an agent on its own model first asks the
+        // provider about it, as the main session does.
+        .filter(|r| r.url.path().ends_with("/chat/completions"))
         .map(|r| serde_json::from_slice(&r.body).unwrap())
         .collect();
     assert!(!calls.is_empty(), "the sub-agent made no call: {told}");
