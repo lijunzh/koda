@@ -1,7 +1,7 @@
 // What the server waits on the user for, and the answers the main process lets through.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { formContent, formFields, forSession, withRequests, without } from '../src/renderer/requests';
+import { formContent, formFields, forSession, sessionGrant, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -43,6 +43,28 @@ describe('requests', () => {
     expect(formContent(fields, { name: ' Ada ', count: '3', color: 'red' })).toEqual({ name: 'Ada', count: 3, ok: false, color: 'red' });
     expect(formContent(fields, { count: '3' })).toBeNull();
     expect(formContent(fields, { name: 'a', count: '3.5' })).toBeNull();
+  });
+});
+
+describe('the session grant', () => {
+  const approval = (extra: Record<string, unknown>) =>
+    ({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', ...extra }) as unknown as Parameters<typeof sessionGrant>[0];
+  const label = (extra: Record<string, unknown>) => {
+    const g = sessionGrant(approval(extra));
+    return `${g.before}${g.code ? `\`${g.code}\`` : ''}${g.after}`;
+  };
+
+  it("names a network request's host for the rest of the session, as the TUI does", () => {
+    expect(label({ networkApprovalContext: { host: 'github.com', protocol: 'https' } })).toBe('`github.com` this session');
+  });
+
+  it('names a command prefix or the notes vault', () => {
+    expect(label({ sessionPrefix: ['git', 'push'] })).toBe('`git push`');
+    expect(label({ grantRoot: '/notes' })).toBe('edits in `/notes`');
+  });
+
+  it('says "this session" as words, not code, when there is nothing to name', () => {
+    expect(sessionGrant(approval({}))).toEqual({ before: 'this session', after: '' });
   });
 });
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The desktop app's network approval names the host its "don't ask again" covers, as the TUI does.** A command reaching a host off the allowed list offered "Yes, and don't ask again for `this session`", with no host and "this session" set as code. It now reads "Yes, and don't ask again for `github.com` this session"; a command prefix or the notes vault is named as before, and "this session" alone is plain words.
+
 ## [0.8.8] - 2026-12-04
 
 ### Added
