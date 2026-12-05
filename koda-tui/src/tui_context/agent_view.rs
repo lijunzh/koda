@@ -27,6 +27,22 @@ impl TuiContext {
         self.side.as_ref().is_some_and(|side| side.agent.is_some())
     }
 
+    /// Whether `key`, pressed while the viewed sub-agent runs, goes back to
+    /// the main session: Ctrl+C on an empty prompt with no dialog or panel
+    /// row taking it, as it does once the agent has finished. The running
+    /// turn's keys took it before, where Ctrl+C stopped the agent as Esc
+    /// does, so there was no way back while it ran short of stopping it.
+    pub(crate) fn leaves_agent_view(&self, key: crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        key.code == KeyCode::Char('c')
+            && key.modifiers == KeyModifiers::CONTROL
+            && key.kind != KeyEventKind::Release
+            && self.in_agent_view()
+            && self.menu.is_none()
+            && !self.child_activity.panel_focused()
+            && self.textarea.text().trim().is_empty()
+    }
+
     /// What the empty prompt says in a side conversation or a sub-agent's
     /// session: what typing does there, and how to go back.
     pub(crate) fn side_placeholder(&self) -> Option<String> {

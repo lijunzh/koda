@@ -364,6 +364,53 @@ async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
     .await;
 }
 
+/// Ctrl+C on the empty prompt of a running sub-agent's session goes back to
+/// the main session and stops nothing: the agent and the turn that called
+/// it go on, as after the agent has finished. It used to stop the agent, as
+/// Esc does, so there was no way back while it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn ctrl_c_in_a_running_sub_agents_session_goes_back_and_stops_nothing() {
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let tui = TestTui::start_on(server).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        driver
+            .wait_for_screen_that(
+                |screen| screen.contains("explore") && screen.contains("while"),
+                "the sub-agent runs its command",
+            )
+            .await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("Enter to open").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("explore (sub-agent)").await;
+        driver.wait_for_screen("Message explore...").await;
+        // The agent still waits on its command: its turn runs.
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session.").await;
+        // Nothing stopped: the agent finishes and the main turn ends on
+        // its own reply.
+        go(&driver);
+        // The main agent's second request carries the sub-agent's own
+        // answer, not word that it was stopped.
+        let heard = driver.model_call(4).await;
+        assert!(heard.contains("Sub-agent done."), "{heard}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        let screen = driver.screen();
+        assert!(!screen.contains(crate::test_tui::INTERRUPTED), "{screen}");
+        driver
+    })
+    .await;
+}
+
 /// `x` on a running sub-agent's row stops it alone, as Claude Code's
 /// panel does: the turn that called it goes on, told it was stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
