@@ -162,6 +162,13 @@ export const ReloadIcon = () => (
     <path d="M12.6 1.6v3h-3" />
   </Icon>
 );
+/** Send: Claude Code's return arrow. */
+export const ReturnIcon = () => (
+  <Icon>
+    <path d="M13.2 3.5v4.3c0 1-.8 1.8-1.8 1.8H3" />
+    <path d="M6.2 6.3 3 9.6l3.2 3.3" />
+  </Icon>
+);
 /** A page with its corner folded: an attached file. */
 export const FileIcon = ({ size = 18 }: { size?: number }) => (
   <Icon size={size}>

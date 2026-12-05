@@ -6,12 +6,13 @@
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
 // Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
 // typed at the start runs in the app.
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import { ReturnIcon } from './Icons';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type SentSteer, settle, steerId, withDropped } from './steers';
 import { statusLine, type TurnView, workedFor } from './transcript';
@@ -100,6 +101,13 @@ export function Composer({
   const now = useClock(running !== undefined);
   const attach = useAttachments({ sessionId }, box);
   const menu = usePromptMenu(folder, commands, box);
+  // One line, as Claude Code's prompt box, growing with the text to a cap.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [text]);
   // Where the cursor goes once the text `@` changed is drawn.
   const [cursorAt, setCursorAt] = useState<number | null>(null);
   useEffect(() => {
@@ -241,11 +249,13 @@ export function Composer({
       <MentionList attach={attach} onPick={pickMention} />
       <CommandList menu={menu} onPick={pickItem} />
       <AttachmentChips attach={attach} />
+      {/* Claude Code's prompt box: one row, "+" at its left and send at its right. */}
       <div className="composer-row">
+        <AttachButton attach={attach} />
         <textarea
           ref={box}
           value={text}
-          rows={3}
+          rows={1}
           placeholder={running ? 'Add to what Koda is doing…' : (offered ?? placeholder ?? 'Ask Koda…')}
           data-suggestion={offered ?? undefined}
           aria-label={label ?? 'Prompt'}
@@ -297,20 +307,19 @@ export function Composer({
         />
         {running ? (
           <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={stop}>
-            ■
+            <span className="stop-square" aria-hidden />
           </button>
         ) : (
-          <button className="send" aria-label="Send" onClick={send} disabled={!ready || (!text.trim() && !attach.any)}>
-            ↑
+          <button className="send" aria-label="Send" title="Send (Enter)" onClick={send} disabled={!ready || (!text.trim() && !attach.any)}>
+            <ReturnIcon />
           </button>
         )}
       </div>
-      <div className="composer-foot">
-        <div className="foot-left">
-          <AttachButton attach={attach} />
+      {foot && (
+        <div className="composer-foot">
+          <div className="foot-right">{foot}</div>
         </div>
-        {foot && <div className="foot-right">{foot}</div>}
-      </div>
+      )}
     </div>
   );
 }
