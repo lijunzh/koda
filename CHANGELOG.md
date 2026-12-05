@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **`Ctrl+C` in a running sub-agent's session returns to the main session, as it does once the agent has finished.** Opened from the TUI's sub-agents panel while the agent ran, `Ctrl+C` on the empty prompt stopped the agent, as `Esc` does, so there was no way back short of stopping it. It now goes back and leaves the agent and the main turn running; `Esc` still stops the agent.
+- **The desktop app's side panel runs the window's full height beside the title bar, as Claude Code's does.** The session's title bar spanned the side panel too, which started below it. The title bar now covers only the conversation (and the details beside it), one row high with the folder and state after the title; the side panel reaches the top of the window with its tab row level with the title, and its own Hide at the end of that row replaces the title bar's side panel button while it's open.
 - **The desktop app's network approval names the host its "don't ask again" covers, as the TUI does.** A command reaching a host off the allowed list offered "Yes, and don't ask again for `this session`", with no host and "this session" set as code. It now reads "Yes, and don't ask again for `github.com` this session"; a command prefix or the notes vault is named as before, and "this session" alone is plain words.
 
 ## [0.8.8] - 2026-12-04
