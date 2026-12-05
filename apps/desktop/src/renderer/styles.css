@@ -30,6 +30,8 @@
   --field: #f3f3f3;
   --icon-faint: #999999;
   --empty-icon: #ababab;
+  --task-fill: #f8f8f8;
+  --pill: #e8e8e8;
   --accent: #2f6fed;
   --problem: #b45309;
   --danger: #c93a32;
@@ -56,6 +58,8 @@
   --field: #2b2b2a;
   --icon-faint: #7d7b76;
   --empty-icon: #6b6a66;
+  --task-fill: #262625;
+  --pill: #353533;
     --accent: #4f8df7;
     --problem: #e0a84a;
     --danger: #f2726b;
@@ -82,6 +86,8 @@
   --field: #2b2b2a;
   --icon-faint: #7d7b76;
   --empty-icon: #6b6a66;
+  --task-fill: #262625;
+  --pill: #353533;
   --accent: #4f8df7;
   --problem: #e0a84a;
   --danger: #f2726b;
@@ -970,6 +976,19 @@ textarea {
 }
 .review header {
   border-bottom: 1px solid var(--border);
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+/* What is compared, in Claude's grey pill */
+.review header .menu-button[aria-label='Changes to show'] {
+  background: var(--pill);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.review header .menu-button[aria-label='Changes to show']:hover:not(:disabled),
+.review header .menu-button[aria-label='Changes to show'][aria-expanded='true'] {
+  background: color-mix(in srgb, var(--pill) 85%, var(--text));
 }
 .review footer {
   border-top: 1px solid var(--border);
@@ -995,15 +1014,18 @@ textarea {
 .review-empty p {
   margin: 0;
   max-width: 360px;
+  font-size: 13px;
+}
+.review-empty .empty-title {
+  color: var(--text);
+  font-size: 14px;
 }
 /* An empty pane's picture, at Claude's size: 24 pixels drawn, light, thin */
-.review-empty .empty-icon,
 .files-empty .empty-icon {
   display: inline-flex;
   color: var(--empty-icon);
   margin-bottom: 8px;
 }
-.review-empty .empty-icon svg,
 .files-empty .empty-icon svg {
   width: 31px;
   height: 31px;
@@ -2391,7 +2413,7 @@ button.link {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 36px;
+  height: 40px;
   flex: none;
   box-sizing: border-box;
   padding: 0 8px 0 12px;
@@ -2734,24 +2756,26 @@ button.link {
   align-items: center;
   gap: 4px;
   background: none;
-  color: var(--muted);
-  font-size: 12px;
-  padding: 4px 2px;
+  color: var(--text);
+  font-size: 13px;
+  padding: 4px 6px;
+  margin-bottom: 6px;
 }
+/* Claude's task rows: filled, borderless, rounded, 8 pixels apart */
 .task {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  margin: 0 0 6px;
-  background: var(--surface);
+  border-radius: 10px;
+  margin: 0 0 8px;
+  background: var(--task-fill);
 }
 .task-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   background: none;
   text-align: left;
-  padding: 8px 10px;
+  padding: 14px 14px 14px 12px;
+  border-radius: 10px;
 }
 .task-row:hover:not(:disabled) {
   background: var(--hover);
@@ -2770,7 +2794,7 @@ button.link {
 .task-time {
   flex: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .task-time.failed {

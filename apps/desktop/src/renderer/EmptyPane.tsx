@@ -1,12 +1,13 @@
-// An empty pane as Claude Code's desktop app draws one: a large, light
-// picture above what the pane would show and how to get it there.
+// An empty pane as Claude Code's desktop app draws one: what would show
+// here, dark, over a grey line on how it gets there. Browser and Files add
+// a large, light picture above (their own markup); Changes has none.
 import type { ReactNode } from 'react';
 
-export function EmptyPane({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+export function EmptyPane({ title, children }: { title: ReactNode; children?: ReactNode }) {
   return (
     <div className="review-empty">
-      <span className="empty-icon">{icon}</span>
-      <p>{children}</p>
+      <p className="empty-title">{title}</p>
+      {children && <p>{children}</p>}
     </div>
   );
 }

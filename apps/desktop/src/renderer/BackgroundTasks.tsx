@@ -15,7 +15,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { BackgroundTerminalsListResponse } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
-import { ChevronDownIcon, ChevronRightIcon, TasksIcon, TrashIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, TrashIcon } from './Icons';
 import { workedFor } from './transcript';
 import { EmptyPane } from './EmptyPane';
 
@@ -225,7 +225,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
     });
 
   if (!running.length && !finished.length) {
-    return <EmptyPane icon={<TasksIcon />}>Nothing is running in the background.</EmptyPane>;
+    return <EmptyPane title="Nothing is running in the background." />;
   }
   const row = (task: Task, right: string, bad: boolean, live: boolean) => {
     const opened = open.has(task.id);
