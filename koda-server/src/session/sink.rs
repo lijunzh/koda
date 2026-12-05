@@ -793,14 +793,24 @@ impl HostSink {
         &self,
         request: koda_core::approval_flow::AgentApproval,
     ) -> Result<ApprovalDecision, (RequestId, oneshot::Receiver<Answer>)> {
+        // The call's item says what it asked to do, as the main agent's does
+        // when it asks. The item is the sub-agent's own session's, in its
+        // run's projector; one with no session of its own (a review's) is
+        // the parent's.
+        {
+            let mut state = self.lock();
+            let state = &mut *state;
+            let projectors = std::iter::once(&mut state.projector)
+                .chain(state.children.values_mut().map(|run| &mut run.projector));
+            for projector in projectors {
+                projector.note_detail(
+                    &request.tool_call_id,
+                    request.detail.clone(),
+                    request.preview.as_ref(),
+                );
+            }
+        }
         if self.answers.is_some() {
-            // The call's item says what was refused, as the main agent's
-            // does when its request is answered.
-            self.lock().projector.note_detail(
-                &request.tool_call_id,
-                request.detail.clone(),
-                request.preview.as_ref(),
-            );
             let event = EngineEvent::ApprovalRequest {
                 id: String::new(),
                 tool_call_id: request.tool_call_id,
