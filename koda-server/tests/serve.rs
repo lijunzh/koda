@@ -340,6 +340,30 @@ async fn an_interrupt_at_an_approval_settles_the_turn_once() {
     wire.finish().await;
 }
 
+/// The model a client saves as the default (`config/batchWrite` of `model`,
+/// as the app's model menu does) is the one `state/read` gives for new
+/// sessions at once, read from the file as a session start reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_default_model_is_what_state_read_gives() {
+    let server = FakeLlmServer::spawn().await;
+    let mut wire = Wire::open(config(&server)).await;
+    let before = wire.call("state/read", json!({})).await.unwrap();
+    assert_eq!(before["model"], "stub");
+    wire.call(
+        "config/batchWrite",
+        json!({"edits": [
+            {"keyPath": "model_provider", "value": "lm-studio", "mergeStrategy": "replace"},
+            {"keyPath": "model", "value": "other-model", "mergeStrategy": "replace"},
+        ]}),
+    )
+    .await
+    .unwrap();
+    let after = wire.call("state/read", json!({})).await.unwrap();
+    assert_eq!(after["model"], "other-model");
+    assert_eq!(after["modelProvider"], "lm-studio");
+    wire.finish().await;
+}
+
 /// Wrong or stale ids are refused, and unblock nothing: the real approval
 /// still waits for its own answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

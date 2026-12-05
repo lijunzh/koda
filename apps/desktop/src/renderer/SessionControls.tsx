@@ -3,6 +3,9 @@
 // session's provider; other providers' models are under "More models", and
 // picking one opens a new session on it, since a session keeps the provider
 // it started with (as Codex's threads do, and as the TUI's /provider goes).
+// A model or effort picked here is also saved as the default for new
+// sessions, as Codex's /model and Koda's TUI picker save it (and Claude
+// Code's /model writes its default).
 import { useEffect, useState } from 'react';
 import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen';
 import { call } from './bridge';
@@ -146,7 +149,14 @@ export function SessionControls({ sessionId, controls, folder, onOpen, onError }
   if (!settings) return null;
   const update = (change: { model?: string; effort?: string }) =>
     call('session/settings/update', { sessionId, ...change }).then(
-      () => onError(null),
+      () => {
+        onError(null);
+        // The session took it: new sessions start on it too.
+        const saved = change.model
+          ? window.koda.saveDefaultModel({ provider: settings.modelProvider, model: change.model })
+          : window.koda.saveDefaultEffort(change.effort ?? null);
+        void saved.then((note) => note && onError(note), (e: Error) => onError(e.message));
+      },
       (e: Error) => onError(e.message),
     );
   return (
@@ -160,7 +170,10 @@ export function SessionControls({ sessionId, controls, folder, onOpen, onError }
         onEffort={(effort) => void update({ effort })}
         onOther={(provider, model) => {
           if (!folder) return;
-          void window.koda.startSession({ folder, provider, model }).then(onOpen, (e: Error) => onError(e.message));
+          void window.koda.startSession({ folder, provider, model }).then((session) => {
+            onOpen(session);
+            void window.koda.saveDefaultModel({ provider, model }).catch((e: Error) => onError(e.message));
+          }, (e: Error) => onError(e.message));
         }}
       />
       <ModeMenu

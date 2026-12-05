@@ -132,6 +132,10 @@ contextBridge.exposeInMainWorld('koda', {
   promptSuggestions: () => ipcRenderer.invoke('koda:promptSuggestions'),
   /** Turn prompt suggestions on or off; resolves with the setting now. */
   setPromptSuggestions: (on: boolean) => ipcRenderer.invoke('koda:setPromptSuggestions', on),
+  /** Save the model new sessions start on (config.toml's model_provider, model, model_reasoning_effort). */
+  saveDefaultModel: (choice: { provider: string; model: string; effort?: string | null }) => ipcRenderer.invoke('koda:saveDefaultModel', choice),
+  /** Save the effort new sessions start with. */
+  saveDefaultEffort: (effort: string | null) => ipcRenderer.invoke('koda:saveDefaultEffort', effort),
   /** Where sessions compact, in tokens (config.toml's `model_auto_compact_token_limit`); null is Koda's own. */
   autoCompactLimit: () => ipcRenderer.invoke('koda:autoCompactLimit'),
   /** Set where sessions compact, or null for Koda's own; resolves with the setting now. */

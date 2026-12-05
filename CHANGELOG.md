@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **A network request can allow its host for good, as Claude Code's "Yes, and don't ask again".** The request proposes Codex's network policy amendments (`proposedNetworkPolicyAmendments`), and `applyNetworkPolicyAmendment` saves the host to `[sandbox.network.domains]` in `config.toml`; every session running stops asking about it, and later ones read it from the file. In the app, **Yes** lets the host through for the session and **Yes, and don't ask again for `github.com`** saves it; in the TUI, `a`. **Settings > Network** lists the hosts allowed or refused for good, with Remove. Before, `git push` and `gh` asked in every new session unless the host was written into the file by hand.
+- **The desktop app's model menu saves the model as the default for new sessions, as Codex's `/model` and Koda's TUI picker do.** Picking a model or an effort, in a session or on the new-session page, writes `model_provider`, `model` and `model_reasoning_effort` to `config.toml`; a model picked from another provider opens a new session on it and saves it too. `state/read` gives the saved model, so the new-session page shows it at once. When a `-c` value given to this run wins over the file, the app says so.
 
 ## [0.8.9] - 2026-12-05
 
