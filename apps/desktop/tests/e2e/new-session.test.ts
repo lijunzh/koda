@@ -3,10 +3,15 @@
 // until the first prompt.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+
+/** The open session's folder: the first line of its title's tooltip. */
+const folderShown = async (page: Page) =>
+  (await page.getByRole('heading', { level: 1 }).getAttribute('title'))?.split('\n')[0] ?? null;
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -57,7 +62,7 @@ describe.skipIf(!koda)('a new session', () => {
     await prompt.fill('Alpha question');
     await prompt.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'First answer.' }).waitFor({ timeout: 30_000 });
-    expect(await page.getByTestId('session-folder').textContent()).toBe(realpathSync(project));
+    expect(await folderShown(page)).toBe(realpathSync(project));
     expect(await page.getByRole('button', { name: 'Mode', exact: true }).textContent()).toBe('Plan');
     asked = await app.evaluate(() => (globalThis as { folderDialogs?: number }).folderDialogs ?? 0);
     expect(asked).toBe(1);

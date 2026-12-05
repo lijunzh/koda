@@ -338,7 +338,9 @@ textarea {
 }
 /* What can be clicked in the strip isn't a handle for the window. */
 .window-tools,
-.session-view > header :is(button, input, h1),
+.session-header :is(button, input, h1),
+.side-tabs :is(button, input, .side-tab),
+.side-resize,
 .menu,
 .banner,
 .overlay {
@@ -356,7 +358,7 @@ textarea {
   opacity: 0.35;
 }
 /* With the sidebar hidden the first pane's header starts after the buttons. */
-.layout.no-sidebar .pane:first-child .session-view > header {
+.layout.no-sidebar .pane:first-child .session-header {
   padding-left: calc(var(--lights) + var(--tools) + 12px);
 }
 .layout.no-sidebar .main-column > .banner {
@@ -500,14 +502,18 @@ textarea {
   color: var(--muted);
   padding: 24px 32px;
 }
-/* A narrow pane: the header's buttons wrap under the title rather than over it. */
-.session-view > header {
+/* The title bar, as Claude Code's: the title alone, one row the window
+   band's height, over the conversation only, level with the side panel's
+   tab row. */
+.session-header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px 20px 8px;
+  height: var(--bar);
+  box-sizing: border-box;
+  padding: 0 12px 0 20px;
   border-bottom: 1px solid var(--border);
+  flex: none;
 }
 .heading {
   flex: 1 1 180px;
@@ -530,16 +536,8 @@ textarea {
   width: 100%;
   box-sizing: border-box;
 }
-.subtitle {
-  margin: 1px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.session-view > .problem,
-.session-view > .detail {
+.session-main > .problem,
+.session-main > .detail {
   padding: 0 24px;
 }
 .facts {
@@ -601,7 +599,20 @@ textarea {
   display: flex;
   min-height: 0;
 }
-.session-split > .conversation-column {
+/* The title bar over the conversation and the details beside it */
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.session-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.session-body > .conversation-column {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1295,6 +1306,7 @@ textarea {
   align-items: center;
   gap: 2px;
   min-width: 0;
+  flex: 0 1 auto;
 }
 .title-row h1 {
   flex: 0 1 auto;
@@ -1751,7 +1763,8 @@ textarea {
 
 /* Room for the conversation: it never shrinks to a sliver. With the side
    panel open, the details panel floats over it (.details.floating). */
-.session-split > .conversation-column {
+.session-main,
+.session-body > .conversation-column {
   min-width: 300px;
 }
 .review {
@@ -2108,7 +2121,9 @@ kbd {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 40px;
+  height: var(--bar);
+  box-sizing: border-box;
+  flex: none;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
 }
@@ -2147,8 +2162,7 @@ kbd {
   padding: 3px 5px;
 }
 /* Expanded: the side panel has the session's width */
-.session-split.side-expanded > .conversation-column,
-.session-split.side-expanded > .details {
+.session-split.side-expanded > .session-main {
   display: none;
 }
 .session-split.side-expanded > .side-panel {

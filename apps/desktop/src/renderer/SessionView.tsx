@@ -28,7 +28,7 @@ import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
-import { type ListedSession, statusLabel, title } from './sessions';
+import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
 import { McpDialog } from './McpDialog';
 import { folderInstructionFile, NotesEditor } from './NotesEditor';
@@ -251,7 +251,6 @@ export function SessionView({
     setSideState((state) => withPane(state, 'agent'));
     setSideShown(true);
   };
-  const label = archived ? 'archived' : statusLabel(listed?.status ?? session?.status ?? null);
   const running = transcript ? runningTurn(transcript) : undefined;
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
@@ -551,67 +550,78 @@ export function SessionView({
       {mcpOpen && (
         <McpDialog sessionId={selected.id} startup={transcript?.mcp} verbose={mcpOpen === 'verbose'} onClose={() => setMcpOpen(null)} />
       )}
-      <header>
-        <div className="heading">
-          <div className="title-row">
-            {renaming === null ? (
-              <h1 title="Click to rename" onClick={() => setRenaming(listed?.name ?? session?.name ?? '')}>
-                {name}
-              </h1>
-            ) : (
-              <input
-                className="rename"
-                aria-label="Session name"
-                autoFocus
-                maxLength={100}
-                value={renaming}
-                onChange={(e) => setRenaming(e.target.value)}
-                onBlur={() => setRenaming(null)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setRenaming(null);
-                  if (e.key === 'Enter' && renaming.trim() && !e.nativeEvent.isComposing) {
-                    void call('session/name/set', { sessionId: selected.id, name: renaming.trim() }).finally(() => setRenaming(null));
-                  }
-                }}
-              />
-            )}
-            <MenuButton label="Session menu" entries={menu} className="icon-button">
-              <ChevronDownIcon />
-            </MenuButton>
-          </div>
-          <p className="subtitle">
-            {folder && <code data-testid="session-folder">{folder}</code>}
-            {label && <span data-testid="session-status"> · {label}</span>}
-          </p>
-        </div>
-        <button
-          className="icon-button"
-          aria-label="Activity panel"
-          title="Activity panel"
-          aria-pressed={detailsPressed}
-          onClick={toggleDetails}
-        >
-          <ListIcon />
-        </button>
-        <button
-          className="icon-button"
-          aria-label="Side panel"
-          title={sideShown ? 'Hide side panel (⌘.)' : 'Show side panel (⌘.)'}
-          aria-pressed={sideShown}
-          disabled={!transcript}
-          onClick={() => setSideShown((shown) => !shown)}
-        >
-          <PanelIcon />
-        </button>
-        {onClose && (
-          <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        )}
-      </header>
-      {(selected.error || error) && <p className="problem">{selected.error ?? error}</p>}
-      {!session && !selected.error && <p className="detail">Opening…</p>}
       <div className={sideShown && expanded && transcript ? 'session-split side-expanded' : 'session-split'}>
+        {/* The title bar spans the conversation (and the details beside it)
+            only: the side panel runs the window's full height beside it, its
+            tab row level with the title, as in Claude Code. */}
+        <div className="session-main">
+          <header className="session-header">
+            <div className="heading">
+              <div className="title-row">
+                {renaming === null ? (
+                  // The title alone, as Claude Code's: the folder is the
+                  // sidebar group's and the Environment card's, and the full
+                  // path is here on hover.
+                  <h1
+                    title={folder ? `${folder}\nClick to rename` : 'Click to rename'}
+                    onClick={() => setRenaming(listed?.name ?? session?.name ?? '')}
+                  >
+                    {name}
+                  </h1>
+                ) : (
+                  <input
+                    className="rename"
+                    aria-label="Session name"
+                    autoFocus
+                    maxLength={100}
+                    value={renaming}
+                    onChange={(e) => setRenaming(e.target.value)}
+                    onBlur={() => setRenaming(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setRenaming(null);
+                      if (e.key === 'Enter' && renaming.trim() && !e.nativeEvent.isComposing) {
+                        void call('session/name/set', { sessionId: selected.id, name: renaming.trim() }).finally(() => setRenaming(null));
+                      }
+                    }}
+                  />
+                )}
+                <MenuButton label="Session menu" entries={menu} className="icon-button">
+                  <ChevronDownIcon />
+                </MenuButton>
+              </div>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="Activity panel"
+              title="Activity panel"
+              aria-pressed={detailsPressed}
+              onClick={toggleDetails}
+            >
+              <ListIcon />
+            </button>
+            {/* Open, the side panel has its own Hide at the end of its tab row,
+                as Claude Code's: the button moves there with it. */}
+            {!(sideShown && transcript) && (
+              <button
+                className="icon-button"
+                aria-label="Side panel"
+                title="Show side panel (⌘.)"
+                aria-pressed={false}
+                disabled={!transcript}
+                onClick={() => setSideShown(true)}
+              >
+                <PanelIcon />
+              </button>
+            )}
+            {onClose && (
+              <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
+                <CloseIcon />
+              </button>
+            )}
+          </header>
+          {(selected.error || error) && <p className="problem">{selected.error ?? error}</p>}
+          {!session && !selected.error && <p className="detail">Opening…</p>}
+          <div className="session-body">
         <div className="conversation-column">
           <div className="transcript-area">
             {floatingDetails && details(true)}
@@ -672,6 +682,9 @@ export function SessionView({
           </div>
           )}
         </div>
+            {!floatingDetails && details(false)}
+          </div>
+        </div>
         {(sideShown || side.minimized || Boolean(side.popped?.length)) && transcript && (
           <SidePanel
             collapsed={!sideShown}
@@ -726,7 +739,6 @@ export function SessionView({
             }
           />
         )}
-        {!floatingDetails && details(false)}
       </div>
     </main>
   );

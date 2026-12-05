@@ -77,7 +77,8 @@ describe.skipIf(!koda)('the Activity panel', () => {
     // Side panel closed again: docked again, without the button (at a
     // width with room for it: a narrow pane keeps the room for the text).
     await width(1300);
-    await page.locator('header').getByRole('button', { name: 'Side panel' }).click();
+    // Open, the side panel hides from the end of its own tab row.
+    await page.getByTestId('side-panel').getByRole('button', { name: 'Hide side panel' }).click();
     await panel.waitFor();
     expect(await floating()).toBe(false);
   });

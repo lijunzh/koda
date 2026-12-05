@@ -4,11 +4,16 @@
 // first. The system dialogs are answered from the test, in the main process.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KodaClient } from '../../src/main/koda-client';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, socketOf, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+
+/** The open session's folder: the first line of its title's tooltip. */
+const folderShown = async (page: Page) =>
+  (await page.getByRole('heading', { level: 1 }).getAttribute('title'))?.split('\n')[0] ?? null;
 
 let open: OpenApp | undefined;
 let client: KodaClient | undefined;
@@ -60,7 +65,7 @@ describe.skipIf(!koda)('the session list', () => {
 
     // Opening one joins it and shows where it works.
     await page.getByRole('button', { name: /Alpha work/ }).click();
-    await expect.poll(() => page.getByTestId('session-folder').textContent()).toBe(alpha);
+    await expect.poll(() => folderShown(page)).toBe(alpha);
     expect(await page.getByRole('heading', { level: 1 }).textContent()).toBe('Alpha work');
 
     // A new session, in the folder the user picks.
@@ -80,7 +85,7 @@ describe.skipIf(!koda)('the session list', () => {
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
     await prompt.fill('Gamma work');
     await prompt.press('Enter');
-    await expect.poll(() => page.getByTestId('session-folder').textContent(), { timeout: 30_000 }).toBe(gamma);
+    await expect.poll(() => folderShown(page), { timeout: 30_000 }).toBe(gamma);
     await page.getByTestId('agent-message').filter({ hasText: 'All done.' }).waitFor({ timeout: 30_000 });
     await expect.poll(async () => (await page.getByTestId('folder-group').locator('h2').allTextContents()).sort()).toEqual([
       'alpha',
@@ -90,7 +95,7 @@ describe.skipIf(!koda)('the session list', () => {
 
     // Deleting asks first; "Cancel" keeps it, "Delete" removes it everywhere.
     await page.getByRole('button', { name: /Beta work/ }).click();
-    await expect.poll(() => page.getByTestId('session-folder').textContent()).toBe(beta);
+    await expect.poll(() => folderShown(page)).toBe(beta);
     const answer = async (response: number) =>
       app.evaluate(({ dialog }, r) => {
         const g = globalThis as { deleteDialogs?: number };
