@@ -1730,6 +1730,9 @@ pub(crate) fn describe(stored: &koda_state::session_store::SessionInfo) -> Sessi
         originator: stored.originator.clone(),
         forked_from_id: stored.forked_from_id.clone(),
         parent_session_id: stored.parent_session_id.clone(),
+        agent_role: (stored.source.as_deref()
+            == Some(koda_state::session_store::source::SUB_AGENT))
+        .then(|| stored.agent_name.clone()),
         ephemeral: stored.ephemeral,
         turns: Vec::new(),
     }

@@ -255,11 +255,16 @@ Each session has its `id`, `name`, `preview` (the start of its first prompt),
 `createdAt` and `updatedAt` in Unix seconds, `cwd`, the `model` and `modelProvider`
 it last ran with, `mode`, where it came from (`source`, `originator`, the
 name its client gave in `initialize`, `forkedFromId` and `parentSessionId`),
-and its `status`, as Codex's `Thread.status`: `{"type": "notLoaded"}` for a
+for a sub-agent's session `agentRole`, the agent it runs (`explore`,
+`task`, ...), as Codex's `Thread.agentRole`, and its `status`, as Codex's
+`Thread.status`: `{"type": "notLoaded"}` for a
 stored session that isn't open, `{"type": "idle"}`, or `{"type": "active",
 "activeFlags": […]}` while a turn runs or an answer is waited on, with
 `waitingOnApproval` (a tool call's approval, the loop cap, an MCP server's
-request) and `waitingOnUserInput` (the model's question) among the flags.
+request) and `waitingOnUserInput` (the model's question) among the flags. A
+sub-agent's session is `active` while its run goes on in the session that
+started it, with no flags, and `notLoaded` otherwise; no
+`session/status/changed` follows it.
 
 Every client hears `session/started`, `session/name/updated`,
 `session/deleted`, `session/archived`, `session/unarchived` and
@@ -447,8 +452,10 @@ a parent's connections to a new child thread.
   for them: it runs in the session that started it, which has to be open.
 - **Read back:** `session/read` of its session gives its turns, its last
   one still `inProgress` while its run goes on;
-  `session/list` with `parentSessionId` lists a session's sub-agents. The
-  session they started keeps only its calls.
+  `session/list` with `parentSessionId` lists a session's sub-agents, each
+  `active` while its run goes on and with its `agentRole`, as Codex's TUI
+  rebuilds its agent list from the server. The session they started keeps
+  only its calls.
 
 ## A session's goal
 

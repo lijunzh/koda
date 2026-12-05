@@ -107,6 +107,32 @@ impl ChildActivityTracker {
         });
     }
 
+    /// A sub-agent found running when the TUI follows a turn it didn't
+    /// see start ([`crate::tui_context::TuiContext::backfill_agents`]): its
+    /// row, with the session it runs in and how long it has run. A row it
+    /// already has keeps its own start.
+    pub fn agent_running(&mut self, call: &str, name: &str, session: &str, ran: Duration) {
+        if !self.agents.iter().any(|a| a.call == call) {
+            let now = Instant::now();
+            self.agents.push(AgentRow {
+                call: call.to_string(),
+                name: name.to_string(),
+                started: now.checked_sub(ran).unwrap_or(now),
+                activity: None,
+                cancelling: false,
+                session: None,
+            });
+        }
+        self.agent_session(call, session);
+    }
+
+    /// The sessions of the background agents the host last listed.
+    pub fn background_sessions(&self) -> impl Iterator<Item = &str> {
+        self.background_agents
+            .iter()
+            .filter_map(|a| a.session_id.as_deref())
+    }
+
     /// The sub-agent of `call` runs in `session`: its turn there has
     /// started.
     pub fn agent_session(&mut self, call: &str, session: &str) {

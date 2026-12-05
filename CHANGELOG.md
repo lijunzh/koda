@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The desktop app queues a prompt while a turn runs, as Claude Code's does with ⌘↩.** Enter still adds to the running turn; ⌘↩ holds the prompt above the box, ↑ in an empty box takes the newest back to edit, and × removes one. Each goes out as its own turn once the one before completes, as Codex's and the TUI's Tab queue does; a turn stopped or failed gives them all back to the box.
 - **The desktop app's prompt box recalls earlier prompts, as Claude Code's does.** ↑ on the first line steps back through what was typed and ↓ on the last steps forward, back to what was being typed; Ctrl+R searches it, newest first. It is Koda's `history.jsonl`, the TUI's and Codex's record, so prompts typed in the TUI come up in the app and the other way round. The new-session page has it too.
 
+### Fixed
+
+- **Back in the main session from a running sub-agent, the TUI's `↓` finds it again.** The TUI stopped following the main turn to open the agent's session, which dropped the turn's sub-agent rows, and nothing rebuilt them on the way back, so the panel was empty while the agent ran; a session opened or a side conversation left mid-turn had the same gap. Following a turn already running now rebuilds the rows from the server, as Codex's TUI backfills its agent list from `thread/loaded/list` on a switch. For that, `session/list` and `session/read` give a sub-agent's session `agentRole` (Codex's `Thread.agentRole`) and `status` `active` while its run goes on; it read as `notLoaded`. Found in the 0.8.9 manual tests.
+
 ## [0.8.9] - 2026-12-05
 
 ### Added
