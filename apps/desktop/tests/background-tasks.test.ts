@@ -114,4 +114,20 @@ describe("the side panel's +", () => {
       'Plan',
     ]);
   });
+
+  it('offers Plan and Background tasks only once there is something to show, as Claude does', () => {
+    const labels = (shown: { plan: boolean; background: boolean }) =>
+      addEntries(() => {}, shown).map((e) => (e.type === 'item' ? e.label : e.type));
+    expect(labels({ plan: false, background: false })).toEqual(['Changes', 'Browser', 'Files', 'Terminal', 'separator', 'Side chat']);
+    expect(labels({ plan: true, background: false })).toEqual(['Changes', 'Browser', 'Files', 'Terminal', 'separator', 'Side chat', 'Plan']);
+    expect(labels({ plan: false, background: true })).toEqual([
+      'Changes',
+      'Browser',
+      'Files',
+      'Terminal',
+      'separator',
+      'Side chat',
+      'Background tasks',
+    ]);
+  });
 });
