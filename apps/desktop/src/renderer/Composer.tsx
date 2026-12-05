@@ -57,6 +57,14 @@ interface Props {
 
 const NO_COMMANDS: readonly Command[] = [];
 
+/** A prompt queued for after the running turn: what shows, and what goes. */
+interface Queued {
+  id: number;
+  text: string;
+  input: UserInput[];
+}
+let nextQueued = 1;
+
 /** The status line while Koda waits on you, in the TUI's words. */
 function waitingLabel(method: string): string {
   switch (method) {
@@ -98,6 +106,10 @@ export function Composer({
   const [pending, setPending] = useState(false);
   // Text added to a running turn that the model hasn't taken yet.
   const [steers, setSteers] = useState<SentSteer[]>([]);
+  // Prompts queued with ⌘↩ while a turn runs, as Claude Code's desktop app
+  // queues them and Codex's Tab does: each goes out as its own turn once the
+  // one before completes; a turn stopped or failed gives them all back.
+  const [queued, setQueued] = useState<Queued[]>([]);
   const box = useRef<HTMLTextAreaElement>(null);
   const now = useClock(running !== undefined);
   const attach = useAttachments({ sessionId }, box);
@@ -154,6 +166,48 @@ export function Composer({
       setError((e as Error).message);
     }
   };
+
+  /** ⌘↩: hold what is typed for after the running turn. */
+  const queue = () => {
+    const prompt = text.trim();
+    const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
+    if (!input.length) return;
+    if (prompt) recallHistory.remember(prompt, sessionId);
+    const held = attach.clear();
+    const names = held.attachments.map((a) => a.name).join(', ');
+    setQueued((now) => [...now, { id: nextQueued++, text: prompt || names, input }]);
+    setText('');
+    setError(null);
+  };
+
+  // A turn that ends sends the next queued prompt if it completed, and gives
+  // them all back to the box if it was stopped or failed, as the TUI does.
+  const endedTurn = useRef<string | null>(null);
+  useEffect(() => {
+    if (running) {
+      endedTurn.current = running.id;
+      return;
+    }
+    const id = endedTurn.current;
+    const turn = id ? turns.find((t) => t.id === id) : undefined;
+    // Not over yet as the transcript has it: wait for its status.
+    if (!turn || turn.status === 'inProgress') return;
+    endedTurn.current = null;
+    if (!queued.length) return;
+    if (turn.status === 'completed') {
+      const [next, ...rest] = queued;
+      setQueued(rest);
+      void call('turn/start', { sessionId, input: prepare ? prepare(next.input) : next.input }).catch((e: Error) => {
+        setQueued((now) => [next, ...now]);
+        setError(e.message);
+      });
+    } else {
+      setQueued([]);
+      setText((draft) => [...queued.map((q) => q.text), draft].filter((t) => t.trim()).join('\n\n'));
+    }
+    // Only the turn's end decides: `queued` is read as it stands then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running?.id, turns]);
 
   // A turn that was stopped or failed gives back the text it never took.
   useEffect(() => {
@@ -245,6 +299,23 @@ export function Composer({
           {running.startedAt ? <span className="meta"> {workedFor(Math.max(0, now - running.startedAt * 1000))}</span> : null}
         </div>
       )}
+      {queued.length > 0 && (
+        <ul className="queued" data-testid="queued" aria-label="Queued: each goes out once the turn before it completes">
+          {queued.map((q) => (
+            <li key={q.id}>
+              <span className="queued-text">{q.text}</span>
+              <button
+                className="icon-button"
+                aria-label="Remove queued message"
+                title="Remove"
+                onClick={() => setQueued((now) => now.filter((x) => x.id !== q.id))}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {waitingSteers.length > 0 && (
         <ul className="steers-waiting" data-testid="steers-waiting" aria-label="Koda reads these at its next step">
           {waitingSteers.map((steer) => (
@@ -263,7 +334,7 @@ export function Composer({
           ref={box}
           value={text}
           rows={1}
-          placeholder={running ? 'Add to what Koda is doing…' : (offered ?? placeholder ?? 'Ask Koda…')}
+          placeholder={running ? 'Add to what Koda is doing… ⌘↩ to queue' : (offered ?? placeholder ?? 'Ask Koda…')}
           data-suggestion={offered ?? undefined}
           aria-label={label ?? 'Prompt'}
           onPaste={attach.onPaste}
@@ -291,6 +362,21 @@ export function Composer({
                 setText(listed.text);
                 setCursorAt(listed.cursor);
               }
+              return;
+            }
+            // ↑ in an empty box takes the newest queued prompt back to edit, as Claude Code's Up does.
+            if (e.key === 'ArrowUp' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && queued.length && !text) {
+              e.preventDefault();
+              const last = queued[queued.length - 1];
+              setQueued(queued.slice(0, -1));
+              setText(last.text);
+              setCursorAt(last.text.length);
+              return;
+            }
+            // ⌘↩ while a turn runs queues the prompt for after it.
+            if (e.key === 'Enter' && e.metaKey && !e.nativeEvent.isComposing && running) {
+              e.preventDefault();
+              queue();
               return;
             }
             if (recallHistory.key(e, text)) return;

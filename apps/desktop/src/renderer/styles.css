@@ -831,6 +831,31 @@ textarea {
   font-size: 13px;
   margin-bottom: 6px;
 }
+/* Prompts queued for after the turn (⌘↩), as Claude Code's: grey, each removable */
+.queued {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.queued li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-left: 2px dashed var(--border);
+  padding-left: 8px;
+  margin-bottom: 4px;
+}
+.queued-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
 /* Text added to the running turn that the model hasn't read yet. */
 .steers-waiting {
   list-style: none;
