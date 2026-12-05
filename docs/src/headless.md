@@ -322,7 +322,8 @@ choice in `~/.config/koda/config.toml`, as `codex exec` starts from
 takes none of the saved model). Whichever provider runs, its endpoint comes
 from `[model_providers.<id>] base_url` unless `--base-url` names one.
 
-A resumed run keeps the session's own provider, endpoint and model, as
+A resumed run keeps the session's own provider, endpoint, model and
+reasoning effort (unless `--model` names another or `--effort` sets one), as
 `codex exec resume` does: a model chosen by alias (`claude-opus`) moves to its
 line's newest. `--provider`, `--base-url` or `--model` override them for this
 run and from then on.

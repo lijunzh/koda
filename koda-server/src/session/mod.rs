@@ -47,6 +47,36 @@ mod asking;
 mod goal_loop;
 mod sink;
 mod suggestion;
+/// The session-metadata key a session's reasoning effort is kept under,
+/// "" for none, as Codex keeps a thread's effort with its model.
+const EFFORT_KEY: &str = "reasoning_effort";
+
+/// The effort session `id` last ran with: `Some(None)` for none, `None`
+/// when it was never stored (a session from before 0.9.0).
+async fn stored_effort(db: &Database, id: &str) -> Option<Option<String>> {
+    use koda_state::session_store::SessionStore;
+    match db.get_metadata(id, EFFORT_KEY).await {
+        Ok(stored) => stored.map(|level| (!level.is_empty()).then_some(level)),
+        Err(e) => {
+            tracing::warn!("couldn't read session {id}'s effort: {e:#}");
+            None
+        }
+    }
+}
+
+/// Keep `config`'s effort with session `id`, for its resume and its forks.
+async fn store_effort(db: &Database, id: &str, config: &KodaConfig) -> Result<(), ErrorObject> {
+    use koda_state::session_store::SessionStore;
+    let level = config
+        .model_settings
+        .reasoning_effort
+        .as_deref()
+        .unwrap_or("");
+    db.set_metadata(id, EFFORT_KEY, level)
+        .await
+        .map_err(|e| internal(format!("couldn't record the effort: {e:#}")))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -294,6 +324,8 @@ pub(crate) async fn open(
     } = context;
 
     let resumed = resume.is_some();
+    // Whether a resumed session runs on its own model (set below).
+    let mut own_model = false;
     let loaded = crate::config_file::load(&context_file)?;
     // A new session starts in the file's mode (with `--mode` over it), else
     // the host's.
@@ -325,6 +357,9 @@ pub(crate) async fn open(
         // A provider the client doesn't name is the session's own, with its
         // endpoint, whether or not it names a model; `koda exec resume
         // --model` once fell back to the host's provider.
+        // The session's own model, unless the client names another: then
+        // its stored effort, which was chosen for that model, stays behind.
+        own_model = choice.model.is_none();
         if choice.provider.is_none() {
             choice.provider = stored.provider;
             choice.base_url = choice.base_url.or(stored.base_url);
@@ -349,6 +384,15 @@ pub(crate) async fn open(
     // The file's effort, window, retries and timeouts, now that the
     // provider is known, before the provider is asked for its window.
     crate::config_file::apply_settings(&mut config, &loaded);
+    // A resumed session keeps the effort it last ran with, as Codex's
+    // `thread/resume` applies the thread's stored effort with its model,
+    // unless the client names another model or the run its own effort.
+    if let Some(id) = resume.as_deref().filter(|_| own_model)
+        && loaded.flag_value("model_reasoning_effort").is_none()
+        && let Some(stored) = stored_effort(&db, id).await
+    {
+        config.model_settings.reasoning_effort = stored;
+    }
     // The run's effort and thinking budget were asked for the model the run
     // starts with, so its first session refuses one that model doesn't take,
     // as Codex refuses an effort asked for a model. A later session on
@@ -389,6 +433,7 @@ pub(crate) async fn open(
     )
     .await
     .map_err(|e| internal(format!("couldn't record the session's model: {e:#}")))?;
+    store_effort(&db, &id, &config).await?;
 
     // Every session's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
@@ -922,6 +967,7 @@ impl SessionTask {
             }
             None => false,
         };
+        let effort_changed = params.effort.is_some();
         if let Some(effort) = params.effort {
             next.model_settings.reasoning_effort = Some(effort);
         }
@@ -946,6 +992,9 @@ impl SessionTask {
                 .set_session_mode(&id, asked.as_str())
                 .await
                 .map_err(|e| internal(format!("couldn't record the mode: {e:#}")))?;
+        }
+        if model_changed || effort_changed {
+            store_effort(&self.session.db, &id, &next).await?;
         }
         self.config = next;
         self.alias = alias;

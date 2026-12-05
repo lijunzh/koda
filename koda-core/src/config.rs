@@ -225,6 +225,10 @@ pub struct KodaConfig {
     /// or the agent JSON's `max_context_tokens`). When set it wins over the
     /// model table and the provider probe, and survives model switches.
     pub context_override: Option<usize>,
+    /// An output cap the agent file pinned (`max_tokens`). A model switch
+    /// goes back to it, so the new model's provider fills in its own cap
+    /// rather than the old model's staying ([`Self::recalculate_model_derived`]).
+    pub output_cap_override: Option<u32>,
     /// Directory containing agent JSON configs.
     pub agents_dir: PathBuf,
     /// Model-specific settings (max_tokens, temperature, etc.).
@@ -467,6 +471,7 @@ impl KodaConfig {
             model: model.clone(),
             max_context_tokens,
             context_override,
+            output_cap_override: agent.max_tokens,
             agents_dir,
             model_settings: settings,
             max_iterations,
@@ -574,6 +579,7 @@ impl KodaConfig {
             cfg.model_settings.max_context_tokens = window;
         }
         if let Some(cap) = agent.max_tokens {
+            cfg.output_cap_override = Some(cap);
             cfg.model_settings.max_tokens = Some(cap);
         }
         if let Some(t) = agent.temperature {
@@ -675,7 +681,8 @@ impl KodaConfig {
     /// Call this whenever `self.model` or `self.provider_type` changes to keep
     /// the context window in sync with the new model.
     /// Uses the hardcoded lookup table as a synchronous fallback, unless the
-    /// user pinned a window ([`Self::context_override`]).
+    /// user pinned a window ([`Self::context_override`]); the output cap goes
+    /// back to a pinned one ([`Self::output_cap_override`]).
     /// For API-sourced values, call `apply_provider_capabilities` after this.
     pub fn recalculate_model_derived(&mut self) {
         let new_ctx = self
@@ -683,6 +690,9 @@ impl KodaConfig {
             .unwrap_or_else(|| crate::model_context::context_window_for_model(&self.model));
         self.max_context_tokens = new_ctx;
         self.model_settings.max_context_tokens = new_ctx;
+        // The output cap the provider reported was the old model's: back to
+        // a pinned one, or none until the new model's provider says.
+        self.model_settings.max_tokens = self.output_cap_override;
     }
 
     /// Take what `parent` found out about its model when this config runs
@@ -897,6 +907,7 @@ impl KodaConfig {
             provider_type,
             max_context_tokens,
             context_override: None,
+            output_cap_override: None,
             agents_dir: PathBuf::from(PROJECT_AGENTS_DIR),
             model_settings,
             max_iterations: crate::loop_guard::MAX_ITERATIONS_DEFAULT,
@@ -1775,6 +1786,35 @@ mod tests {
         let mut elsewhere = child();
         elsewhere.base_url = "http://other:1234/v1".into();
         assert!(!elsewhere.inherit_model_facts(&parent));
+    }
+
+    /// A model switch drops the old model's reported output cap, so the new
+    /// model's provider fills in its own: Haiku 5.5's 128,000 would
+    /// otherwise go to a model that takes 64,000. A cap the agent file
+    /// pinned stays.
+    #[test]
+    fn a_model_switch_takes_the_new_models_output_cap() {
+        let with_cap = |cap: usize| crate::providers::ModelCapabilities {
+            context_window: None,
+            max_output_tokens: Some(cap),
+            vision: None,
+            tool_result_images: None,
+        };
+        let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        config.apply_provider_capabilities(&with_cap(128_000));
+        assert_eq!(config.model_settings.max_tokens, Some(128_000));
+        config.model = "claude-haiku-4-5".into();
+        config.recalculate_model_derived();
+        config.apply_provider_capabilities(&with_cap(64_000));
+        assert_eq!(config.model_settings.max_tokens, Some(64_000));
+
+        let mut pinned = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        pinned.output_cap_override = Some(8_192);
+        pinned.model_settings.max_tokens = Some(8_192);
+        pinned.model = "claude-haiku-4-5".into();
+        pinned.recalculate_model_derived();
+        pinned.apply_provider_capabilities(&with_cap(64_000));
+        assert_eq!(pinned.model_settings.max_tokens, Some(8_192));
     }
 
     #[test]

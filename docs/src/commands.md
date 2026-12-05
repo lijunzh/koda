@@ -128,7 +128,8 @@ new files git doesn't track yet, as Codex's `/diff` includes them. Then offers:
 ```
 
 Named `/sessions` before; that name still works and says the new one. A
-resumed session reopens on its own provider and model, as in Codex.
+resumed session reopens on its own provider, model and reasoning effort, as
+in Codex.
 
 In the picker, as in Codex's: **Tab** shows the archived sessions instead
 (Tab again goes back), and Enter on one brings it back and opens it;
