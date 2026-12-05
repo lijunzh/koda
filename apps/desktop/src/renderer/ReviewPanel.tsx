@@ -22,7 +22,7 @@ import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessag
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
 import { findMatches, type Match, pieces } from './find';
-import { ChangesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type ChangesPrefs, loadChangesPrefs, saveChangesPrefs } from './prefs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
 import { EmptyPane } from './EmptyPane';
@@ -383,12 +383,11 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
         </div>
       )}
       {!turn && tree && tree.files.length === 0 && (
-        <EmptyPane icon={<ChangesIcon />}>No changes against {tree.baseRef ?? 'the last commit'}.</EmptyPane>
+        <EmptyPane title="No changes to show">Nothing differs from {tree.baseRef ?? 'the last commit'}.</EmptyPane>
       )}
       {!heading && (
-        <EmptyPane icon={<ChangesIcon />}>
-          {cwd && working.error ? working.error : 'No changes to show.'} Outside a git repository, only Koda's own edits show
-          here, by turn.
+        <EmptyPane title={cwd && working.error ? working.error : 'No changes to show'}>
+          Outside a git repository, only Koda's own edits show here, by turn.
         </EmptyPane>
       )}
       {walk && (
