@@ -19,6 +19,7 @@ mod e2e_background_agent_test;
 mod e2e_safety_test;
 mod e2e_skills_test;
 mod e2e_sub_agent_trust_test;
+mod e2e_sub_agent_window_test;
 mod e2e_sub_agent_workspace_test;
 mod e2e_test;
 mod e2e_tools_test;

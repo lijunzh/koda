@@ -604,6 +604,15 @@ pub(crate) async fn prepare(
     };
 
     let provider = crate::providers::create_provider(&sub_config.provider_settings());
+    // What the model is: the parent's findings when it runs the parent's
+    // model, as a Codex sub-agent shares its parent's model info; otherwise
+    // its own provider's answer, as the main session's is asked.
+    let mut sub_config = sub_config;
+    if !sub_config.inherit_model_facts(parent_config) {
+        sub_config
+            .query_and_apply_capabilities(provider.as_ref())
+            .await;
+    }
     // A sub-agent writes in the project, like the main agent and like
     // Claude Code's and Codex's sub-agents, so its edits land where the user
     // expects; what would ask for the main agent asks for it too. An
