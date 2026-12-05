@@ -7,6 +7,7 @@ import type {
   LoopCapParams,
   McpServerElicitationRequestParams,
   ToolCallApprovalParams,
+  ToolCallApprovalResponse,
   UserInputParams,
 } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
@@ -49,6 +50,28 @@ export function without(pending: readonly Pending[], id: number | string): reado
 /** The requests of session `sessionId`. */
 export function forSession(pending: readonly Pending[], sessionId: string): Pending[] {
   return pending.filter((p) => p.params.sessionId === sessionId);
+}
+
+/**
+ * A network request's answers, as Claude Code words them: "Yes" lets the
+ * host through for the rest of the session, and "Yes, and don't ask again"
+ * saves it for good, Codex's `applyNetworkPolicyAmendment` with the allow
+ * the request proposes. Null for any other request, or one that proposes
+ * no allow.
+ */
+export function networkAnswers(params: ToolCallApprovalParams): {
+  host: string;
+  yes: ToolCallApprovalResponse;
+  always: ToolCallApprovalResponse;
+} | null {
+  const host = params.networkApprovalContext?.host;
+  const allow = (params.proposedNetworkPolicyAmendments ?? []).find((a) => a.action === 'allow' && a.host === host);
+  if (!host || !allow) return null;
+  return {
+    host,
+    yes: { decision: params.allowForSession ? 'acceptForSession' : 'accept' },
+    always: { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: allow } } },
+  };
 }
 
 /**

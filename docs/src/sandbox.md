@@ -285,15 +285,26 @@ proxy does. The question is the command's own, with the host:
 
 ```
   Bash  Network access to docs.rs:443 (not on the allow-list)
-  [y] approve  [s] docs.rs this session  [n] reject  [f] feedback  [esc] stop
+  [y] approve  [s] docs.rs this session  [a] docs.rs always  [n] reject  [f] feedback  [esc] stop
 ```
 
 - **`y`** lets this connection through. The next connection to the host
   asks again; connections opened while the question is up share its answer.
 - **`s`** lets every later connection to the host, on that protocol and
   port, through for the session.
+- **`a`** allows the host for good, as Claude Code's "Yes, and don't ask
+  again": it's saved to `[sandbox.network.domains]` in your config file
+  (Codex's `applyNetworkPolicyAmendment`; Codex saves a rule file instead),
+  every session running now stops asking about it, and later sessions read
+  it from the file.
 - **`n`** refuses it and stops the command, and the model is told the
   network access was denied.
+
+The desktop app words the same question as Claude Code's: **Yes** lets the
+host through for the rest of the session, and **Yes, and don't ask again
+for `docs.rs`** saves it. **Settings > Network** lists the hosts allowed or
+refused for good; **Remove** makes commands ask about one again in sessions
+that start from then.
 
 The question belongs to the command that opened the connection when exactly
 one command (`Bash`, `Monitor` or `Cargo`, a sub-agent's included) is

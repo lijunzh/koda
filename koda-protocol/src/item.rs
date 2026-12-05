@@ -488,6 +488,11 @@ pub struct ToolCallApprovalParams {
     /// allows the host for the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_approval_context: Option<NetworkApprovalContext>,
+    /// What "don't ask again" may save for the host, as Codex's
+    /// `proposedNetworkPolicyAmendments`: allowing it, and refusing it,
+    /// for good. Answered with `applyNetworkPolicyAmendment`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposed_network_policy_amendments: Vec<NetworkPolicyAmendment>,
     /// The sub-agent asking, when it isn't the main agent. Koda's own: Codex
     /// heads a sub-agent's request with its thread, and Claude Code names the
     /// sub-agent. A background agent may ask while no turn runs; `turnId` is
@@ -504,6 +509,25 @@ pub struct NetworkApprovalContext {
     pub host: String,
     /// How the connection came in.
     pub protocol: NetworkApprovalProtocol,
+}
+
+/// A host allowed or refused for good, as Codex's `NetworkPolicyAmendment`.
+/// Koda saves it to `[sandbox.network.domains]` in `config.toml` (Codex
+/// appends a `network_rule` to its rules file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkPolicyAmendment {
+    /// The host, without its port.
+    pub host: String,
+    pub action: NetworkPolicyRuleAction,
+}
+
+/// Allow or refuse, as Codex's `NetworkPolicyRuleAction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkPolicyRuleAction {
+    Allow,
+    Deny,
 }
 
 /// How a connection to a host came in, as Codex names it.
@@ -540,9 +564,11 @@ pub struct ToolCallApprovalResponse {
 
 /// Yes or no to a tool call, as Codex answers a command or file-change
 /// approval: `"accept"`, `"acceptForSession"`, `"decline"`, `"cancel"`, or
-/// Koda's own `{"declineWithFeedback": {"feedback": "..."}}`. Codex's
-/// policy amendments (`acceptWithExecpolicyAmendment`,
-/// `applyNetworkPolicyAmendment`) aren't taken.
+/// Koda's own `{"declineWithFeedback": {"feedback": "..."}}`, or for a
+/// network request Codex's `{"applyNetworkPolicyAmendment":
+/// {"networkPolicyAmendment": {"host": "...", "action": "allow"}}}`, which
+/// saves the host for good. Codex's `acceptWithExecpolicyAmendment` isn't
+/// taken: a command's yes for the session covers its prefix instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalDecision {
@@ -551,6 +577,14 @@ pub enum ApprovalDecision {
     /// Run it, and the same command or file again this session; only when
     /// the request says `allowForSession`.
     AcceptForSession,
+    /// Save the host's rule for good, as Codex's
+    /// `applyNetworkPolicyAmendment`: allowing it runs the command, refusing
+    /// it declines. Only for a network request, with one of its
+    /// `proposedNetworkPolicyAmendments`.
+    #[serde(rename_all = "camelCase")]
+    ApplyNetworkPolicyAmendment {
+        network_policy_amendment: NetworkPolicyAmendment,
+    },
     /// Don't run it; the turn goes on.
     Decline,
     /// Don't run it, and stop: the turn is interrupted, or, for a

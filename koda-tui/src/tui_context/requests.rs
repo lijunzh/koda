@@ -95,6 +95,7 @@ impl TuiContext {
         let MenuContent::Approval {
             id,
             allow_for_session,
+            always,
             ..
         } = &self.menu
         else {
@@ -108,13 +109,24 @@ impl TuiContext {
         {
             return false;
         }
-        let decision = match key.code {
-            KeyCode::Char('y' | 'Y') => ApprovalDecision::Accept,
-            KeyCode::Char('s' | 'S') if *allow_for_session => ApprovalDecision::AcceptForSession,
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => ApprovalDecision::Decline,
-            // Anything else is held, so a stray key can't type into the
-            // prompt behind the dialog.
-            _ => return true,
+        let decision = match (key.code, always) {
+            // A host for good: Claude Code's "Yes, and don't ask again".
+            (KeyCode::Char('a' | 'A'), Some(amendment)) => {
+                ApprovalDecision::ApplyNetworkPolicyAmendment {
+                    network_policy_amendment: amendment.clone(),
+                }
+            }
+            (code, _) => match code {
+                KeyCode::Char('y' | 'Y') => ApprovalDecision::Accept,
+                KeyCode::Char('s' | 'S') if *allow_for_session => {
+                    ApprovalDecision::AcceptForSession
+                }
+
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => ApprovalDecision::Decline,
+                // Anything else is held, so a stray key can't type into the
+                // prompt behind the dialog.
+                _ => return true,
+            },
         };
         let id = id.clone();
         self.menu = MenuContent::None;

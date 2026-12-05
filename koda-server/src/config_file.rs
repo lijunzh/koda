@@ -437,6 +437,13 @@ pub(crate) fn write(
             ConfigError::UnknownKey(key) => unknown_key(&key),
             other => internal(format!("couldn't save the config: {other}")),
         })?;
+    // Hosts allowed or refused for good reach every session running now.
+    if edits
+        .iter()
+        .any(|edit| edit.key_path.starts_with("sandbox.network"))
+    {
+        remember_hosts(&saved);
+    }
     // A `-c` value for a written key wins until Koda restarts, as Codex
     // reports with `okOverridden`.
     let flagged = saved.flag_key_paths();
@@ -465,6 +472,58 @@ pub(crate) fn write(
         config: values(&saved),
         overridden_metadata,
     })
+}
+
+/// `[sandbox.network.domains]` as `saved` has it, for every session in the
+/// process ([`koda_core::network_approval::remember_hosts`]).
+fn remember_hosts(saved: &Loaded) {
+    koda_core::network_approval::remember_hosts(saved.config.sandbox.network.domains.iter().map(
+        |(host, permission)| {
+            (
+                host.clone(),
+                *permission == koda_config::DomainPermission::Allow,
+            )
+        },
+    ));
+}
+
+/// Save `host` as allowed or refused for good in `[sandbox.network.domains]`,
+/// as a network approval's "don't ask again" answers (Codex's network
+/// policy amendment, which Codex saves as a `network_rule`). The table is
+/// written whole: a host has dots, which a key path splits on.
+pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<(), ErrorObject> {
+    use koda_protocol::config::{ConfigEdit, MergeStrategy};
+    let loaded = load(file)?;
+    let mut domains: serde_json::Map<String, Value> = loaded
+        .config
+        .sandbox
+        .network
+        .domains
+        .iter()
+        .map(|(pattern, permission)| {
+            let word = match permission {
+                koda_config::DomainPermission::Allow => "allow",
+                koda_config::DomainPermission::Deny => "deny",
+            };
+            (pattern.clone(), json!(word))
+        })
+        .collect();
+    domains.insert(
+        host.to_ascii_lowercase(),
+        json!(if allow { "allow" } else { "deny" }),
+    );
+    write(
+        file,
+        ConfigBatchWriteParams {
+            edits: vec![ConfigEdit {
+                key_path: "sandbox.network.domains".into(),
+                value: Value::Object(domains),
+                merge_strategy: MergeStrategy::Replace,
+            }],
+            expected_version: None,
+        },
+    )
+    .map(|_| ())
 }
 
 fn unknown_key(key_path: &str) -> ErrorObject {
@@ -674,6 +733,37 @@ mod tests {
         .unwrap();
         assert_eq!(cleared.config.model_auto_compact_token_limit, None);
         assert_eq!(auto_compact_limit(&load(&file).unwrap().config), None);
+    }
+
+    /// A network approval's "don't ask again" saves the host as one key of
+    /// `[sandbox.network.domains]` (its dots kept), next to what was there,
+    /// and every session in the process takes it.
+    #[tokio::test]
+    async fn a_host_is_saved_for_good() {
+        let (_dir, _db, file) = scratch().await;
+        std::fs::write(
+            file.path(),
+            "[sandbox.network.domains]\n\"*.crates.io\" = \"allow\"\n",
+        )
+        .unwrap();
+        save_host(&file, "GitHub.com", true).unwrap();
+        save_host(&file, "tracker.example", false).unwrap();
+        let loaded = load(&file).unwrap();
+        let domains = &loaded.config.sandbox.network.domains;
+        assert_eq!(
+            domains.get("github.com"),
+            Some(&koda_config::DomainPermission::Allow)
+        );
+        assert_eq!(
+            domains.get("tracker.example"),
+            Some(&koda_config::DomainPermission::Deny)
+        );
+        assert_eq!(
+            domains.get("*.crates.io"),
+            Some(&koda_config::DomainPermission::Allow)
+        );
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("\"github.com\" = \"allow\""), "{text}");
     }
 
     /// A vault that can't be used is left out of the session, with the

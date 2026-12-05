@@ -21,10 +21,17 @@
 //!
 //! With nobody to ask (a headless run), the host is refused and the
 //! command goes on without it.
+//!
+//! - **"Don't ask again"** (Codex's network policy amendment): the host
+//!   saves to `[sandbox.network.domains]`, read by sessions that start
+//!   later, and [`remember_hosts`](crate::network_approval::remember_hosts) gives it to every session running in this
+//!   process at once, as Codex adds it to the running proxy
+//!   (`apply_network_rule_and_persist`). Allowed for every port; refused
+//!   without asking.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use koda_sandbox::{HostAsker, NetworkProtocol};
 use tokio::sync::watch;
@@ -32,6 +39,30 @@ use tokio_util::sync::CancellationToken;
 
 use crate::approval_flow::Approver;
 use crate::engine::ApprovalDecision;
+
+/// Hosts allowed (`true`) or refused (`false`) for good since this process
+/// started: `[sandbox.network.domains]` as the host last wrote it.
+fn remembered() -> &'static RwLock<HashMap<String, bool>> {
+    static HOSTS: OnceLock<RwLock<HashMap<String, bool>>> = OnceLock::new();
+    HOSTS.get_or_init(Default::default)
+}
+
+/// Replace what every session in the process knows of the hosts allowed or
+/// refused for good, after `[sandbox.network.domains]` was written. Hosts
+/// are lowercased.
+pub fn remember_hosts(hosts: impl IntoIterator<Item = (String, bool)>) {
+    if let Ok(mut known) = remembered().write() {
+        *known = hosts
+            .into_iter()
+            .map(|(host, allow)| (host.to_ascii_lowercase(), allow))
+            .collect();
+    }
+}
+
+/// Whether `host` was allowed or refused for good since the process started.
+fn remembered_host(host: &str) -> Option<bool> {
+    remembered().read().ok()?.get(host).copied()
+}
 
 /// A request to reach a host that isn't on the allow-list.
 #[derive(Debug, Clone)]
@@ -260,6 +291,9 @@ impl NetworkApprovals {
 #[async_trait::async_trait]
 impl HostAsker for NetworkApprovals {
     async fn allow(&self, host: &str, port: u16, protocol: NetworkProtocol) -> bool {
+        if let Some(allowed) = remembered_host(host) {
+            return allowed;
+        }
         let key = host_key(host, port, protocol);
         if self.allowed_for_session(&key) {
             return true;
@@ -342,6 +376,29 @@ mod tests {
     }
 
     const HTTPS: NetworkProtocol = NetworkProtocol::Https;
+
+    /// A host allowed or refused for good is answered without asking, on any
+    /// port, in every session of the process (`remember_hosts`), as Codex's
+    /// network rules apply to its running proxy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_decided_for_good_is_answered_without_asking() {
+        remember_hosts([
+            ("Always.Example".to_string(), true),
+            ("never.example".to_string(), false),
+        ]);
+        let (other, _) = approvals(ApprovalDecision::Reject);
+        let (session, answers) = approvals(ApprovalDecision::Reject);
+        assert!(session.allow("always.example", 443, HTTPS).await);
+        assert!(
+            session
+                .allow("always.example", 22, NetworkProtocol::Socks5Tcp)
+                .await
+        );
+        assert!(other.allow("always.example", 443, HTTPS).await);
+        assert!(!session.allow("never.example", 443, HTTPS).await);
+        assert!(answers.asked.lock().unwrap().is_empty(), "nobody is asked");
+        remember_hosts([]);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_yes_lets_one_connection_through_and_the_next_asks_again() {

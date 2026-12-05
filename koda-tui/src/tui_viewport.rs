@@ -453,6 +453,7 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             detail,
             allow_for_session,
             session_label,
+            always,
             agent,
             background,
             ..
@@ -503,6 +504,15 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
                     Span::styled("[s]", Style::default().fg(Color::Green)),
                     Span::styled(
                         format!(" {}  ", session_label.as_deref().unwrap_or("this session")),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ]);
+            }
+            if let Some(always) = always {
+                keys.extend([
+                    Span::styled("[a]", Style::default().fg(Color::Green)),
+                    Span::styled(
+                        format!(" {} always  ", always.host),
                         Style::default().fg(Color::DarkGray),
                     ),
                 ]);

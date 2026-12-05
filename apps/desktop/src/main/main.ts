@@ -44,6 +44,7 @@ import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
 import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
+import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
   archiveSession,
   deleteSession,
@@ -357,6 +358,9 @@ async function main() {
   // Where sessions compact, which the Context card's menu sets in config.toml.
   ipcMain.handle('koda:autoCompactLimit', guarded(() => readAutoCompactLimit(vaultDeps)));
   ipcMain.handle('koda:setAutoCompactLimit', guarded((sent: unknown) => setAutoCompactLimit(vaultDeps, sent)));
+  // The hosts allowed or refused for good, which Settings lists and removes.
+  ipcMain.handle('koda:networkHosts', guarded(() => readNetworkHosts(vaultDeps)));
+  ipcMain.handle('koda:removeNetworkHost', guarded((sent: unknown) => removeNetworkHost(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
   const folderDeps: FolderDeps = {
     request: (method, params) => conn.request(method, params),

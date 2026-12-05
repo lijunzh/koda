@@ -73,6 +73,14 @@ pub(crate) fn show_request(
                 detail: params.detail.clone(),
                 allow_for_session: params.allow_for_session,
                 session_label: session_label(params),
+                always: params
+                    .proposed_network_policy_amendments
+                    .iter()
+                    .find(|amendment| {
+                        amendment.action
+                            == koda_client::protocol::item::NetworkPolicyRuleAction::Allow
+                    })
+                    .cloned(),
                 agent: params.agent.as_ref().map(|agent| match &agent.id {
                     Some(id) => format!("{} {id}", agent.name),
                     None => agent.name.clone(),
