@@ -30,6 +30,8 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/memory/read',
   // Koda's notes, edited whole: the server picks the file, the page only the text.
   'session/memory/write',
+  // `/memory add` and `/memory global`: one note, as the TUI saves it.
+  'session/memory/add',
   'session/context/read',
   'turn/interrupt',
   'modelProvider/list',

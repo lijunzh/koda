@@ -40,7 +40,6 @@ describe('relay', () => {
       'webSearch/apiKey/set',
       'mcpServer/oauth/login',
       'session/delete',
-      'session/memory/add',
       'feedback/save',
       'serve/stop',
       'initialize',
