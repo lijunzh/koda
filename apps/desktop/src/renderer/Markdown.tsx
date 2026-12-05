@@ -3,10 +3,30 @@
 // is split into chunks at block boundaries and finished chunks are kept, so
 // a streaming reply re-parses only its last chunk on each update (from the
 // Electron spike).
-import { memo, type ReactNode, useRef, useState } from 'react';
+import { createContext, memo, type ReactNode, useContext, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
+import { filePathIn } from './filePath';
+
+/**
+ * Opening a file of the session's folder in Files, as Claude Code's desktop
+ * app does when a file path in the conversation is clicked; null where the
+ * conversation has no Files pane.
+ */
+export const OpenFile = createContext<{ open(path: string): void; folder: string | null } | null>(null);
+
+/** `children`, a button that opens `path` in Files when there is a Files pane. */
+function FileLink({ text, children }: { text: string; children: ReactNode }) {
+  const files = useContext(OpenFile);
+  const path = files ? filePathIn(text, files.folder) : null;
+  if (!files || !path) return <>{children}</>;
+  return (
+    <button className="file-link" title={`Open ${path} in Files`} onClick={() => files.open(path)}>
+      {children}
+    </button>
+  );
+}
 
 const remarkPlugins = [remarkGfm];
 const rehypePlugins = [[rehypeHighlight, { detect: false, plainText: ['diff'] }]] as never[];
@@ -54,11 +74,14 @@ const components: Components = {
   },
   code({ className, children, node: _node, ...rest }) {
     if (className?.includes('language-diff')) return <DiffText text={String(children)} />;
-    return (
+    const code = (
       <code className={className} {...rest}>
         {children}
       </code>
     );
+    // Inline code that names a file opens it in Files; a block is code.
+    const text = textOf(children);
+    return className || text.includes('\n') ? code : <FileLink text={text}>{code}</FileLink>;
   },
   // Links open in the browser (the main process allows only http and https),
   // and say where they go.
@@ -69,7 +92,20 @@ const components: Components = {
     } catch {
       // Not a full URL: shown, not followed.
     }
-    if (!host) return <span>{children}</span>;
+    // A link to a file of the folder opens it in Files.
+    if (!host) {
+      let target = href ?? '';
+      try {
+        target = decodeURI(target);
+      } catch {
+        // Kept as written.
+      }
+      return (
+        <FileLink text={target}>
+          <span>{children}</span>
+        </FileLink>
+      );
+    }
     return (
       <a href={href} target="_blank" rel="noreferrer" title={href}>
         {children}

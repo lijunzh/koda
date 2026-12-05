@@ -24,6 +24,39 @@ afterEach(async () => {
 });
 
 describe.skipIf(!koda)('the files pane', () => {
+  it('opens a file path clicked in the conversation, as Claude Code does', async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(path.join(project, 'src'), { recursive: true });
+    writeFileSync(path.join(project, 'notes.md'), 'first line\n');
+    writeFileSync(path.join(project, 'src', 'deep.ts'), 'export const x = 1;\n');
+    model = await scriptedModel([{ text: 'See `src/deep.ts:1` and [the notes](notes.md); run `npm test` after.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Where?');
+    await prompt.press('Enter');
+    const reply = page.getByTestId('agent-message').filter({ hasText: 'See' });
+    await reply.waitFor({ timeout: 30_000 });
+
+    // A command in code isn't a file; a path in code is, its line dropped.
+    expect(await reply.getByRole('button', { name: 'npm test' }).count()).toBe(0);
+    await reply.getByRole('button', { name: 'src/deep.ts:1' }).click();
+    const pane = page.getByTestId('files-pane');
+    const editor = pane.getByTestId('code-editor');
+    await expect.poll(() => editorText(editor), { timeout: 15_000 }).toBe('export const x = 1;\n');
+    // A link to a file of the folder opens it too.
+    await reply.getByRole('button', { name: 'the notes' }).click();
+    await expect.poll(() => editorText(editor)).toBe('first line\n');
+  });
+
   it('opens a file from the tree and saves what is typed', async () => {
     const home = scratch();
     homes.push(home);

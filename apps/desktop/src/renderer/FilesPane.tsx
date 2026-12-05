@@ -403,7 +403,7 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
               <FolderIcon size={31} />
             </span>
             <p>Open files appear here</p>
-            <p className="meta">Pick a file in the tree.</p>
+            <p className="meta">Pick a file in the tree, or click a file path in the conversation.</p>
           </div>
         )}
         {error && <p className="problem">{error}</p>}

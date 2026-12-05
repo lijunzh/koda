@@ -2325,6 +2325,22 @@ button.link {
 .files-empty p {
   margin: 0;
 }
+/* A file path in the conversation: opens it in Files */
+.file-link {
+  display: inline;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 3px;
+}
+.file-link:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
 /* The empty pane's picture, at Claude's size: 24 pixels drawn, light, thin */
 .files-empty .empty-icon {
   display: inline-flex;
