@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Koda takes `model_providers.<id>.<key>` ([`PROVIDERS_KEY`]),
 /// `mcp_servers.<name>`, `tui.<key>` and `sandbox.<key>`; any other is
 /// refused.
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "model",
     "model_provider",
     "model_reasoning_effort",
@@ -24,6 +24,7 @@ pub const KEYS: [&str; 14] = [
     "model_temperature",
     "model_thinking_budget",
     "model_post_turn_compact_threshold_percent",
+    "model_auto_compact_token_limit",
     "file_mentions",
     "model_input_modalities",
     "mode",
@@ -134,6 +135,10 @@ pub struct KodaConfigValues {
     /// final reply; 0 or none turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
+    /// Tokens at which a turn compacts, as Codex's; none compacts at 85%
+    /// of the window. Capped at 90% of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_auto_compact_token_limit: Option<u64>,
     /// Whether a mentioned file is sent with its contents (on when unset),
     /// or only its path.
     #[serde(default, skip_serializing_if = "Option::is_none")]

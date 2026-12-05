@@ -2477,6 +2477,15 @@
             "null"
           ]
         },
+        "model_auto_compact_token_limit": {
+          "description": "Tokens at which a turn compacts, as Codex's; none compacts at 85%\nof the window. Capped at 90% of the window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "model_context_window": {
           "description": "The context window to assume, in tokens, for a server that doesn't\nreport its own.",
           "format": "uint64",

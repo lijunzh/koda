@@ -91,6 +91,10 @@ unknown key in `-c` stops the run instead.
 # before a model call.
 # model_post_turn_compact_threshold_percent = 85
 
+# Compact once a request reaches this many tokens (Codex's setting), never past
+# 90% of the window. Unset: Koda compacts at 85%. The app's Context card sets it.
+# model_auto_compact_token_limit = 300000
+
 # false sends an @-mentioned file's path only, for the model to read
 # itself, as Codex does. Unset: true, the file's contents are sent.
 # file_mentions = false

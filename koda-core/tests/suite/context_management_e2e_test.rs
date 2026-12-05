@@ -220,6 +220,35 @@ async fn preflight_compact_fires_above_85pct_threshold() {
     );
 }
 
+/// `model_auto_compact_token_limit` moves the trigger: the same history,
+/// about 7,440 tokens and far below 85% of a 200,000 window, compacts
+/// before the call once the limit is 5,000 tokens, as Codex compacts at its
+/// limit. (The app's Context card sets it: "Auto-compact at".)
+#[tokio::test]
+async fn preflight_compact_fires_at_the_auto_compact_limit() {
+    let mut env = Env::builder().max_context_tokens(200_000).build().await;
+    env.config.auto_compact_token_limit = Some(5_000);
+    let padding = "x".repeat(1700);
+    fill_history_with_pairs(&env, 7, &padding).await;
+    env.insert_user_message("now answer the real question")
+        .await;
+    let provider = MockProvider::new(vec![
+        MockResponse::Text("SUMMARY: prior conversation about padded messages".into()),
+        MockResponse::Text("Here is the real answer.".into()),
+    ]);
+
+    let (result, events) = env.run_inference_result(&provider).await;
+    assert!(
+        result.is_ok(),
+        "inference should succeed: {:?}",
+        result.err()
+    );
+    assert!(
+        saw_preflight_compact_start(&events),
+        "a history past the limit compacts before the call; events: {events:?}"
+    );
+}
+
 /// Negative: when the gauge sits below the 85% threshold, the
 /// pre-flight path is a no-op. No compaction events fire and the
 /// provider sees the original message list.

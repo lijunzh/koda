@@ -42,9 +42,9 @@ use crate::engine::{
     Notice, RetryReason,
 };
 use crate::inference_helpers::{
-    AUTO_COMPACT_THRESHOLD, CONTEXT_WARN_THRESHOLD, ContextShape, MAX_SERVER_DELAY,
-    MIN_COMPACTABLE_DIVISOR, ModelCall, ends_with_question, estimate_subagent_preflight,
-    estimate_tokens, estimate_tool_defs, is_failed_stop, rate_limit_backoff, short_hash,
+    CONTEXT_WARN_THRESHOLD, ContextShape, MAX_SERVER_DELAY, MIN_COMPACTABLE_DIVISOR, ModelCall,
+    auto_compact_at, ends_with_question, estimate_subagent_preflight, estimate_tokens,
+    estimate_tool_defs, is_failed_stop, rate_limit_backoff, short_hash,
 };
 use crate::loop_guard::{
     LoopAction, LoopDetector, MAX_REPEATED_REPLIES, MAX_TRUNCATED_REPLIES, ReplyRepetition,
@@ -228,6 +228,7 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
             memory_context: turn.memory_context,
             messages: messages.get(1..).unwrap_or_default(),
             context_window: turn.max_context_tokens,
+            auto_compact_limit: turn.config.auto_compact_token_limit,
         });
         turn.sink.emit(EngineEvent::ContextBreakdown { breakdown });
     }
@@ -235,7 +236,11 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
     // Warn users when approaching the context limit (headless mode silently
     // drops ContextUsage events, so this Warn is the only signal they get).
     let ctx_pct = crate::context::percent_of(context_used, turn.max_context_tokens);
-    if (CONTEXT_WARN_THRESHOLD..AUTO_COMPACT_THRESHOLD).contains(&ctx_pct) {
+    let compact_at = auto_compact_at(
+        turn.max_context_tokens,
+        turn.config.auto_compact_token_limit,
+    );
+    if ctx_pct >= CONTEXT_WARN_THRESHOLD && context_used < compact_at {
         // Include analysis hints so the user knows *why* context is high.
         let mut warning = format!("Context at {ctx_pct}% — approaching limit.");
         let top = analysis.top_tool_results(2);
@@ -281,14 +286,25 @@ async fn preflight_compact_if_needed(
     context_used: usize,
 ) -> Result<Vec<ChatMessage>> {
     let ctx_pct = crate::context::percent_of(context_used, turn.max_context_tokens);
-    if ctx_pct < AUTO_COMPACT_THRESHOLD {
+    let compact_at = auto_compact_at(
+        turn.max_context_tokens,
+        turn.config.auto_compact_token_limit,
+    );
+    if context_used < compact_at {
         return Ok(messages);
     }
 
     // The system prompt and tools can't be compacted. On a window they nearly
     // fill, a compaction would free nothing and fire again on the next call.
     let history_tokens = estimate_tokens(messages.get(1..).unwrap_or_default());
-    if history_tokens < turn.max_context_tokens / MIN_COMPACTABLE_DIVISOR {
+    // With a limit set, it is the room in use: a history small beside it
+    // isn't worth compacting.
+    let room = if turn.config.auto_compact_token_limit.is_some() {
+        compact_at
+    } else {
+        turn.max_context_tokens
+    };
+    if history_tokens < room / MIN_COMPACTABLE_DIVISOR {
         tracing::info!("Pre-flight: context at {ctx_pct}% but the history is too small to compact");
         return shrink_if_over_window(turn, messages, context_used).await;
     }
@@ -562,8 +578,12 @@ async fn shrink_if_over_window(
                 });
                 turn.context_correction.store(0, Ordering::Relaxed);
                 (messages, context_used) = assemble_context(turn).await?;
-                let pct = crate::context::percent_of(context_used, turn.max_context_tokens);
-                if pct < AUTO_COMPACT_THRESHOLD {
+                if context_used
+                    < auto_compact_at(
+                        turn.max_context_tokens,
+                        turn.config.auto_compact_token_limit,
+                    )
+                {
                     break;
                 }
             }

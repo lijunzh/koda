@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lastCompactedAt, untilAutoCompact, updatedAgo } from '../src/renderer/context';
+import { autoCompactChoices, lastCompactedAt, untilAutoCompact, updatedAgo } from '../src/renderer/context';
 
 describe("the Context card's compaction lines, as Claude Code's", () => {
   it('counts what is left before the automatic compaction', () => {
@@ -26,5 +26,22 @@ describe("the Context card's compaction lines, as Claude Code's", () => {
     expect(updatedAgo(30_000)).toBe('just now');
     expect(updatedAgo(4 * 3_600_000)).toBe('4 hours ago');
     expect(updatedAgo(3 * 86_400_000)).toBe('3 days ago');
+  });
+
+  it("offers Claude's Auto-compact choices: Auto, the window and three steps below", () => {
+    const at1m = autoCompactChoices(1_000_000, 638_600, null);
+    expect(at1m.map((c) => c.label)).toEqual(['Auto', '1M', '500K', '400K', '300K']);
+    expect(at1m.find((c) => c.checked)?.label).toBe('Auto');
+    // As Claude's at 638.6K used: the steps under it would compact now.
+    expect(at1m.filter((c) => c.wouldCompactNow).map((c) => c.label)).toEqual(['500K', '400K', '300K']);
+    expect(autoCompactChoices(262_144, 10_000, 200_000).map((c) => [c.label, c.checked])).toEqual([
+      ['Auto', false],
+      ['262.1K', false],
+      ['200K', true],
+      ['150K', false],
+      ['100K', false],
+    ]);
+    // A limit from config.toml that isn't a step shows in its place.
+    expect(autoCompactChoices(1_000_000, 0, 600_000).map((c) => c.label)).toEqual(['Auto', '1M', '600K', '500K', '400K', '300K']);
   });
 });

@@ -43,6 +43,7 @@ import type { RpcId } from './koda-client';
 import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
+import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
 import {
   archiveSession,
   deleteSession,
@@ -353,6 +354,9 @@ async function main() {
   // Prompt suggestions, which Settings turns on and off in config.toml.
   ipcMain.handle('koda:promptSuggestions', guarded(() => readPromptSuggestions(vaultDeps)));
   ipcMain.handle('koda:setPromptSuggestions', guarded((sent: unknown) => setPromptSuggestions(vaultDeps, sent)));
+  // Where sessions compact, which the Context card's menu sets in config.toml.
+  ipcMain.handle('koda:autoCompactLimit', guarded(() => readAutoCompactLimit(vaultDeps)));
+  ipcMain.handle('koda:setAutoCompactLimit', guarded((sent: unknown) => setAutoCompactLimit(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
   const folderDeps: FolderDeps = {
     request: (method, params) => conn.request(method, params),
