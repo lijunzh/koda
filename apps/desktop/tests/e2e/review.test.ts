@@ -97,7 +97,8 @@ describe.skipIf(!koda)('reviewing changes', () => {
 
     // Closing the tab leaves the list of panes; Shift+Cmd+D opens Changes again, Cmd+. hides the panel.
     await side.getByRole('button', { name: 'Close Changes' }).click();
-    await side.getByRole('button', { name: /Background tasks/ }).waitFor();
+    // (Background tasks isn't listed: nothing ran in the background, as in Claude.)
+    await side.getByRole('button', { name: /Terminal/ }).waitFor();
     expect(await page.getByTestId('review').count()).toBe(0);
     await page.keyboard.press('Meta+Shift+d');
     await page.getByTestId('review').waitFor();

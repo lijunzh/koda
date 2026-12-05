@@ -27,7 +27,7 @@ import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
 import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
-import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking } from './BackgroundTasks';
+import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
 import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
@@ -220,6 +220,8 @@ export function SessionView({
   const working = useWorkingTree(selected.id, Boolean(session?.gitInfo) && !archived, transcript, diffs);
   // Its background work, kept whether the pane is open or not.
   useBackgroundTracking(selected.id, Boolean(session) && !archived);
+  // Plan and Background tasks are offered once there is something to show, as in Claude.
+  const tasks = useTasks(selected.id);
   // The blocking sub-agents running, listed with the background work, as
   // Claude Code's tasks pane lists a session's sub-agents.
   useEffect(() => {
@@ -708,6 +710,10 @@ export function SessionView({
             expanded={expanded}
             onExpand={setExpanded}
             onHide={() => setSideShown(false)}
+            shown={{
+              plan: Boolean(transcript && proposedPlan(transcript.turns)) || Boolean(controls?.plan?.length),
+              background: tasks.running.length + tasks.finished.length > 0,
+            }}
             actions={(kind) => (kind === 'background' ? <ClearFinished sessionId={selected.id} /> : (paneActions[kind] ?? null))}
             render={(kind) =>
               kind === 'browser' ? (

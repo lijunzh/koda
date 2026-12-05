@@ -165,11 +165,29 @@ export function saveWidth(storage: Pick<Storage, 'setItem' | 'removeItem'>, widt
   else storage.setItem(WIDTH_KEY, String(Math.round(width)));
 }
 
-/** The "+" menu: every pane, an open one included (it comes to the front), in Claude's groups. */
-export function addEntries(onOpen: (kind: PaneKind) => void): Entry[] {
+/** What the session has to show in the panes Claude offers only then. */
+export interface Shown {
+  plan: boolean;
+  background: boolean;
+}
+const EVERYTHING: Shown = { plan: true, background: true };
+
+/**
+ * The panes to offer: as Claude Code's, Plan and Background tasks only once
+ * the session has something to show in them ("To open Background tasks or
+ * Plan, select it from the side panel or the ⋮ menu once the session has
+ * something to show in it", its desktop docs). An open one stays open.
+ */
+export function offeredPanes(shown: Shown = EVERYTHING): typeof PANES {
+  return PANES.filter((p) => (p.kind === 'plan' ? shown.plan : p.kind === 'background' ? shown.background : true));
+}
+
+/** The "+" menu: the panes offered, an open one included (it comes to the front), in Claude's groups. */
+export function addEntries(onOpen: (kind: PaneKind) => void, shown: Shown = EVERYTHING): Entry[] {
   const entries: Entry[] = [];
-  PANES.forEach((p, i) => {
-    if (i > 0 && PANES[i - 1].group !== p.group) entries.push({ type: 'separator' });
+  const panes = offeredPanes(shown);
+  panes.forEach((p, i) => {
+    if (i > 0 && panes[i - 1].group !== p.group) entries.push({ type: 'separator' });
     entries.push({ type: 'item', id: p.kind, label: p.label, icon: p.icon, hint: p.keys || undefined, onPick: () => onOpen(p.kind) });
   });
   return entries;
@@ -192,6 +210,8 @@ interface Props {
   title?: string;
   /** What a pane shows. */
   render(kind: PaneKind): ReactNode;
+  /** Whether the session has a plan and background work to show: their panes are offered only then. */
+  shown?: Shown;
   /** The buttons the pane in front offers, at the right of the tabs. */
   actions?(kind: PaneKind): ReactNode;
 }
@@ -242,7 +262,7 @@ function placed(m: Minimized, box: Box) {
   return { left, top, width, height };
 }
 
-export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, sessionId, title, render, actions }: Props) {
+export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, sessionId, title, render, actions, shown }: Props) {
   const panel = useRef<HTMLElement>(null);
   // The popped-out panes' windows, and the state as it is now, for a window
   // the user closes (it docks its pane back).
@@ -412,7 +432,7 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
               </span>
             );
           })}
-          <MenuButton label="Open a pane" entries={addEntries(onOpen)} className="icon-button">
+          <MenuButton label="Open a pane" entries={addEntries(onOpen, shown)} className="icon-button">
             <PlusIcon />
           </MenuButton>
         </div>
@@ -505,7 +525,7 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
         // Nothing in front: what can be opened, as Claude Code lists its panes.
         <div className="side-empty">
           <div className="side-menu">
-            {PANES.map((p) => (
+            {offeredPanes(shown).map((p) => (
               <button key={p.kind} onClick={() => onOpen(p.kind)}>
                 {p.icon}
                 <span className="menu-label">{p.label}</span>
