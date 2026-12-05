@@ -651,6 +651,7 @@ impl KodaSession {
                 memory_context,
                 messages: messages.get(1..).unwrap_or_default(),
                 context_window: config.max_context_tokens,
+                auto_compact_limit: config.auto_compact_token_limit,
             },
         ))
     }

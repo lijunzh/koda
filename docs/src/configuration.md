@@ -71,6 +71,7 @@ Every key, in Codex's names where Codex has one:
 | `model_temperature` | The sampling temperature (0.0–2.0) |
 | `model_thinking_budget` | A thinking budget in tokens, for Gemini models |
 | `agent` | The agent sessions run, as `--agent` names it: a built-in, or a JSON file in `.koda/agents/` or `~/.config/koda/agents/` (default: `default`) |
+| `model_auto_compact_token_limit` | Compact once a request reaches this many tokens, never past 90% of the window (unset: 85%); the app's Context card sets it |
 | `model_post_turn_compact_threshold_percent` | Compact after a turn's final reply once this share of the window is used (1–100; 0 turns it off) |
 | `file_mentions` | `false` sends an `@` mention's path only, for the model to read, as Codex does; on by default, sending its contents as Claude Code does (see [File & image attachments](./attachments.md#mentioning-files)) |
 | `shell_search` | `false` brings back the `Grep`, `Glob` and `List` tools. On by default: the model searches with `grep` and `find` through `Bash`, which run the ugrep and bfs built into `koda`, as in Claude Code (see [Searching through the shell](./tools.md#searching-through-the-shell)) |

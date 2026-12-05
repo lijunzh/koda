@@ -44,6 +44,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         model_temperature: config.model_temperature,
         model_thinking_budget: config.model_thinking_budget,
         model_post_turn_compact_threshold_percent: config.model_post_turn_compact_threshold_percent,
+        model_auto_compact_token_limit: config.model_auto_compact_token_limit,
         file_mentions: config.file_mentions,
         prompt_suggestions: config.prompt_suggestions,
         model_input_modalities: config.model_input_modalities.as_ref().map(|list| {
@@ -164,6 +165,7 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     if let Some(percent) = file.model_post_turn_compact_threshold_percent {
         config.post_turn_compact_percent = percent.min(100);
     }
+    config.auto_compact_token_limit = auto_compact_limit(file);
     if let Some(on) = file.file_mentions {
         config.file_mentions = on;
     }
@@ -339,6 +341,14 @@ fn write_error(code: ConfigWriteErrorCode, message: impl Into<String>) -> ErrorO
     error
 }
 
+/// The file's `model_auto_compact_token_limit` as a session takes it: a
+/// positive number of tokens, or none.
+pub(crate) fn auto_compact_limit(file: &koda_config::ConfigToml) -> Option<usize> {
+    file.model_auto_compact_token_limit
+        .filter(|n| *n > 0)
+        .and_then(|n| usize::try_from(n).ok())
+}
+
 /// `config/batchWrite`: check the edits, then apply them to the file all
 /// or none. A key Koda doesn't take, or a value that doesn't fit its key,
 /// refuses the whole batch with the file unchanged. Removing a key makes a
@@ -391,6 +401,13 @@ pub(crate) fn write(
             || key_path.starts_with("sandbox.")
         {
             // The file's schema checks the type; a window must be positive.
+            if key_path == "model_auto_compact_token_limit"
+                && !(edit.value.is_null() || edit.value.as_u64().is_some_and(|n| n > 0))
+            {
+                return Err(invalid(
+                    "model_auto_compact_token_limit must be a positive number of tokens, or null for Koda's own (85% of the window)".into(),
+                ));
+            }
             if key_path == "model_context_window" && edit.value.as_u64() == Some(0) {
                 return Err(invalid(
                     "model_context_window must be a positive number of tokens".into(),
@@ -618,6 +635,45 @@ mod tests {
 
         let cleared = write(&file, batch(&[("notes_vault", Value::Null)], None)).unwrap();
         assert_eq!(cleared.config.notes_vault, None);
+    }
+
+    /// `model_auto_compact_token_limit` is written and read as Codex's, a
+    /// session takes it, and only a positive number of tokens or `null` (Koda's
+    /// own 85%) is accepted.
+    #[tokio::test]
+    async fn the_auto_compact_limit_is_written_read_and_taken() {
+        let (_dir, _db, file) = scratch().await;
+        let written = write(
+            &file,
+            batch(&[("model_auto_compact_token_limit", json!(500_000))], None),
+        )
+        .unwrap();
+        assert_eq!(written.config.model_auto_compact_token_limit, Some(500_000));
+        let loaded = load(&file).unwrap();
+        assert_eq!(auto_compact_limit(&loaded.config), Some(500_000));
+        let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        apply_settings(&mut config, &loaded);
+        assert_eq!(config.auto_compact_token_limit, Some(500_000));
+
+        for value in [json!(0), json!(-5), json!("1M")] {
+            let err = write(
+                &file,
+                batch(&[("model_auto_compact_token_limit", value.clone())], None),
+            )
+            .unwrap_err();
+            assert!(
+                err.message.contains("positive number of tokens"),
+                "{value}: {}",
+                err.message
+            );
+        }
+        let cleared = write(
+            &file,
+            batch(&[("model_auto_compact_token_limit", Value::Null)], None),
+        )
+        .unwrap();
+        assert_eq!(cleared.config.model_auto_compact_token_limit, None);
+        assert_eq!(auto_compact_limit(&load(&file).unwrap().config), None);
     }
 
     /// A vault that can't be used is left out of the session, with the

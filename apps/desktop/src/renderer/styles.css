@@ -1626,6 +1626,26 @@ textarea {
   white-space: nowrap;
   font-size: 12px;
 }
+/* Claude's "Auto-compact at" row: the limit in a small grey menu button */
+.auto-compact {
+  margin: 8px 0 4px;
+}
+.auto-compact .card-row {
+  margin: 0;
+}
+.auto-compact-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--pill);
+  border-radius: 6px;
+  padding: 2px 6px 2px 8px;
+  font-size: 13px;
+}
+.auto-compact-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
 /* "370K until auto-compact" gives way before Compact session, as Claude's */
 .compact-row > .meta {
   min-width: 0;

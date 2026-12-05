@@ -11,9 +11,20 @@
 
 use crate::providers::{ChatMessage, ToolCall};
 
-/// Context usage % at which a pre-flight auto-compact fires.
-/// Matches CC's default (~85%). Hard-coded — no config knob needed.
+/// Context usage % at which a pre-flight auto-compact fires when no limit is
+/// set ("Auto" in the app's Context card). Matches CC's default (~85%).
 pub const AUTO_COMPACT_THRESHOLD: usize = 85;
+
+/// The tokens at which a turn compacts its conversation: with no
+/// `model_auto_compact_token_limit`, [`AUTO_COMPACT_THRESHOLD`] percent of
+/// the window; with one, that limit, but never past 90% of the window, as
+/// Codex's `ModelInfo::auto_compact_token_limit` caps it.
+pub fn auto_compact_at(window: usize, limit: Option<usize>) -> usize {
+    match limit {
+        None => window * AUTO_COMPACT_THRESHOLD / 100,
+        Some(limit) => limit.min(window * 9 / 10),
+    }
+}
 
 /// A history under a window divided by this isn't worth a compaction: most of
 /// the context is then the system prompt and tools, which can't shrink.
@@ -767,6 +778,16 @@ pub(crate) async fn read_whole_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unset, Koda compacts at 85% of the window; a limit is taken as Codex
+    /// takes `model_auto_compact_token_limit`, but never past 90%.
+    #[test]
+    fn the_auto_compact_point_is_85_percent_or_the_limit_up_to_90() {
+        assert_eq!(auto_compact_at(1_000_000, None), 850_000);
+        assert_eq!(auto_compact_at(1_000_000, Some(500_000)), 500_000);
+        assert_eq!(auto_compact_at(1_000_000, Some(1_000_000)), 900_000);
+        assert_eq!(auto_compact_at(262_144, Some(200_000)), 200_000);
+    }
 
     /// Finished work beats a cancel that has fired with it; work still
     /// running loses to the cancel.

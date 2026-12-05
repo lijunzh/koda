@@ -84,6 +84,8 @@ interface KodaBridge {
   clearNotesVault(): Promise<string | null>;
   promptSuggestions(): Promise<boolean>;
   setPromptSuggestions(on: boolean): Promise<boolean>;
+  autoCompactLimit(): Promise<number | null>;
+  setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   /** Sign in to MCP server `name`: its page opens in the browser. */
   mcpSignIn(name: string): Promise<void>;
   /** Store an API key for a provider's id, or `webSearch`. */

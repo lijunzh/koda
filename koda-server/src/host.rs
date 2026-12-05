@@ -605,7 +605,23 @@ impl Host {
                 return;
             }
             ClientRequest::ConfigBatchWrite { params, .. } => {
+                let limit_written = params
+                    .edits
+                    .iter()
+                    .any(|edit| edit.key_path == "model_auto_compact_token_limit");
                 let written = crate::config_file::write(&self.context.config_file, params);
+                // The auto-compact limit holds for open sessions too, as the
+                // app's Context card sets it: now when idle, else once the
+                // turn has ended.
+                if written.is_ok()
+                    && limit_written
+                    && let Ok(loaded) = crate::config_file::load(&self.context.config_file)
+                {
+                    let limit = crate::config_file::auto_compact_limit(&loaded.config);
+                    for session in self.sessions.lock().await.values() {
+                        let _ = session.send(SessionCommand::AutoCompactLimit { limit });
+                    }
+                }
                 let _ = reply.send(written.and_then(to_json));
                 return;
             }

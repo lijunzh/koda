@@ -105,6 +105,9 @@ pub(crate) enum SessionCommand {
     /// when idle or once the running turn has ended. `done` is dropped once
     /// the session has taken them, or, during a turn, queued them.
     ReloadMcp { done: oneshot::Sender<()> },
+    /// `model_auto_compact_token_limit` written: the session compacts at it
+    /// from now when idle, or once the running turn has ended.
+    AutoCompactLimit { limit: Option<usize> },
     /// `session/goal/set`, `session/goal/get` or `session/goal/clear`.
     Goal {
         request: GoalRequest,
@@ -158,6 +161,7 @@ impl SessionCommand {
             }
             Self::Respond { .. }
             | Self::ReloadMcp { .. }
+            | Self::AutoCompactLimit { .. }
             | Self::Shutdown { .. }
             | Self::FlushHistory { .. }
             | Self::Named { .. } => {}
@@ -623,6 +627,7 @@ pub(crate) async fn open(
             pending_settings: Vec::new(),
             mcp,
             reload_mcp: false,
+            auto_compact_limit: None,
             sink,
             engine_tx,
             engine_rx,
@@ -658,6 +663,8 @@ pub(crate) struct SessionTask {
     mcp: Option<SharedMcpManager>,
     /// A `config/mcpServer/reload` arrived during the turn.
     reload_mcp: bool,
+    /// An auto-compact limit written during the turn, for once it ends.
+    auto_compact_limit: Option<Option<usize>>,
     sink: Arc<HostSink>,
     engine_tx: mpsc::Sender<EngineCommand>,
     engine_rx: mpsc::Receiver<EngineCommand>,
@@ -798,6 +805,10 @@ impl SessionTask {
                     drop(done);
                     Next::Idle
                 }
+                SessionCommand::AutoCompactLimit { limit } => {
+                    self.config.auto_compact_token_limit = limit;
+                    Next::Idle
+                }
                 SessionCommand::FlushHistory { done } => {
                     self.sink.flush_history().await;
                     let _ = done.send(self.sink.live_turn());
@@ -872,6 +883,9 @@ impl SessionTask {
             self.apply_pending_settings().await;
             if std::mem::take(&mut self.reload_mcp) {
                 self.reload_mcp_now().await;
+            }
+            if let Some(limit) = self.auto_compact_limit.take() {
+                self.config.auto_compact_token_limit = limit;
             }
             next = match next {
                 Next::Idle => match self.continue_goal().await {
@@ -1291,6 +1305,7 @@ impl SessionTask {
             commands,
             pending_settings,
             reload_mcp,
+            auto_compact_limit,
             strikes,
             held,
             check,
@@ -1470,6 +1485,9 @@ impl SessionTask {
                                             Some(SessionCommand::ReloadMcp { done }) => {
                                                 *reload_mcp = true;
                                                 drop(done);
+                                            }
+                                            Some(SessionCommand::AutoCompactLimit { limit }) => {
+                                                *auto_compact_limit = Some(limit);
                                             }
                                             // The writer runs on a task of its own, so the turn
                                             // only pauses while its queued records are stored.

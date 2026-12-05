@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Where a session compacts can be set, as Codex's `model_auto_compact_token_limit` and Claude Code's "Auto-compact at".** In `config.toml`, a number of tokens at which a request compacts, never past 90% of the window (unset: Koda's 85%). The desktop app's Context card sets it: Auto, the whole window, and the three steps below it, with those at or under what is used marked "Would compact now". Open sessions take a change at once, or when their turn ends. See [Context](docs/src/context.md).
 - **The Context card says how much is left before Koda compacts, and when it last did, as Claude Code's.** "370K until auto-compact" sits beside Compact session (Koda compacts at 85% of the window), and "Compacted 4 hours ago" under it once the session has compacted.
 - **A file path in the conversation opens the file in Files, as in Claude Code's desktop app.** Inline code or a link in a reply that names a file of the session's folder (`src/main.ts`, `src/main.ts:42`, an absolute path inside the folder, a dotfile) is a link; clicking it opens the side panel's Files pane on that file. Commands, URLs, globs, versions and paths outside the folder stay plain text. The line number isn't jumped to yet.
 

@@ -132,6 +132,10 @@ contextBridge.exposeInMainWorld('koda', {
   promptSuggestions: () => ipcRenderer.invoke('koda:promptSuggestions'),
   /** Turn prompt suggestions on or off; resolves with the setting now. */
   setPromptSuggestions: (on: boolean) => ipcRenderer.invoke('koda:setPromptSuggestions', on),
+  /** Where sessions compact, in tokens (config.toml's `model_auto_compact_token_limit`); null is Koda's own. */
+  autoCompactLimit: () => ipcRenderer.invoke('koda:autoCompactLimit'),
+  /** Set where sessions compact, or null for Koda's own; resolves with the setting now. */
+  setAutoCompactLimit: (tokens: number | null) => ipcRenderer.invoke('koda:setAutoCompactLimit', tokens),
   /** Show a session's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),

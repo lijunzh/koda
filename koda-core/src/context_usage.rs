@@ -12,7 +12,7 @@
 use koda_protocol::context::{ContextBreakdown, ContextCategories, ContextItem};
 
 use crate::inference_helpers::{
-    AUTO_COMPACT_THRESHOLD, CHARS_PER_TOKEN, PER_MESSAGE_OVERHEAD, estimate_tokens,
+    CHARS_PER_TOKEN, PER_MESSAGE_OVERHEAD, auto_compact_at, estimate_tokens,
 };
 use crate::prompt::{MEMORY_HEADING, SKILLS_HEADING};
 use crate::providers::{ChatMessage, ToolDefinition};
@@ -46,6 +46,9 @@ pub struct Request<'a> {
     pub messages: &'a [ChatMessage],
     /// The context window, in tokens.
     pub context_window: usize,
+    /// `model_auto_compact_token_limit`, if set: where the autocompact
+    /// buffer starts ([`crate::inference_helpers::auto_compact_at`]).
+    pub auto_compact_limit: Option<usize>,
 }
 
 /// Tokens in `chars` characters, as the context meter counts them.
@@ -113,7 +116,10 @@ pub fn measure(request: &Request<'_>) -> ContextBreakdown {
             skills: tokens(skills),
             memory_files: memory,
             mcp_server_instructions: tokens(parts.mcp_instructions.len()),
-            autocompact_buffer: window * (100 - AUTO_COMPACT_THRESHOLD as u64) / 100,
+            autocompact_buffer: window
+                .saturating_sub(
+                    auto_compact_at(request.context_window, request.auto_compact_limit) as u64,
+                ),
             mcp_tools_deferred: mcp_deferred,
             ..Default::default()
         },
@@ -242,6 +248,7 @@ mod tests {
             memory_context: Some(memory),
             messages: &messages,
             context_window: 10_000,
+            auto_compact_limit: None,
         });
 
         let size = |def: &ToolDefinition| tokens(serde_json::to_string(def).unwrap().len());
@@ -253,6 +260,23 @@ mod tests {
         assert_eq!(c.mcp_tools_deferred, size(&defs[2]));
         assert_eq!(c.memory_files, tokens(memory.len()));
         assert_eq!(c.autocompact_buffer, 1_500);
+        // A limit moves where the buffer starts: 5,000 of 10,000, or 90% at most.
+        for (limit, buffer) in [(5_000, 5_000), (20_000, 1_000)] {
+            let limited = measure(&Request {
+                system_prompt: &system_prompt,
+                parts: &parts,
+                tool_defs: &defs,
+                deferred_tools: &deferred,
+                memory_context: Some(memory),
+                messages: &messages,
+                context_window: 10_000,
+                auto_compact_limit: Some(limit),
+            });
+            assert_eq!(
+                limited.categories.autocompact_buffer, buffer,
+                "limit {limit}"
+            );
+        }
 
         // Rounding each part down loses at most a token a part.
         let whole = estimate_tokens(&[ChatMessage::text("system", &system_prompt)])

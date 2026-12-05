@@ -140,3 +140,41 @@ export function lastCompactedAt(
   }
   return null;
 }
+
+/** One choice in the "Auto-compact at" menu. */
+export interface AutoCompactChoice {
+  /** The limit in tokens; null is "Auto", Koda's own 85%. */
+  limit: number | null;
+  label: string;
+  checked: boolean;
+  /** At or under what is used: it would compact at once ("Would compact now"). */
+  wouldCompactNow: boolean;
+}
+
+/** Claude's steps under the window: at 1M it offers 500K, 400K and 300K. */
+const STEPS = [500_000, 400_000, 300_000, 200_000, 150_000, 100_000, 50_000];
+
+/**
+ * The "Auto-compact at" menu, as Claude Code's: Auto, the whole window, and
+ * the three steps below it (500K, 400K, 300K for a 1M window). A choice at
+ * or under what is used would compact at once; the server never compacts
+ * past 90% of the window, as Codex doesn't.
+ */
+export function autoCompactChoices(window: number, used: number, current: number | null): AutoCompactChoice[] {
+  const at = (limit: number) => Math.min(limit, Math.floor(window * 0.9));
+  const limits = [window, ...STEPS.filter((step) => step < window).slice(0, 3)];
+  // A limit set in config.toml that isn't one of these is shown, in its place.
+  if (current !== null && !limits.includes(current)) {
+    limits.push(current);
+    limits.sort((a, b) => b - a);
+  }
+  return [
+    { limit: null, label: 'Auto', checked: current === null, wouldCompactNow: false },
+    ...limits.map((limit) => ({
+      limit,
+      label: tokenCount(limit),
+      checked: current === limit,
+      wouldCompactNow: at(limit) <= used,
+    })),
+  ];
+}

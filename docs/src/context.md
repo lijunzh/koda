@@ -41,6 +41,24 @@ so the percentage can jump after a reply.
 Auto-compact is skipped if there are pending tool calls (it waits for the
 turn to finish cleanly).
 
+### Where it compacts
+
+Koda compacts once a request would use 85% of the window. To compact sooner,
+set `model_auto_compact_token_limit`, Codex's setting, to a number of tokens;
+Koda never waits past 90% of the window, as Codex doesn't:
+
+```toml
+# ~/.config/koda/config.toml
+model_auto_compact_token_limit = 300000
+```
+
+The desktop app's Context card sets it, as Claude Code's does: **Auto-compact
+at** offers Auto (Koda's 85%), the whole window, and the three steps below it
+(500K, 400K and 300K for a 1M window). A choice at or under what is already
+used would compact at once and can't be picked. Sessions that are open take
+the change at once, or when their turn ends. Lower sends less with each
+request; older messages are summarized sooner.
+
 ### Compacting after a turn
 
 Auto-compact runs before a model call, so a reply that fills the context is

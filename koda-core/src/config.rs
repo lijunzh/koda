@@ -242,6 +242,10 @@ pub struct KodaConfig {
     /// it off, as Codex's `model_post_turn_compact_threshold_percent` does;
     /// the next turn still compacts before its first call when it must.
     pub post_turn_compact_percent: u8,
+    /// Tokens at which a turn compacts (`model_auto_compact_token_limit`, as
+    /// Codex's), capped at 90% of the window; `None` compacts at 85%
+    /// ([`crate::inference_helpers::auto_compact_at`]).
+    pub auto_compact_token_limit: Option<usize>,
     /// Whether a mentioned file is sent with its contents (`file_mentions`,
     /// on by default, as in Claude Code) or only its path, as in Codex.
     pub file_mentions: bool,
@@ -469,6 +473,7 @@ impl KodaConfig {
             request_max_retries: crate::inference_helpers::DEFAULT_REQUEST_MAX_RETRIES,
             stream_max_retries: crate::inference_helpers::DEFAULT_STREAM_MAX_RETRIES,
             post_turn_compact_percent: 0,
+            auto_compact_token_limit: None,
             file_mentions: true,
             commit_attribution: true,
             goals: true,
@@ -777,6 +782,7 @@ impl KodaConfig {
             request_max_retries: crate::inference_helpers::DEFAULT_REQUEST_MAX_RETRIES,
             stream_max_retries: crate::inference_helpers::DEFAULT_STREAM_MAX_RETRIES,
             post_turn_compact_percent: 0,
+            auto_compact_token_limit: None,
             file_mentions: true,
             commit_attribution: true,
             goals: true,

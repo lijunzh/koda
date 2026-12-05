@@ -145,6 +145,11 @@ pub struct ConfigToml {
     /// final reply (1 to 100); 0 or none turns it off, as in Codex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
+    /// Tokens at which a turn compacts its conversation, as Codex's
+    /// `model_auto_compact_token_limit`; never past 90% of the window. Unset,
+    /// Koda compacts at 85% of the window ("Auto" in the app's Context card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_auto_compact_token_limit: Option<u64>,
     /// Whether a mentioned file (`@path`) is sent with its contents, as
     /// Claude Code sends it; `false` sends only the path, for the model to
     /// read, as Codex does. On when unset.

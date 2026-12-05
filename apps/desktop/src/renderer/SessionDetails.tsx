@@ -6,13 +6,13 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { ContextBreakdown, GitInfo } from '../protocol/types.gen';
 import { call } from './bridge';
-import { contextRows, lastCompactedAt, shownPath, tokenCount, untilAutoCompact, updatedAgo, usedPercent } from './context';
+import { autoCompactChoices, contextRows, lastCompactedAt, shownPath, tokenCount, untilAutoCompact, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
 import { environmentRows, type EnvironmentRow } from './environment';
-import { BranchIcon, FolderIcon } from './Icons';
-import { MenuButton } from './Menu';
+import { BranchIcon, ChevronDownIcon, FolderIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
 import { Background } from './SessionExtras';
 import { folderName } from './sessions';
 import type { TranscriptState } from './transcript';
@@ -74,6 +74,18 @@ export function SessionDetails({
   // What fills the window, read again after each model call (its count
   // comes with the token usage), a change of model and a compaction.
   const [context, setContext] = useState<{ breakdown: ContextBreakdown; at: number } | null>(null);
+  // Where sessions compact (config.toml's `model_auto_compact_token_limit`):
+  // undefined until read, null for Koda's own. A change reads the card again.
+  const [limit, setLimit] = useState<number | null | undefined>(undefined);
+  const [limitSet, setLimitSet] = useState(0);
+  useEffect(() => {
+    void window.koda.autoCompactLimit().then(setLimit, () => setLimit(null));
+  }, []);
+  const pickLimit = (next: number | null) =>
+    void window.koda.setAutoCompactLimit(next).then((now) => {
+      setLimit(now);
+      setLimitSet((n) => n + 1);
+    }, (e: Error) => setError(e.message));
   useEffect(() => {
     if (archived) return;
     let live = true;
@@ -84,7 +96,7 @@ export function SessionDetails({
     return () => {
       live = false;
     };
-  }, [sessionId, archived, controls.tokens, controls.settings]);
+  }, [sessionId, archived, controls.tokens, controls.settings, limitSet]);
 
   const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
   return (
@@ -114,7 +126,13 @@ export function SessionDetails({
       <section className="card">
         <h2>Context</h2>
         {context ? (
-          <ContextCard context={context.breakdown} readAt={context.at} folder={folder} />
+          <ContextCard
+            context={context.breakdown}
+            readAt={context.at}
+            folder={folder}
+            limit={limit}
+            onLimit={archived ? null : pickLimit}
+          />
         ) : used === null ? (
           <p className="meta">Known after the first reply.</p>
         ) : (
@@ -292,7 +310,49 @@ function CompactRow({ until, compactedAt, onCompact }: { until: number | null; c
   );
 }
 
-function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; readAt: number; folder: string | null }) {
+/**
+ * Claude's "Auto-compact at" row: the limit in a menu, with what lowering it
+ * does under it. Choices at or under what is used would compact at once.
+ */
+function AutoCompactRow({ context, limit, onLimit }: { context: ContextBreakdown; limit: number | null; onLimit: (limit: number | null) => void }) {
+  const choices = autoCompactChoices(context.contextWindow, context.used, limit);
+  const shown = choices.find((choice) => choice.checked)?.label ?? 'Auto';
+  const entries: Entry[] = choices.map((choice) => ({
+    type: 'item',
+    id: choice.limit === null ? 'auto' : String(choice.limit),
+    label: choice.label,
+    detail: choice.wouldCompactNow ? 'Would compact now' : undefined,
+    checked: choice.checked,
+    disabled: choice.wouldCompactNow,
+    onPick: () => onLimit(choice.limit),
+  }));
+  return (
+    <div className="auto-compact" data-testid="auto-compact">
+      <p className="card-row between">
+        <span>Auto-compact at</span>
+        <MenuButton label="Auto-compact at" entries={entries} right className="menu-button auto-compact-button">
+          <span data-testid="auto-compact-limit">{shown}</span>
+          <ChevronDownIcon size={14} />
+        </MenuButton>
+      </p>
+      <p className="meta auto-compact-note">Lower sends less with each request. Koda summarizes older messages sooner.</p>
+    </div>
+  );
+}
+
+function ContextCard({
+  context,
+  readAt,
+  folder,
+  limit,
+  onLimit,
+}: {
+  context: ContextBreakdown;
+  readAt: number;
+  folder: string | null;
+  limit?: number | null;
+  onLimit?: ((limit: number | null) => void) | null;
+}) {
   // "Last updated", kept current while the card shows.
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -324,6 +384,7 @@ function ContextCard({ context, readAt, folder }: { context: ContextBreakdown; r
             <span key={row.key} style={{ width: `${(row.tokens * 100) / Math.max(1, window)}%`, background: row.colour }} />
           ))}
       </div>
+      {onLimit && limit !== undefined && <AutoCompactRow context={context} limit={limit} onLimit={onLimit} />}
       <ul className="context-rows">
         {rows.map((row) => (
           <li key={row.key} className={row.deferred ? 'deferred' : undefined}>
