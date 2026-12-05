@@ -984,11 +984,30 @@ textarea {
 .review-empty {
   flex: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   color: var(--muted);
   padding: 24px;
   text-align: center;
+}
+.review-empty p {
+  margin: 0;
+  max-width: 360px;
+}
+/* An empty pane's picture, at Claude's size: 24 pixels drawn, light, thin */
+.review-empty .empty-icon,
+.files-empty .empty-icon {
+  display: inline-flex;
+  color: var(--empty-icon);
+  margin-bottom: 8px;
+}
+.review-empty .empty-icon svg,
+.files-empty .empty-icon svg {
+  width: 31px;
+  height: 31px;
+  stroke-width: 0.8;
 }
 .review:focus {
   outline: none;
@@ -2201,6 +2220,18 @@ kbd {
   align-items: center;
   border-radius: var(--radius);
   color: var(--muted);
+  /* One line, as Claude's: with many open, tabs narrow and cut their labels. */
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+}
+.side-tab.active {
+  flex: none;
+}
+.side-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .side-tab.active {
   /* Claude's tab in front: a white pill with a faint edge and shadow */
@@ -2226,6 +2257,8 @@ kbd {
   display: flex;
   align-items: center;
   gap: 4px;
+  overflow: hidden;
+  margin-right: 6px;
 }
 /* What the pane in front offers, then Expand and Hide */
 .side-actions {
@@ -2252,10 +2285,22 @@ kbd {
   background: none;
   padding: 4px 8px;
   color: inherit;
+  min-width: 0;
+}
+.side-tab button .icon {
+  flex: none;
 }
 .side-tab .tab-close {
-  padding: 4px 6px 4px 0;
+  padding: 2px;
+  margin-right: 4px;
+  border-radius: 4px;
   opacity: 0;
+}
+.side-tab button:hover:not(:disabled) {
+  background: none;
+}
+.side-tab .tab-close:hover:not(:disabled) {
+  background: var(--hover);
 }
 .side-tab:hover .tab-close,
 .side-tab .tab-close:focus-visible {
@@ -2339,19 +2384,37 @@ button.link {
   flex: 1;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+/* Claude's Files toolbar under the tabs: the open file, then its buttons */
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.files-toolbar .meta {
+  font-size: 12px;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+.files-toolbar .icon-button[aria-pressed='true'] {
+  background: var(--hover);
+}
+.files-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 .files-editor {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-}
-.files-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
 }
 .files-path {
   flex: 1;
@@ -2360,9 +2423,6 @@ button.link {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-}
-.files-head .meta {
-  font-size: 12px;
 }
 .files-text {
   /* Holds the editor, which draws itself (CodeEditor.tsx). */
@@ -2398,15 +2458,7 @@ button.link {
   color: var(--accent);
   text-decoration-color: currentColor;
 }
-/* The empty pane's picture, at Claude's size: 24 pixels drawn, light, thin */
-.files-empty .empty-icon {
-  display: inline-flex;
-  color: var(--empty-icon);
-  margin-bottom: 8px;
-}
-.files-empty .empty-icon svg {
-  stroke-width: 0.8;
-}
+
 .files-empty p:first-of-type {
   color: var(--text);
 }
@@ -2605,6 +2657,17 @@ button.link {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* With nothing to show, the empty state has the pane's height to itself. */
+.review:has(> .review-empty) > .review-body {
+  flex: 0 0 auto;
+}
+/* Changes in the side panel fills it, as every pane does */
+.side-body > .review {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  border-left: none;
 }
 .side-empty {
   flex: 1;

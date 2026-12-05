@@ -162,6 +162,12 @@ export const ReloadIcon = () => (
     <path d="M12.6 1.6v3h-3" />
   </Icon>
 );
+/** Collapse all folders: two arrows meeting at a line. */
+export const CollapseAllIcon = () => (
+  <Icon>
+    <path d="M2.5 8h11M5 2.8 8 5.6l3-2.8M5 13.2 8 10.4l3 2.8" />
+  </Icon>
+);
 /** Send: Claude Code's return arrow. */
 export const ReturnIcon = () => (
   <Icon>

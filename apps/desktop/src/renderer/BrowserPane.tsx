@@ -8,7 +8,7 @@
 // (`main/browser-storage.ts`). The page is the main process's
 // (`browser-views.ts`), laid over this pane's place; it steps aside while
 // a menu or a dialog of the app's is open, since it is drawn above them.
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, GlobeIcon, MoreIcon, ReloadIcon } from './Icons';
@@ -52,10 +52,9 @@ interface Props {
   /** The session the page belongs to, and its project folder. */
   sessionId: string;
   folder: string | null;
-  onActions(actions: ReactNode): void;
 }
 
-export function BrowserPane({ sessionId, folder, onActions }: Props) {
+export function BrowserPane({ sessionId, folder }: Props) {
   const [id] = useState(() => `browser-${next++}`);
   const [ready, setReady] = useState(false);
   const [keep, setKeep] = useKeepCookies();
@@ -162,16 +161,6 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
     { type: 'item', id: 'clear', label: 'Clear browsing data', danger: true, onPick: () => menuAct('clear') },
   ];
 
-  useEffect(() => {
-    onActions(
-      <MenuButton label="Browser settings" entries={menu} right className="icon-button">
-        <MoreIcon />
-      </MenuButton>,
-    );
-    return () => onActions(null);
-    // `menu` follows what the page shows.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, viewport, keep]);
 
   return (
     <div className="browser-pane" data-testid="browser-pane">
@@ -206,6 +195,10 @@ export function BrowserPane({ sessionId, folder, onActions }: Props) {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(typed);
           }}
         />
+        {/* Claude's Browser keeps its "⋯" at the end of the address row. */}
+        <MenuButton label="Browser settings" entries={menu} right className="icon-button">
+          <MoreIcon />
+        </MenuButton>
       </div>
       {error && <p className="problem browser-error">{error}</p>}
       <div className="browser-page" ref={place} data-testid="browser-page">

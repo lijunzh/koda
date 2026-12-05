@@ -15,7 +15,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
-import { ChevronDownIcon, ChevronRightIcon, FileIcon, FolderIcon, MoreIcon, SearchIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
 
@@ -103,12 +103,11 @@ const SAVE_AFTER_MS = 800;
 
 interface Props {
   sessionId: string;
-  onActions(actions: ReactNode): void;
   /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
   openPath?: { path: string; at: number } | null;
 }
 
-export function FilesPane({ sessionId, onActions, openPath }: Props) {
+export function FilesPane({ sessionId, openPath }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
   // Each folder's entries, by its path ('' is the session's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
@@ -298,16 +297,6 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
     },
   ];
 
-  useEffect(() => {
-    onActions(
-      <MenuButton label="Files settings" entries={menu} right className="icon-button">
-        <MoreIcon />
-      </MenuButton>,
-    );
-    return () => onActions(null);
-    // `menu` follows `prefs` and the folders open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs, expanded.size, file]);
 
   // Shift+Cmd+Y shows or hides the tree, in this pane.
   useEffect(() => {
@@ -362,22 +351,23 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
         <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />
       ))}
       {file && <Watch key={`file:${file.path}`} sessionId={sessionId} path={file.path} onChange={fileChanged} />}
-      <div className="files-editor">
+      {/* Claude's Files toolbar: the open file at its left, Collapse all,
+          the tree and "⋯" at its right. */}
+      <div className="files-toolbar">
         {file ? (
           <>
-            <div className="files-head">
-              <span className="files-path" title={file.path}>
-                {file.path}
+            <span className="files-path" title={file.path}>
+              {file.path}
+            </span>
+            {stale && (
+              <span className="meta" data-testid="file-stale">
+                Changed on disk.{' '}
+                <button className="link" onClick={() => open(file.path)}>
+                  Reload
+                </button>
               </span>
-              {stale && (
-                <span className="meta" data-testid="file-stale">
-                  Changed on disk.{' '}
-                  <button className="link" onClick={() => open(file.path)}>
-                    Reload
-                  </button>
-                </span>
-              )}
-              <span className="meta" data-testid="file-status">
+            )}
+            <span className="meta" data-testid="file-status">
                 {file.readOnly === 'binary'
                   ? 'Not a text file'
                   : file.readOnly === 'tooLarge'
@@ -392,7 +382,36 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
                           ? 'Saving…'
                           : saved}
               </span>
-            </div>
+          </>
+        ) : (
+          <span className="files-path" />
+        )}
+        <button
+          className="icon-button"
+          aria-label="Collapse all folders"
+          title="Collapse all folders"
+          disabled={expanded.size === 0}
+          onClick={() => setExpanded(new Set())}
+        >
+          <CollapseAllIcon />
+        </button>
+        <button
+          className="icon-button"
+          aria-label="File tree"
+          title="Show file tree (⇧⌘Y)"
+          aria-pressed={prefs.tree}
+          onClick={() => change({ tree: !prefs.tree })}
+        >
+          <ListIcon />
+        </button>
+        <MenuButton label="Files settings" entries={menu} right className="icon-button">
+          <MoreIcon />
+        </MenuButton>
+      </div>
+      <div className="files-body">
+      <div className="files-editor">
+        {file ? (
+          <>
             {!file.readOnly && (
               <CodeEditor path={file.path} text={file.text} wrap={prefs.wrap} tabSize={prefs.tabSize} onChange={edit} />
             )}
@@ -436,6 +455,7 @@ export function FilesPane({ sessionId, onActions, openPath }: Props) {
             : rows('', 0)}
         </nav>
       )}
+      </div>
     </div>
   );
 }
