@@ -185,7 +185,9 @@ streamed.
   `outputBytesCap` or `disableOutputCap`.
 - **In the sandbox,** as Codex's runs in the user's: Koda's sandbox for `cwd`,
   as an Auto session's commands get it (writes there and in the temporary
-  folders; no network), without the model's time limit.
+  folders; no network, though every local port when the config file sets
+  [`[sandbox] allow_local_binding`](./sandbox.md)), without the model's time
+  limit.
   `sandboxPolicy: {"type": "dangerFullAccess"}` runs it as you; Koda takes no
   other policy and no `permissionProfile`.
 - **This connection's:** a `processId` names a process on the connection that

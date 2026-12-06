@@ -145,6 +145,9 @@ async fn write_input(input: &mut Input, bytes: Vec<u8>, close: bool) -> Result<(
 #[derive(Default)]
 pub(crate) struct CommandExecs {
     processes: Mutex<HashMap<String, Arc<Process>>>,
+    /// The config file a command's sandbox settings come from; `None` for
+    /// the user's own in Koda's folder, the one `koda serve` reads.
+    config_file: Option<koda_config::ConfigFile>,
 }
 
 fn invalid(message: impl Into<String>) -> ErrorObject {
@@ -177,6 +180,33 @@ fn outside_sandbox(policy: Option<&serde_json::Value>) -> Result<bool, ErrorObje
 }
 
 impl CommandExecs {
+    /// Commands whose sandbox settings come from `file`.
+    #[cfg(test)]
+    fn with_config_file(file: koda_config::ConfigFile) -> Self {
+        Self {
+            config_file: Some(file),
+            ..Self::default()
+        }
+    }
+
+    /// `[sandbox] allow_local_binding` in the config file, read as each
+    /// command starts, as each session reads it when it opens: what a
+    /// session opened now would have, the config file's, since a command
+    /// here belongs to no session. Codex's `command/exec` likewise takes
+    /// its sandbox from the server's config. No when the file can't be
+    /// read, as a session that can't read it opens without.
+    fn allow_local_binding(&self) -> bool {
+        let file = match &self.config_file {
+            Some(file) => Some(file.clone()),
+            None => koda_config::config_dir()
+                .ok()
+                .map(|dir| koda_config::ConfigFile::in_dir(&dir)),
+        };
+        file.and_then(|file| file.load().ok())
+            .and_then(|loaded| loaded.config.sandbox.allow_local_binding)
+            .unwrap_or(false)
+    }
+
     fn get(&self, id: &str) -> Result<Arc<Process>, ErrorObject> {
         self.processes
             .lock()
@@ -284,6 +314,9 @@ impl CommandExecs {
             // An Auto policy reaches the network through a session's
             // proxy; with no proxy here, the sandbox would leave it open.
             policy.net.offline = true;
+            // Every local port, both ways, if the config file says so, as
+            // a session's commands get them; a mode's policy alone says no.
+            policy.net.allow_local_binding = self.allow_local_binding();
             if let Some((_, device)) = &pty {
                 policy.fs.terminal = Some(device.clone());
             }
@@ -671,7 +704,11 @@ mod tests {
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let execs = Arc::new(CommandExecs::default());
+        // A config file without `allow_local_binding`, not the user's.
+        let home = tempfile::tempdir().unwrap();
+        let execs = Arc::new(CommandExecs::with_config_file(
+            koda_config::ConfigFile::in_dir(home.path()),
+        ));
         let (send, _) = collect();
         let script = format!(
             "import socket; socket.create_connection(('127.0.0.1', {port}), timeout=5); \
@@ -693,6 +730,46 @@ mod tests {
             .any(|reason| answer.stderr.contains(reason)),
             "{answer:?}"
         );
+    }
+
+    /// `[sandbox] allow_local_binding` in the config file reaches the
+    /// Terminal's sandboxed shell, as it reaches a session's commands: a
+    /// command can start a server on 127.0.0.1 and connect to it. The
+    /// Terminal's sandbox was built from the mode alone, which since the
+    /// setting became each session's always said no. macOS only: on Linux
+    /// each command has its own loopback, which it can always use.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_config_files_local_ports_reach_a_sandboxed_command() {
+        if !koda_core::sandbox::is_available() {
+            koda_sandbox::skip_test(format_args!("needs the kernel sandbox"));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let file = koda_config::ConfigFile::in_dir(home.path());
+        let script = "import socket\n\
+s = socket.socket()\n\
+s.bind(('127.0.0.1', 0))\n\
+s.listen(1)\n\
+socket.create_connection(s.getsockname(), timeout=5)\n\
+print('connected')";
+        for allow in [true, false] {
+            std::fs::write(
+                file.path(),
+                format!("[sandbox]\nallow_local_binding = {allow}\n"),
+            )
+            .unwrap();
+            let execs = Arc::new(CommandExecs::with_config_file(file.clone()));
+            let (send, _) = collect();
+            let mut p = params(&["python3", "-c", script]);
+            p.sandbox_policy = None;
+            let answer = execs.exec(p, send).await.unwrap();
+            assert_eq!(
+                answer.stdout.contains("connected"),
+                allow,
+                "allow_local_binding = {allow}: {answer:?}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

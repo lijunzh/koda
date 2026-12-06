@@ -503,7 +503,16 @@ impl ToolRegistry {
         }
         Cow::Owned(match &self.mode_base {
             Some(base) => crate::sandbox::compose_child_policy(base, mode, &self.project_root),
-            None => crate::sandbox::policy_for_agent(mode, &self.project_root),
+            None => {
+                // Local ports are the session's setting, not the mode's
+                // ([`crate::config::KodaConfig::allow_local_binding`]): kept,
+                // as the session keeps it whatever its mode. The rest of what
+                // is the session's own, its proxies and a granted notes vault,
+                // goes onto each command, not into this policy.
+                let mut policy = crate::sandbox::policy_for_agent(mode, &self.project_root);
+                policy.net.allow_local_binding = self.sandbox_policy.net.allow_local_binding;
+                policy
+            }
         })
     }
 
@@ -2338,6 +2347,28 @@ mod tests {
             root.join("made").exists(),
             "a Plan-built session couldn't write in Auto"
         );
+    }
+
+    /// `[sandbox] allow_local_binding` is the session's, so a command run
+    /// in another mode than the session's tools were built for keeps it: a
+    /// session opened in Plan and switched to Auto, or the reverse. The
+    /// mode's policy was built afresh, and since local ports became the
+    /// session's setting it always said no.
+    #[test]
+    fn a_command_in_another_mode_keeps_the_sessions_local_ports() {
+        use crate::trust::TrustMode::{Auto, Plan};
+        let dir = tempfile::tempdir().unwrap();
+        for (built, run) in [(Plan, Auto), (Auto, Plan)] {
+            for allow in [true, false] {
+                let mut registry = ToolRegistry::with_trust(dir.path().into(), 128_000, built);
+                registry.set_local_binding(allow);
+                assert_eq!(
+                    registry.policy_in(run).net.allow_local_binding,
+                    allow,
+                    "built for {built}, run in {run}, allow_local_binding = {allow}"
+                );
+            }
+        }
     }
 
     /// A sub-agent's registry, built for Plan over an Auto parent's policy,
