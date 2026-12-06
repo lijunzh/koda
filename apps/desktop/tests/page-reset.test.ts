@@ -1,6 +1,7 @@
 // The app's page reloading or crashing: the menu has no Reload or Force
 // Reload but keeps Edit's items, and a new load or a process that ends lets
-// go of what the old page held, with a crash also said to the user.
+// go of what the old page held, with a crash also said to the user; a load
+// that only started (one the window refuses) lets go of nothing.
 import { EventEmitter } from 'node:events';
 import type { MenuItemConstructorOptions } from 'electron';
 import { describe, expect, it } from 'vitest';
@@ -43,17 +44,18 @@ describe('letting go of what the page held', () => {
     return { contents, said };
   }
 
-  it('lets go when the page loads again, not for a frame or a link in the page', () => {
-    const cases: Array<[{ isMainFrame: boolean; isSameDocument: boolean }, string[]]> = [
-      [{ isMainFrame: true, isSameDocument: false }, ['release']],
-      [{ isMainFrame: true, isSameDocument: true }, []],
-      [{ isMainFrame: false, isSameDocument: false }, []],
-    ];
-    for (const [details, expected] of cases) {
-      const { contents, said } = page();
-      contents.emit('did-start-navigation', details);
-      expect(said, JSON.stringify(details)).toEqual(expected);
-    }
+  it('lets go once a new page has loaded, not when a load only starts', () => {
+    // Electron's order for a load the window refuses (`will-navigate`
+    // cancels it): it started, and nothing replaced the page.
+    const refused = page();
+    refused.contents.emit('did-start-navigation', { url: 'https://example.com/', isMainFrame: true, isSameDocument: false });
+    refused.contents.emit('will-navigate', {}, 'https://example.com/');
+    expect(refused.said).toEqual([]);
+    // A reload: it starts, then the new page commits.
+    const reloaded = page();
+    reloaded.contents.emit('did-start-navigation', { url: 'app://koda/index.html', isMainFrame: true, isSameDocument: false });
+    reloaded.contents.emit('did-navigate', {}, 'app://koda/index.html');
+    expect(reloaded.said).toEqual(['release']);
   });
 
   it('lets go when the page’s process ends, and says so only when it crashed', () => {

@@ -1,7 +1,8 @@
 // Attaching to a prompt, driven as a user would against a real `koda serve`
 // and a scripted model: the "+" button's "Add files or photos", `@` with a
 // file of the session's folder, and a pasted image. The model must get what
-// was attached, and the page must not attach a file the user didn't give it.
+// was attached, and the page must not attach a file the user didn't give it;
+// a file or link dragged anywhere but the prompt box is refused.
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -124,6 +125,32 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
     await box.fill('What is this?');
     await box.press('Enter');
     await page.getByText('A dot.').waitFor({ timeout: 30_000 });
+
+    // A file or link dragged over the conversation is refused there (its
+    // drag cancelled), so dropping it loads nothing; over the prompt box a
+    // file is the box's to attach, and text is the text field's. (A drag
+    // the page makes has no drop effect to read.)
+    const over = (selector: string, type: string) =>
+      page.evaluate(
+        ([selector, type]) => {
+          const data = new DataTransfer();
+          if (type === 'Files') data.items.add(new File(['x'], 'notes.txt'));
+          else data.setData(type, 'https://example.com/');
+          const event = new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true });
+          document.querySelector(selector)!.dispatchEvent(event);
+          return event.defaultPrevented;
+        },
+        [selector, type] as const,
+      );
+    const attaching = page.locator('.composer.dropping');
+    expect(await over('.transcript-area', 'Files')).toBe(true);
+    expect(await over('.transcript-area', 'text/uri-list')).toBe(true);
+    expect(await over('textarea[aria-label="Prompt"]', 'text/plain')).toBe(false);
+    expect(await attaching.count()).toBe(0);
+    expect(await over('textarea[aria-label="Prompt"]', 'Files')).toBe(true);
+    await attaching.waitFor();
+    await box.evaluate((el) => el.dispatchEvent(new DragEvent('dragleave', { bubbles: true, relatedTarget: null })));
+    await attaching.waitFor({ state: 'detached' });
     const sent = page.getByTestId('user-message').first();
     expect(await sent.getByLabel('Attached').textContent()).toContain('Pasted image');
     await sent.getByTestId('thumbnail').waitFor({ timeout: 10_000 });
