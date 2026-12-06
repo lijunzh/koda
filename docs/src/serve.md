@@ -72,7 +72,10 @@ Codex's `thread/start` does: `cwd`, an absolute path to an existing folder
 values, as `-c` sets them for that session only (`{"mode": "plan"}`). A key
 Koda doesn't know, or a folder that isn't one, is refused. So one shared
 server serves every project. `session/fork` takes both for the copy, which
-belongs to its `cwd`.
+belongs to its `cwd`. Without one the copy opens in the source's folder, as
+Codex's `thread/fork` takes the source thread's cwd: a worktree session's
+copy works in the same worktree, and a source whose folder is gone is
+refused, as `session/resume` refuses it.
 
 With `"worktree": true`, a new session works in a worktree of its own, as
 `koda --worktree` does: a detached checkout of the repository's `HEAD` that

@@ -5113,6 +5113,56 @@ async fn a_session_resumed_by_id_alone_opens_in_its_own_folder() {
     client.shutdown().await;
 }
 
+/// A fork made by id alone opens in the source's folder, as Codex's
+/// `thread/fork` takes the source thread's cwd, not in the host's: the
+/// desktop app forks and opens side chats (an ephemeral fork) by id, on a
+/// server started in the user's home. A source whose folder is gone is
+/// refused, as resume refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_by_id_alone_opens_in_the_source_s_folder() {
+    use koda_client::protocol::session::SessionForkParams;
+    let server = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = client(config(&server), &dir).await;
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = elsewhere.canonicalize().unwrap();
+    let started = client
+        .request::<methods::SessionStart>(SessionStartParams {
+            cwd: Some(elsewhere.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    let fork = |ephemeral: bool| {
+        client.request::<methods::SessionFork>(SessionForkParams {
+            session_id: started.id.clone(),
+            ephemeral,
+            ..Default::default()
+        })
+    };
+
+    for ephemeral in [false, true] {
+        let forked = fork(ephemeral).await.unwrap().session;
+        assert_eq!(
+            forked.cwd.as_deref(),
+            Some(elsewhere.to_str().unwrap()),
+            "ephemeral {ephemeral}: the fork opened outside the source's folder"
+        );
+        assert_eq!(forked.ephemeral, ephemeral);
+    }
+
+    std::fs::remove_dir(&elsewhere).unwrap();
+    let error = server_error(fork(false).await);
+    assert!(
+        error.message.contains("no longer exists"),
+        "{}",
+        error.message
+    );
+    client.shutdown().await;
+}
+
 // ── Review ──────────────────────────────────────────────────────────────
 
 impl Koda {
