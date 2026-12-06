@@ -456,6 +456,8 @@ export function App() {
               key={pane.key}
               data-pane={i}
               data-testid="pane"
+              // A card's Esc answers keys pressed in its own pane only.
+              data-request-scope
               className={panes.length > 1 && i === focused ? 'pane focused' : 'pane'}
               onMouseDownCapture={() => setFocused(i)}
               onFocusCapture={() => setFocused(i)}

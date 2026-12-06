@@ -28,7 +28,7 @@ everything else about Koda itself are still set with `koda` (`/provider`,
 | Cmd+[ and Cmd+] | Back and Forward through the sessions you were in |
 | Enter | Send, or add to the running turn |
 | Shift+Enter | A new line in the prompt |
-| Esc | Stop the turn; close a menu |
+| Esc | Stop the turn, or answer the card waiting in this pane; close a menu |
 | Cmd+Shift+I | The model menu |
 | Cmd+Shift+M | The mode menu |
 | Ctrl+O | Cycle the Normal, Thinking and Verbose views |

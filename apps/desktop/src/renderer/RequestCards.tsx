@@ -1,7 +1,7 @@
 // What Koda is waiting on you for, above the prompt box: an approval, a
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
-import { useEffect, useState } from 'react';
+import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
 import { DiffText } from './Markdown';
 import { formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
 
@@ -24,6 +24,7 @@ export function Requests({ requests, onAnswer }: Props) {
 
 function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result: unknown): Promise<void> }) {
   const [error, setError] = useState<string | null>(null);
+  const element = useRef<HTMLDivElement>(null);
   const send = (result: unknown) => onAnswer(result).catch((e: Error) => setError(e.message));
   const card = (() => {
     switch (request.method) {
@@ -43,8 +44,8 @@ function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result:
         <span className="needs-dot" aria-hidden />
         Needs your input
       </div>
-      <div className="request-card">
-        {card}
+      <div className="request-card" ref={element}>
+        <CardElement.Provider value={element}>{card}</CardElement.Provider>
         {error && <p className="problem">{error}</p>}
       </div>
     </>
@@ -53,19 +54,77 @@ function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result:
 
 type Send = (result: unknown) => Promise<void>;
 
+/** The card on screen, so its keys can tell which pane they were pressed in. */
+const CardElement = createContext<RefObject<HTMLDivElement | null> | null>(null);
+
+/** Where a card's keys count: a session's pane, and a side chat inside it. */
+const SCOPE = '[data-request-scope]';
+
+/** Something open over the panes, which a key closes before it reaches a card. */
+const COVERING = '[role="menu"], [role="dialog"], .overlay';
+
+function isTextField(el: Element): boolean {
+  if ((el as HTMLElement).isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return tag === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes((el as HTMLInputElement).type);
+}
+
+/**
+ * Whether a key is the card's to answer. A key belongs to the pane it was
+ * pressed in, as keys in Claude Code's split view go to the pane in focus,
+ * and the nearest thing that takes it wins: a key from the other pane, from
+ * the side chat (or from the session around it), from a text field of its
+ * own (Find, Rename, the terminal, an editor), or while a menu or dialog is
+ * open, isn't the card's; nor is one something nearer already handled (the
+ * / and @ lists, the prompt box taking back a prompt). The prompt box
+ * itself leaves the key to the card, since that's where focus is when a
+ * card comes up. With focus on nothing (after a button that answered went
+ * away), the key goes to the pane in front.
+ */
+function cardOwnsKey(e: KeyboardEvent, card: HTMLElement): boolean {
+  if (e.defaultPrevented || e.isComposing) return false;
+  const doc = card.ownerDocument;
+  const scope = card.closest(SCOPE);
+  if (!scope) return false;
+  const target = e.target as Element | null;
+  if (!target || target === doc.body || target === doc.documentElement) {
+    if (scope.parentElement?.closest(SCOPE)) return false;
+    const pane = scope.closest('.pane');
+    if (pane && !pane.classList.contains('focused') && doc.querySelectorAll('.pane').length > 1) return false;
+  } else {
+    if (target.closest(SCOPE) !== scope) return false;
+    if (!card.contains(target) && isTextField(target) && !target.closest('[data-prompt-box]')) return false;
+  }
+  return Array.from(doc.querySelectorAll(COVERING)).every((open) => open.contains(card));
+}
+
+/**
+ * Answer with `act` when `key` is pressed and the key is the card's. It
+ * listens on the card's window, which hears a key after the page's own
+ * handlers, so a list or field that took the key first (and said so with
+ * `preventDefault`) wins; a menu or dialog listening on the window too may
+ * hear it after the card, so `cardOwnsKey` looks for one open instead. A
+ * popped-out side chat's card listens on its own window.
+ */
+function useCardKey(key: (e: KeyboardEvent) => boolean, act: () => void) {
+  const card = useContext(CardElement);
+  useEffect(() => {
+    const view = card?.current?.ownerDocument.defaultView;
+    if (!view) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!key(e) || !card?.current || !cardOwnsKey(e, card.current)) return;
+      e.preventDefault();
+      act();
+    };
+    view.addEventListener('keydown', onKey);
+    return () => view.removeEventListener('keydown', onKey);
+  });
+}
+
 /** Esc answers what the TUI's Esc does. */
 function useEscape(onEscape: () => void) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onEscape();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
+  useCardKey((e) => e.key === 'Escape', onEscape);
 }
 
 function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
@@ -125,6 +184,15 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
             aria-label="What Koda should do instead"
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
+            // Esc leaves the text box, as it does any other, and goes Back to
+            // the choices; the TUI's feedback line stops the turn instead,
+            // which a second Esc, back at the choices, does here.
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                setFeedback(null);
+              }
+            }}
           />
           <div className="actions">
             <button
@@ -158,17 +226,8 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
     if (answer) void send({ answer });
   };
   useEscape(() => void send({ answer: '' }));
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        e.stopPropagation();
-        submit();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
+  // Cmd+Enter submits, from the same places Esc skips.
+  useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey), submit);
   return (
     <div className="question">
       <div className="request-head question-text">{params.question}</div>

@@ -24,7 +24,8 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
   const own = ownTurns(chat);
   const running = transcript ? runningTurn(transcript) : undefined;
   return (
-    <div className="side-chat" data-testid="side-chat">
+    // Its own place for a card's keys: Esc here answers the side chat's card, not the session's.
+    <div className="side-chat" data-testid="side-chat" data-request-scope>
       {chat.error && <p className="problem">{chat.error}</p>}
       {transcript && own.turns.length > 0 ? (
         <Conversation transcript={own} view={view} />

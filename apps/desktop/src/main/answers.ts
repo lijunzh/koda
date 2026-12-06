@@ -1,6 +1,7 @@
 // Answers to the server's requests, which the page asks for and the main
 // process sends only when they fit the request: an approval's yes or no
-// (and "for the session" only when the request offered it), a question's
+// (and "for the session" or a network host's rule for good only when the
+// request offered it), a question's
 // answer, the loop cap's choice, an MCP server's form. The server takes an
 // answer from any client, so an answer that doesn't fit is refused here.
 
@@ -25,8 +26,14 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
         if (d === 'acceptForSession' && !request.params.allowForSession) return 'this request has no "for the session"';
         return null;
       }
-      const feedback = (d as { declineWithFeedback?: { feedback?: unknown } } | null)?.declineWithFeedback?.feedback;
-      return typeof feedback === 'string' ? null : 'not a decision';
+      const shaped = (d ?? {}) as {
+        declineWithFeedback?: { feedback?: unknown };
+        applyNetworkPolicyAmendment?: { networkPolicyAmendment?: { host?: unknown; action?: unknown } };
+      };
+      if (shaped.applyNetworkPolicyAmendment) {
+        return amendmentRefusal(request.params, shaped.applyNetworkPolicyAmendment.networkPolicyAmendment);
+      }
+      return typeof shaped.declineWithFeedback?.feedback === 'string' ? null : 'not a decision';
     }
     case 'item/tool/requestUserInput':
       return typeof r.answer === 'string' ? null : 'an answer is text';
@@ -41,4 +48,26 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
     default:
       return `${request.method} isn't answered from the page`;
   }
+}
+
+/**
+ * Why `amendment` can't answer a network request: "Yes, and don't ask again"
+ * saves a host's rule for good, so it is let through only as one of the
+ * rules the request itself proposed (its host and its allow or deny). Codex
+ * refuses to save an amendment for any host but the one asked about; the
+ * server skips saving one too, but still takes its allow as a yes for the
+ * session, even to a request that offered none, so the main process refuses
+ * it first, as it does every answer that doesn't fit. Hosts compare without
+ * case, as the server's check does.
+ */
+function amendmentRefusal(params: Record<string, unknown>, amendment: { host?: unknown; action?: unknown } | undefined): string | null {
+  const host = amendment?.host;
+  const action = amendment?.action;
+  if (typeof host !== 'string' || typeof action !== 'string') return 'not a network rule';
+  const proposed = Array.isArray(params.proposedNetworkPolicyAmendments) ? params.proposedNetworkPolicyAmendments : [];
+  const offered = proposed.some((p) => {
+    const rule = (p ?? {}) as { host?: unknown; action?: unknown };
+    return typeof rule.host === 'string' && rule.host.toLowerCase() === host.toLowerCase() && rule.action === action;
+  });
+  return offered ? null : `this request doesn't offer to ${action} ${host} for good`;
 }

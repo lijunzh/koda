@@ -337,6 +337,8 @@ export function Composer({
           placeholder={running ? 'Add to what Koda is doing… ⌘↩ to queue' : (offered ?? placeholder ?? 'Ask Koda…')}
           data-suggestion={offered ?? undefined}
           aria-label={label ?? 'Prompt'}
+          // A card waiting above takes Esc from here (RequestCards).
+          data-prompt-box
           onPaste={attach.onPaste}
           onChange={(e) => {
             setText(e.target.value);
@@ -373,6 +375,9 @@ export function Composer({
               setCursorAt(last.text.length);
               return;
             }
+            // While the model's question waits, ⌘↩ is the question card's
+            // Submit (RequestCards), not the box's.
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && waiting === 'item/tool/requestUserInput') return;
             // ⌘↩ while a turn runs queues the prompt for after it.
             if (e.key === 'Enter' && e.metaKey && !e.nativeEvent.isComposing && running) {
               e.preventDefault();
@@ -394,7 +399,8 @@ export function Composer({
             } else if (e.key === 'Escape' && pending) {
               e.preventDefault();
               setPending(false);
-            } else if (e.key === 'Escape' && running) {
+            } else if (e.key === 'Escape' && running && !waiting) {
+              // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
             }

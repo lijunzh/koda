@@ -164,7 +164,11 @@ MCP server asks for something, a card marked **Needs your input** appears
 above the prompt box. A question lists its choices one per row, with
 **Other** to type your own. The first is the one Koda recommends, marked
 **(Recommended)**, and starts picked, so Cmd+Enter takes it; pick another
-and press **Submit** (Cmd+Enter), or **Skip**. Answer it there, or in the TUI: whichever answers first wins, and
+and press **Submit** (Cmd+Enter), or **Skip**. Esc answers a card as the
+TUI's Esc does: an approval stops the turn (a sub-agent's refuses just that
+call), a question is skipped. It does so from the card's own pane, in the
+prompt box or on the card; Esc in an open menu, Find, another text field or
+the other pane of a split closes that instead. Answer it there, or in the TUI: whichever answers first wins, and
 the other withdraws its card. The app sends a system notification when its
 window isn't in front.
 
