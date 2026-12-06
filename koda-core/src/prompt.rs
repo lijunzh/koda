@@ -62,6 +62,9 @@ pub struct EnvironmentInfo<'a> {
     pub model: &'a str,
     /// Platform (e.g. "macos", "linux").
     pub platform: &'a str,
+    /// Koda's folder, which the user's agents are in
+    /// ([`crate::config::KodaConfig::koda_home`]).
+    pub koda_home: Option<&'a Path>,
 }
 
 /// When a command fails in the sandbox and someone can approve leaving it:
@@ -175,7 +178,7 @@ pub fn build_system_prompt(
     // `Note: No sub-agents are configured. Do not use the InvokeAgent
     // tool.` and decline to dispatch even when the user explicitly
     // asked it to ("use explore the repo to ...").
-    let available_agents = list_available_agents(env.project_root);
+    let available_agents = list_available_agents(env.project_root, env.koda_home);
     if !available_agents.is_empty() {
         prompt.push_str("\n\n## Available Sub-Agents\n\n");
         prompt.push_str(
@@ -488,8 +491,11 @@ pub fn render_mcp_instructions_section(instructions: &[(String, String)]) -> Str
 /// Empty descriptions are normalized to `None` so the formatter
 /// renders `- name` instead of `- **name** — ` (which would look
 /// like a broken bullet to the model).
-fn list_available_agents(project_root: &Path) -> Vec<(String, Option<String>)> {
-    crate::tools::agent::discover_all_agents(project_root)
+fn list_available_agents(
+    project_root: &Path,
+    koda_home: Option<&Path>,
+) -> Vec<(String, Option<String>)> {
+    crate::tools::agent::discover_all_agents(project_root, koda_home)
         .into_iter()
         .map(|a| {
             let desc = if a.description.is_empty() {
@@ -543,6 +549,7 @@ mod tests {
             project_root: path,
             model: "test-model",
             platform: "test-os",
+            koda_home: None,
         }
     }
 
@@ -554,6 +561,7 @@ mod tests {
             project_root: root,
             model: "test-model",
             platform: "test-os",
+            koda_home: None,
         }
     }
 
@@ -1081,6 +1089,7 @@ mod tests {
             project_root: Path::new("/tmp/test"),
             model: "m",
             platform: "linux",
+            koda_home: None,
         };
         let registry = SkillRegistry::default();
         let asked = build_system_prompt("Base.", &env, false, true, &registry);

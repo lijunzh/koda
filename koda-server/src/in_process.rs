@@ -114,12 +114,17 @@ pub async fn launch(
         .await
         .map_err(|e| RequestError::Database(format!("{e:#}")))?;
     let loaded = args.config_file.load().map_err(RequestError::Config)?;
-    let config = match config {
+    let mut config = match config {
         Some(config) => config,
-        None => {
-            config_file::host_config(&args.project_root, &loaded).map_err(RequestError::Agent)?
-        }
+        None => config_file::host_config(&args.project_root, &args.home, &loaded)
+            .map_err(RequestError::Agent)?,
     };
+    // Everything the host keeps in Koda's folder comes from its own, the
+    // one its config file and database are in, not the environment's: the
+    // instruction file, notes, skills, agents and worktrees, as Codex reads
+    // them from its config's `codex_home`. A host given a scratch folder
+    // (a test's, an eval run's) then never reads the user's real one.
+    config.koda_home = Some(args.home.clone());
     let sandbox = match sandbox {
         Some(sandbox) => sandbox,
         // The check may start a process, so it runs off the async

@@ -692,15 +692,18 @@ impl KodaSession {
             parts.mcp_instructions, parts.deferred_note
         );
         let tool_defs = self.agent.turn_tool_defs(config, mcp.tool_defs);
-        // `memory::load` re-reads only files whose mtime or size changed.
-        let memory = match crate::memory::load(&self.agent.project_root) {
+        // `memory::load_in` re-reads only files whose mtime or size changed.
+        // The global file is in the session's folder (`koda_home`), as the
+        // agent's startup copy was read.
+        let koda_home = config.koda_home.as_deref();
+        let memory = match crate::memory::load_in(&self.agent.project_root, koda_home) {
             Ok(memory) => memory,
             Err(e) => {
                 tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
                 self.agent.semantic_memory.clone()
             }
         };
-        parts.memory_files = crate::memory::loaded_files(&self.agent.project_root)
+        parts.memory_files = crate::memory::loaded_files_in(&self.agent.project_root, koda_home)
             .into_iter()
             .map(|(path, chars)| (path.display().to_string(), chars))
             .collect();

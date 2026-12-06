@@ -769,13 +769,15 @@ impl Host {
             ClientRequest::SessionMemoryRead { params, .. } => {
                 let notes = self
                     .project_root(&params.session_id)
-                    .and_then(|root| crate::memory::read(&root));
+                    .and_then(|root| crate::memory::read(self.koda_home(), &root));
                 let _ = reply.send(notes.and_then(to_json));
                 return;
             }
             ClientRequest::SessionMemoryAdd { params, .. } => {
                 let added = match self.project_root(&params.session_id) {
-                    Ok(root) => crate::memory::add(root, params.scope, params.text).await,
+                    Ok(root) => {
+                        crate::memory::add(self.koda_home(), root, params.scope, params.text).await
+                    }
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(added.and_then(to_json));
@@ -783,7 +785,10 @@ impl Host {
             }
             ClientRequest::SessionMemoryWrite { params, .. } => {
                 let written = match self.project_root(&params.session_id) {
-                    Ok(root) => crate::memory::write(root, params.scope, params.text).await,
+                    Ok(root) => {
+                        crate::memory::write(self.koda_home(), root, params.scope, params.text)
+                            .await
+                    }
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(written.and_then(to_json));
@@ -818,7 +823,8 @@ impl Host {
                 return;
             }
             ClientRequest::SkillsList { params, .. } => {
-                let listed = crate::skills::list(params, &self.context.project_root);
+                let listed =
+                    crate::skills::list(params, &self.context.project_root, self.koda_home());
                 let _ = reply.send(to_json(listed));
                 return;
             }
@@ -1071,6 +1077,13 @@ impl Host {
     /// The project an open session works in.
     fn project_root(&self, id: &str) -> Result<PathBuf, ErrorObject> {
         self.open_handles(id).map(|handles| handles.project_root)
+    }
+
+    /// The host's folder ([`koda_core::config::KodaConfig::koda_home`]):
+    /// where its config file and database are, and so the notes, skills and
+    /// worktrees its sessions use.
+    fn koda_home(&self) -> Option<&Path> {
+        self.context.config.koda_home.as_deref()
     }
 
     /// The agent an open session runs.
@@ -2135,7 +2148,7 @@ impl Host {
         id: &str,
         folder: Option<&str>,
     ) -> Option<koda_git::worktree::ManagedWorktree> {
-        let root = koda_config::config_dir().ok()?.join(WORKTREES);
+        let root = self.koda_home()?.join(WORKTREES);
         let folder = PathBuf::from(folder?);
         let id = id.to_string();
         tokio::task::spawn_blocking(move || koda_git::worktree::of_session(&root, &folder, &id))
@@ -2500,8 +2513,9 @@ impl Host {
                     .as_deref()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.context.project_root.clone());
-                let root = koda_config::config_dir()
-                    .map_err(|e| internal(format!("no config folder for worktrees: {e:#}")))?
+                let root = self
+                    .koda_home()
+                    .ok_or_else(|| internal("no config folder for worktrees"))?
                     .join(WORKTREES);
                 let made =
                     tokio::task::spawn_blocking(move || koda_git::worktree::create(&root, &source))

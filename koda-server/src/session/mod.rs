@@ -524,10 +524,13 @@ pub(crate) async fn open(
                 origin_url: info.origin_url,
             }),
         instruction_sources: Some(
-            koda_core::memory::instruction_sources(&session.agent.project_root)
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect(),
+            koda_core::memory::instruction_sources_in(
+                &session.agent.project_root,
+                config.koda_home.as_deref(),
+            )
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
         ),
         ..describe(&stored)
     };

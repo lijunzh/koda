@@ -266,6 +266,7 @@ async fn serve_on(
         Some(delay) => delay,
         None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
     };
+    let config_file = args.config_file.clone();
     let launched = launch(
         HostStart {
             config_file: args.config_file,
@@ -294,6 +295,7 @@ async fn serve_on(
     let router = Arc::new(Router {
         state: Mutex::default(),
         handle: handle.clone(),
+        config_file,
         unload_delay,
         approval_wait,
         update_grace: options.update_grace.unwrap_or(UPDATE_GRACE),
@@ -539,6 +541,9 @@ fn with_live(mut stored: Value, live: Option<&Value>) -> Value {
 struct Router {
     state: Mutex<RouterState>,
     handle: RequestHandle,
+    /// The server's config file, which `command/exec` takes its sandbox
+    /// settings from, as the host's sessions do.
+    config_file: koda_config::ConfigFile,
     unload_delay: Duration,
     /// How long a request waits for an answer before Koda answers no.
     approval_wait: Duration,
@@ -1448,7 +1453,9 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
     let mut answering = tokio::task::JoinSet::new();
     // The processes this connection started with `command/exec`, as Codex
     // scopes them to the connection: they stop when it closes.
-    let execs = Arc::new(crate::command_exec::CommandExecs::default());
+    let execs = Arc::new(crate::command_exec::CommandExecs::with_config_file(
+        router.config_file.clone(),
+    ));
     // Its `fs/watch` watches, as Codex scopes them to the connection.
     let watches = Arc::new(crate::fs_watch::FsWatches::default());
     let mut ready = false;
@@ -2110,6 +2117,8 @@ mod tests {
                 commands,
                 next_id: Arc::default(),
             },
+            // Never read: these tests run no commands.
+            config_file: koda_config::ConfigFile::new(std::env::temp_dir().join("config.toml")),
             unload_delay,
             approval_wait: Duration::from_secs(60),
             update_grace: UPDATE_GRACE,

@@ -165,8 +165,9 @@ pub struct AgentInfo {
     pub system_prompt: String,
 }
 
-/// Discover all agents from all sources, with project > user > built-in priority.
-pub fn discover_all_agents(project_root: &Path) -> Vec<AgentInfo> {
+/// Discover all agents from all sources, with project > user > built-in
+/// priority; the user's are in `koda_home` ([`crate::config::agent_dirs`]).
+pub fn discover_all_agents(project_root: &Path, koda_home: Option<&Path>) -> Vec<AgentInfo> {
     let mut agents: HashMap<String, AgentInfo> = HashMap::new();
 
     // 1. Built-in agents (lowest priority)
@@ -205,7 +206,7 @@ pub fn discover_all_agents(project_root: &Path) -> Vec<AgentInfo> {
 
     // 2. The user's, then the project's, each overriding what came before
     //    (`KodaConfig::agent_file` looks them up in the opposite order).
-    for (dir, source) in crate::config::agent_dirs(project_root) {
+    for (dir, source) in crate::config::agent_dirs(project_root, koda_home) {
         load_agents_from_dir(&dir, source, &mut agents);
     }
 
@@ -272,8 +273,8 @@ fn load_agents_from_dir(dir: &Path, source: &'static str, agents: &mut HashMap<S
 ///
 /// Returns a list of `(name, description, source)` tuples.
 /// The client is responsible for formatting/coloring.
-pub fn list_agents(project_root: &Path) -> Vec<(String, String, String)> {
-    discover_all_agents(project_root)
+pub fn list_agents(project_root: &Path, koda_home: Option<&Path>) -> Vec<(String, String, String)> {
+    discover_all_agents(project_root, koda_home)
         .into_iter()
         .map(|a| {
             (
@@ -286,8 +287,8 @@ pub fn list_agents(project_root: &Path) -> Vec<(String, String, String)> {
 }
 
 /// Format detailed agent list (for ListAgents with detail=true).
-pub fn list_agents_detail(project_root: &Path) -> String {
-    let agents = discover_all_agents(project_root);
+pub fn list_agents_detail(project_root: &Path, koda_home: Option<&Path>) -> String {
+    let agents = discover_all_agents(project_root, koda_home);
 
     if agents.is_empty() {
         return "No sub-agents configured.".to_string();
@@ -378,9 +379,9 @@ impl Tool for ListAgentsTool {
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
         let detail = args["detail"].as_bool().unwrap_or(false);
         let output = if detail {
-            list_agents_detail(ctx.project_root)
+            list_agents_detail(ctx.project_root, ctx.koda_home)
         } else {
-            let agents = list_agents(ctx.project_root);
+            let agents = list_agents(ctx.project_root, ctx.koda_home);
             if agents.is_empty() {
                 "No sub-agents configured.".to_string()
             } else {
@@ -636,7 +637,7 @@ mod tests {
     #[test]
     fn test_list_agents_has_builtins() {
         let dir = TempDir::new().unwrap();
-        let result = list_agents(dir.path());
+        let result = list_agents(dir.path(), None);
         let builtins: Vec<_> = result
             .iter()
             .filter(|(_, _, src)| src == "built-in")
@@ -660,7 +661,7 @@ mod tests {
             agents_dir.join("reviewer.json"),
             r#"{"name":"reviewer","system_prompt":"You are a custom project reviewer. Your job is to do project-specific reviews."}"#,
         ).unwrap();
-        let result = list_agents(dir.path());
+        let result = list_agents(dir.path(), None);
         let reviewer = result.iter().find(|(n, _, _)| n == "reviewer");
         assert!(reviewer.is_some());
         assert_eq!(
@@ -673,7 +674,7 @@ mod tests {
     #[test]
     fn test_discover_all_agents_has_builtins() {
         let dir = TempDir::new().unwrap();
-        let agents = discover_all_agents(dir.path());
+        let agents = discover_all_agents(dir.path(), None);
         let builtins: Vec<_> = agents.iter().filter(|a| a.source == "built-in").collect();
         assert_eq!(builtins.len(), 2, "Expected task/explore built-ins");
         let names: Vec<&str> = builtins.iter().map(|a| a.name.as_str()).collect();
@@ -705,7 +706,7 @@ mod tests {
     #[test]
     fn task_is_general_purpose_subagent_and_main_agent_is_hidden() {
         let dir = TempDir::new().unwrap();
-        let agents = discover_all_agents(dir.path());
+        let agents = discover_all_agents(dir.path(), None);
         let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
 
         // (1) `task` exists — the omitted-agent_name dispatch target.
@@ -752,7 +753,7 @@ mod tests {
     #[test]
     fn test_list_agents_detail_shows_builtins() {
         let dir = TempDir::new().unwrap();
-        let result = list_agents_detail(dir.path());
+        let result = list_agents_detail(dir.path(), None);
         assert!(result.contains("[built-in]"));
         assert!(result.contains("task"));
         assert!(result.contains("explore"));

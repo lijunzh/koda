@@ -113,9 +113,14 @@ pub(crate) fn mode(loaded: &Loaded) -> Option<koda_core::trust::TrustMode> {
 /// `--agent` sets for a run), else the default one, in Auto. The file's
 /// model choice, settings and mode go over it for each new session, read
 /// again each time ([`apply_settings`], [`mode`]).
-pub(crate) fn host_config(project_root: &Path, loaded: &Loaded) -> Result<KodaConfig, String> {
+pub(crate) fn host_config(
+    project_root: &Path,
+    koda_home: &Path,
+    loaded: &Loaded,
+) -> Result<KodaConfig, String> {
     let agent = loaded.config.agent.as_deref().unwrap_or(DEFAULT_AGENT);
-    let mut config = KodaConfig::load(project_root, agent).map_err(|e| format!("{e:#}"))?;
+    let mut config =
+        KodaConfig::load_in(project_root, Some(koda_home), agent).map_err(|e| format!("{e:#}"))?;
     // The agent's own `trust` is for it as a sub-agent; a session's mode
     // is the file's, else Auto, and the host's rules check it.
     config.trust = koda_core::trust::TrustMode::Auto;
@@ -214,7 +219,7 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     config.memories = file.memories.clone().into();
     // A vault that can't be used is left out, with a warning, as the
     // client hears after `initialize` ([`warnings`]).
-    config.notes_vault = notes_vault(loaded).unwrap_or_else(|e| {
+    config.notes_vault = notes_vault(loaded, config.koda_home.as_deref()).unwrap_or_else(|e| {
         tracing::warn!("{e}");
         None
     });
@@ -240,7 +245,10 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
 /// symlinks: `None` when unset, an error saying why when it can't be used
 /// (not absolute, not a folder, or holding Koda's own folder, whose
 /// settings would then be writable to a command once the vault is allowed).
-pub(crate) fn notes_vault(loaded: &Loaded) -> Result<Option<std::path::PathBuf>, String> {
+pub(crate) fn notes_vault(
+    loaded: &Loaded,
+    koda_home: Option<&Path>,
+) -> Result<Option<std::path::PathBuf>, String> {
     let Some(value) = loaded.config.notes_vault.as_deref() else {
         return Ok(None);
     };
@@ -255,8 +263,10 @@ pub(crate) fn notes_vault(loaded: &Loaded) -> Result<Option<std::path::PathBuf>,
         }
         Err(e) => return Err(format!("notes_vault {}: {e}; ignoring it", path.display())),
     };
-    if let Ok(config) = koda_config::config_dir() {
-        let config = config.canonicalize().unwrap_or(config);
+    if let Some(config) = koda_home {
+        let config = config
+            .canonicalize()
+            .unwrap_or_else(|_| config.to_path_buf());
         if config.starts_with(&vault) {
             return Err(format!(
                 "notes_vault {} holds Koda's own folder ({}); ignoring it. Name the \
@@ -579,7 +589,8 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
             path: path.clone(),
         })
         .collect();
-    if let Err(e) = notes_vault(loaded) {
+    // The file's own folder, which is the host's.
+    if let Err(e) = notes_vault(loaded, file.path().parent()) {
         warnings.push(ConfigWarningNotification {
             summary: e,
             details: None,
@@ -677,7 +688,7 @@ mod tests {
         assert_eq!(read.config.notes_vault.as_deref(), Some(path.as_str()));
         assert!(read.origins.contains_key("notes_vault"));
         assert_eq!(
-            notes_vault(&load(&file).unwrap()),
+            notes_vault(&load(&file).unwrap(), file.path().parent()),
             Ok(Some(vault.canonicalize().unwrap()))
         );
 
@@ -786,7 +797,7 @@ mod tests {
         ] {
             std::fs::write(file.path(), format!("notes_vault = {value:?}\n")).unwrap();
             let loaded = load(&file).unwrap();
-            let err = notes_vault(&loaded).unwrap_err();
+            let err = notes_vault(&loaded, file.path().parent()).unwrap_err();
             assert!(err.contains(why), "{value}: {err}");
             let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
             apply_settings(&mut config, &loaded);

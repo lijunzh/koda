@@ -11,7 +11,11 @@ use koda_protocol::skills::{
 
 /// List the skills for each folder asked about, the host's project when
 /// none is: the skills a new session's agent there would find.
-pub(crate) fn list(params: SkillsListParams, project_root: &Path) -> SkillsListResponse {
+pub(crate) fn list(
+    params: SkillsListParams,
+    project_root: &Path,
+    koda_home: Option<&Path>,
+) -> SkillsListResponse {
     let cwds = if params.cwds.is_empty() {
         vec![project_root.to_path_buf()]
     } else {
@@ -24,7 +28,7 @@ pub(crate) fn list(params: SkillsListParams, project_root: &Path) -> SkillsListR
     let data = cwds
         .into_iter()
         .map(|cwd| {
-            let mut registry = SkillRegistry::discover(&cwd);
+            let mut registry = SkillRegistry::discover_in(&cwd, koda_home);
             crate::builtin_skills::add_builtin_skills(&mut registry);
             entry(&cwd, &registry)
         })

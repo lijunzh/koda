@@ -73,8 +73,8 @@ async fn client(config: KodaConfig, dir: &tempfile::TempDir) -> InProcessClient 
     std::fs::create_dir_all(&project).unwrap();
     InProcessClient::start_with_config(
         StartArgs {
-            config_file: koda_client::ConfigFile::in_dir(&dir.path().join("config")),
-            home: dir.path().join("config"),
+            config_file: koda_client::ConfigFile::in_dir(&koda_home(dir)),
+            home: koda_home(dir),
             project_root: project,
             client_info: ClientInfo {
                 name: "turns-test".to_string(),
@@ -3261,17 +3261,11 @@ async fn servers_are_config_in_codexs_shape() {
     koda.client.shutdown().await;
 }
 
-/// Point Koda's folder at `xdg` for one test. The setting is the
-/// process's, so the tests that make it take turns; the guard holds the
-/// turn until the test ends.
-async fn own_config_dir(xdg: &std::path::Path) -> tokio::sync::MutexGuard<'static, ()> {
-    static TURN: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let turn = TURN
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    koda_core::runtime_env::set("XDG_CONFIG_HOME", xdg.display().to_string());
-    turn
+/// Koda's folder for a client [`client`] starts in `dir`: the host's home,
+/// which the instruction file, notes, skills, agents and worktrees come
+/// from, never the environment's.
+fn koda_home(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    dir.path().join("config")
 }
 
 // ── Context ─────────────────────────────────────────────────────────────
@@ -3314,8 +3308,6 @@ fn assert_adds_up(context: &ContextBreakdown) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_read_breaks_the_window_down() {
     let dir = tempfile::tempdir().unwrap();
-    let xdg = dir.path().join("xdg");
-    let _config_dir = own_config_dir(&xdg).await;
     std::fs::create_dir_all(dir.path().join("project")).unwrap();
     std::fs::write(dir.path().join("project/AGENTS.md"), "Project rule.").unwrap();
     // The second turn's call waits until the test has read the context.
@@ -3392,12 +3384,11 @@ async fn context_read_breaks_the_window_down() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn memory_requests_read_and_save_the_notes_the_model_reads() {
     let dir = tempfile::tempdir().unwrap();
-    // Koda's notes and global instructions live under the config directory,
-    // which here is the test's own, never the real one.
-    let xdg = dir.path().join("xdg");
-    let _config_dir = own_config_dir(&xdg).await;
-    std::fs::create_dir_all(xdg.join("koda")).unwrap();
-    std::fs::write(xdg.join("koda/AGENTS.md"), "Global rule.").unwrap();
+    // Koda's notes and global instructions live in the host's folder, which
+    // here is the test's own, never the real one.
+    let home = koda_home(&dir);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("AGENTS.md"), "Global rule.").unwrap();
     std::fs::create_dir_all(dir.path().join("project")).unwrap();
     std::fs::write(dir.path().join("project/AGENTS.md"), "Project rule.").unwrap();
     let server = model(vec![text("Noted.")]).await;
@@ -3406,7 +3397,7 @@ async fn memory_requests_read_and_save_the_notes_the_model_reads() {
     // The session's sources, global first.
     let sources = koda.opened.instruction_sources.clone().unwrap();
     assert_eq!(sources.len(), 2, "{sources:?}");
-    assert!(sources[0].ends_with("xdg/koda/AGENTS.md"), "{sources:?}");
+    assert!(sources[0].ends_with("config/AGENTS.md"), "{sources:?}");
     assert!(sources[1].ends_with("project/AGENTS.md"), "{sources:?}");
 
     let notes = koda.read_memory().await.unwrap().notes;
@@ -3415,7 +3406,7 @@ async fn memory_requests_read_and_save_the_notes_the_model_reads() {
     assert_eq!(notes[1].scope, MemoryScope::Global);
     assert!(notes.iter().all(|n| n.text.is_none()), "{notes:?}");
     assert!(
-        notes[1].path.ends_with("xdg/koda/memories/MEMORY.md"),
+        notes[1].path.ends_with("config/memories/MEMORY.md"),
         "{notes:?}"
     );
 
@@ -4058,8 +4049,7 @@ async fn a_call_approved_after_a_switch_to_plan_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_list_names_builtin_user_and_project_agents() {
     let dir = tempfile::tempdir().unwrap();
-    let xdg = dir.path().join("xdg");
-    let _config_dir = own_config_dir(&xdg).await;
+    let home = koda_home(&dir);
     let agent = |folder: &std::path::Path, name: &str, description: &str| {
         std::fs::create_dir_all(folder).unwrap();
         std::fs::write(
@@ -4070,8 +4060,8 @@ async fn agent_list_names_builtin_user_and_project_agents() {
         .unwrap();
     };
     let project = dir.path().join("project");
-    agent(&xdg.join("koda/agents"), "mine", "The user's");
-    agent(&xdg.join("koda/agents"), "shared", "The user's version");
+    agent(&home.join("agents"), "mine", "The user's");
+    agent(&home.join("agents"), "shared", "The user's version");
     agent(
         &project.join(".koda/agents"),
         "shared",
@@ -4111,8 +4101,6 @@ async fn agent_list_names_builtin_user_and_project_agents() {
 async fn skills_list_names_each_skill_its_scope_and_the_files_that_failed() {
     use koda_client::protocol::skills::{SkillScope, SkillsListParams};
     let dir = tempfile::tempdir().unwrap();
-    let xdg = dir.path().join("xdg");
-    let _config_dir = own_config_dir(&xdg).await;
     let skill = |root: &std::path::Path, folder: &str, text: &str| {
         let folder = root.join(folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -4121,7 +4109,7 @@ async fn skills_list_names_each_skill_its_scope_and_the_files_that_failed() {
     };
     let project = dir.path().join("project");
     let other = dir.path().join("other");
-    let user_skills = xdg.join("koda/skills");
+    let user_skills = koda_home(&dir).join("skills");
     let project_skills = project.join(".koda/skills");
     skill(
         &user_skills,
@@ -6046,9 +6034,6 @@ async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
     };
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let xdg = dir.path().join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    let _config = own_config_dir(&xdg).await;
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "one\n").unwrap();
@@ -6066,7 +6051,7 @@ async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
         .await
         .unwrap()
         .session;
-    let worktrees = xdg.join("koda").join("worktrees").canonicalize().unwrap();
+    let worktrees = koda_home(&dir).join("worktrees").canonicalize().unwrap();
     let cwd = std::path::PathBuf::from(started.cwd.clone().unwrap());
     assert!(cwd.starts_with(&worktrees), "{cwd:?}");
     assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "one\n");
@@ -6153,20 +6138,15 @@ async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
 }
 
 /// A repository with one commit in `dir`'s `project`, and Koda's config
-/// folder in `dir`'s `xdg`, held for the test.
-async fn worktree_project(
-    dir: &tempfile::TempDir,
-) -> (std::path::PathBuf, tokio::sync::MutexGuard<'static, ()>) {
-    let xdg = dir.path().join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    let config = own_config_dir(&xdg).await;
+/// folder in `dir`'s `config` ([`koda_home`]).
+async fn worktree_project(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "one\n").unwrap();
     git_in(&project, &["init", "-q", "-b", "main"]);
     git_in(&project, &["add", "."]);
     git_in(&project, &["commit", "-q", "-m", "first"]);
-    (project, config)
+    project
 }
 
 /// A fork made by id of a worktree session works in the same worktree, and
@@ -6184,7 +6164,7 @@ async fn a_fork_keeps_its_source_s_worktree_when_the_source_is_archived() {
     };
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (project, _config) = worktree_project(&dir).await;
+    let project = worktree_project(&dir).await;
     let client = client(config(&server), &dir).await;
     let source = client
         .request::<methods::SessionStart>(SessionStartParams {
@@ -6267,7 +6247,7 @@ async fn a_fork_s_changes_in_a_shared_worktree_stop_only_the_last_archive() {
     };
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (_project, _config) = worktree_project(&dir).await;
+    worktree_project(&dir).await;
     let client = client(config(&server), &dir).await;
     let start_with_fork = || async {
         let source = client
@@ -6332,7 +6312,7 @@ async fn a_side_chat_goes_with_its_source_s_worktree() {
     use koda_client::protocol::session::{SessionArchiveParams, SessionForkParams};
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (_project, _config) = worktree_project(&dir).await;
+    worktree_project(&dir).await;
     let client = client(config(&server), &dir).await;
     let source = client
         .request::<methods::SessionStart>(SessionStartParams {
@@ -6386,9 +6366,6 @@ async fn archiving_a_worktree_session_keeps_commits_on_no_branch() {
     use koda_client::protocol::session::SessionArchiveParams;
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
-    let xdg = dir.path().join("xdg");
-    std::fs::create_dir_all(&xdg).unwrap();
-    let _config = own_config_dir(&xdg).await;
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "one\n").unwrap();

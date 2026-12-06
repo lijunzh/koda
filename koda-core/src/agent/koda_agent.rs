@@ -144,10 +144,11 @@ impl KodaAgent {
         project_root: PathBuf,
         interactive: bool,
     ) -> Result<Self> {
-        let mut tools = ToolRegistry::with_trust(
+        let mut tools = ToolRegistry::with_trust_in(
             project_root.clone(),
             config.max_context_tokens,
             config.trust,
+            config.koda_home.clone(),
         );
         tools.set_local_binding(config.allow_local_binding);
         tools.max_goal_token_budget = config.max_goal_token_budget;
@@ -175,11 +176,15 @@ impl KodaAgent {
             tool_defs.retain(|d| d.name != crate::tools::wrap_up::NAME);
         }
 
-        let semantic_memory = memory::load(&project_root)?;
+        // The session's folder, not the environment's: a server given its
+        // own folder reads the instruction file there, as Codex reads
+        // `AGENTS.md` from its `codex_home`.
+        let semantic_memory = memory::load_in(&project_root, config.koda_home.as_deref())?;
         let env = crate::prompt::EnvironmentInfo {
             project_root: &project_root,
             model: &config.model,
             platform: std::env::consts::OS,
+            koda_home: config.koda_home.as_deref(),
         };
         let system_prompt = system_prompt_for(config, &env, interactive, &tools.skill_registry);
 
@@ -209,6 +214,7 @@ impl KodaAgent {
             project_root: &self.project_root,
             model: &config.model,
             platform: std::env::consts::OS,
+            koda_home: config.koda_home.as_deref(),
         };
         self.system_prompt =
             system_prompt_for(config, &env, self.interactive, &self.tools.skill_registry);

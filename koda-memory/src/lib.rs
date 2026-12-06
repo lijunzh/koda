@@ -19,8 +19,11 @@
 //!      `CLAUDE.md` gives one file, which the eval harness relies on: it
 //!      writes the same text under both names.
 //!
-//! `<config>` is [`koda_config::config_dir`], `~/.config/koda` unless
-//! `XDG_CONFIG_HOME` moves it.
+//! `<config>` is Koda's folder: the `*_in` functions take it, and a server
+//! passes its own (the folder it keeps its config file and database in), as
+//! Codex reads `AGENTS.md` from its `codex_home`. The rest read
+//! [`koda_config::config_dir`], `~/.config/koda` unless `XDG_CONFIG_HOME`
+//! moves it.
 //!
 //! **Koda's notes** (`MemoryWrite`, `/memory add`): never in the project,
 //! where they'd land in a file the whole team reads. They go to
@@ -272,7 +275,12 @@ pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<Memory> {
 /// down. Empty files are left out, as [`load`] leaves them out. Codex's
 /// `instructionSources`.
 pub fn instruction_sources(project_root: &Path) -> Vec<PathBuf> {
-    instruction_files_in(project_root, koda_config::config_dir().ok().as_deref())
+    instruction_sources_in(project_root, koda_config::config_dir().ok().as_deref())
+}
+
+/// [`instruction_sources`] with an explicit config directory, `None` for none.
+pub fn instruction_sources_in(project_root: &Path, config: Option<&Path>) -> Vec<PathBuf> {
+    instruction_files_in(project_root, config)
         .into_iter()
         .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty()))
         .collect()
@@ -368,6 +376,11 @@ pub fn append_global_in(config: &Path, entry: &str) -> Result<()> {
 /// [`project_notes_path`] with an explicit config directory.
 pub fn project_notes_path_in(config: &Path, project_root: &Path) -> PathBuf {
     project_notes_file(config, project_root)
+}
+
+/// [`global_notes_path`] with an explicit config directory.
+pub fn global_notes_path_in(config: &Path) -> PathBuf {
+    global_notes_file(config)
 }
 
 /// Save `entry` to the notes file at `path`: the one way a notes file is

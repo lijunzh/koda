@@ -37,11 +37,12 @@ use std::path::{Path, PathBuf};
 pub const PROJECT_AGENTS_DIR: &str = ".koda/agents";
 
 /// The folders agent files come from, lowest priority first, each with
-/// its source as `/agents` names it: the user's `<config>/agents/`, then
-/// the project's `.koda/agents/`.
-pub fn agent_dirs(project_root: &Path) -> Vec<(PathBuf, &'static str)> {
+/// its source as `/agents` names it: the user's `<koda_home>/agents/`, then
+/// the project's `.koda/agents/`. `koda_home` is Koda's folder
+/// ([`KodaConfig::koda_home`]), `None` for none.
+pub fn agent_dirs(project_root: &Path, koda_home: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
     let mut dirs = Vec::new();
-    if let Ok(config) = koda_config::config_dir() {
+    if let Some(config) = koda_home {
         dirs.push((config.join("agents"), "user"));
     }
     dirs.push((project_root.join(PROJECT_AGENTS_DIR), "project"));
@@ -335,6 +336,14 @@ pub struct KodaConfig {
     /// extracted from in the background, and within what limits. Off by
     /// default.
     pub memories: koda_config::MemoriesConfig,
+    /// Koda's folder, where the user's instruction file, Koda's notes, the
+    /// user's skills and agents, and Koda's worktrees are: the server's own
+    /// (the folder its config file and database are in), as Codex reads
+    /// all of those from its config's `codex_home`. Read from the
+    /// environment when the server didn't set it, so a server given a
+    /// scratch folder never reads the user's real one. `None` when there is
+    /// no such folder.
+    pub koda_home: Option<PathBuf>,
 }
 
 /// Where the context window in force came from.
@@ -349,15 +358,30 @@ pub enum ContextSource {
 }
 
 impl KodaConfig {
-    /// Load config from the agent JSON file.
+    /// Load config from the agent JSON file, with Koda's folder from the
+    /// environment ([`koda_config::config_dir`]).
     /// Search order: [`Self::agent_file`] (the project's, then the user's),
     /// then the built-in (embedded) agents.
     pub fn load(project_root: &Path, agent_name: &str) -> Result<Self> {
+        Self::load_in(
+            project_root,
+            koda_config::config_dir().ok().as_deref(),
+            agent_name,
+        )
+    }
+
+    /// [`Self::load`] with Koda's folder `koda_home`, which the user's agent
+    /// files come from and the config keeps ([`Self::koda_home`]).
+    pub fn load_in(
+        project_root: &Path,
+        koda_home: Option<&Path>,
+        agent_name: &str,
+    ) -> Result<Self> {
         let agents_dir = project_root.join(PROJECT_AGENTS_DIR);
 
         // 1. Try project-local or user-level agent file on disk
         let agent: AgentConfig =
-            if let Some(agent) = Self::read_agent_file(project_root, agent_name)? {
+            if let Some(agent) = Self::read_agent_file(project_root, koda_home, agent_name)? {
                 agent
             } else if let Some(builtin) = Self::load_builtin(agent_name) {
                 // 2. Fall back to embedded built-in agent
@@ -513,6 +537,7 @@ impl KodaConfig {
             trust: declared_trust,
             stream_idle_timeout_ms: None,
             memories: koda_config::MemoriesConfig::default(),
+            koda_home: koda_home.map(Path::to_path_buf),
         })
     }
 
@@ -543,9 +568,12 @@ impl KodaConfig {
         project_root: &Path,
         agent_name: &str,
     ) -> Result<Self> {
-        let agent = Self::load_agent_json(project_root, agent_name)?;
+        // The parent's folder, which `cfg` keeps: a sub-agent's user agent
+        // files come from the server's folder, as its parent's do.
+        let koda_home = parent.koda_home.as_deref();
+        let agent = Self::load_agent_json_in(project_root, koda_home, agent_name)?;
         // The persona as the loader reads it: mode, default-deny, agents dir.
-        let persona = Self::load(project_root, agent_name)?;
+        let persona = Self::load_in(project_root, koda_home, agent_name)?;
         let mut cfg = parent.clone();
         cfg.agent_name = persona.agent_name;
         cfg.system_prompt = persona.system_prompt;
@@ -875,7 +903,20 @@ impl KodaConfig {
     ///
     /// Search order mirrors `load`: [`Self::agent_file`], then built-in.
     pub fn load_agent_json(project_root: &Path, agent_name: &str) -> Result<AgentConfig> {
-        if let Some(agent) = Self::read_agent_file(project_root, agent_name)? {
+        Self::load_agent_json_in(
+            project_root,
+            koda_config::config_dir().ok().as_deref(),
+            agent_name,
+        )
+    }
+
+    /// [`Self::load_agent_json`] with the user's agent files in `koda_home`.
+    pub fn load_agent_json_in(
+        project_root: &Path,
+        koda_home: Option<&Path>,
+        agent_name: &str,
+    ) -> Result<AgentConfig> {
+        if let Some(agent) = Self::read_agent_file(project_root, koda_home, agent_name)? {
             Ok(agent)
         } else {
             Self::load_builtin(agent_name)
@@ -952,6 +993,9 @@ impl KodaConfig {
             trust: crate::trust::TrustMode::Auto,
             stream_idle_timeout_ms: None,
             memories: koda_config::MemoriesConfig::default(),
+            // The environment's, as before the field: tests that move it
+            // (`XDG_CONFIG_HOME`) keep working.
+            koda_home: koda_config::config_dir().ok(),
         }
     }
 
@@ -961,17 +1005,26 @@ impl KodaConfig {
     /// protects `.koda/agents/` from writes. `None` for a name that
     /// [`is_valid_agent_name`] refuses.
     pub fn agent_file(project_root: &Path, agent_name: &str) -> Option<PathBuf> {
-        Self::find_agent_file(project_root, agent_name).map(|(path, _)| path)
+        Self::find_agent_file(
+            project_root,
+            koda_config::config_dir().ok().as_deref(),
+            agent_name,
+        )
+        .map(|(path, _)| path)
     }
 
-    /// [`Self::agent_file`], with its folder's source: `"project"` or
-    /// `"user"`.
-    fn find_agent_file(project_root: &Path, agent_name: &str) -> Option<(PathBuf, &'static str)> {
+    /// [`Self::agent_file`] in `koda_home`, with its folder's source:
+    /// `"project"` or `"user"`.
+    fn find_agent_file(
+        project_root: &Path,
+        koda_home: Option<&Path>,
+        agent_name: &str,
+    ) -> Option<(PathBuf, &'static str)> {
         if !is_valid_agent_name(agent_name) {
             return None;
         }
         let file = format!("{agent_name}.json");
-        let mut dirs = agent_dirs(project_root);
+        let mut dirs = agent_dirs(project_root, koda_home);
         dirs.reverse();
         // One folder named twice is the project's, the stricter source.
         dirs.dedup_by(|later, first| later.0 == first.0);
@@ -983,13 +1036,18 @@ impl KodaConfig {
     /// The agent file named `agent_name`, parsed, without what a project's
     /// file can't set ([`drop_project_provider`]). `Ok(None)` when no file
     /// has that name; an error for a name that can't be an agent's.
-    fn read_agent_file(project_root: &Path, agent_name: &str) -> Result<Option<AgentConfig>> {
+    fn read_agent_file(
+        project_root: &Path,
+        koda_home: Option<&Path>,
+        agent_name: &str,
+    ) -> Result<Option<AgentConfig>> {
         if !is_valid_agent_name(agent_name) {
             anyhow::bail!(
                 "Invalid agent name '{agent_name}': use letters, digits, '-' and '_' only"
             );
         }
-        let Some((file, source)) = Self::find_agent_file(project_root, agent_name) else {
+        let Some((file, source)) = Self::find_agent_file(project_root, koda_home, agent_name)
+        else {
             return Ok(None);
         };
         let json = std::fs::read_to_string(&file)
@@ -1274,7 +1332,10 @@ mod tests {
         assert_eq!(found("both"), Some(new.join("both.json")));
         assert_eq!(found("mine"), Some(user.join("mine.json")));
         assert_eq!(found("nobody"), None);
-        assert_eq!(agent_dirs(&project), vec![(user, "user"), (new, "project")]);
+        assert_eq!(
+            agent_dirs(&project, Some(&xdg.join("koda"))),
+            vec![(user, "user"), (new, "project")]
+        );
         crate::runtime_env::remove("XDG_CONFIG_HOME");
     }
 

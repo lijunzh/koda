@@ -550,14 +550,9 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
         first["content"].as_str().expect("text").to_string()
     }
 
-    // Notes live under the config directory: the test's own, never the real
-    // one. Nextest runs each test in its own process.
-    let _lock = ENV_MUTEX.lock().await;
+    // Notes live in the session's Koda folder: the test's own, never the
+    // real one.
     let mut env = Env::new().await;
-    koda_core::runtime_env::set(
-        "XDG_CONFIG_HOME",
-        env.root.join("xdg").display().to_string(),
-    );
     let server = FakeLlmServer::spawn().await;
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.").unwrap();
     write_agent_config(
@@ -576,7 +571,7 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
         format!("{INSTRUCTIONS_BLOCK}\n\ngo")
     );
 
-    koda_core::memory::append(&env.root, "the CI is slow on Mondays").unwrap();
+    koda_core::memory::append_in(&env.koda_home, &env.root, "the CI is slow on Mondays").unwrap();
     let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
     let message = first_user_message(&calls);
     let notes = message
@@ -592,7 +587,6 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
         notes.ends_with("\n- the CI is slow on Mondays\n</system-reminder>\n\ngo"),
         "{notes}"
     );
-    koda_core::runtime_env::remove("XDG_CONFIG_HOME");
 }
 
 // ── #1022 B7 (revised): sub-agents cannot spawn sub-agents ─────────────────

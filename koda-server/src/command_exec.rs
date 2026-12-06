@@ -145,8 +145,9 @@ async fn write_input(input: &mut Input, bytes: Vec<u8>, close: bool) -> Result<(
 #[derive(Default)]
 pub(crate) struct CommandExecs {
     processes: Mutex<HashMap<String, Arc<Process>>>,
-    /// The config file a command's sandbox settings come from; `None` for
-    /// the user's own in Koda's folder, the one `koda serve` reads.
+    /// The config file a command's sandbox settings come from: the
+    /// server's. `None` (a test's `default()`) for the one in the
+    /// environment's Koda folder.
     config_file: Option<koda_config::ConfigFile>,
 }
 
@@ -181,8 +182,7 @@ fn outside_sandbox(policy: Option<&serde_json::Value>) -> Result<bool, ErrorObje
 
 impl CommandExecs {
     /// Commands whose sandbox settings come from `file`.
-    #[cfg(test)]
-    fn with_config_file(file: koda_config::ConfigFile) -> Self {
+    pub(crate) fn with_config_file(file: koda_config::ConfigFile) -> Self {
         Self {
             config_file: Some(file),
             ..Self::default()
