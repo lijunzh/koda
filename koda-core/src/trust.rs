@@ -484,7 +484,7 @@ fn resolve_tool_effect_inner(
 
 /// Where a Write or Edit lands, as the approval rules see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum EditTarget {
+pub(crate) enum EditTarget {
     /// Not a file edit, or one in the project or a temp directory: the
     /// mode decides.
     Free,
@@ -500,7 +500,7 @@ enum EditTarget {
 /// Where a Write or Edit of `tool_name` with `args` lands
 /// ([`EditTarget`]). Temp directories (`/tmp`, `$TMPDIR`) are free
 /// (#560).
-fn edit_target(
+pub(crate) fn edit_target(
     tool_name: &str,
     args: &serde_json::Value,
     project_root: &Path,

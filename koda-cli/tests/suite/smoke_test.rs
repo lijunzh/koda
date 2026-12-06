@@ -152,6 +152,42 @@ fn exec_text_shows_a_blocked_write_and_its_content() {
     assert!(stdout.contains("Planned."), "{stdout}");
 }
 
+/// In Auto a Write lands through the file worker `koda` runs itself inside
+/// the sandbox (`koda --koda-run-as-fs-worker`), as an installed Koda,
+/// which has no `koda-fs-worker` beside it, writes.
+#[test]
+fn exec_auto_writes_through_its_own_sandboxed_worker() {
+    if !koda_sandbox::current_runtime()
+        .check_dependencies()
+        .available
+    {
+        koda_sandbox::skip_test("no kernel sandbox here");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let server = ScriptedServer::start(
+        r#"[
+        {"tool":"Write","args":{"path":"src/new.txt","content":"fresh line\n"}},
+        {"text":"Written."}
+    ]"#,
+    );
+    let output = Command::new(koda_bin())
+        .args(["exec", "write a file", "--mode", "auto", "--project-root"])
+        .arg(tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path())
+        .env_remove("KODA_FS_WORKER_BIN")
+        .args(server.koda_args())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("src/new.txt")).unwrap(),
+        "fresh line\n",
+        "{stderr}"
+    );
+}
+
 /// Run a session with a prompt big enough that the engine compacts mid-turn,
 /// as soon as there is history to compact (after the second tool call), then
 /// finishes with `final_response`.

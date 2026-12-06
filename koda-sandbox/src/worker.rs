@@ -17,11 +17,14 @@
 //! the kernel-level sandbox does that job.
 //!
 //! The transport is either:
-//! - **Unix domain socket** (production, Phase 2c+): the host spawns
+//! - **stdin/stdout** ([`run_stdio`]): the worker Koda's `Write` and `Edit`
+//!   write through, started inside the kernel sandbox
+//!   ([`crate::worker_client::WorkerClient::spawn_sandboxed`]), where the
+//!   kernel is what refuses a path outside the writable roots; also the
+//!   `worker_binary` integration tests.
+//! - **Unix domain socket** (Phase 2c+): the host spawns
 //!   the binary with `--socket <path>`, the worker binds and signals
 //!   "ready\n" on stdout, the host connects. See [`run_unix_socket`].
-//! - **stdin/stdout** (testing / legacy): [`run_stdio`] — the
-//!   `worker_binary` integration tests still use this path.
 
 use crate::fs::{FileSystem, FsError, LocalFileSystem};
 use crate::ipc::{ErrorCode, Request, Response, read_message, write_message};
@@ -347,6 +350,17 @@ async fn handle(ctx: &Context, req: Request) -> Response {
 
 fn fs_err_to_resp(e: FsError) -> Response {
     let (code, message) = match e {
+        // What the sandbox refuses comes back as EPERM or EACCES (Seatbelt)
+        // or EROFS (bwrap's read-only binds); the host needs to know it was
+        // refused rather than failed.
+        FsError::Io(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            (ErrorCode::PermissionDenied, e.to_string())
+        }
         FsError::Io(e) => (ErrorCode::Io, e.to_string()),
         FsError::PolicyDenied { message } => (ErrorCode::PolicyDenied, message),
         FsError::EditNotFound { path } => (
@@ -363,12 +377,40 @@ fn fs_err_to_resp(e: FsError) -> Response {
 
 /// Run the dispatch loop against process stdin/stdout.
 ///
-/// Used by the binary when invoked without `--socket` (integration
-/// tests and legacy callers).
+/// Used by the binary when invoked without `--socket`, and by the worker
+/// the file tools write through inside the kernel sandbox
+/// ([`crate::worker_client::WorkerClient::spawn_sandboxed`]), which talks
+/// over its pipes as Codex's filesystem helper does.
 pub async fn run_stdio() -> Result<()> {
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     run(&mut stdin, &mut stdout).await
+}
+
+/// First argument that makes a binary which calls
+/// [`crate::dispatch_helpers`] (`koda`) run as the filesystem worker on its
+/// stdin and stdout, as Codex's binary runs its filesystem helper when given
+/// `--codex-run-as-fs-helper`. The release archives carry only `koda`, so the
+/// sandboxed worker is `koda` itself.
+pub const FS_WORKER_ARG1: &str = "--koda-run-as-fs-worker";
+
+/// The worker's `main` for [`FS_WORKER_ARG1`]: serve stdin and stdout until
+/// the host closes them, then exit.
+pub(crate) fn main_stdio() -> ! {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let result = match runtime {
+        Ok(runtime) => runtime.block_on(run_stdio()),
+        Err(e) => Err(e.into()),
+    };
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("koda fs worker: {e:#}");
+            std::process::exit(1)
+        }
+    }
 }
 
 /// Bind a Unix domain socket at `path`, signal readiness to the host

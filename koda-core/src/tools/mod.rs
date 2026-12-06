@@ -112,6 +112,8 @@ pub mod web_fetch;
 pub mod web_search;
 /// The next-step box at the end of a turn (`WrapUp`).
 pub mod wrap_up;
+/// Where `Write` and `Edit` write: through a worker in the kernel sandbox.
+pub(crate) mod write_sandbox;
 /// Typing into a background command's terminal (`WriteStdin`).
 pub mod write_stdin;
 
@@ -263,13 +265,19 @@ pub struct ToolRegistry {
     /// `mcp_manager: RwLock<Option<...>>`) on this struct.
     catalog: ToolCatalog,
     read_cache: FileReadCache,
-    /// Filesystem abstraction — `LocalFileSystem` by default; swap to
-    /// `SandboxedFileSystem` when a sandbox slot is active (Phase 2d, #934).
+    /// Filesystem abstraction — `LocalFileSystem` by default. Reads go
+    /// through it; writes go through [`Self::write_sandbox`] when the kernel
+    /// sandbox is available, and through it only when it isn't
+    /// ([`write_sandbox::CallFileSystem`]).
     /// Explicit `+ Send + Sync` is required: trait objects don't
     /// auto-inherit auto-traits from the supertrait, so without these
     /// bounds `ToolRegistry` becomes `!Send` and any future holding
     /// it (e.g. `execute_sub_agent`) cannot be `tokio::spawn`'d.
     fs: Arc<dyn FileSystem + Send + Sync>,
+    /// The sandboxed workers `Write` and `Edit` write through, one per
+    /// policy, as Codex's `apply_patch` writes through its sandboxed
+    /// filesystem helper.
+    write_sandbox: write_sandbox::WriteSandbox,
     /// Per-file last-writer tracking for richer staleness errors (#804 item 7).
     last_writer: LastWriterCache,
     /// Most recent Bash invocation for staleness error context (#804 item 7).
@@ -442,6 +450,7 @@ impl ToolRegistry {
             catalog,
             read_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             fs: Arc::new(LocalFileSystem::new()),
+            write_sandbox: Default::default(),
             last_writer: Arc::new(std::sync::Mutex::new(HashMap::new())),
             last_bash: Arc::new(std::sync::Mutex::new(None)),
             skill_registry,
@@ -554,10 +563,10 @@ impl ToolRegistry {
         &self.sandbox_policy
     }
 
-    /// Inject a custom [`FileSystem`] implementation.
-    ///
-    /// Call this after construction to swap `LocalFileSystem` for
-    /// `SandboxedFileSystem` when a sandbox slot is ready (#934).
+    /// Inject a custom [`FileSystem`] implementation, which reads go
+    /// through, and writes too when the kernel sandbox is unavailable.
+    /// With a sandbox, `Write` and `Edit` write through a sandboxed worker
+    /// whatever this is ([`write_sandbox`]).
     pub fn set_fs(&mut self, fs: Arc<dyn FileSystem + Send + Sync>) {
         self.fs = fs;
     }
@@ -980,7 +989,25 @@ impl ToolRegistry {
                 .as_deref()
                 .filter(|_| approval.vault_granted && mode == crate::trust::TrustMode::Auto)
                 .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
+            let vault_in_policy = vault_policy.is_some();
             let policy = vault_policy.as_ref().unwrap_or(policy);
+            // Write and Edit write inside this call's sandbox, or, once
+            // approved for a place it keeps out, in one widened for the
+            // file ([`write_sandbox`]).
+            let call_fs = write_sandbox::CallFileSystem {
+                base: &*self.fs,
+                sandbox: &self.write_sandbox,
+                project_root: &self.project_root,
+                policy,
+                escalate: write_sandbox::write_escalates(
+                    name,
+                    &args,
+                    &self.project_root,
+                    notes_vault.as_deref(),
+                    approval.confirmed,
+                    vault_in_policy,
+                ),
+            };
             let proxy_port = self.proxy_port();
             let socks5_port = self.socks5_port();
             // Snapshot the session pair under one lock-acquisition
@@ -998,7 +1025,7 @@ impl ToolRegistry {
                 vault_approved: approval.confirmed,
                 koda_home: self.koda_home.as_deref(),
                 read_cache: &self.read_cache,
-                fs: &*self.fs,
+                fs: &call_fs,
                 caps: &self.caps,
                 sink: sink_for_streaming,
                 caller_spawner,

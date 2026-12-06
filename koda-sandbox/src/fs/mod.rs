@@ -61,7 +61,7 @@ pub mod sandboxed;
 pub use local::LocalFileSystem;
 pub use policy::verify_mutation_safe;
 #[cfg(unix)]
-pub use sandboxed::SandboxedFileSystem;
+pub use sandboxed::{SandboxedFileSystem, is_refused};
 
 /// Abstraction over filesystem operations needed by the file tools.
 ///

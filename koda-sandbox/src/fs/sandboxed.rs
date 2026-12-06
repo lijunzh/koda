@@ -53,6 +53,27 @@ impl SandboxedFileSystem {
             client: Arc::new(Mutex::new(client)),
         })
     }
+
+    /// Spawn a worker inside the kernel sandbox, under `policy` for a
+    /// project at `project_root` ([`WorkerClient::spawn_sandboxed`]). What
+    /// it writes, the kernel checks as it would a command's writes: a write
+    /// it refuses comes back as an [`FsError::Io`] of kind
+    /// `PermissionDenied` ([`is_refused`]).
+    pub async fn spawn_in_sandbox(
+        project_root: &Path,
+        policy: &crate::policy::SandboxPolicy,
+    ) -> Result<Self> {
+        let client = WorkerClient::spawn_sandboxed(project_root, policy).await?;
+        Ok(Self {
+            client: Arc::new(Mutex::new(client)),
+        })
+    }
+}
+
+/// Whether `error` is the operating system refusing the operation, which
+/// for a worker in the sandbox means the sandbox refused it.
+pub fn is_refused(error: &FsError) -> bool {
+    matches!(error, FsError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
 // ── FileSystem impl ───────────────────────────────────────────────────────
@@ -163,6 +184,10 @@ impl SandboxedFileSystem {
             return Err(match code {
                 ErrorCode::PolicyDenied => FsError::PolicyDenied { message },
                 ErrorCode::Io => FsError::Io(std::io::Error::other(message)),
+                ErrorCode::PermissionDenied => FsError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    message,
+                )),
                 ErrorCode::Protocol | ErrorCode::Internal | ErrorCode::Unimplemented => {
                     FsError::Transport { message }
                 }

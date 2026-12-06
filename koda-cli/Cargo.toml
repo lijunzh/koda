@@ -33,7 +33,8 @@ koda-oss = { workspace = true }
 # `--worktree`: a managed worktree, as Codex makes one.
 koda-git = { workspace = true }
 # Only for `dispatch_helpers` in `main`: `koda` also runs the Linux
-# sandbox's stage 2, as Codex's binary runs its sandbox helpers.
+# sandbox's stage 2 and the file worker Write and Edit write through, as
+# Codex's binary runs its sandbox helpers.
 koda-sandbox = { workspace = true }
 # ugrep and bfs, which `koda` runs when started under their names, as
 # Claude Code's executable does.

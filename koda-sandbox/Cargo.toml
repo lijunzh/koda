@@ -18,6 +18,8 @@ koda-git = { workspace = true }
 # Parsing a URL to check where it points (url_guard).
 url = "2"
 anyhow = { workspace = true }
+# File contents on the worker's wire (`ipc`), as Codex's helper sends them.
+base64 = { workspace = true }
 async-trait = { workspace = true }
 # File globbing for `LocalFileSystem::glob`. Same version as koda-core.
 glob = { workspace = true }
