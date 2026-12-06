@@ -279,6 +279,11 @@ impl CommandExecs {
             let mut policy = koda_core::sandbox::policy_for_agent(trust, &cwd);
             // A person types here: no time limit of the model's.
             policy.limits.wall_time_secs = None;
+            // No network, as the Terminal tells its user and as Codex's
+            // `command/exec` runs without it unless the config grants it.
+            // An Auto policy reaches the network through a session's
+            // proxy; with no proxy here, the sandbox would leave it open.
+            policy.net.offline = true;
             if let Some((_, device)) = &pty {
                 policy.fs.terminal = Some(device.clone());
             }
@@ -652,6 +657,42 @@ mod tests {
         assert!(!outside_sandbox(None).unwrap());
         assert!(outside_sandbox(Some(&serde_json::json!({"type": "dangerFullAccess"}))).unwrap());
         assert!(outside_sandbox(Some(&serde_json::json!({"type": "readOnly"}))).is_err());
+    }
+
+    /// A sandboxed command has no network, as the Terminal says: it can't
+    /// even reach a server listening on this machine. It had an Auto
+    /// session's policy without a session's proxy, which left the network
+    /// open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandboxed_command_has_no_network() {
+        if !koda_core::sandbox::is_available() {
+            koda_sandbox::skip_test(format_args!("needs the kernel sandbox"));
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let execs = Arc::new(CommandExecs::default());
+        let (send, _) = collect();
+        let script = format!(
+            "import socket; socket.create_connection(('127.0.0.1', {port}), timeout=5); \
+             print('connected')"
+        );
+        let mut p = params(&["python3", "-c", &script]);
+        p.sandbox_policy = None;
+        let answer = execs.exec(p, send).await.unwrap();
+        assert!(!answer.stdout.contains("connected"), "{answer:?}");
+        // macOS refuses the connection; on Linux the command's network is
+        // its own, where nothing listens on the port.
+        assert!(
+            [
+                "Operation not permitted",
+                "Network is unreachable",
+                "Connection refused"
+            ]
+            .iter()
+            .any(|reason| answer.stderr.contains(reason)),
+            "{answer:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
