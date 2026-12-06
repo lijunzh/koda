@@ -462,6 +462,91 @@ async fn back_from_a_running_sub_agent_the_panel_opens_it_again() {
     .await;
 }
 
+/// Whether the host still has session `id`.
+pub(super) async fn stored(ctx: &crate::tui_context::TuiContext, id: &str) -> bool {
+    use koda_client::protocol::methods::SessionRead;
+    use koda_client::protocol::session::SessionReadParams;
+    ctx.client
+        .request::<SessionRead>(SessionReadParams {
+            session_id: id.to_string(),
+            include_turns: false,
+        })
+        .await
+        .is_ok()
+}
+
+/// The connection lost while the TUI shows a running sub-agent's session:
+/// back in the main session, the agent's session is still there, as leaving
+/// it with Ctrl+C keeps it. Reconnecting took the view for a side
+/// conversation and deleted the agent's session, which the main session's
+/// records point at. The test TUI's host runs in its process, with nothing
+/// to reconnect to, so the test runs what `reconnect` does on either side
+/// of the new connection, on the connection the TUI has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
+    use koda_client::protocol::methods::SessionList;
+    use koda_client::protocol::session::SessionListParams;
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let mut tui = TestTui::start_on(server).await;
+    let main = tui.ctx.session.id.clone();
+    start_turn(&tui.ctx, "first prompt").await;
+    // The agent's session, once the host lists it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let agent = loop {
+        let listed = tui
+            .ctx
+            .client
+            .request::<SessionList>(SessionListParams {
+                parent_session_id: Some(main.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if let Some(child) = listed.data.first() {
+            break child.id.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "no sub-agent session");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let target = crate::child_activity::PanelTarget::Agent {
+        name: "explore".to_string(),
+        session: Some(agent.clone()),
+        id: None,
+    };
+    tui.ctx.enter_agent(target, None).await;
+    assert!(tui.ctx.in_agent_view());
+
+    let left = tui
+        .ctx
+        .leave_side_for_reconnect()
+        .expect("it left the view");
+    assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    tui.ctx.back_in_main_after_reconnect(left).await;
+    assert!(tui.ctx.side.is_none());
+    assert_eq!(tui.ctx.host_session, main);
+    assert!(
+        stored(&tui.ctx, &agent).await,
+        "the agent's session was deleted"
+    );
+
+    tui.run(async |driver: Driver| {
+        driver
+            .wait_for_screen("while explore's session was open. Back in the main session")
+            .await;
+        go(&driver);
+        driver.wait_for_screen("All done.").await;
+        driver
+    })
+    .await;
+}
+
 /// `x` on a running sub-agent's row stops it alone, as Claude Code's
 /// panel does: the turn that called it goes on, told it was stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -304,6 +304,51 @@ async fn side_asks_in_a_fork_and_ctrl_c_returns() {
     );
 }
 
+/// The connection lost in a side conversation: back in the main session,
+/// the side conversation's fork is deleted, as Ctrl+C deletes it. The test
+/// TUI's host runs in its process, with nothing to reconnect to, so the
+/// test runs what `reconnect` does on either side of the new connection, on
+/// the connection the TUI has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_reconnect_in_a_side_conversation_deletes_its_fork() {
+    use super::sub_agents::stored;
+    let mut tui = TestTui::start(vec![text("All done.")]).await;
+    let main = tui.ctx.session.id.clone();
+    super::start_turn(&tui.ctx, "pick a colour").await;
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(
+                koda_client::protocol::ServerNotification::TurnCompleted(_)
+            )
+        )
+    })
+    .await;
+    tui.ctx.enter_side("which colour was it", None).await;
+    let fork = tui.ctx.session.id.clone();
+    assert_ne!(fork, main);
+    assert!(stored(&tui.ctx, &fork).await, "no fork to delete");
+
+    let left = tui
+        .ctx
+        .leave_side_for_reconnect()
+        .expect("it left the side");
+    assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    tui.ctx.back_in_main_after_reconnect(left).await;
+    assert!(tui.ctx.side.is_none());
+    assert!(!stored(&tui.ctx, &fork).await, "the fork was kept");
+    assert!(stored(&tui.ctx, &main).await);
+
+    tui.run(async |driver: Driver| {
+        driver
+            .wait_for_screen("The side conversation ended with the connection")
+            .await;
+        driver
+    })
+    .await;
+}
+
 /// `/review` asks the host for a review of the session's changes
 /// (`review/start`): its banner and findings are drawn, the reviewer's
 /// request is Codex's rubric without the conversation, and the session's
