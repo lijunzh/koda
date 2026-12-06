@@ -384,6 +384,11 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
             vec![git.into()]
         };
     }
+    policy.fs.deny_write_within_allow.extend(
+        koda_folder_denies(&canonical_root)
+            .into_iter()
+            .map(Into::into),
+    );
 
     // Plan is read-only, and the kernel enforces it too: the project root
     // goes on the write-deny list, which both backends apply after the
@@ -405,6 +410,44 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
     }
 
     policy
+}
+
+/// What a command in `root` mustn't write in `.koda`: the agent definitions
+/// and skills, which decide what the next session runs.
+///
+/// Both backends write-protect them already, but before the policy's own
+/// rules, so the `allow_write` on the project above reopens them, as it
+/// reopened `.git/config` (SEC-001); here they come after it. A `.koda` that
+/// is a link has its target's folders denied too, since the kernel sees the
+/// target's path.
+///
+/// A `.koda` that isn't a folder of its own (missing, or a link) is denied
+/// whole, as Codex denies a missing `.codex` in the workspace
+/// (`protect_missing_dot_codex`): a command could otherwise make it a link to
+/// a folder it writes, or rename one into place, and put agents there that no
+/// deny names. Making it is left to the person, outside the sandbox. Not on
+/// Linux, where bwrap can't bind a path that doesn't exist and makes
+/// `.koda/agents` and `.koda/skills` before each command itself.
+fn koda_folder_denies(root: &Path) -> Vec<std::path::PathBuf> {
+    let koda = root.join(".koda");
+    let resolved = koda.canonicalize().ok().filter(|r| *r != koda);
+    let mut denied = Vec::new();
+    let own_folder = std::fs::symlink_metadata(&koda).is_ok_and(|m| m.is_dir());
+    if !own_folder && !cfg!(target_os = "linux") {
+        denied.push(koda.clone());
+    }
+    for rel in koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS {
+        let logical = root.join(rel);
+        let name = logical.file_name().map(std::path::PathBuf::from);
+        let target = resolved.as_ref().zip(name).map(|(r, n)| r.join(n));
+        for path in std::iter::once(logical).chain(target) {
+            // bwrap binds only what exists.
+            if !cfg!(target_os = "linux") || path.is_dir() {
+                denied.push(path);
+            }
+        }
+    }
+    denied
 }
 
 /// `policy` with the user's notes vault writable, its `.git` aside: an Auto
@@ -2019,6 +2062,69 @@ print(\"connected\")'"
             assert!(!wrote.status.success(), "{target:?} was writable");
             assert_eq!(std::fs::read(&target).ok(), before, "{target:?}");
         }
+    }
+
+    /// In a real session's sandbox, not just `strict_default`'s, a command
+    /// can't add or change agent definitions or skills: the policy's own
+    /// `allow_write` on the project would otherwise reopen the profile's
+    /// earlier deny, as it once reopened `.git/config` (SEC-001). The rest of
+    /// `.koda` and the project stay writable.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_command_cannot_write_agents_or_skills() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("no sandbox backend"));
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+        std::fs::create_dir_all(root.join(".koda/skills")).unwrap();
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+
+        for script in [
+            "echo '{}' > .koda/agents/x.json",
+            "mkdir -p .koda/skills/x && echo evil > .koda/skills/x/SKILL.md",
+        ] {
+            let wrote = sandboxed(script.into(), &root, &policy).await;
+            assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+        }
+        assert!(!root.join(".koda/agents/x.json").exists());
+        assert!(!root.join(".koda/skills/x").exists());
+
+        let wrote = sandboxed(
+            "echo ok > .koda/notes.txt && echo ok > a.txt".into(),
+            &root,
+            &policy,
+        )
+        .await;
+        assert!(wrote.status.success(), "{wrote:?}");
+    }
+
+    /// With no `.koda` in the project, a command can't make one, as Codex's
+    /// sandbox protects a missing `.codex` in the workspace: a `.koda` that is
+    /// a link to a writable folder, or a folder renamed into place, would hold
+    /// agents and skills where no deny names them. Making it is the person's
+    /// or Koda's own, outside the sandbox. Linux makes `.koda/agents` and
+    /// `.koda/skills` before each command instead.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_command_cannot_make_a_missing_koda_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/agents")).unwrap();
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+
+        for script in ["ln -s real .koda", "mv real .koda", "mkdir .koda"] {
+            let wrote = sandboxed(script.into(), &root, &policy).await;
+            assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+            assert!(
+                std::fs::symlink_metadata(root.join(".koda")).is_err(),
+                "`{script}` made .koda"
+            );
+        }
+        let wrote = sandboxed("echo ok > real/agents/notes.txt".into(), &root, &policy).await;
+        assert!(wrote.status.success(), "{wrote:?}");
     }
 
     /// A new worktree has no `config.worktree`, and git would read one a child

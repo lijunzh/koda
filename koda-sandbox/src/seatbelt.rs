@@ -212,7 +212,11 @@ fn build_command_inner(
         }
         profile.push_str(&overlay);
         // Last of the cached rules, so no allow above reopens them.
-        profile.push_str(&protected_ancestor_rules(&k.canonical_root, &k.policy));
+        profile.push_str(&protected_ancestor_rules(
+            &k.canonical_root,
+            k.tmpdir.as_deref(),
+            &k.policy,
+        ));
         profile
     });
     // Outside the cache: a socket may be protected at any time.
@@ -696,16 +700,38 @@ pub(crate) fn git_config_deny_rules(root: &str) -> String {
     rules
 }
 
-/// Deny removing or renaming each folder above a protected path in the
-/// project, up to the project itself, as Codex's profile protects the
-/// ancestors of its read-only paths.
+/// Deny removing or renaming every writable root, and each folder between a
+/// writable root and a protected path inside it: Codex's `root_anchor_denies`
+/// for the roots and its protected ancestors of read-only paths for the
+/// folders.
 ///
 /// The deny rules name paths, so `mv .git moved`, a write to
 /// `moved/hooks/pre-commit` and `mv moved .git` would plant a hook; so would
-/// moving `.git` aside and making a new one. A rename unlinks the folder from
-/// its old name, which `file-write-unlink` on the directory refuses. The
-/// project's own files and folders are unaffected.
-pub(crate) fn protected_ancestor_rules(root: &Path, policy: &SandboxPolicy) -> String {
+/// moving `.git` aside and making a new one. The same goes for a whole root:
+/// the notes vault sits inside its own writable subpath, so `mv vault /tmp/n`,
+/// a hook written to `/tmp/n/.git/hooks` and `mv /tmp/n vault` would get past
+/// the deny on `vault/.git`. A rename unlinks the folder from its old name,
+/// which `file-write-unlink` on the directory refuses. The files and folders
+/// in the roots are unaffected.
+///
+/// The writable roots are the project, the temp folders and the policy's
+/// `allow_write`; the protected paths are `.koda/agents`, `.koda/skills`,
+/// the git paths and the policy's `deny_write_within_allow`.
+pub(crate) fn protected_ancestor_rules(
+    root: &Path,
+    tmpdir: Option<&str>,
+    policy: &SandboxPolicy,
+) -> String {
+    let mut writable: Vec<PathBuf> = vec![root.to_path_buf(), PathBuf::from("/private/tmp")];
+    writable.extend(tmpdir.map(PathBuf::from));
+    writable.extend(
+        policy
+            .fs
+            .allow_write
+            .iter()
+            .map(|p| p.as_path().to_path_buf()),
+    );
+
     let mut protected: Vec<PathBuf> = PROTECTED_PROJECT_SUBDIRS
         .iter()
         .map(|rel| root.join(rel))
@@ -718,20 +744,22 @@ pub(crate) fn protected_ancestor_rules(root: &Path, policy: &SandboxPolicy) -> S
             .fs
             .deny_write_within_allow
             .iter()
-            .map(|p| p.as_path().to_path_buf())
-            .filter(|p| p.starts_with(root)),
+            .map(|p| p.as_path().to_path_buf()),
     );
     let mut ancestors = std::collections::BTreeSet::new();
-    for path in &protected {
-        for ancestor in path.ancestors().skip(1) {
-            if !ancestor.starts_with(root) {
-                break;
+    for writable_root in &writable {
+        ancestors.insert(writable_root.clone());
+        for path in protected.iter().filter(|p| p.starts_with(writable_root)) {
+            for ancestor in path.ancestors().skip(1) {
+                if !ancestor.starts_with(writable_root) {
+                    break;
+                }
+                ancestors.insert(ancestor.to_path_buf());
             }
-            ancestors.insert(ancestor.to_path_buf());
         }
     }
     let mut rules = String::from(
-        "; \u{2500}\u{2500} no moving a folder above a protected path \u{2500}\u{2500}\n",
+        "; \u{2500}\u{2500} no moving a writable root or a folder above a protected path \u{2500}\u{2500}\n",
     );
     for folder in ancestors {
         let p = folder.to_string_lossy();
@@ -1649,6 +1677,42 @@ mod tests {
         assert_eq!(resolve_tmpdir_from(Some("/".into()), &home), None);
         let parent = Path::new(&home).parent().unwrap().to_path_buf();
         assert_eq!(resolve_tmpdir_from(Some(parent.into()), &home), None);
+    }
+
+    /// Every writable root stays in place, and so does each folder between
+    /// one and a protected path in it, the project or not; folders that
+    /// lead to nothing protected stay movable.
+    #[test]
+    fn writable_roots_and_folders_above_their_denies_cannot_move() {
+        let pinned = |p: &str| {
+            format!(
+                "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal \"{p}\")))"
+            )
+        };
+        let mut policy = SandboxPolicy::strict_default();
+        policy.fs.allow_write = vec!["/vault".into(), "/other".into()];
+        policy.fs.deny_write_within_allow = vec!["/vault/sub/deep/.git".into()];
+        let rules = protected_ancestor_rules(
+            Path::new("/work"),
+            Some("/private/var/folders/t/T"),
+            &policy,
+        );
+        for p in [
+            "/work",
+            "/work/.koda",
+            "/work/.git",
+            "/private/tmp",
+            "/private/var/folders/t/T",
+            "/vault",
+            "/vault/sub",
+            "/vault/sub/deep",
+            "/other",
+        ] {
+            assert!(rules.contains(&pinned(p)), "{p} can move:\n{rules}");
+        }
+        for p in ["/", "/vault/sub/deep/.git", "/private"] {
+            assert!(!rules.contains(&pinned(p)), "{p} is pinned:\n{rules}");
+        }
     }
 
     #[test]

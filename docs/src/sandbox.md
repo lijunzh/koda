@@ -201,12 +201,22 @@ agent definitions that could alter system prompts or tool access. Writes
 to `.git/hooks/` and `.git/config` are blocked too: both can name programs
 git runs outside the sandbox at the next commit.
 
+On macOS a project with no `.koda` folder gets none from a command, as
+Codex protects a missing `.codex`: a command can't make `.koda`, link it to
+another folder or rename a folder into its place, any of which would hold
+agents and skills no rule names. Make it yourself, or with the Write tool,
+which asks. On Linux Koda makes `.koda/agents` and `.koda/skills` before
+each command instead, except in a shared temp folder such as `/tmp` itself.
+
 The folders above them can't be moved or replaced either, so a command
-can't rename `.git` and make a new one without the protection. On macOS the
-profile refuses to rename or remove `.git`, `.koda` and the project folder,
-as Codex's does for the folders above its read-only paths. On Linux `.git`
-and `.koda` are mounted onto themselves, and the kernel won't rename a mount
-point.
+can't rename `.git` and make a new one without the protection, or move a
+whole writable root away, write into its `.git` there and move it back. On
+macOS the profile refuses to rename or remove every writable root (the
+project, the notes vault, `/tmp` and `$TMPDIR`) and each folder between one
+and a protected path inside it (`.git`, `.koda/agents`, `.koda/skills`), as
+Codex's does for its writable roots and the folders above its read-only
+paths. On Linux the writable roots, `.git` and `.koda` are mounted onto
+themselves, and the kernel won't rename a mount point.
 
 ## Sub-agent inheritance
 
