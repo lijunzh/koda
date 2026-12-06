@@ -404,9 +404,6 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
         policy.net.offline = true;
     }
 
-    policy.net.allow_local_binding =
-        LOCAL_BINDING_CONFIGURED.load(std::sync::atomic::Ordering::Relaxed);
-
     policy
 }
 
@@ -437,46 +434,6 @@ pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolic
         .deny_write_within_allow
         .extend(git_denies.into_iter().map(Into::into));
     policy
-}
-
-/// `[sandbox] allow_local_binding` in the user's config file: every local
-/// port, both ways, for a test that starts a server and connects to it, a
-/// database, a dev server started outside Koda. Off by default, as Codex's
-/// and Claude Code's `allow_local_binding` are, since it exposes every
-/// service listening on the machine. Only the host sets it, from the user's
-/// own file, never a project's, so a repository can't turn it on. macOS
-/// only; on Linux each command has its own loopback, which it can always
-/// use.
-static LOCAL_BINDING_CONFIGURED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// `[sandbox.network.domains]` from the user's config file: the hosts set
-/// to `"allow"` and to `"deny"`, which each new session's proxy adds to its
-/// list. Only the host sets them, from the user's own file, never a
-/// project's, as with [`LOCAL_BINDING_CONFIGURED`].
-static NETWORK_DOMAINS: std::sync::RwLock<(Vec<String>, Vec<String>)> =
-    std::sync::RwLock::new((Vec::new(), Vec::new()));
-
-/// Take `[sandbox.network.domains]` from the user's config file for the
-/// sessions opened from now on.
-pub fn set_network_domains(allowed: Vec<String>, denied: Vec<String>) {
-    *NETWORK_DOMAINS
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = (allowed, denied);
-}
-
-/// The hosts `[sandbox.network.domains]` allows and denies.
-pub fn network_domains() -> (Vec<String>, Vec<String>) {
-    NETWORK_DOMAINS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
-/// Take `[sandbox] allow_local_binding` from the user's config file for the
-/// commands started from now on.
-pub fn set_local_binding_configured(allowed: bool) {
-    LOCAL_BINDING_CONFIGURED.store(allowed, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// What a child mustn't write when `.git` is a file, as in a worktree or a
@@ -573,7 +530,10 @@ pub fn compose_child_policy(
     sub_trust: crate::trust::TrustMode,
     project_root: &Path,
 ) -> SandboxPolicy {
-    let child = policy_for_agent(sub_trust, project_root);
+    let mut child = policy_for_agent(sub_trust, project_root);
+    // Local ports are the session's setting, not the agent's: a sub-agent
+    // has its parent's, as it has the parent's config.
+    child.net.allow_local_binding = parent.net.allow_local_binding;
     SandboxPolicy::compose(parent, &child)
 }
 /// execution on, e.g., Linux without `bwrap` installed — surprising
@@ -2315,6 +2275,19 @@ print(\"connected\")'"
         );
     }
 
+    /// Local ports are the session's setting: a sub-agent keeps its
+    /// parent's, which no other session can change. It used to read a
+    /// process-wide value the last session opened had set.
+    #[test]
+    fn a_sub_agent_keeps_its_sessions_local_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        for allow in [true, false] {
+            let mut parent = policy_for_agent(crate::trust::TrustMode::Auto, dir.path());
+            parent.net.allow_local_binding = allow;
+            let composed = compose_child_policy(&parent, crate::trust::TrustMode::Auto, dir.path());
+            assert_eq!(composed.net.allow_local_binding, allow);
+        }
+    }
     #[test]
     fn compose_child_policy_takes_strictest_trust() {
         // Parent: Forbid (most restrictive). Child: Auto (least). Result: Forbid.

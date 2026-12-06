@@ -472,6 +472,12 @@ impl ToolRegistry {
         self
     }
 
+    /// Let commands use every local port, both ways: the session's
+    /// `[sandbox] allow_local_binding` ([`crate::config::KodaConfig::allow_local_binding`]).
+    pub fn set_local_binding(&mut self, allow: bool) {
+        self.sandbox_policy.net.allow_local_binding = allow;
+    }
+
     /// Borrow the active sandbox policy. Used by the Bash dispatch
     /// path to thread the per-registry policy into
     /// [`crate::sandbox::build`].

@@ -341,7 +341,7 @@ impl KodaSession {
         // proxy asks.
         // The user's `[sandbox.network.domains]` go over the list; a bad
         // pattern leaves them all out (the config warning names it).
-        let (allowed, denied) = crate::sandbox::network_domains();
+        let (allowed, denied) = config.network_domains.clone();
         let base = dev_allowlist_filter().clone();
         let filter = match base.clone().with_domains(&allowed, &denied) {
             Ok(filter) => filter,

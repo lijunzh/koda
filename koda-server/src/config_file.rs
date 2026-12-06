@@ -230,11 +230,10 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         }
         config.stream_idle_timeout_ms = provider.stream_idle_timeout_ms;
     }
-    koda_core::sandbox::set_local_binding_configured(
-        file.sandbox.allow_local_binding.unwrap_or(false),
-    );
-    let (allowed, denied) = file.sandbox.network.split();
-    koda_core::sandbox::set_network_domains(allowed, denied);
+    // The session's own, as each Codex thread's sandbox is: a `config`
+    // map one client sends with `session/start` stays in that session.
+    config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
+    config.network_domains = file.sandbox.network.split();
 }
 
 /// The notes vault the file names (`notes_vault`), resolved through
@@ -491,8 +490,13 @@ fn remember_hosts(saved: &Loaded) {
 /// as a network approval's "don't ask again" answers (Codex's network
 /// policy amendment, which Codex saves as a `network_rule`). The table is
 /// written whole: a host has dots, which a key path splits on.
+///
+/// Only the file's own table is written back: a session's `config` map or
+/// a `-c` value stays in its session or run, as Codex writes a config edit
+/// to the file alone.
 pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<(), ErrorObject> {
     use koda_protocol::config::{ConfigEdit, MergeStrategy};
+    let file = &ConfigFile::new(file.path());
     let loaded = load(file)?;
     let mut domains: serde_json::Map<String, Value> = loaded
         .config
@@ -1157,5 +1161,68 @@ model_max_output_tokens = 4096
         )
         .unwrap_err();
         assert_eq!(code(&provider_field), "configSchemaUnknownKey");
+    }
+
+    /// `[sandbox]` values a session opens with stay that session's, as
+    /// each Codex thread's sandbox comes from its own config. Koda kept
+    /// them process-wide: a session opened alongside (sessions open
+    /// concurrently, so another's settings can land between a session's
+    /// settings and its agent) took the other's local ports and hosts.
+    #[tokio::test]
+    async fn a_sessions_sandbox_settings_stay_in_that_session() {
+        use koda_core::agent::KodaAgent;
+        let (dir, _db, file) = scratch().await;
+        let with = |key: &str, value: Value| koda_config::Override::from_json(key, &value).unwrap();
+        let a_file = file.clone().with_more_overrides(vec![
+            with("sandbox.allow_local_binding", json!(true)),
+            with(
+                "sandbox.network.domains",
+                json!({"only-a.example": "allow"}),
+            ),
+        ]);
+        let mut a = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        let mut b = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        apply_settings(&mut a, &a_file.load().unwrap());
+        apply_settings(&mut b, &file.load().unwrap());
+        let root = dir.path().to_path_buf();
+        let agent_a = KodaAgent::new(&a, root.clone(), false).await.unwrap();
+        let agent_b = KodaAgent::new(&b, root, false).await.unwrap();
+        assert!(agent_a.tools.sandbox_policy().net.allow_local_binding);
+        assert!(!agent_b.tools.sandbox_policy().net.allow_local_binding);
+        assert_eq!(a.network_domains.0, vec!["only-a.example".to_string()]);
+        assert!(b.network_domains.0.is_empty());
+    }
+
+    /// "Don't ask again" saves the host in the file with what the file
+    /// already had, not with the hosts a session's `config` map added,
+    /// which belong to that session.
+    #[tokio::test]
+    async fn dont_ask_again_saves_only_the_files_hosts() {
+        let (_dir, _db, file) = scratch().await;
+        std::fs::write(
+            file.path(),
+            "[sandbox.network.domains]\n\"mine.example\" = \"allow\"\n",
+        )
+        .unwrap();
+        let session_file = file.clone().with_more_overrides(vec![
+            koda_config::Override::from_json(
+                "sandbox.network.domains",
+                &json!({"mine.example": "allow", "session-only.example": "allow"}),
+            )
+            .unwrap(),
+        ]);
+        save_host(&session_file, "saved.example", true).unwrap();
+        let saved = ConfigFile::new(file.path()).load().unwrap();
+        let mut hosts: Vec<_> = saved
+            .config
+            .sandbox
+            .network
+            .domains
+            .keys()
+            .cloned()
+            .collect();
+        hosts.sort();
+        assert_eq!(hosts, ["mine.example", "saved.example"]);
+        koda_core::network_approval::remember_hosts([]);
     }
 }
