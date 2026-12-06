@@ -28,7 +28,11 @@ window, the server and a restart of the Mac.
   minutes.
 - **It follows upgrades.** After `brew upgrade koda`, the next `koda` you run
   replaces the older server: at once if nothing runs in it, otherwise after
-  asking whether to wait for the running turns or stop them. See
+  asking whether to wait for the working sessions (a turn, or background
+  agents or commands, running; background work gets a minute) or stop
+  them. Background agents still running when it stops go on in the new
+  server, in their own conversations; background commands stop, and the
+  model is told. See
   [One version, and updates](./serve.md#one-version-and-updates).
 
 ## Sessions on the server
@@ -88,7 +92,7 @@ both show everything as it happens.
 **`koda serve --start`** starts a server if none answers, or replaces an older
 one, then prints one line of JSON and exits. `status` says what it found:
 `alreadyRunning`, `started` or `restarted`. When an older server still has
-turns running it changes nothing and says `busy`: run it again with
+sessions working it changes nothing and says `busy`: run it again with
 `--running-turns wait` or `--running-turns stop`. The full list is in
 [`koda serve --start`](./serve.md#koda-serve---start).
 

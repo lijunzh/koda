@@ -715,7 +715,8 @@ and `nc -U ~/.config/koda/serve/koda.sock` is enough to try it.)
   question stays in the conversation.
 - **It runs until** Ctrl+C, `SIGTERM` or `koda serve --stop`, then stops
   every session and removes the socket. Its sessions stay stored, and open
-  again as they were. Over the protocol, `serve/stop` does the same; with
+  again as they were. Background work still running goes on in the next
+  server (below). Over the protocol, `serve/stop` does the same; with
   `ifIdle` it stops only if no session is in use (a client, a running turn or a
   request waiting) and no other client is connected.
 
@@ -728,17 +729,51 @@ app (the desktop app included) follows the same rule:
 
 - **An older server is replaced.** Send `serve/stop` with `forUpdate` (your
   version) and `ifIdle`. Connected clients don't hold it back, since none can
-  go on with a server of another version: with no turn running and no request
-  waiting it answers `{"stopped": true}`, tells every client, and stops; start
-  a server of your version once its socket is gone. Otherwise it answers
-  `{"stopped": false, "working": N}` and changes nothing: ask the user, as
-  Codex's TUI does before a restart that may interrupt work, then send
-  `serve/stop` with `forUpdate` and `afterTurns` to wait for those turns, or
-  with `forUpdate` alone to stop them now (they end `interrupted`, stored).
-  While it waits it answers `{"draining": true}` and refuses new turns
-  (`turn/start`, `review/start`, `session/compact/start`, `session/goal/set`) with Codex's
-  error, `"Server is draining; retry after reconnecting"`,
-  `data: {"reason": "serverShuttingDown"}`, and stops after the last one.
+  go on with a server of another version: with no session working it answers
+  `{"stopped": true}`, tells every client, and stops; start a server of your
+  version once its socket is gone. A session is working while a turn runs in
+  it, a request waits for an answer, or background agents or commands it
+  started run (the server asks each session, as before closing one nobody
+  views): working sessions aren't interrupted unless the user says so, as
+  Claude Code's supervisor leaves them alone when it moves sessions to an
+  update. With any, it answers `{"stopped": false, "working": N}` and
+  changes nothing: ask the user, as Codex's TUI does before a restart that
+  may interrupt work, then send `serve/stop` with `forUpdate` and
+  `afterTurns` to wait for that work, or with `forUpdate` alone to stop it
+  now (turns end `interrupted`, stored; background agents and commands
+  stop, and the agents go on in the next server). While it waits it answers `{"draining": true}` and refuses new
+  turns (`turn/start`, `review/start`, `session/compact/start`,
+  `session/goal/set`) with Codex's error, `"Server is draining; retry after
+  reconnecting"`, `data: {"reason": "serverShuttingDown"}`. It stops once
+  the last turn has ended and no request waits, and once background work
+  has finished and been told to the model, or a minute after it began
+  waiting, whichever is first: running turns are waited for as long as they
+  take, as the user chose, while background work can run for hours, and the
+  agents still running then go on in the next server.
+- **Background agents cut off go on in the next server.** When a server
+  stops (for an update, or stopped) with background agents or commands
+  still running, it records them with their session. The next server opens
+  each such session as it starts, before it takes clients, with no client,
+  and continues each agent in its own conversation, under the same id, told
+  Codex's words for a turn its daemon's restart cut off: "The server
+  restarted and interrupted the previous turn. Continue the unfinished work
+  from the saved conversation. Check the current state before repeating
+  actions that may already have completed." Its finish reaches the model as
+  any background agent's does, and the session closes by the usual rule
+  once nothing goes on. This is Codex's daemon snapshot and continuation,
+  and what Claude Code does when a session's process restarts: its
+  background agents carry over to the next one. A continued agent runs in
+  the mode its calls ran in, never wider, and follows a later switch of the
+  session to a stricter mode as any background agent does. One whose
+  session now opens in a stricter mode than the agent ran in (Plan, where
+  the agent ran in Auto: the session never chose a mode and the default
+  changed, or a client opened it in Plan) isn't continued, as Codex won't
+  continue a turn under a changed permission profile; the model is told, as
+  of a finished agent, and `SendMessage` to its id continues it in the
+  session's mode. Background commands can't move between processes:
+  they were stopped, and the model is told so at its next step. A session
+  holding only stopped commands isn't opened for them; it is told when it
+  next opens. A server from before this release records nothing.
 - **A newer server means Koda was updated** while you were running. Don't use
   it, and don't stop or replace it; say the client must be started again.
 - **`serve/updating`** goes to every client before the server stops for an
@@ -748,9 +783,10 @@ app (the desktop app included) follows the same rule:
   reconnecting, and doesn't start a server of its own version in the gap.
 
 Codex drains its app-server in the same way when its manager restarts it onto
-a new version (60 seconds for running turns, then it stops them); its clients
-use a server of another version and warn. Koda waits for the user's choice
-and doesn't use a server of another version.
+a new version (60 seconds, `shutdownGraceSeconds`, for running turns, then it
+stops them); its clients use a server of another version and warn. Koda
+waits for the user's choice, gives background work Codex's minute, and
+doesn't use a server of another version.
 
 ### `koda serve --start`
 
@@ -766,14 +802,15 @@ socket (or the one `--listen` names), then prints one JSON object and exits:
 | `alreadyRunning` | 0 | A server of this version was running |
 | `started` | 0 | None answered, so one was started; it stops after ten minutes with no client and no work |
 | `restarted` | 0 | An older one was replaced |
-| `busy` | 1 | An older one has turns running in `working` sessions, and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. `draining: true` means it already waits for them, so only `wait` is left |
+| `busy` | 1 | An older one has `working` sessions (a turn, a waiting request, or background agents or commands running), and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. `draining: true` means it already waits for them, so only `wait` is left |
 | `newerServer` | 1 | Koda was updated since this `koda` was installed: start the updated one |
 | `failed` | 1 | It couldn't be reached or started |
 
 Every answer has `socketPath` and `cliVersion`, `serverVersion` when a server
 answered, and `message` to show a person when it isn't ready. With
-`--running-turns wait` it returns once those turns have finished and the new
-server is up, which can take as long as they do. A server it starts has 30
+`--running-turns wait` it returns once that work has finished (background
+work gets a minute) and the new server is up, which can take as long as the
+turns do. A server it starts has 30
 seconds to answer, as Codex's daemon has; one that exits without answering
 is `failed` a few seconds after, and `message` says it exited.
 
@@ -824,11 +861,12 @@ it was waiting for is still there.
   prompt tries again.
 - **After an update,** the first `koda` you run replaces the older server
   (see [One version, and updates](#one-version-and-updates)). Windows that are
-  only open don't hold it back. If turns are running in other windows, it
-  asks: wait for them to finish (the default, and what it does with no
-  terminal to ask on; Ctrl+C leaves, and the server restarts after them
-  anyway), restart now (those turns stop, saved as interrupted), or quit and
-  leave it running. The older windows say Koda was updated; once their server
+  only open don't hold it back. If sessions are working (a turn, or
+  background agents or commands, running), it asks: wait for them to finish
+  (the default, and what it does with no terminal to ask on; background work
+  gets a minute; Ctrl+C leaves, and the server restarts after them anyway),
+  restart now (turns stop, saved as interrupted, and background work stops),
+  or quit and leave it running. The older windows say Koda was updated; once their server
   has gone they ask you to quit and run `koda --resume <id>` rather than
   reconnecting. A `koda` older than the running server doesn't use or replace
   it, and says Koda was updated. A server from before 0.7.13 doesn't know

@@ -24,14 +24,15 @@ export function ServerLine({ status }: { status: ServerStatus | null }) {
       return (
         <div className="banner" data-testid="busy">
           <p>
-            Koda was updated to {status.appVersion}. Its server still runs {status.serverVersion}, with a turn
-            running in {sessions(status.working)}.
+            Koda was updated to {status.appVersion}. Its server still runs {status.serverVersion}, with{' '}
+            {sessions(status.working)} working (a turn, or background agents or commands, running). Working sessions
+            aren't interrupted unless you say so.
           </p>
           <div className="actions">
             <button onClick={() => void window.koda.replaceServer('wait')}>Wait for them, then restart it</button>
             {!status.draining && (
               <button onClick={() => void window.koda.replaceServer('stop')}>
-                Restart it now (those turns stop)
+                Restart it now (their work stops)
               </button>
             )}
           </div>
@@ -40,7 +41,8 @@ export function ServerLine({ status }: { status: ServerStatus | null }) {
     case 'waiting':
       return (
         <p data-testid="waiting">
-          Waiting for the turns running in {sessions(status.working)} to finish before Koda's server restarts…
+          Waiting for the work in {sessions(status.working)} to finish before Koda's server restarts (background work
+          gets a minute)…
         </p>
       );
     case 'updated':

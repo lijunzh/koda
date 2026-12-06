@@ -3328,3 +3328,60 @@ async fn sessions_in_a_folder_are_those_in_it_or_inside_it() {
         assert_eq!(found, expected, "{folder:?}");
     }
 }
+
+/// Metadata taken is gone: a second take, as by another process, finds
+/// nothing, and the session is no longer among those with the key.
+#[tokio::test]
+async fn metadata_taken_is_taken_once() {
+    let (db, _tmp) = setup().await;
+    let a = db.create_session("default", _tmp.path()).await.unwrap();
+    let b = db.create_session("default", _tmp.path()).await.unwrap();
+    db.set_metadata(&a, "k", "one").await.unwrap();
+    db.set_metadata(&b, "other", "two").await.unwrap();
+    assert_eq!(
+        db.sessions_with_metadata("k").await.unwrap(),
+        vec![a.clone()]
+    );
+    assert_eq!(
+        db.take_metadata(&a, "k").await.unwrap().as_deref(),
+        Some("one")
+    );
+    assert_eq!(db.take_metadata(&a, "k").await.unwrap(), None);
+    assert!(db.sessions_with_metadata("k").await.unwrap().is_empty());
+    assert_eq!(
+        db.get_metadata(&b, "other").await.unwrap().as_deref(),
+        Some("two")
+    );
+}
+
+/// A fork doesn't take the background work an earlier process left its
+/// source: the source takes it up, and the fork would run it twice.
+#[tokio::test]
+async fn a_fork_leaves_interrupted_background_work_to_its_source() {
+    use crate::session_store::INTERRUPTED_BACKGROUND_KEY;
+    let (db, _tmp) = setup().await;
+    let source = db.create_session("default", _tmp.path()).await.unwrap();
+    db.set_metadata(&source, INTERRUPTED_BACKGROUND_KEY, "{}")
+        .await
+        .unwrap();
+    db.set_metadata(&source, "kept", "yes").await.unwrap();
+    let fork = db
+        .fork_session(
+            &source,
+            "a fork",
+            _tmp.path(),
+            &crate::session_store::SessionOrigin::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_metadata(&fork, INTERRUPTED_BACKGROUND_KEY)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        db.get_metadata(&fork, "kept").await.unwrap().as_deref(),
+        Some("yes")
+    );
+}

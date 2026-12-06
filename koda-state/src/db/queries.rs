@@ -798,14 +798,17 @@ impl SessionStore for Database {
         .bind(source)
         .execute(&mut *tx)
         .await?;
+        // Background work an earlier process left is the source's to take
+        // up: a fork taking it too would run the same agents twice.
         sqlx::query(
             "INSERT INTO session_metadata (session_id, key, value, updated_at) \
              SELECT ?, key, value, updated_at FROM session_metadata \
-             WHERE session_id = ? AND key != ?",
+             WHERE session_id = ? AND key != ? AND key != ?",
         )
         .bind(&id)
         .bind(source)
         .bind(crate::session_store::PARENT_SESSION_KEY)
+        .bind(crate::session_store::INTERRUPTED_BACKGROUND_KEY)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -1574,6 +1577,26 @@ impl SessionStore for Database {
                 .bind(key)
                 .fetch_optional(&self.pool)
                 .await?;
+        Ok(row.map(|r| r.0))
+    }
+
+    async fn sessions_with_metadata(&self, key: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT session_id FROM session_metadata WHERE key = ?")
+                .bind(key)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    async fn take_metadata(&self, session_id: &str, key: &str) -> Result<Option<String>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "DELETE FROM session_metadata WHERE session_id = ? AND key = ? RETURNING value",
+        )
+        .bind(session_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|r| r.0))
     }
 

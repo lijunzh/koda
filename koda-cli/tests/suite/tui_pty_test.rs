@@ -2506,7 +2506,7 @@ async fn only_a_server_of_this_version_is_used() {
         "Restart Koda's server? [W/r/q]",
     );
     tui.type_text("\r");
-    tui.wait_for_output("Waiting for the turns running in 1 session(s)");
+    tui.wait_for_output("Waiting for 1 working session(s)");
     tui.wait_for_output(IDLE_HINT);
     let _ = busy.await;
     assert_eq!(

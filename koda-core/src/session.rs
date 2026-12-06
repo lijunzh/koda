@@ -312,7 +312,75 @@ pub struct KodaSession {
     pub sent_folder_instructions: std::collections::HashSet<std::path::PathBuf>,
 }
 
+/// A background agent an earlier process of a session ran until it
+/// stopped, to be continued in this one
+/// ([`KodaSession::continue_background_agent`]).
+#[derive(Debug, Clone)]
+pub struct CarriedAgent {
+    /// Its id, which it keeps.
+    pub id: String,
+    /// Which agent it is.
+    pub agent_name: String,
+    /// The task it was last given.
+    pub prompt: String,
+    /// Its own session, which it continues.
+    pub session: String,
+    /// The mode its calls ran in when it stopped.
+    pub mode: TrustMode,
+}
+
 impl KodaSession {
+    /// Continue background `agent` of this session, which an earlier
+    /// process ran until it stopped (a server making way for an update), in
+    /// a new run on its own session given `message`, as `SendMessage`
+    /// continues a finished agent and as Claude Code carries background
+    /// agents over to a session's next process. It runs in the mode it ran
+    /// in, never wider, and follows the session's mode to a stricter one
+    /// from then on, as any background agent ([`crate::trust::FollowedMode`]).
+    /// Its finish reaches the model as any background agent's does. `false`
+    /// when it couldn't start ([`BgAgents::carry_over`]).
+    ///
+    /// [`BgAgents::carry_over`]: crate::tools::bg_agents::BgAgents::carry_over
+    pub fn continue_background_agent(
+        &self,
+        config: &KodaConfig,
+        agent: &CarriedAgent,
+        message: &str,
+    ) -> bool {
+        let agents = Arc::clone(self.agent.tools.bg_registry.agents());
+        let Some(run) =
+            agents.carry_over(&agent.id, &agent.agent_name, &agent.prompt, &agent.session)
+        else {
+            return false;
+        };
+        // What a turn sets before its tools run, which the run takes from
+        // the session's tools ([`Self::run_turn_as`]).
+        self.agent.tools.set_notes_vault(config.notes_vault.clone());
+        self.agent.tools.set_shell_search(config.shell_search);
+        // The run takes what a tool call would lend it; it starts no turn
+        // and says nothing through the turn's sink.
+        let sink = crate::engine::sink::NullSink;
+        let turn = crate::turn_context::TurnContext::new(
+            &self.agent.project_root,
+            config,
+            &self.db,
+            &self.id,
+            &sink,
+            self.cancel_token(),
+            &self.sub_agent_cache,
+            &self.bg_agents,
+            // The mode it ran in, which its run takes as its own
+            // (`spawn_run`), clamped again to its declared trust; the
+            // session's mode, if stricter, applies at each call.
+            agent.mode,
+            &self.agent.tools,
+            &self.session_allows,
+        );
+        let tx = crate::turn_context::ToolExecutionContext::new(&turn, None);
+        crate::sub_agent_dispatch::continue_run(&tx, &agents, run, &agent.agent_name, message);
+        true
+    }
+
     /// Create a new session from an agent, config, and database.
     pub async fn new(
         id: String,

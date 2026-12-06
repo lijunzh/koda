@@ -90,6 +90,16 @@ const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 /// says otherwise: a day, so an approval asked overnight is still there in
 /// the morning.
 const APPROVAL_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a server making way for a newer Koda waits for its sessions'
+/// background agents and commands, unless a test says otherwise: Codex's
+/// managed daemon's `shutdownGraceSeconds` default. Running turns are waited
+/// for as long as they take, as the user chose; background work can run for
+/// hours, and the agents cut off when this runs out go on in the new server.
+const UPDATE_GRACE: Duration = Duration::from_secs(60);
+/// How often a server making way asks the host whether background work
+/// still runs: the host is the one that knows, as it is for the unload
+/// delay, and an agent's finish has no message of its own to wait for.
+const BACKGROUND_POLL: Duration = Duration::from_millis(250);
 /// How many messages a new session may send before its connection has the
 /// answer that subscribes it; more are dropped, with a warning.
 const HELD_LIMIT: usize = 1_000;
@@ -162,6 +172,9 @@ pub struct Options {
     /// How long a request waits for an answer; the config file's when
     /// `None`.
     pub approval_wait: Option<Duration>,
+    /// How long, making way for a newer Koda, it waits for background
+    /// agents and commands; a minute when `None`.
+    pub update_grace: Option<Duration>,
 }
 
 /// Listen at `socket` until `stop` completes, then stop every session and
@@ -283,6 +296,7 @@ async fn serve_on(
         handle: handle.clone(),
         unload_delay,
         approval_wait,
+        update_grace: options.update_grace.unwrap_or(UPDATE_GRACE),
         stopping: tokio::sync::watch::Sender::new(false),
         stop_requested: tokio::sync::Notify::new(),
         #[cfg(test)]
@@ -324,6 +338,10 @@ async fn serve_on(
             }
         })
     };
+
+    // Before any client: a client resuming one of these as it opens would
+    // otherwise race the server's own resume.
+    router.reopen_interrupted().await;
 
     tracing::info!("koda serve: listening at {}", socket.display());
     let own_uid = own_uid();
@@ -524,6 +542,9 @@ struct Router {
     unload_delay: Duration,
     /// How long a request waits for an answer before Koda answers no.
     approval_wait: Duration,
+    /// How long, making way for a newer Koda, background work holds it
+    /// ([`UPDATE_GRACE`]).
+    update_grace: Duration,
     /// Set once the server stops: every connection ends.
     stopping: tokio::sync::watch::Sender<bool>,
     /// A client asked the server to stop (`serve/stop`).
@@ -568,6 +589,9 @@ struct RouterState {
     /// end (`serve/stop` with `forUpdate` and `afterTurns`): new turns are
     /// refused until then.
     update: Option<String>,
+    /// Making way, the grace for background work has run out: from then on
+    /// only running turns and waiting requests hold the server back.
+    grace_over: bool,
     /// Sessions deleted, or archived and not brought back: closed in the
     /// host, with no client to come for what their last moments still send.
     closed: HashSet<String>,
@@ -575,9 +599,11 @@ struct RouterState {
     /// clients hear its turns, as Codex subscribes a parent's connections
     /// to a new child thread.
     parents: HashMap<String, String>,
-    /// Sessions with no client that the host last said have background
-    /// agents or commands running ([`Router::unload_if_idle`]), which
-    /// stopping the server would cut short.
+    /// Sessions that the host last said have background agents or
+    /// commands running, which stopping the server would cut short: asked
+    /// of a session with no client before it is closed
+    /// ([`Router::unload_if_idle`]), and of every open one when a newer
+    /// Koda asks it to make way ([`Router::ask_about_background`]).
     background: HashSet<String>,
 }
 
@@ -634,8 +660,11 @@ const TURN_ADMISSIONS: &[&str] = &[
     "session/goal/set",
 ];
 
-/// Sessions with a turn running or a request waiting: the work that stopping
-/// the server would cut short.
+/// Sessions with a turn running, a request waiting, or (until the grace for
+/// it has run out) background agents or commands the host last said were
+/// running: the work that making way for a newer Koda would cut short, as
+/// Claude Code's supervisor leaves a working session alone when it moves
+/// sessions to an updated version.
 fn working(state: &RouterState) -> u32 {
     let mut working: HashSet<&String> = state.running.iter().collect();
     working.extend(
@@ -645,6 +674,9 @@ fn working(state: &RouterState) -> u32 {
             .filter(|(_, pending)| !pending.is_empty())
             .map(|(session, _)| session),
     );
+    if !state.grace_over {
+        working.extend(state.background.iter());
+    }
     u32::try_from(working.len()).unwrap_or(u32::MAX)
 }
 
@@ -778,8 +810,11 @@ impl Router {
             _ => {}
         }
         // Making way for a newer Koda: the last turn has ended, or the last
-        // request been answered. This message still goes out first.
-        if state.update.is_some() && working(&state) == 0 {
+        // request been answered. This message still goes out first. Within
+        // the grace for background work the drain's watch decides
+        // ([`Router::watch_drain`]): what the router last heard of that work
+        // may be stale, as the turn just ended may have started an agent.
+        if state.update.is_some() && state.grace_over && working(&state) == 0 {
             self.stop_requested.notify_one();
         }
         if TOLD_TO_EVERYONE.contains(&method) {
@@ -830,6 +865,46 @@ impl Router {
         if method == "turn/completed" || method == "serverRequest/resolved" {
             drop(state);
             self.unload_if_idle(&session);
+        }
+    }
+
+    /// Open the sessions whose background agents the server before this one
+    /// cut off as it stopped, with no client, so the agents go on at once
+    /// ([`crate::session::carry_over`]), as Codex's daemon resumes the
+    /// threads it snapshotted as it starts and Claude Code carries
+    /// background agents over to a session's next process. Each closes by
+    /// the idle rule once its agents are done and their finish is told.
+    async fn reopen_interrupted(self: &Arc<Self>) {
+        let (reply, sessions) = oneshot::channel();
+        let asked = HostCommand::Interrupted { reply };
+        if self.handle.commands.send(asked).await.is_err() {
+            return;
+        }
+        for session in sessions.await.unwrap_or_default() {
+            let resumed = self
+                .handle
+                .request::<methods::SessionResume>(koda_protocol::session::SessionResumeParams {
+                    session_id: session.clone(),
+                    ..Default::default()
+                })
+                .await;
+            match resumed {
+                Ok(_) => {
+                    tracing::info!(
+                        "koda serve: opened session {session} for its interrupted background agents"
+                    );
+                    {
+                        let mut state = self.lock();
+                        state.open.insert(session.clone());
+                        *state.activity.entry(session.clone()).or_default() += 1;
+                    }
+                    self.unload_if_idle(&session);
+                }
+                Err(e) => tracing::warn!(
+                    "koda serve: couldn't open session {session} for its interrupted background \
+                     agents: {e}"
+                ),
+            }
         }
     }
 
@@ -1117,22 +1192,30 @@ impl Router {
 
     /// `serve/stop` with `forUpdate`: make way for Koda `version`. Clients
     /// don't hold the server back, since none can go on with a server of
-    /// another version; only running turns and waiting requests do. With
-    /// those, `if_idle` leaves everything as it is and says how many there
-    /// are, `after_turns` waits for them refusing new turns, and neither
-    /// stops them. Returns the answer and whether to stop now.
-    fn make_way(
-        &self,
+    /// another version; running turns, waiting requests and background
+    /// agents and commands do, as Claude Code's supervisor doesn't interrupt
+    /// a working session when it moves sessions to an update. With those,
+    /// `if_idle` leaves everything as it is and says how many sessions are
+    /// working, `after_turns` waits for them refusing new turns (for
+    /// background work only up to [`Router::update_grace`], as Codex's
+    /// daemon drains within its grace), and neither stops them. Returns the
+    /// answer and whether to stop now.
+    async fn make_way(
+        self: &Arc<Self>,
         version: &str,
         if_idle: bool,
         after_turns: bool,
     ) -> (koda_protocol::serve::ServeStopResponse, bool) {
         use koda_protocol::serve::ServeStopResponse;
+        // Only the host knows what runs in the background; asked first, so
+        // the count below is as of now.
+        self.ask_about_background().await;
         let mut state = self.lock();
         let working = working(&state);
         let waiting = |working: u32| {
             Some(format!(
-                "{working} session(s) have a turn running or a request waiting"
+                "{working} session(s) are working: a turn running, a request waiting, or \
+                 background agents or commands running"
             ))
         };
         // Already waiting for them, at another client's word.
@@ -1161,6 +1244,8 @@ impl Router {
                 "koda serve: making way for Koda {version} once {working} session(s) finish"
             );
             state.update = Some(version.to_string());
+            drop(state);
+            self.watch_drain();
             let answer = ServeStopResponse {
                 stopped: false,
                 reason: waiting(working),
@@ -1177,6 +1262,80 @@ impl Router {
             draining: false,
         };
         (answer, true)
+    }
+
+    /// Ask the host, for every open session, whether background agents or
+    /// commands run in it or one's end is still to be told to the model
+    /// (`HostCommand::BackgroundWork`, as the unload delay asks), and
+    /// remember the answer in [`RouterState::background`].
+    async fn ask_about_background(&self) {
+        let open: Vec<String> = self.lock().open.iter().cloned().collect();
+        for session in open {
+            let (reply, busy) = oneshot::channel();
+            let asked = HostCommand::BackgroundWork {
+                session_id: session.clone(),
+                reply,
+            };
+            if self.handle.commands.send(asked).await.is_err() {
+                return;
+            }
+            let busy = busy.await.unwrap_or(false);
+            let mut state = self.lock();
+            if busy && state.open.contains(&session) {
+                state.background.insert(session);
+            } else {
+                state.background.remove(&session);
+            }
+        }
+    }
+
+    /// While the server makes way for a newer Koda, ask the host about
+    /// background work every [`BACKGROUND_POLL`] and stop once nothing is
+    /// working; once [`Router::update_grace`] has passed, background work
+    /// no longer counts, and the server stops as soon as running turns and
+    /// waiting requests have ended ([`Router::deliver`] sees to those).
+    /// Background agents cut off then go on in the new server.
+    ///
+    /// Nothing working is seen twice in a row before it stops: when an
+    /// agent finishes, the turn that tells the model takes its notice
+    /// before the router has read that turn's start, so one answer of "no
+    /// background work" can come while a turn is about to be seen running.
+    fn watch_drain(self: &Arc<Self>) {
+        let router = Arc::clone(self);
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + router.update_grace;
+            let mut clear_before = false;
+            loop {
+                let next = (tokio::time::Instant::now() + BACKGROUND_POLL).min(deadline);
+                tokio::time::sleep_until(next).await;
+                if *router.stopping.borrow() {
+                    return;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let mut state = router.lock();
+                    state.grace_over = true;
+                    let background = state.background.len();
+                    if background > 0 {
+                        tracing::info!(
+                            "koda serve: {background} session(s) still have background work \
+                             after {}s; it goes on in the new server",
+                            router.update_grace.as_secs()
+                        );
+                    }
+                    if working(&state) == 0 {
+                        router.stop_requested.notify_one();
+                    }
+                    return;
+                }
+                router.ask_about_background().await;
+                let clear = working(&router.lock()) == 0;
+                if clear && clear_before {
+                    router.stop_requested.notify_one();
+                    return;
+                }
+                clear_before = clear;
+            }
+        });
     }
 
     /// Tell every client the server is making way for `version`.
@@ -1372,7 +1531,9 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
                         .and_then(|p| p["forUpdate"].as_str())
                         .map(str::to_string);
                     let (result, stop) = match for_update {
-                        Some(version) => router.make_way(&version, if_idle, flag("afterTurns")),
+                        Some(version) => {
+                            router.make_way(&version, if_idle, flag("afterTurns")).await
+                        }
                         None => {
                             let busy = if if_idle {
                                 router.busy_reason(Some(id))
@@ -1675,9 +1836,13 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                             let _ = done.send(());
                             break;
                         }
-                        // Only the server's own router asks this, of its host.
+                        // Only the server's own router asks these, of its host.
                         Some(HostCommand::BackgroundWork { reply, .. }) => {
                             let _ = reply.send(false);
+                            continue;
+                        }
+                        Some(HostCommand::Interrupted { reply }) => {
+                            let _ = reply.send(Vec::new());
                             continue;
                         }
                         // Only the server's own router joins a session.
@@ -1947,6 +2112,7 @@ mod tests {
             },
             unload_delay,
             approval_wait: Duration::from_secs(60),
+            update_grace: UPDATE_GRACE,
             stopping: tokio::sync::watch::Sender::new(false),
             stop_requested: tokio::sync::Notify::new(),
             at_the_lock: std::sync::atomic::AtomicUsize::new(0),

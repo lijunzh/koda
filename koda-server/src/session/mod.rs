@@ -44,6 +44,7 @@ use crate::host::{Answer, to_json};
 use koda_core::mcp::manager::SharedMcpManager;
 
 mod asking;
+pub(crate) mod carry_over;
 mod goal_loop;
 mod sink;
 mod suggestion;
@@ -144,8 +145,14 @@ pub(crate) enum SessionCommand {
         reply: oneshot::Sender<Answer>,
     },
     /// Stop the turn, if one runs, and end the task. `done`, if given, is
-    /// dropped once the task has ended.
-    Shutdown { done: Option<oneshot::Sender<()>> },
+    /// dropped once the task has ended. `carry_over`: the process is
+    /// stopping, not the session closing, so background agents and
+    /// commands still running are recorded for the session's next process
+    /// ([`SessionTask::record_interrupted_background`]).
+    Shutdown {
+        done: Option<oneshot::Sender<()>>,
+        carry_over: bool,
+    },
     /// Store the session's turns sent so far, then answer on `done` with its
     /// latest turn as it stands, so a read of the store that follows sees
     /// all of them, and the items still open can be laid over them.
@@ -689,6 +696,7 @@ pub(crate) async fn open(
             suggests_prompts: suggests_prompts(&origin, &stored),
             suggesting: None,
             closing: Vec::new(),
+            carry_over: false,
             _background: background,
             _writer: writer,
         },
@@ -746,6 +754,9 @@ pub(crate) struct SessionTask {
     /// agents have stopped, so a session deleted or archived after it
     /// closes has nothing still writing to it.
     closing: Vec<oneshot::Sender<()>>,
+    /// The process is stopping: the background work still running when the
+    /// task ends is recorded for the session's next process.
+    carry_over: bool,
     /// Stops the session's background agents and commands however the
     /// task ends.
     _background: StopBackground,
@@ -787,7 +798,17 @@ impl SessionTask {
         // Every line logged for this session, by the host or the engine,
         // carries its id: the log database files it under the session.
         let span = tracing::info_span!("session", session_id = %self.session.id);
-        tracing::Instrument::instrument(self.serve(), span).await;
+        tracing::Instrument::instrument(
+            async {
+                self.take_up_interrupted_background().await;
+                self.serve().await;
+                if self.carry_over {
+                    self.record_interrupted_background().await;
+                }
+            },
+            span,
+        )
+        .await;
         // Its background agents and commands end with it, as Codex's
         // thread shutdown closes its spawned agents and terminates its
         // background terminals: an agent left running would go on editing
@@ -939,8 +960,9 @@ impl SessionTask {
                     self.goal_request(request, reply).await;
                     Next::Idle
                 }
-                SessionCommand::Shutdown { done } => {
+                SessionCommand::Shutdown { done, carry_over } => {
                     self.closing.extend(done);
+                    self.carry_over |= carry_over;
                     return;
                 }
             };
@@ -1414,6 +1436,7 @@ impl SessionTask {
             suggests_prompts,
             suggesting,
             closing: closed,
+            carry_over,
             ..
         } = self;
         // For `session/name/set` during the turn, which holds the session.
@@ -1610,10 +1633,11 @@ impl SessionTask {
                                             }
                                             // Told to stop, or the host is gone: stop the turn and
                                             // let it wind down. It bounds that itself.
-                                            Some(SessionCommand::Shutdown { done }) => {
+                                            Some(SessionCommand::Shutdown { done, carry_over: keep }) => {
                                                 cancel.cancel();
                                                 keep_running = false;
                                                 closing.extend(done);
+                                                *carry_over |= keep;
                                             }
                                             None => {
                                                 cancel.cancel();

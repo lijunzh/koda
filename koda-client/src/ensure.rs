@@ -10,9 +10,10 @@
 //! - **Only a server of this version is used** ([`crate::version`]). A
 //!   newer one means Koda was updated since this client started: it isn't
 //!   used or touched. An older one is replaced (`serve/stop` with
-//!   `forUpdate`): at once when no turn runs in it, whatever clients are
-//!   connected; otherwise only once the caller says what to do with those
-//!   turns ([`RunningTurns`](crate::ensure::RunningTurns)), which it asks its user, as Codex's TUI
+//!   `forUpdate`): at once when no session in it is working (a turn, a
+//!   waiting request, or background agents or commands running), whatever
+//!   clients are connected; otherwise only once the caller says what to do
+//!   with that work ([`RunningTurns`](crate::ensure::RunningTurns)), which it asks its user, as Codex's TUI
 //!   confirms a restart that "may interrupt active or queued work".
 
 use std::path::{Path, PathBuf};
@@ -93,13 +94,15 @@ impl Status {
 /// Why the server isn't ready.
 #[derive(Debug)]
 pub enum NotReady {
-    /// An older server has turns running in `working` sessions, and nothing
+    /// An older server has `working` sessions (a turn running, a request
+    /// waiting, or background agents or commands running), and nothing
     /// was said about them; `draining`, it already waits for them (another
     /// client asked), and only waiting is left.
     Busy {
         /// Its version.
         version: String,
-        /// Sessions with a turn running or a request waiting.
+        /// Sessions with a turn running, a request waiting, or background
+        /// agents or commands running.
         working: u32,
         /// Whether it already waits for them before stopping.
         draining: bool,
@@ -160,14 +163,15 @@ impl NotReady {
                 working,
                 draining: false,
             } => format!(
-                "Koda's server {version}, older than this koda ({ours}), has a turn running \
-                 in {working} session(s): wait for them, or stop them, to replace it"
+                "Koda's server {version}, older than this koda ({ours}), has {working} working \
+                 session(s) (a turn, or background agents or commands, running): wait for \
+                 them, or stop them, to replace it"
             ),
             Self::Busy {
                 version, working, ..
             } => format!(
-                "Koda's server {version} restarts once the turns running in {working} \
-                 session(s) finish"
+                "Koda's server {version} restarts once its {working} working session(s) \
+                 finish (background agents and commands get a minute)"
             ),
             Self::Newer { version } => format!(
                 "Koda was updated to {version}, and its server runs that version; this koda \
