@@ -271,12 +271,9 @@ impl TuiContext {
     /// Nothing waits on a turn still running there: its settings come back
     /// as they were left, and the host applies the mode once it ends.
     pub(crate) async fn leave_side(&mut self) -> Option<(String, Vec<ServerEvent>)> {
-        use koda_client::protocol::session::SessionDeleteParams;
-        let side = self.side.take()?;
-        let left = std::mem::replace(&mut self.session, side.main);
-        // A sub-agent's session is its own, not a fork to delete; the main
-        // session's settings never changed.
-        if side.agent.is_some() {
+        let (side, fork) = self.step_out_of_side()?;
+        // The main session's settings never changed in a sub-agent's.
+        let Some(fork) = fork else {
             self.host_session = self.session.id.clone();
             self.redraw_main().await;
             tui_output::dim_msg(&mut self.scroll_buffer, AGENT_BACK_MESSAGE.to_string());
@@ -289,7 +286,7 @@ impl TuiContext {
                     None
                 }
             };
-        }
+        };
         // An archived main session is closed on the host: the next prompt
         // opens it again first, which the host refuses until `koda
         // unarchive`.
@@ -298,15 +295,7 @@ impl TuiContext {
         } else {
             self.session.id.clone()
         };
-        if let Err(e) = self
-            .client
-            .request::<methods::SessionDelete>(SessionDeleteParams {
-                session_id: left.id,
-            })
-            .await
-        {
-            tracing::warn!("couldn't delete the side conversation: {e}");
-        }
+        self.delete_fork(fork).await;
         self.redraw_main().await;
         let waiting: Vec<ServerEvent> =
             side.waiting.into_iter().map(ServerEvent::Request).collect();
@@ -323,6 +312,31 @@ impl TuiContext {
                 self.hold_first(waiting);
                 None
             }
+        }
+    }
+
+    /// Step back into the main session from the side conversation or the
+    /// sub-agent's session the TUI shows, as leaving it does and as losing
+    /// the connection does ([`Self::reconnect`]). Returns what the TUI left,
+    /// and the side conversation's fork, which goes with it. A sub-agent's
+    /// session has none: it is the agent's own, which the server keeps and
+    /// the main session's records point at, so nothing is deleted.
+    pub(super) fn step_out_of_side(&mut self) -> Option<(SideState, Option<String>)> {
+        let side = self.side.take()?;
+        let left = std::mem::replace(&mut self.session, side.main.clone());
+        let fork = side.agent.is_none().then_some(left.id);
+        Some((side, fork))
+    }
+
+    /// Delete side conversation `fork`, best-effort: it may be gone already.
+    pub(super) async fn delete_fork(&self, fork: String) {
+        use koda_client::protocol::session::SessionDeleteParams;
+        if let Err(e) = self
+            .client
+            .request::<methods::SessionDelete>(SessionDeleteParams { session_id: fork })
+            .await
+        {
+            tracing::warn!("couldn't delete the side conversation: {e}");
         }
     }
 

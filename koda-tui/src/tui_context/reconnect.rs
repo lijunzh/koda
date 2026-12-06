@@ -58,16 +58,7 @@ impl TuiContext {
         // set aside.
         self.drop_requests();
         self.held.clear();
-        // A side conversation goes with the connection: the
-        // session to get back is the main one, where its turn and its
-        // approvals are.
-        let left_side = self.side.take().map(|side| {
-            let left = std::mem::replace(&mut self.session, side.main);
-            self.host_session = self.session.id.clone();
-            self.leave_side_requested = false;
-            self.side_from_turn = None;
-            left.id
-        });
+        let left_side = self.leave_side_for_reconnect();
 
         let backend = self.backend.clone();
         let root = self.project_root.clone();
@@ -120,23 +111,8 @@ impl TuiContext {
                 self.session_search
                     .reconnected(self.client.request_handle());
                 self.mcp_stale = true;
-                if let Some(side) = left_side {
-                    // Best-effort, as leaving it does: it may be gone already.
-                    let _ = self
-                        .client
-                        .request::<methods::SessionDelete>(
-                            koda_client::protocol::session::SessionDeleteParams {
-                                session_id: side,
-                            },
-                        )
-                        .await;
-                    self.redraw_main().await;
-                    dim_msg(
-                        &mut self.scroll_buffer,
-                        "The side conversation ended with the connection. Back in the main \
-                         session."
-                            .into(),
-                    );
+                if let Some(left) = left_side {
+                    self.back_in_main_after_reconnect(left).await;
                 }
                 dim_msg(
                     &mut self.scroll_buffer,
@@ -181,7 +157,51 @@ impl TuiContext {
     }
 }
 
+/// What the TUI left as the connection went: the sub-agent whose session it
+/// showed, or the side conversation's fork to delete once reconnected.
+pub(crate) struct LeftSide {
+    agent: Option<String>,
+    fork: Option<String>,
+}
+
 impl TuiContext {
+    /// Out of a side conversation or a sub-agent's session as the connection
+    /// goes, as leaving it does ([`Self::step_out_of_side`]): the session to
+    /// get back is the main one, where its turn and its approvals are. What
+    /// was on its way there or back went with the connection too.
+    pub(crate) fn leave_side_for_reconnect(&mut self) -> Option<LeftSide> {
+        let (side, fork) = self.step_out_of_side()?;
+        self.host_session = self.session.id.clone();
+        self.leave_side_requested = false;
+        self.side_from_turn = None;
+        self.agent_from_turn = None;
+        Some(LeftSide {
+            agent: side.agent,
+            fork,
+        })
+    }
+
+    /// Reconnected after [`Self::leave_side_for_reconnect`]: the side
+    /// conversation's fork is deleted, as leaving it deletes it, and the
+    /// main session is drawn again. A sub-agent's session stays, as leaving
+    /// it keeps it: the server deletes any session it is told to, and the
+    /// main session's records point at the agent's.
+    pub(crate) async fn back_in_main_after_reconnect(&mut self, left: LeftSide) {
+        if let Some(fork) = left.fork {
+            self.delete_fork(fork).await;
+        }
+        self.redraw_main().await;
+        let said = match left.agent {
+            Some(name) => format!(
+                "The connection dropped while {name}'s session was open. Back in the main \
+                 session; {name}'s session is still there."
+            ),
+            None => "The side conversation ended with the connection. Back in the main session."
+                .to_string(),
+        };
+        dim_msg(&mut self.scroll_buffer, said);
+    }
+
     /// Take note of `serve/updating`, saying what it means for this window.
     /// True when `message` was it.
     pub(crate) fn note_update(&mut self, message: &koda_client::ServerEvent) -> bool {

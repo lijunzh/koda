@@ -792,7 +792,9 @@ it was waiting for is still there.
   back. A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
   A side conversation ends with the connection: the TUI returns to the main
-  session. Ctrl+C quits while it tries. If it gives up, your next
+  session, and the side conversation is deleted. A sub-agent's session open
+  in the TUI returns to the main session too, and is kept, as leaving it
+  keeps it. Ctrl+C quits while it tries. If it gives up, your next
   prompt tries again.
 - **After an update,** the first `koda` you run replaces the older server
   (see [One version, and updates](#one-version-and-updates)). Windows that are
