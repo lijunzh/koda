@@ -88,8 +88,8 @@ pub(crate) async fn client(
         how.running_turns = Some(match choice {
             Restart::AfterTurns => {
                 eprintln!(
-                    "Waiting for the turns running in {working} session(s) to finish before \
-                     Koda's server restarts\u{2026} (Ctrl+C leaves; it restarts once they finish)"
+                    "Waiting for {working} working session(s) to finish before Koda's server \
+                     restarts\u{2026} (Ctrl+C leaves; it restarts once they finish)"
                 );
                 RunningTurns::Wait
             }
@@ -128,8 +128,10 @@ enum Restart {
 }
 
 /// Ask the user what to do with an older server that has `working`
-/// sessions with a turn running, as Codex's TUI confirms a restart that
-/// "may interrupt active or queued work". Waiting is the answer when there
+/// sessions (a turn, or background agents or commands, running), as
+/// Codex's TUI confirms a restart that "may interrupt active or queued
+/// work"; working sessions aren't interrupted unless the user says so, as
+/// Claude Code's supervisor leaves them alone. Waiting is the answer when there
 /// is no terminal to ask on.
 async fn choose(theirs: &str, ours: &str, working: u32) -> Restart {
     use std::io::{IsTerminal, Write};
@@ -144,10 +146,11 @@ async fn choose(theirs: &str, ours: &str, working: u32) -> Restart {
     let mut err = std::io::stderr();
     let _ = write!(
         err,
-        "Koda was updated to {ours}. Its server still runs {theirs}, with a turn running in \
-         {sessions}.\n  \
-         w  wait for them to finish, then restart it (new turns there are refused meanwhile)\n  \
-         r  restart it now: those turns stop, saved as interrupted\n  \
+        "Koda was updated to {ours}. Its server still runs {theirs}, with {sessions} working \
+         (a turn, or background agents or commands, running).\n  \
+         w  wait for them to finish, then restart it (new turns there are refused meanwhile; \
+         background work gets a minute)\n  \
+         r  restart it now: turns stop, saved as interrupted, and background work stops\n  \
          q  quit and leave it running\n\
          Restart Koda's server? [W/r/q] "
     );

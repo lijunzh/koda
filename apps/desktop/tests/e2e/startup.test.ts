@@ -104,7 +104,7 @@ describe.skipIf(!koda)('the app and the server', () => {
     open = await openApp(h);
     const busy = open.page.getByTestId('busy');
     await busy.waitFor({ timeout: 30_000 });
-    expect(await busy.textContent()).toContain('turn running in 1 session');
+    expect(await busy.textContent()).toContain('with 1 session working');
     await open.page.getByRole('button', { name: /Restart it now/ }).click();
     await open.page.getByTestId('connected').waitFor({ timeout: 30_000 });
     expect(older.listening).toBe(false);

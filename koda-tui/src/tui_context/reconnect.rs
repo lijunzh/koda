@@ -215,7 +215,8 @@ impl TuiContext {
             "now".to_string()
         } else {
             format!(
-                "once the turns running in {} session(s) finish; new turns are refused until then",
+                "once {} working session(s) finish (a turn, or background agents or commands, \
+                 which get a minute); new turns are refused until then",
                 update.working
             )
         };

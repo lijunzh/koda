@@ -221,6 +221,7 @@ impl Server {
                 unload_delay: Some(unload_delay),
                 idle_exit: None,
                 approval_wait: Some(approval_wait),
+                ..Options::default()
             },
         )
         .await
@@ -643,6 +644,7 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
             unload_delay: None,
             idle_exit: None,
             approval_wait: Some(Duration::from_secs(60)),
+            ..Options::default()
         },
     )
     .await;
@@ -1882,6 +1884,140 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
     assert!(!koda.socket.exists());
 }
 
+/// How the built-in `task` agent's system prompt begins: what tells its
+/// calls to the model from the main agent's, for a gate that holds them.
+const TASK_AGENT: &str = "You are a task worker";
+
+/// A session of `client`'s whose turn has started a background agent
+/// (`task`), once the agent's first call has reached the model at `server`.
+async fn with_background_agent(client: &mut Client, server: &FakeLlmServer) -> String {
+    let session = client.start_session().await;
+    client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+        )
+        .await
+        .unwrap();
+    client
+        .until(|l| l["method"] == "turn/completed" && session_of(l) == Some(session.as_str()))
+        .await;
+    let deadline = Instant::now() + WAIT;
+    while !chat_requests(server)
+        .await
+        .iter()
+        .any(koda_test_utils::openai::is_sub_agent_request)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the agent never called its model"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    session
+}
+
+/// A background agent running holds the server back for a newer Koda as a
+/// running turn does, as Claude Code's supervisor leaves a working session
+/// alone when it moves sessions to an update: asked only if idle, the
+/// server counts its session as working; asked to wait, it waits for the
+/// agent, whose finish is told to the model before the server goes. Up to
+/// #2040 an agent counted for nothing here, and making way cut it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_koda_waits_for_a_background_agent() {
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Audit done.")],
+    )
+    .await;
+    let gate = server.gate(TASK_AGENT).await;
+    let mut koda = Server::start(config_at(gate.url()), Duration::from_secs(60)).await;
+    let mut other = Client::ready(&koda).await;
+    with_background_agent(&mut other, &server).await;
+
+    let mut newer = Client::ready(&koda).await;
+    let busy = newer
+        .request("serve/stop", json!({"ifIdle": true, "forUpdate": "9.9.9"}))
+        .await
+        .unwrap();
+    assert_eq!(busy["stopped"], false, "{busy}");
+    assert_eq!(busy["working"], 1, "{busy}");
+    let draining = newer
+        .request(
+            "serve/stop",
+            json!({"forUpdate": "9.9.9", "afterTurns": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(draining["draining"], true, "{draining}");
+    let told = other.until_method("serve/updating").await;
+    assert_eq!(
+        told.last().unwrap()["params"],
+        json!({"version": "9.9.9", "working": 1})
+    );
+
+    gate.release();
+    tokio::time::timeout(WAIT, &mut koda.served)
+        .await
+        .expect("koda serve didn't stop after the agent")
+        .unwrap()
+        .unwrap();
+    let told = chat_requests(&server).await.iter().any(|body| {
+        !koda_test_utils::openai::is_sub_agent_request(body)
+            && body.to_string().contains("Audit done.")
+    });
+    assert!(told, "the server went before the agent's finish was told");
+}
+
+/// Background work holds a server making way only for the grace Codex's
+/// daemon gives its turns (`shutdownGraceSeconds`): an agent that runs on
+/// past it is cut off, and the server goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_koda_waits_for_background_work_only_so_long() {
+    const GRACE: Duration = Duration::from_secs(1);
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Never read.")],
+    )
+    .await;
+    // Never released: the agent runs on.
+    let gate = server.gate(TASK_AGENT).await;
+    let mut koda = Server::start_with(
+        config_at(gate.url()),
+        Options {
+            unload_delay: Some(Duration::from_secs(60)),
+            update_grace: Some(GRACE),
+            ..Options::default()
+        },
+    )
+    .await;
+    let mut other = Client::ready(&koda).await;
+    with_background_agent(&mut other, &server).await;
+
+    let mut newer = Client::ready(&koda).await;
+    let asked = Instant::now();
+    let draining = newer
+        .request(
+            "serve/stop",
+            json!({"forUpdate": "9.9.9", "afterTurns": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(draining["draining"], true, "{draining}");
+    assert_eq!(draining["working"], 1, "{draining}");
+    tokio::time::timeout(WAIT, &mut koda.served)
+        .await
+        .expect("koda serve waited past the grace")
+        .unwrap()
+        .unwrap();
+    assert!(
+        asked.elapsed() >= GRACE,
+        "stopped after {:?}",
+        asked.elapsed()
+    );
+    drop(gate);
+}
+
 /// Told to stop now, the server stops the running turn: stored, it reads
 /// as interrupted when the session is opened again.
 #[tokio::test(flavor = "multi_thread")]
@@ -2894,6 +3030,7 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
             // is up, so not a short one.
             idle_exit: Some(Duration::from_secs(2)),
             approval_wait: None,
+            ..Options::default()
         },
     )
     .await;

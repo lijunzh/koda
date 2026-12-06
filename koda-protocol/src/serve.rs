@@ -4,12 +4,16 @@
 //! Every Koda client and the server run the same version. A client that
 //! finds an older server asks it to make way (`serve/stop` with
 //! `forUpdate`), and starts a server of its own version once it has gone; a
-//! client that finds a newer one doesn't use it. Running turns are the only
-//! work that holds the server back: the client asks its user whether to
-//! wait for them (`afterTurns`) or stop them. The server says it is going
-//! (`serve/updating`) before it does, so an older client doesn't start a
-//! server of its own version in its place. Codex's app-server drains in
-//! the same way when its manager restarts it onto a new version.
+//! client that finds a newer one doesn't use it. Working sessions are what
+//! holds the server back (a turn running, a request waiting, background
+//! agents or commands running), as Claude Code's supervisor doesn't
+//! interrupt a working session when it moves sessions to an update: the
+//! client asks its user whether to wait for them (`afterTurns`) or stop
+//! them. Background work is waited for only so long (a minute), as Codex's
+//! app-server drains within its grace when its manager restarts it onto a
+//! new version. The server says it is going (`serve/updating`) before it
+//! does, so an older client doesn't start a server of its own version in
+//! its place.
 //!
 //! This is the one part of the protocol that two versions of Koda speak to
 //! each other, so it is the one part kept stable across releases: the
@@ -26,8 +30,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServeStopParams {
     /// Stop only if nothing would be lost. Without `forUpdate`: no session
-    /// with a client, a running turn or a waiting request, and no other
-    /// client. With it: no running turn and no waiting request.
+    /// with a client, a running turn, a waiting request or background work,
+    /// and no other client. With it: no running turn, no waiting request
+    /// and no background agent or command running.
     #[serde(default)]
     pub if_idle: bool,
     /// The newer Koda version this server makes way for. Clients still
@@ -35,10 +40,12 @@ pub struct ServeStopParams {
     /// server of another version; each is told with `serve/updating`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_update: Option<String>,
-    /// With `forUpdate`: when turns are running, let them finish and stop
-    /// after the last one, refusing new turns meanwhile, as Codex's
-    /// app-server drains. Without it and without `ifIdle`, running turns
-    /// are stopped and end interrupted.
+    /// With `forUpdate`: when sessions are working, let their turns finish
+    /// and their background agents and commands run for up to a minute,
+    /// and stop after that, refusing new turns meanwhile, as Codex's
+    /// app-server drains within its grace. Without it and without `ifIdle`,
+    /// running turns are stopped and end interrupted, and background work
+    /// stops.
     #[serde(default)]
     pub after_turns: bool,
 }
@@ -52,17 +59,18 @@ pub struct ServeStopResponse {
     /// Why it isn't, when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Sessions with a turn running or a request waiting, when asked with
-    /// `forUpdate`: what a client asks its user about.
+    /// Sessions with a turn running, a request waiting or background
+    /// agents or commands running, when asked with `forUpdate`: what a
+    /// client asks its user about.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub working: u32,
-    /// Whether it is waiting for those turns to finish before it stops.
+    /// Whether it is waiting for that work to finish before it stops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draining: bool,
 }
 
 /// `serve/updating`: the server is stopping to make way for a newer Koda,
-/// now or once `working` sessions' turns finish, which it waits for
+/// now or once `working` sessions finish their work, which it waits for
 /// refusing new turns. Sent to every client. A client of the server's
 /// version can't go on with the newer one: it tells its user to start it
 /// again rather than reconnecting. Koda's own; Codex's clients learn of a
@@ -72,7 +80,7 @@ pub struct ServeStopResponse {
 pub struct ServeUpdatingNotification {
     /// The version that replaces it.
     pub version: String,
-    /// Sessions whose turns it waits for; 0 when it stops at once.
+    /// Sessions whose work it waits for; 0 when it stops at once.
     pub working: u32,
 }
 
