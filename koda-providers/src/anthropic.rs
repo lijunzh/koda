@@ -1082,7 +1082,7 @@ impl LlmProvider for AnthropicProvider {
 
     /// A change of `tool_choice` keeps the tools and system caches but not
     /// the messages one (the prompt caching guide's "What invalidates the
-    /// cache": it "only affect[s] message blocks"), so a request that bars
+    /// cache": changes to it only affect message blocks), so a request that bars
     /// tool calls reads the whole conversation again.
     fn no_tool_calls_keeps_cache(&self) -> bool {
         false
