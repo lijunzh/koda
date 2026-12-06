@@ -248,6 +248,11 @@ pub async fn compact_session(
 ///
 /// Used by the inference loop for pre-flight compaction (where we already
 /// have a `&dyn LlmProvider` and don't need the Arc<RwLock<>> wrapper).
+///
+/// Stop it by dropping the future, as Codex stops a compaction's sampling
+/// on the turn's cancellation: the model call's connection closes, and
+/// nothing is stored until the summary is complete, in one transaction, so
+/// a compaction dropped part-way leaves the history as it was.
 pub async fn compact_session_with_provider(
     db: &Database,
     session_id: &str,
@@ -344,6 +349,9 @@ pub async fn compact_session_with_provider(
         // the earlier thinking blocks that `chat_stream` replays, and the
         // request would part from the cached one at the first of them.
         let response = if shape == "conversation" {
+            // No cancel of its own: the caller stops a compaction by
+            // dropping it (`finish_unless_cancelled` on the turn's), which
+            // drops this stream and so closes its connection.
             let reply = match crate::inference_helpers::read_whole_reply(
                 provider.chat_stream(&messages, tool_defs, &compact_settings),
                 &tokio_util::sync::CancellationToken::new(),

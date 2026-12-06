@@ -57,7 +57,9 @@ pub struct SseCollector {
 /// - Graceful finalization when the stream closes without `[DONE]`
 ///
 /// Call [`SseCollector::handle`]`.abort()` to immediately kill the
-/// background reader and close the HTTP connection (#825).
+/// background reader and close the HTTP connection (#825). Dropping the
+/// receiver does the same, so a collector dropped whole (its caller
+/// cancelled, or itself dropped) never leaves the server generating.
 pub fn spawn_sse_collector(
     response: reqwest::Response,
     parser: Box<dyn ChunkParser + Send>,
@@ -98,7 +100,22 @@ async fn drive_sse_stream<S, B, E>(
     let mut buffer: Vec<u8> = Vec::new();
     let mut network_err: Option<String> = None;
 
-    'read: while let Some(chunk_result) = byte_stream.next().await {
+    'read: loop {
+        // A dropped receiver ends the read, as Codex's `process_sse` returns
+        // once `tx_event` is closed: nobody will read what comes, and
+        // returning drops the body, which closes the connection, so the
+        // server stops generating. A local server otherwise went on to the
+        // output cap (minutes, on its one slot) after a turn or compaction
+        // was cancelled. Checked first, and while the body is quiet too, as
+        // it is while the server reads a long prompt.
+        let chunk_result = tokio::select! {
+            biased;
+            () = tx.closed() => return,
+            next = byte_stream.next() => match next {
+                Some(chunk_result) => chunk_result,
+                None => break 'read,
+            },
+        };
         match chunk_result {
             Err(e) => {
                 network_err = Some(e.to_string());
@@ -128,15 +145,17 @@ async fn drive_sse_stream<S, B, E>(
             if data.trim() == "[DONE]" {
                 parser.saw_done();
                 for chunk in parser.finish() {
-                    let _ = tx.send(chunk).await;
+                    if tx.send(chunk).await.is_err() {
+                        return;
+                    }
                 }
                 return;
             }
 
             for chunk in parser.process_line(data) {
                 let failed = matches!(chunk, StreamChunk::NetworkError(_));
-                let _ = tx.send(chunk).await;
-                if failed {
+                // The receiver went while the chunk waited for room.
+                if tx.send(chunk).await.is_err() || failed {
                     return;
                 }
             }
