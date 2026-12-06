@@ -506,6 +506,15 @@ fn remember_hosts(saved: &Loaded) {
 /// to the file alone.
 pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<(), ErrorObject> {
     use koda_protocol::config::{ConfigEdit, MergeStrategy};
+    // Only a host, never a pattern: a key in `[sandbox.network.domains]` is
+    // read back as one, so `*.example.com` saved here would allow every
+    // name under it. Codex saves only the host it asked about, parsed.
+    if !koda_sandbox::is_valid_host(host) {
+        return Err(write_error(
+            ConfigWriteErrorCode::ConfigValidationError,
+            format!("{host:?} is not a host name or an IP address"),
+        ));
+    }
     let file = &ConfigFile::new(file.path());
     let loaded = load(file)?;
     let mut domains: serde_json::Map<String, Value> = loaded
@@ -763,6 +772,8 @@ mod tests {
         .unwrap();
         save_host(&file, "GitHub.com", true).unwrap();
         save_host(&file, "tracker.example", false).unwrap();
+        // Never a pattern: a key is read back as one.
+        save_host(&file, "*.s3.amazonaws.com", true).unwrap_err();
         let loaded = load(&file).unwrap();
         let domains = &loaded.config.sandbox.network.domains;
         assert_eq!(
@@ -777,6 +788,7 @@ mod tests {
             domains.get("*.crates.io"),
             Some(&koda_config::DomainPermission::Allow)
         );
+        assert_eq!(domains.get("*.s3.amazonaws.com"), None);
         let text = std::fs::read_to_string(file.path()).unwrap();
         assert!(text.contains("\"github.com\" = \"allow\""), "{text}");
     }
