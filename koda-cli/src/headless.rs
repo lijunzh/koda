@@ -89,12 +89,14 @@ pub struct Named {
 }
 
 /// Run a single prompt and exit. `resume` is an earlier session's id, or
-/// the start of one; without one a new session starts. Returns the process exit code (0 =
-/// success).
+/// the start of one; without one a new session starts. `fork_cwd` is the
+/// folder a fork opens in when the run names one; without it the server opens
+/// the copy in the source's. Returns the process exit code (0 = success).
 pub async fn run_headless(
     project_root: PathBuf,
     resume: Option<koda_tui::session_id::Resume>,
     fork: bool,
+    fork_cwd: Option<PathBuf>,
     run: Run,
     on_session: Option<koda_tui::tui_app::SessionHook>,
 ) -> Result<i32> {
@@ -154,6 +156,9 @@ pub async fn run_headless(
                     model_provider: provider,
                     base_url: run.named.base_url.clone(),
                     model: run.named.model.clone(),
+                    // Without one, the server opens the copy in the
+                    // source's folder, as Codex's `thread/fork` does.
+                    cwd: fork_cwd.map(|cwd| cwd.display().to_string()),
                     ..Default::default()
                 })
                 .await?
