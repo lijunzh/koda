@@ -13,7 +13,8 @@
 //! - **Whose:** the session that runs in it is recorded in the worktree's
 //!   git metadata (`koda-session.json`), as Codex records its thread.
 //! - **Removal** is the user's: `git worktree remove <path>`, which refuses
-//!   a checkout with changes.
+//!   a checkout with changes, or archiving the session, which also refuses
+//!   one whose commits are on no branch ([`commits_on_no_branch`]).
 
 use std::ffi::OsStr;
 use std::io;
@@ -267,9 +268,35 @@ pub fn has_changes(checkout: &Path) -> io::Result<bool> {
     Ok(!status.is_empty())
 }
 
+/// How many commits `checkout`'s `HEAD` holds that no branch, remote branch
+/// or tag does. A worktree Koda makes is detached, so a commit made in it is
+/// on no branch until someone makes one, and once the worktree is removed
+/// nothing points at it and git's next gc drops it; `git worktree remove`
+/// doesn't look, even without `--force`. Claude Code counts a worktree's new
+/// commits as work before removing it, as it counts changed files.
+pub fn commits_on_no_branch(checkout: &Path) -> io::Result<u64> {
+    let count = stdout(
+        checkout,
+        Operation::Metadata,
+        [
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ],
+    )?;
+    count
+        .parse()
+        .map_err(|e| io::Error::other(format!("git rev-list gave {count:?}: {e}")))
+}
+
 /// Remove `worktree`: its checkout, and git's record of it in the source
 /// repository. `force` discards what [`has_changes`] reports; without it,
-/// git refuses a checkout with changes.
+/// git refuses a checkout with changes. Neither looks at
+/// [`commits_on_no_branch`]: a caller that would keep them checks first.
 pub fn remove(worktree: &ManagedWorktree, force: bool) -> io::Result<()> {
     let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
     if force {
@@ -468,6 +495,45 @@ mod tests {
         remove(&found, true).unwrap();
         assert!(!wt.root.exists());
         assert!(!git(&repo, &["worktree", "list"]).contains(&*wt.root.to_string_lossy()));
+    }
+
+    /// A commit made in the detached worktree is on no branch, and counts
+    /// until a branch (or a tag) holds it; the source's own branches don't.
+    #[test]
+    fn a_commit_in_a_worktree_counts_until_a_branch_holds_it() {
+        let (_tmp, repo, root) = setup();
+        let wt = create(&root, &repo).unwrap();
+        assert_eq!(commits_on_no_branch(&wt.root).unwrap(), 0, "only main's");
+        // A commit in the source's branch isn't the worktree's.
+        fs::write(repo.join("b.txt"), "b\n").unwrap();
+        git(&repo, &["add", "b.txt"]);
+        git(&repo, &["commit", "-q", "-m", "source"]);
+        assert_eq!(commits_on_no_branch(&wt.root).unwrap(), 0);
+
+        for n in 1..=2 {
+            fs::write(wt.root.join("c.txt"), format!("{n}\n")).unwrap();
+            git(&wt.root, &["add", "c.txt"]);
+            git(&wt.root, &["commit", "-q", "-m", "work"]);
+            assert_eq!(commits_on_no_branch(&wt.root).unwrap(), n);
+        }
+        assert!(
+            !has_changes(&wt.root).unwrap(),
+            "committed: status is clean"
+        );
+        // A lightweight tag, whatever the user's config says about signing.
+        git(&wt.root, &["-c", "tag.gpgSign=false", "tag", "kept"]);
+        assert_eq!(
+            commits_on_no_branch(&wt.root).unwrap(),
+            0,
+            "a tag holds them"
+        );
+        git(&wt.root, &["tag", "-d", "kept"]);
+        git(&wt.root, &["switch", "-q", "-c", "my-change"]);
+        assert_eq!(
+            commits_on_no_branch(&wt.root).unwrap(),
+            0,
+            "a branch holds them"
+        );
     }
 
     #[test]

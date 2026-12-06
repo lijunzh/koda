@@ -5887,3 +5887,69 @@ async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
     assert!(project.join("b.txt").exists());
     client.shutdown().await;
 }
+
+/// A commit made in a worktree session's detached checkout is on no branch,
+/// so removing the checkout would lose it: archiving is refused, as for
+/// uncommitted changes, saying how to keep it, and once a branch holds the
+/// commit the checkout goes and the commit stays in the repository, as
+/// Claude Code counts a worktree's new commits as work before removing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_worktree_session_keeps_commits_on_no_branch() {
+    use koda_client::protocol::session::SessionArchiveParams;
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let _config = own_config_dir(&xdg).await;
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    git_in(&project, &["init", "-q", "-b", "main"]);
+    git_in(&project, &["add", "."]);
+    git_in(&project, &["commit", "-q", "-m", "first"]);
+    let client = client(config(&server), &dir).await;
+    let started = client
+        .request::<methods::SessionStart>(SessionStartParams {
+            worktree: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    let cwd = std::path::PathBuf::from(started.cwd.clone().unwrap());
+    std::fs::write(cwd.join("a.txt"), "two\n").unwrap();
+    git_in(&cwd, &["commit", "-q", "-am", "work"]);
+    let archive = || SessionArchiveParams {
+        session_id: started.id.clone(),
+        discard_worktree_changes: None,
+    };
+
+    let refused = server_error(client.request::<methods::SessionArchive>(archive()).await);
+    let data = refused.data.as_ref().unwrap();
+    assert_eq!(data["worktreeChanges"], true, "{data}");
+    assert_eq!(data["uncommittedChanges"], false, "{data}");
+    assert_eq!(data["commitsOnNoBranch"], 1, "{data}");
+    for says in ["a commit on no branch", "git switch -c"] {
+        assert!(
+            refused.message.contains(says),
+            "{says:?}: {}",
+            refused.message
+        );
+    }
+    assert!(cwd.exists(), "kept while refused");
+
+    // On a branch, it is kept: the checkout goes, the commit stays.
+    git_in(&cwd, &["switch", "-q", "-c", "kept"]);
+    client
+        .request::<methods::SessionArchive>(archive())
+        .await
+        .unwrap();
+    assert!(!cwd.exists(), "removed once nothing would be lost");
+    let shown = std::process::Command::new("git")
+        .args(["show", "kept:a.txt"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "two\n", "{shown:?}");
+    client.shutdown().await;
+}

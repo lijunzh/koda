@@ -310,12 +310,14 @@ async function main() {
           resolve(!error && stdout.trim() === 'true'),
         ),
       ),
-    confirmArchiveAnyway: async (label, worktree) => {
+    confirmArchiveAnyway: async (label, worktree, lost) => {
       if (!win) return false;
+      // The worktree is detached: a commit there is kept only by a branch,
+      // so "commit them" alone wouldn't save anything.
       const answer = await dialog.showMessageBox(win, {
         type: 'warning',
         message: `Archive "${label}" anyway?`,
-        detail: `Its worktree has uncommitted changes, which are discarded when it is removed: ${worktree}. Cancel to commit them first.`,
+        detail: `Removing its worktree discards ${lost}: ${worktree}. Cancel to keep them on a branch first (git switch -c <name> in the worktree, then commit).`,
         buttons: ['Archive anyway', 'Cancel'],
         defaultId: 1,
         cancelId: 1,

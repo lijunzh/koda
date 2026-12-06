@@ -77,10 +77,13 @@ session stops, saved as interrupted. The sessions of its sub-agents go with
 it.
 
 A session with a worktree of its own loses it when archived, as in Claude
-Code's app: one with no uncommitted changes is removed at once (files git
-ignores don't count); one with changes asks first, in a system dialog, and
-**Archive anyway** removes it with them. Commit what you want to keep. Brought
-back, the session works in the repository's folder.
+Code's app: one with nothing to lose is removed at once (files git ignores
+don't count). One with uncommitted changes, or with commits on no branch
+(the worktree is detached, so a commit there is kept only by a branch), asks
+first, in a system dialog that says which, and **Archive anyway** removes it
+with them. To keep the work, cancel, put it on a branch (`git switch -c
+<name>` in the worktree, then commit) and archive again. Brought back, the
+session works in the repository's folder.
 
 **Archived**, under Search, shows the sessions put away, the most recent
 hundred. Click one to read it: its conversation and changes show, with

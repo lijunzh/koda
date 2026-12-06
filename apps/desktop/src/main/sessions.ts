@@ -19,9 +19,10 @@ export interface SessionActionDeps {
   isRepository(folder: string): Promise<boolean>;
   /**
    * Whether the user confirmed archiving session `label` though its
-   * worktree, at `worktree`, has uncommitted changes, which go with it.
+   * worktree, at `worktree`, holds work that goes with it: `lost` says what,
+   * "uncommitted changes" or "a commit on no branch", say.
    */
-  confirmArchiveAnyway(label: string, worktree: string): Promise<boolean>;
+  confirmArchiveAnyway(label: string, worktree: string, lost: string): Promise<boolean>;
 }
 
 interface SessionShape {
@@ -88,11 +89,29 @@ export async function folderIsRepository(deps: SessionActionDeps, picked: Picked
   return deps.isRepository(await allowedFolder(deps, picked, folder));
 }
 
+/** What the server's refusal says a worktree would lose: its changes, its commits on no branch, or both. */
+interface WorktreeRefusal {
+  worktreeChanges?: boolean;
+  worktree?: string;
+  uncommittedChanges?: boolean;
+  commitsOnNoBranch?: number | null;
+}
+
+/** The work a refused archive would lose, in words for the dialog. */
+function lostWork(data: WorktreeRefusal): string {
+  const n = data.commitsOnNoBranch ?? 0;
+  const commits = n === 1 ? 'a commit on no branch' : n > 1 ? `${n} commits on no branch` : '';
+  if (!commits) return 'uncommitted changes';
+  return data.uncommittedChanges ? `uncommitted changes and ${commits}` : commits;
+}
+
 /**
  * Archive session `id`. A worktree of its own goes with it, as Claude Code's
- * desktop app deletes an archived session's: the server removes one without
- * changes, and refuses when it has some, which then go only once the user
- * confirms in a system dialog ("Archive anyway"). Whether it was archived.
+ * desktop app deletes an archived session's: the server removes one with
+ * nothing to lose, and refuses one with uncommitted changes or commits on no
+ * branch (the worktree is detached, so nothing else keeps them), which then
+ * go only once the user confirms in a system dialog ("Archive anyway").
+ * Whether it was archived.
  */
 export async function archiveSession(deps: SessionActionDeps, id: unknown): Promise<boolean> {
   if (typeof id !== 'string' || !id) throw new Error('refused: a session id');
@@ -100,11 +119,11 @@ export async function archiveSession(deps: SessionActionDeps, id: unknown): Prom
     await deps.request('session/archive', { sessionId: id });
     return true;
   } catch (e) {
-    const data = (e as { data?: { worktreeChanges?: boolean; worktree?: string } }).data;
+    const data = (e as { data?: WorktreeRefusal }).data;
     if (!data?.worktreeChanges) throw e;
     const read = (await deps.request('session/read', { sessionId: id })) as { session: SessionShape };
     const label = read.session.name || read.session.preview || 'this session';
-    if (!(await deps.confirmArchiveAnyway(label, data.worktree ?? 'its worktree'))) return false;
+    if (!(await deps.confirmArchiveAnyway(label, data.worktree ?? 'its worktree', lostWork(data)))) return false;
     await deps.request('session/archive', { sessionId: id, discardWorktreeChanges: true });
     return true;
   }

@@ -1890,35 +1890,27 @@ impl Host {
         }
         // Its own worktree goes with it, as Claude Code's desktop app
         // deletes an archived session's: at once when nothing in it would
-        // be lost, else only when the client says to discard the changes.
+        // be lost, else only when the client says to discard it. Checked
+        // before the session closes, so a refused archive leaves its turn
+        // running.
         let worktree = self.own_worktree(&id, stored.project_root.as_deref()).await;
         if let Some(worktree) = &worktree
             && !discard_worktree_changes
         {
-            let root = worktree.root.clone();
-            let changed =
-                tokio::task::spawn_blocking(move || koda_git::worktree::has_changes(&root))
-                    .await
-                    .map_err(|e| internal(format!("couldn't look at the worktree: {e}")))?
-                    // Unreadable: kept, as one with changes is.
-                    .unwrap_or(true);
-            if changed {
-                let mut refused = invalid(format!(
-                    "session {id}'s worktree at {} has uncommitted changes: commit them, or \
-                     archive it anyway to discard them",
-                    worktree.root.display()
-                ));
-                refused.data = Some(serde_json::json!({
-                    "worktreeChanges": true,
-                    "worktree": worktree.root.display().to_string(),
-                }));
-                return Err(refused);
-            }
+            refuse_unkept_work(&id, worktree).await?;
         }
         self.close_for_removal(&id).await;
         // Not while another process writes it, as Codex's `thread/archive`
         // takes the thread's writer lock.
         let _writer = session::take_writer(&self.context.db, &id).await?;
+        // And again now that nothing runs in it: a turn still writing when
+        // first checked may have changed or committed something since. The
+        // session stays closed, unarchived, if this refuses.
+        if let Some(worktree) = &worktree
+            && !discard_worktree_changes
+        {
+            refuse_unkept_work(&id, worktree).await?;
+        }
         let archived = self
             .context
             .db
@@ -1934,7 +1926,8 @@ impl Host {
             self.close_for_removal(descendant).await;
         }
         if let Some(worktree) = worktree {
-            self.remove_worktree(&id, worktree).await;
+            self.remove_worktree(&id, worktree, discard_worktree_changes)
+                .await;
         }
         Ok((SessionArchiveResponse {}, archived))
     }
@@ -1958,8 +1951,14 @@ impl Host {
     /// Remove session `id`'s worktree as it is archived. The session then
     /// works in the repository the worktree came from, where it opens again
     /// if brought back, as Claude Code's app brings back an archived
-    /// worktree session.
-    async fn remove_worktree(&self, id: &str, worktree: koda_git::worktree::ManagedWorktree) {
+    /// worktree session. Only `discard` forces it: otherwise git refuses a
+    /// checkout that has changes after all, and it stays, named in the log.
+    async fn remove_worktree(
+        &self,
+        id: &str,
+        worktree: koda_git::worktree::ManagedWorktree,
+        discard: bool,
+    ) {
         use koda_state::session_store::SessionStore;
         let inside = worktree
             .cwd
@@ -1969,7 +1968,8 @@ impl Host {
         let home = worktree.source_root.join(inside);
         let root = worktree.root.clone();
         let removed =
-            tokio::task::spawn_blocking(move || koda_git::worktree::remove(&worktree, true)).await;
+            tokio::task::spawn_blocking(move || koda_git::worktree::remove(&worktree, discard))
+                .await;
         match removed {
             Ok(Ok(())) => {
                 tracing::info!("removed session {id}'s worktree {}", root.display());
@@ -2482,6 +2482,58 @@ fn session_folder(cwd: &str) -> Result<PathBuf, ErrorObject> {
         return Err(invalid(format!("cwd {cwd:?} isn't a folder")));
     }
     Ok(folder)
+}
+
+/// Refuse to archive session `id` while its worktree holds work its removal
+/// would lose: uncommitted changes, and commits on no branch. The worktree
+/// is detached, so a commit made there is kept only by a branch someone
+/// makes; Claude Code counts a worktree's new commits as work before it
+/// removes one, as it counts changed files. The refusal says how to keep
+/// the work, and its data (`worktreeChanges`) is what the app reads to ask
+/// "Archive anyway". A worktree git can't read is kept, as one with work is.
+async fn refuse_unkept_work(
+    id: &str,
+    worktree: &koda_git::worktree::ManagedWorktree,
+) -> Result<(), ErrorObject> {
+    let root = worktree.root.clone();
+    let (changes, commits) = tokio::task::spawn_blocking(move || {
+        (
+            koda_git::worktree::has_changes(&root),
+            koda_git::worktree::commits_on_no_branch(&root),
+        )
+    })
+    .await
+    .map_err(|e| internal(format!("couldn't look at the worktree: {e}")))?;
+    let what = match (&changes, &commits) {
+        (Ok(false), Ok(0)) => return Ok(()),
+        (Err(e), _) | (_, Err(e)) => format!("work git couldn't check ({e})"),
+        (Ok(true), Ok(0)) => "uncommitted changes".to_string(),
+        (Ok(changed), Ok(n)) => {
+            let commits = match *n {
+                1 => "a commit on no branch".to_string(),
+                n => format!("{n} commits on no branch"),
+            };
+            if *changed {
+                format!("uncommitted changes and {commits}")
+            } else {
+                commits
+            }
+        }
+    };
+    let (changes, commits) = (changes.unwrap_or(true), commits.ok());
+    let mut refused = invalid(format!(
+        "session {id}'s worktree at {} has {what}: to keep them, put them on a branch \
+         (`git switch -c <name>` in the worktree, then commit), or archive it anyway to \
+         discard them",
+        worktree.root.display()
+    ));
+    refused.data = Some(serde_json::json!({
+        "worktreeChanges": true,
+        "worktree": worktree.root.display().to_string(),
+        "uncommittedChanges": changes,
+        "commitsOnNoBranch": commits,
+    }));
+    Err(refused)
 }
 
 /// `gitDiffToRemote`: what `cwd`'s working tree changes against the closest

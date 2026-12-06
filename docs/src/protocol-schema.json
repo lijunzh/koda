@@ -4404,7 +4404,7 @@
       "description": "`session/archive`: put a stored session away, as Codex's\n`thread/archive` does. It stays stored and readable (`session/read`,\n`session/fork`), but `session/list` leaves it out unless asked for\narchived ones, and `session/resume` refuses it until\n`session/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The sessions of the\nsub-agents it ran are archived with it. `session/archived` follows, one\nfor each session archived, to every client.",
       "properties": {
         "discardWorktreeChanges": {
-          "description": "Remove the session's own worktree even though it has uncommitted\nchanges, discarding them, as Claude Code's desktop app's \"Archive\nanyway\" does. Without it, archiving such a session is refused, the\nerror's data saying so (`{\"worktreeChanges\": true, \"worktree\":\npath}`); a worktree without changes is removed either way.",
+          "description": "Remove the session's own worktree even though it has uncommitted\nchanges or commits on no branch, discarding them, as Claude Code's\ndesktop app's \"Archive anyway\" does. Without it, archiving such a\nsession is refused, the error's data saying so (`{\"worktreeChanges\":\ntrue, \"worktree\": path, \"uncommittedChanges\": bool,\n\"commitsOnNoBranch\": n}`); a worktree with nothing to lose is removed\neither way.",
           "type": [
             "boolean",
             "null"

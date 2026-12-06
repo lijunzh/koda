@@ -619,10 +619,12 @@ pub struct SessionArchiveParams {
     /// The session, by its full id.
     pub session_id: String,
     /// Remove the session's own worktree even though it has uncommitted
-    /// changes, discarding them, as Claude Code's desktop app's "Archive
-    /// anyway" does. Without it, archiving such a session is refused, the
-    /// error's data saying so (`{"worktreeChanges": true, "worktree":
-    /// path}`); a worktree without changes is removed either way.
+    /// changes or commits on no branch, discarding them, as Claude Code's
+    /// desktop app's "Archive anyway" does. Without it, archiving such a
+    /// session is refused, the error's data saying so (`{"worktreeChanges":
+    /// true, "worktree": path, "uncommittedChanges": bool,
+    /// "commitsOnNoBranch": n}`); a worktree with nothing to lose is removed
+    /// either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discard_worktree_changes: Option<bool>,
 }
