@@ -246,6 +246,14 @@ pub struct ConfigToml {
     /// machine whose goal runs unwatched sets it far higher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_unload_delay_secs: Option<u64>,
+    /// How long the shared server (`koda serve`), making way for a newer
+    /// Koda with `afterTurns`, waits for its sessions' background agents
+    /// and commands, as Codex's daemon's `shutdownGraceSeconds`: 60 when
+    /// unset, 0 to 300, and `koda serve` doesn't start with another value.
+    /// Running turns are waited for as long as they take whatever it says;
+    /// 0 stops as soon as they have ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown_grace_secs: Option<u64>,
     /// What the model takes besides text, replacing Koda's table for it:
     /// for a local vision model, say, `["text", "image"]`. Codex keeps the
     /// same on each model as `input_modalities`.

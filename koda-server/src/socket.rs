@@ -91,11 +91,34 @@ const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 /// the morning.
 const APPROVAL_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a server making way for a newer Koda waits for its sessions'
-/// background agents and commands, unless a test says otherwise: Codex's
-/// managed daemon's `shutdownGraceSeconds` default. Running turns are waited
-/// for as long as they take, as the user chose; background work can run for
-/// hours, and the agents cut off when this runs out go on in the new server.
+/// background agents and commands unless `shutdown_grace_secs` says
+/// otherwise: Codex's managed daemon's `shutdownGraceSeconds` default.
+/// Running turns are waited for as long as they take, as the user chose;
+/// background work can run for hours, and the agents cut off when this runs
+/// out go on in the new server.
 const UPDATE_GRACE: Duration = Duration::from_secs(60);
+/// The most `shutdown_grace_secs` may ask for: Codex's five minutes
+/// (`MAX_SHUTDOWN_GRACE_SECONDS`), so an update is never held back for
+/// long by work that goes on in the new server anyway.
+const MAX_UPDATE_GRACE_SECS: u64 = 5 * 60;
+/// The update grace `shutdown_grace_secs` asks for: [`UPDATE_GRACE`] when
+/// unset. One over [`MAX_UPDATE_GRACE_SECS`] is refused, and the server
+/// doesn't start, as Codex's daemon refuses its settings
+/// (`shutdown grace must be between 0 and 300 seconds`). Zero lets
+/// background work hold nothing, as Codex's zero forces the shutdown right
+/// after asking for a graceful one.
+fn update_grace(secs: Option<u64>) -> Result<Duration, ServeError> {
+    let Some(secs) = secs else {
+        return Ok(UPDATE_GRACE);
+    };
+    if secs > MAX_UPDATE_GRACE_SECS {
+        return Err(ServeError::Config(format!(
+            "shutdown_grace_secs = {secs} is out of range: it must be between 0 and \
+             {MAX_UPDATE_GRACE_SECS} seconds"
+        )));
+    }
+    Ok(Duration::from_secs(secs))
+}
 /// How often a server making way asks the host whether background work
 /// still runs: the host is the one that knows, as it is for the unload
 /// delay, and an agent's finish has no message of its own to wait for.
@@ -172,9 +195,6 @@ pub struct Options {
     /// How long a request waits for an answer; the config file's when
     /// `None`.
     pub approval_wait: Option<Duration>,
-    /// How long, making way for a newer Koda, it waits for background
-    /// agents and commands; a minute when `None`.
-    pub update_grace: Option<Duration>,
 }
 
 /// Listen at `socket` until `stop` completes, then stop every session and
@@ -266,6 +286,7 @@ async fn serve_on(
         Some(delay) => delay,
         None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
     };
+    let update_grace = update_grace(file.as_ref().and_then(|c| c.shutdown_grace_secs))?;
     let config_file = args.config_file.clone();
     let launched = launch(
         HostStart {
@@ -298,7 +319,7 @@ async fn serve_on(
         config_file,
         unload_delay,
         approval_wait,
-        update_grace: options.update_grace.unwrap_or(UPDATE_GRACE),
+        update_grace,
         stopping: tokio::sync::watch::Sender::new(false),
         stop_requested: tokio::sync::Notify::new(),
         #[cfg(test)]
@@ -548,7 +569,7 @@ struct Router {
     /// How long a request waits for an answer before Koda answers no.
     approval_wait: Duration,
     /// How long, making way for a newer Koda, background work holds it
-    /// ([`UPDATE_GRACE`]).
+    /// (`shutdown_grace_secs`, [`UPDATE_GRACE`] when unset).
     update_grace: Duration,
     /// Set once the server stops: every connection ends.
     stopping: tokio::sync::watch::Sender<bool>,
@@ -1944,6 +1965,21 @@ mod tests {
         let refused = unload_delay(Some(u64::MAX)).unwrap_err();
         assert!(matches!(refused, ServeError::Config(_)));
         assert!(refused.to_string().contains("too large"), "{refused}");
+    }
+
+    /// `shutdown_grace_secs`: Codex's default minute when unset, 0 to 300
+    /// as Codex's `shutdownGraceSeconds` takes, and refused past that with
+    /// what it must be.
+    #[test]
+    fn the_update_grace_comes_from_the_setting() {
+        assert_eq!(update_grace(None).unwrap(), UPDATE_GRACE);
+        assert_eq!(update_grace(Some(0)).unwrap(), Duration::ZERO);
+        assert_eq!(update_grace(Some(300)).unwrap(), Duration::from_secs(300));
+        let refused = update_grace(Some(301)).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "shutdown_grace_secs = 301 is out of range: it must be between 0 and 300 seconds"
+        );
     }
 
     #[test]

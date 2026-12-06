@@ -346,6 +346,54 @@ fn serve_refuses_an_unknown_listen_and_a_sessions_flags() {
     assert!(!root.path().join("koda").exists());
 }
 
+/// `shutdown_grace_secs` reaches the shared server both ways it takes
+/// settings: `-c`, for a `koda serve` run by hand, and the config file,
+/// which is all a server the TUI or the app starts reads. Past Codex's five
+/// minutes it doesn't start, and says why.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_refuses_a_shutdown_grace_past_five_minutes() {
+    let root = tempfile::tempdir().unwrap();
+    let koda = |args: &[&str]| {
+        let mut command = tokio::process::Command::new(koda_bin());
+        command
+            .arg("serve")
+            .args(args)
+            .arg("--project-root")
+            .arg(root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    };
+    let refused = |output: std::process::Output| {
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains("shutdown_grace_secs = 301 is out of range"),
+            "{said}"
+        );
+    };
+    let flag = tokio::time::timeout(WAIT, koda(&["-c", "shutdown_grace_secs=301"]).output())
+        .await
+        .expect("koda serve started with -c shutdown_grace_secs=301")
+        .unwrap();
+    refused(flag);
+    std::fs::create_dir_all(root.path().join("koda")).unwrap();
+    std::fs::write(
+        root.path().join("koda/config.toml"),
+        "shutdown_grace_secs = 301\n",
+    )
+    .unwrap();
+    let file = tokio::time::timeout(WAIT, koda(&[]).output())
+        .await
+        .expect("koda serve started with shutdown_grace_secs = 301 in its file")
+        .unwrap();
+    refused(file);
+}
+
 /// `koda serve --stop` stops the shared server, as `claude daemon stop`
 /// does, and says so when none is running; one started with an idle exit,
 /// as the TUI starts it, stops on its own.

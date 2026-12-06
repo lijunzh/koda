@@ -9,11 +9,12 @@
 //! agents or commands running), as Claude Code's supervisor doesn't
 //! interrupt a working session when it moves sessions to an update: the
 //! client asks its user whether to wait for them (`afterTurns`) or stop
-//! them. Background work is waited for only so long (a minute), as Codex's
-//! app-server drains within its grace when its manager restarts it onto a
-//! new version. The server says it is going (`serve/updating`) before it
-//! does, so an older client doesn't start a server of its own version in
-//! its place.
+//! them. Background work is waited for only so long (the server's
+//! `shutdown_grace_secs`, a minute by default), as Codex's app-server
+//! drains within its grace (`shutdownGraceSeconds`) when its manager
+//! restarts it onto a new version. The server says it is going
+//! (`serve/updating`) before it does, so an older client doesn't start a
+//! server of its own version in its place.
 //!
 //! This is the one part of the protocol that two versions of Koda speak to
 //! each other, so it is the one part kept stable across releases: the
@@ -24,8 +25,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// `serve/stop`: stop the shared server, as `claude daemon stop` stops
-/// Claude Code's supervisor. Only `koda serve` takes it; a host in the
-/// client's process refuses it.
+/// Claude Code's supervisor. Only `koda serve` on a socket takes it;
+/// `koda serve --stdio` refuses it, since it has one client and ends when
+/// that client closes stdin, as Codex's stdio app-server does, and so does a
+/// host in the client's process.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServeStopParams {
@@ -41,11 +44,12 @@ pub struct ServeStopParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_update: Option<String>,
     /// With `forUpdate`: when sessions are working, let their turns finish
-    /// and their background agents and commands run for up to a minute,
-    /// and stop after that, refusing new turns meanwhile, as Codex's
-    /// app-server drains within its grace. Without it and without `ifIdle`,
-    /// running turns are stopped and end interrupted, and background work
-    /// stops.
+    /// and their background agents and commands run for up to the server's
+    /// grace (`shutdown_grace_secs` in its config file, a minute by
+    /// default), and stop after that, refusing new turns meanwhile, as
+    /// Codex's app-server drains within its grace. Without it and without
+    /// `ifIdle`, running turns are stopped and end interrupted, and
+    /// background work stops.
     #[serde(default)]
     pub after_turns: bool,
 }
