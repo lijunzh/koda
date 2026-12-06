@@ -27,7 +27,13 @@
 //! using the same well-known coalescing pattern).
 
 use std::time::Duration;
-use std::time::Instant;
+
+// Tokio's clock, not `std`'s: the scheduler sleeps on tokio's timer, so its
+// deadlines must be read from the same clock. In the app the two agree; under
+// a paused test clock `std`'s keeps running, so a deadline stamped with it
+// lands past the paused time a test advances by, and an "immediate" frame
+// could miss its wait on a slow machine.
+use tokio::time::Instant;
 
 use tokio::sync::mpsc;
 
@@ -108,10 +114,17 @@ impl FrameScheduler {
 
         loop {
             let target = next_deadline.unwrap_or_else(|| Instant::now() + NEVER);
-            let sleep = tokio::time::sleep_until(target.into());
+            let sleep = tokio::time::sleep_until(target);
             tokio::pin!(sleep);
 
             tokio::select! {
+                // Requests first: every request already queued is folded in
+                // before a deadline that has come fires, so requests made
+                // together draw once. Unbiased, `select!` picks a ready arm at
+                // random and could draw for the first and again, a frame
+                // later, for the rest. Reading a request is a few
+                // instructions, so the queue empties and the sleep is reached.
+                biased;
                 maybe_req = self.deadlines.recv() => {
                     let Some(requested) = maybe_req else {
                         // All requesters dropped → shut down cleanly.
@@ -261,6 +274,20 @@ mod tests {
         // Receiver should observe channel closure (recv returns None).
         let res = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await;
         assert!(matches!(res, Ok(None)), "scheduler should drop notify_tx");
+    }
+
+    /// A slow machine: real time passes between the test's start and its
+    /// request while the test's clock is paused. The request's deadline must
+    /// come from the clock the scheduler sleeps on, or it lands that much past
+    /// the paused time and the frame misses its wait (a CI flake on macOS).
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_immediate_frame_draws_however_slow_the_machine() {
+        let (req, mut rx) = spawn_frame_scheduler();
+        std::thread::sleep(Duration::from_millis(100));
+        req.schedule_frame();
+
+        time::advance(Duration::from_millis(1)).await;
+        assert!(wait_for_draw(&mut rx, Duration::from_millis(50)).await);
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
