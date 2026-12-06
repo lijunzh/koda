@@ -667,13 +667,9 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
         first.content.clone().unwrap()
     }
 
-    // Notes and global instructions live under the config directory, which
-    // here is the test's own and empty, never the real one. Nextest runs
-    // each test in its own process; the lock is for `cargo test`.
-    let _lock = koda_test_utils::ENV_MUTEX.lock().await;
+    // Notes and global instructions live in the session's Koda folder,
+    // which here is the test's own and empty, never the real one.
     let env = Env::new().await;
-    let xdg = env.root.join("xdg");
-    koda_core::runtime_env::set("XDG_CONFIG_HOME", xdg.display().to_string());
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.\n").unwrap();
     env.insert_user_message("first question").await;
     let (_, mut cmd_rx) = mpsc::channel::<EngineCommand>(1);
@@ -700,9 +696,9 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
 
     // A note saved: the next turn's request carries it, in its own block
     // after the instructions.
-    koda_core::memory::append(&env.root, "the CI is slow on Mondays").unwrap();
+    koda_core::memory::append_in(&env.koda_home, &env.root, "the CI is slow on Mondays").unwrap();
     assert!(
-        xdg.join("koda/memories").is_dir(),
+        env.koda_home.join("memories").is_dir(),
         "the note went to the test's config"
     );
     env.insert_user_message("second question").await;
@@ -736,7 +732,6 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
         contexts[1].project_memory_sha256.as_deref(),
         Some(sha256(&format!("{INSTRUCTIONS_BLOCK}\n\n{NOTES_BLOCK}")).as_str())
     );
-    koda_core::runtime_env::remove("XDG_CONFIG_HOME");
 }
 
 /// A compaction turn stores its context too, as Codex's does: the model

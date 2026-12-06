@@ -68,13 +68,14 @@ pub(crate) fn next_invocation_id() -> u32 {
 pub(crate) fn parse_agent_name_required(
     args: &serde_json::Value,
     project_root: &std::path::Path,
+    koda_home: Option<&std::path::Path>,
 ) -> anyhow::Result<String> {
     let raw = match args.get("agent_name") {
         Some(serde_json::Value::String(s)) => s,
         Some(serde_json::Value::Null) | None => {
             anyhow::bail!(
                 "InvokeAgent: 'agent_name' is required \u{2014} no default. {hint}",
-                hint = available_agents_hint(project_root),
+                hint = available_agents_hint(project_root, koda_home),
             );
         }
         Some(other) => {
@@ -88,7 +89,7 @@ pub(crate) fn parse_agent_name_required(
             };
             anyhow::bail!(
                 "InvokeAgent: 'agent_name' must be a string, got {kind}. {hint}",
-                hint = available_agents_hint(project_root),
+                hint = available_agents_hint(project_root, koda_home),
             );
         }
     };
@@ -96,7 +97,7 @@ pub(crate) fn parse_agent_name_required(
     if trimmed.is_empty() {
         anyhow::bail!(
             "InvokeAgent: 'agent_name' must be a non-empty string. {hint}",
-            hint = available_agents_hint(project_root),
+            hint = available_agents_hint(project_root, koda_home),
         );
     }
     Ok(trimmed.to_string())
@@ -109,8 +110,11 @@ pub(crate) fn parse_agent_name_required(
 /// context-inheriting pseudo-agent that doesn't appear in discovery
 /// because it isn't a real agent file). Sorted, comma-separated, so
 /// the model gets a stable hint string it can copy-paste from.
-fn available_agents_hint(project_root: &std::path::Path) -> String {
-    let mut names: Vec<String> = crate::tools::agent::discover_all_agents(project_root)
+fn available_agents_hint(
+    project_root: &std::path::Path,
+    koda_home: Option<&std::path::Path>,
+) -> String {
+    let mut names: Vec<String> = crate::tools::agent::discover_all_agents(project_root, koda_home)
         .into_iter()
         .map(|a| a.name)
         .collect();
@@ -457,8 +461,12 @@ pub(crate) async fn prepare(
         (cfg, max_turns, AgentIsolation::None)
     } else {
         // Load the raw JSON first to see what the agent explicitly set.
-        let raw = crate::config::KodaConfig::load_agent_json(project_root, agent_name)
-            .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
+        let raw = crate::config::KodaConfig::load_agent_json_in(
+            project_root,
+            parent_config.koda_home.as_deref(),
+            agent_name,
+        )
+        .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
 
         // The parent's config with the agent file over it, as Codex builds
         // a spawned agent's from its parent's turn: the session's provider,
@@ -583,7 +591,7 @@ pub(crate) async fn prepare(
         None
     } else {
         crate::prompt::memory_context_with_vault(
-            &memory::load(project_root)?,
+            &memory::load_in(project_root, sub_config.koda_home.as_deref())?,
             notes_vault.as_deref(),
         )
     };
@@ -614,7 +622,9 @@ pub(crate) async fn prepare(
     let workspace: Box<dyn WorkspaceProvider + Send + Sync> = if needs_isolation {
         // Koda's worktrees folder, outside the project, as Codex keeps
         // its worktrees; a missing config folder fails provisioning.
-        let worktrees_root = koda_config::config_dir()
+        let worktrees_root = sub_config
+            .koda_home
+            .as_deref()
             .map(|dir| dir.join("worktrees"))
             .unwrap_or_default();
         Box::new(GitWorktreeProvider::new(
@@ -681,10 +691,11 @@ pub(crate) async fn prepare(
     let effective_root_ref = effective_root.as_path();
 
     let tools = {
-        let registry = ToolRegistry::with_trust(
+        let registry = ToolRegistry::with_trust_in(
             effective_root.clone(),
             sub_config.max_context_tokens,
             sub_config.trust,
+            sub_config.koda_home.clone(),
         );
         // Phase 5 PR-4 of #934: compose the parent's effective policy
         // with the child's. Per-field rules in [`SandboxPolicy::compose`]
@@ -828,6 +839,7 @@ pub(crate) async fn prepare(
         project_root: effective_root_ref,
         model: &sub_config.model,
         platform: std::env::consts::OS,
+        koda_home: sub_config.koda_home.as_deref(),
     };
     let mut system_prompt = build_system_prompt(
         &instructions_for(&sub_config.system_prompt, effective_root != project_root),
@@ -932,7 +944,8 @@ fn run_sub_agent<'a>(
         // unit-tested without spinning up the full dispatch
         // plumbing. The error message lists available agents so the
         // model can self-correct on the next turn.
-        let agent_name_owned = parse_agent_name_required(&args, project_root)?;
+        let agent_name_owned =
+            parse_agent_name_required(&args, project_root, parent_config.koda_home.as_deref())?;
         let agent_name = agent_name_owned.as_str();
         tracing::Span::current().record("agent_name", agent_name);
         let prompt = args["prompt"]
@@ -1552,7 +1565,8 @@ fn final_answer(
 pub(crate) fn start_background(tx: &ToolExecutionContext<'_>, arguments: &str) -> Result<String> {
     let args: serde_json::Value = serde_json::from_str(arguments)?;
     let turn = tx.turn;
-    let agent_name = parse_agent_name_required(&args, turn.project_root)?;
+    let agent_name =
+        parse_agent_name_required(&args, turn.project_root, turn.config.koda_home.as_deref())?;
     let prompt = args["prompt"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("Missing 'prompt'"))?;
@@ -2002,7 +2016,7 @@ mod parse_agent_name_required_tests {
 
     #[test]
     fn accepts_well_formed_string() {
-        let name = parse_agent_name_required(&json!({"agent_name": "explore"}), root())
+        let name = parse_agent_name_required(&json!({"agent_name": "explore"}), root(), None)
             .expect("explore must parse");
         assert_eq!(name, "explore");
     }
@@ -2011,14 +2025,14 @@ mod parse_agent_name_required_tests {
     fn trims_surrounding_whitespace() {
         // Models occasionally emit `"  explore  "` from sloppy
         // template interpolation. Accept it rather than reject.
-        let name = parse_agent_name_required(&json!({"agent_name": "  explore  "}), root())
+        let name = parse_agent_name_required(&json!({"agent_name": "  explore  "}), root(), None)
             .expect("trimmed string must parse");
         assert_eq!(name, "explore");
     }
 
     #[test]
     fn rejects_missing_field_with_actionable_hint() {
-        let err = parse_agent_name_required(&json!({"prompt": "x"}), root())
+        let err = parse_agent_name_required(&json!({"prompt": "x"}), root(), None)
             .expect_err("missing agent_name must fail")
             .to_string();
         assert!(
@@ -2035,7 +2049,7 @@ mod parse_agent_name_required_tests {
 
     #[test]
     fn rejects_explicit_null() {
-        let err = parse_agent_name_required(&json!({"agent_name": null}), root())
+        let err = parse_agent_name_required(&json!({"agent_name": null}), root(), None)
             .expect_err("null agent_name must fail")
             .to_string();
         // null falls into the same arm as missing — same error message.
@@ -2047,7 +2061,7 @@ mod parse_agent_name_required_tests {
         // Empty / whitespace-only strings are useless and silently-
         // routing them anywhere would resurrect the original bug.
         for empty in ["", "   ", "\t\n"] {
-            let err = parse_agent_name_required(&json!({"agent_name": empty}), root())
+            let err = parse_agent_name_required(&json!({"agent_name": empty}), root(), None)
                 .expect_err("empty agent_name must fail")
                 .to_string();
             assert!(
@@ -2065,7 +2079,7 @@ mod parse_agent_name_required_tests {
             (json!({"agent_name": ["explore"]}), "an array"),
             (json!({"agent_name": {"name": "explore"}}), "an object"),
         ] {
-            let err = parse_agent_name_required(&value, root())
+            let err = parse_agent_name_required(&value, root(), None)
                 .expect_err("wrong-type agent_name must fail")
                 .to_string();
             assert!(
@@ -2081,7 +2095,7 @@ mod parse_agent_name_required_tests {
 
     #[test]
     fn hint_lists_builtins_and_fork() {
-        let hint = available_agents_hint(root());
+        let hint = available_agents_hint(root(), None);
         // The built-in agents must always be present.
         for name in ["explore", "task", "fork"] {
             assert!(hint.contains(name), "hint must list `{name}`: {hint}");

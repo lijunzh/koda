@@ -31,6 +31,11 @@ pub struct Env {
     /// The temporary directory backing this environment.
     /// Kept alive for the lifetime of `Env`.
     pub _tmp: tempfile::TempDir,
+    /// Koda's folder for this test ([`KodaConfig::koda_home`]), empty and
+    /// apart from the project: the instruction file, notes, skills and
+    /// agents come from here, never the developer's real one.
+    pub koda_home: PathBuf,
+    _home: tempfile::TempDir,
     /// Path to the project root (inside `_tmp`).
     pub root: PathBuf,
     /// SQLite database for this test.
@@ -111,18 +116,28 @@ impl EnvBuilder {
         let root = tmp.path().to_path_buf();
         let db = Database::init(&root).await.unwrap();
         let session_id = db.create_session(&self.agent_name, &root).await.unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let koda_home = home.path().to_path_buf();
         let mut config = KodaConfig::default_for_testing(self.provider_type);
+        config.koda_home = Some(koda_home.clone());
         config.trust = self.trust;
         if let Some(n) = self.max_context_tokens {
             config.max_context_tokens = n;
             config.model_settings.max_context_tokens = n;
         }
-        let tools = ToolRegistry::with_trust(root.clone(), config.max_context_tokens, self.trust);
+        let tools = ToolRegistry::with_trust_in(
+            root.clone(),
+            config.max_context_tokens,
+            self.trust,
+            config.koda_home.clone(),
+        );
 
         let bg_agents = koda_core::child_agent::new_shared();
 
         Env {
             _tmp: tmp,
+            koda_home,
+            _home: home,
             root,
             db,
             session_id,

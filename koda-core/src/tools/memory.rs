@@ -71,8 +71,12 @@ pub(crate) const SESSIONS_POINTER: &str =
 
 /// Read all loaded memory. `sessions` says the caller can search the
 /// user's other sessions, and the result ends by saying so.
-pub async fn memory_read(project_root: &Path, sessions: bool) -> Result<String> {
-    let read = memory_read_in(koda_config::config_dir().ok().as_deref(), project_root)?;
+pub async fn memory_read(
+    project_root: &Path,
+    koda_home: Option<&Path>,
+    sessions: bool,
+) -> Result<String> {
+    let read = memory_read_in(koda_home, project_root)?;
     Ok(if sessions {
         format!("{read}\n\n{SESSIONS_POINTER}")
     } else {
@@ -123,8 +127,14 @@ fn memory_read_in(config: Option<&Path>, project_root: &Path) -> Result<String> 
 ///
 /// Off the runtime's threads: the write waits for the notes file's lock,
 /// seconds at worst, when another writer has it.
-pub async fn memory_write(project_root: &Path, args: &Value) -> Result<String> {
-    let config = koda_config::config_dir()?;
+pub async fn memory_write(
+    project_root: &Path,
+    koda_home: Option<&Path>,
+    args: &Value,
+) -> Result<String> {
+    let config = koda_home
+        .ok_or_else(|| anyhow::anyhow!("no config directory for Koda's notes"))?
+        .to_path_buf();
     let (project_root, args) = (project_root.to_path_buf(), args.clone());
     tokio::task::spawn_blocking(move || memory_write_in(&config, &project_root, &args))
         .await
@@ -176,7 +186,12 @@ impl Tool for MemoryReadTool {
     async fn execute(&self, ctx: &ToolExecCtx<'_>, _args: &serde_json::Value) -> ToolResult {
         // A sub-agent's registry has no archive, and isn't offered the
         // tool the line names.
-        let r = memory_read(ctx.project_root, ctx.session_archive.is_some()).await;
+        let r = memory_read(
+            ctx.project_root,
+            ctx.koda_home,
+            ctx.session_archive.is_some(),
+        )
+        .await;
         crate::tools::wrap_result(r)
     }
 }
@@ -199,7 +214,7 @@ impl Tool for MemoryWriteTool {
         ToolEffect::LocalMutation
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
-        let r = memory_write(ctx.project_root, args).await;
+        let r = memory_write(ctx.project_root, ctx.koda_home, args).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -279,8 +294,7 @@ mod tests {
             }
         }
         let (tmp, config) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-        // This test's process only: the tool finds Koda's folder itself.
-        koda_config::runtime_env::set("XDG_CONFIG_HOME", config.path().to_string_lossy());
+        let koda_home = config.path().join("koda");
         let cache = crate::tools::FileReadCache::default();
         let fs = koda_sandbox::fs::LocalFileSystem;
         let caps = crate::output_caps::OutputCaps::for_context(100_000);
@@ -298,12 +312,14 @@ mod tests {
             &policy,
             &skills,
         );
+        // The session's folder, which the tool reads.
+        ctx.koda_home = Some(&koda_home);
         let pointer = "\n\nEarlier conversations aren't in memory: SearchSessions searches them.";
         for stored in [false, true] {
             if stored {
                 std::fs::write(tmp.path().join("AGENTS.md"), "Use Rust.").unwrap();
             }
-            let expected = memory_read_in(Some(&config.path().join("koda")), tmp.path()).unwrap();
+            let expected = memory_read_in(Some(&koda_home), tmp.path()).unwrap();
             assert_eq!(expected.contains("Use Rust."), stored, "{expected}");
 
             ctx.session_archive = None;

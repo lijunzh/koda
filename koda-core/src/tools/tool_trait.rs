@@ -147,6 +147,10 @@ pub struct ToolExecCtx<'a> {
     /// `Edit` land in the notes vault.
     pub vault_approved: bool,
 
+    /// Koda's folder, which Koda's notes and the user's agents are in
+    /// ([`crate::config::KodaConfig::koda_home`]); `None` for none.
+    pub koda_home: Option<&'a std::path::Path>,
+
     /// File-read cache shared with [`crate::tools::ToolRegistry`].
     /// Held as `&Arc<...>` (rather than `&Mutex<...>` directly)
     /// because file tools sometimes need to clone the handle to
@@ -486,6 +490,7 @@ impl<'a> ToolExecCtx<'a> {
             project_root,
             notes_vault: None,
             vault_approved: false,
+            koda_home: None,
             read_cache,
             fs,
             caps,
@@ -637,6 +642,7 @@ mod tests {
             project_root: root,
             notes_vault: None,
             vault_approved: false,
+            koda_home: None,
             read_cache: cache,
             fs,
             caps,

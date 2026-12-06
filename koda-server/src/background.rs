@@ -117,17 +117,18 @@ pub(crate) fn clean(agent: &KodaAgent) -> BackgroundTerminalsCleanResponse {
 
 /// The sub-agents the session's model can call, by name.
 pub(crate) fn list_agents(agent: &KodaAgent) -> AgentListResponse {
-    let data = koda_core::tools::agent::discover_all_agents(&agent.project_root)
-        .into_iter()
-        .map(|info| AgentInfo {
-            source: match info.source {
-                "user" => AgentSource::User,
-                "project" => AgentSource::Project,
-                _ => AgentSource::Builtin,
-            },
-            name: info.name,
-            description: info.description,
-        })
-        .collect();
+    let data =
+        koda_core::tools::agent::discover_all_agents(&agent.project_root, agent.tools.koda_home())
+            .into_iter()
+            .map(|info| AgentInfo {
+                source: match info.source {
+                    "user" => AgentSource::User,
+                    "project" => AgentSource::Project,
+                    _ => AgentSource::Builtin,
+                },
+                name: info.name,
+                description: info.description,
+            })
+            .collect();
     AgentListResponse { data }
 }

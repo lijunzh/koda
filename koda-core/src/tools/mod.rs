@@ -251,6 +251,9 @@ pub const READ_IMAGES_NOTE: &str = " An image file (PNG, JPEG, GIF, WebP) comes 
 /// The tool registry: maps tool names to their definitions and handlers.
 pub struct ToolRegistry {
     project_root: PathBuf,
+    /// Koda's folder, which the user's skills and agents and Koda's notes
+    /// come from ([`crate::config::KodaConfig::koda_home`]).
+    koda_home: Option<PathBuf>,
     /// Read-only tool metadata — built-in definitions and the MCP
     /// manager slot. Extracted into [`ToolCatalog`] in #1265 item 5
     /// PR-1; `ToolRegistry` delegates `get_definitions`,
@@ -402,24 +405,40 @@ impl ToolRegistry {
         )
     }
 
-    /// Create a new registry with a specific trust mode.
+    /// Create a new registry with a specific trust mode, with Koda's folder
+    /// from the environment ([`koda_config::config_dir`]).
     pub fn with_trust(
         project_root: PathBuf,
         max_context_tokens: usize,
         trust: crate::trust::TrustMode,
+    ) -> Self {
+        let koda_home = koda_config::config_dir().ok();
+        Self::with_trust_in(project_root, max_context_tokens, trust, koda_home)
+    }
+
+    /// [`Self::with_trust`] with Koda's folder `koda_home`: a session's
+    /// ([`crate::config::KodaConfig::koda_home`]), so its tools read the
+    /// server's folder and not the environment's.
+    pub fn with_trust_in(
+        project_root: PathBuf,
+        max_context_tokens: usize,
+        trust: crate::trust::TrustMode,
+        koda_home: Option<PathBuf>,
     ) -> Self {
         // Built-in tool definitions and the MCP manager slot moved
         // into [`ToolCatalog`] in #1265 item 5 PR-1. Construction is
         // a single call now — the per-tool `definitions()` walk
         // lives inside `ToolCatalog::new()`.
         let catalog = ToolCatalog::new();
-        let skill_registry = crate::skills::SkillRegistry::discover(&project_root);
+        let skill_registry =
+            crate::skills::SkillRegistry::discover_in(&project_root, koda_home.as_deref());
         // The mode's own policy, which keeps `.git` read-only and Plan's
         // project read-only in the kernel.
         let sandbox_policy = crate::sandbox::policy_for_agent(trust, &project_root);
 
         Self {
             project_root,
+            koda_home,
             catalog,
             read_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             fs: Arc::new(LocalFileSystem::new()),
@@ -455,6 +474,12 @@ impl ToolRegistry {
             socks5_port: std::sync::RwLock::new(None),
             notes_vault: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Koda's folder this registry's tools read
+    /// ([`crate::config::KodaConfig::koda_home`]).
+    pub fn koda_home(&self) -> Option<&Path> {
+        self.koda_home.as_deref()
     }
 
     /// Share an existing file-read cache (e.g. from the parent agent).
@@ -971,6 +996,7 @@ impl ToolRegistry {
                 project_root: &self.project_root,
                 notes_vault: notes_vault.as_deref(),
                 vault_approved: approval.confirmed,
+                koda_home: self.koda_home.as_deref(),
                 read_cache: &self.read_cache,
                 fs: &*self.fs,
                 caps: &self.caps,

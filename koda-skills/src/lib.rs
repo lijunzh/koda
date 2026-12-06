@@ -125,15 +125,23 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
-    /// Discover skills from all standard locations.
+    /// Discover skills from all standard locations, the user's in
+    /// [`koda_config::config_dir`].
     pub fn discover(project_root: &Path) -> Self {
+        Self::discover_in(project_root, koda_config::config_dir().ok().as_deref())
+    }
+
+    /// [`Self::discover`] with the user's skills in `koda_home`'s `skills/`,
+    /// none for `None`: a server passes its own folder, as Codex finds user
+    /// skills under its `codex_home`.
+    pub fn discover_in(project_root: &Path, koda_home: Option<&Path>) -> Self {
         let mut registry = Self::default();
 
         // 1. Built-in skills (embedded at compile time)
         registry.load_builtin();
 
         // 2. User-global skills
-        if let Ok(config_dir) = koda_config::config_dir() {
+        if let Some(config_dir) = koda_home {
             let user_dir = config_dir.join("skills");
             registry.load_directory(&user_dir, SkillSource::User);
         }
