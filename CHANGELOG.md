@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-06
+
 ### Added
 
 - **Clients hear when background work starts, changes or ends, as Claude Code's SDK sends `background_tasks_changed` and `task_notification`.** `session/backgroundTerminals/changed` carries the whole `list` answer (processes, background agents with their mode, session and wait for an approval, and `waiting`) each time any of it changes, a burst sending one, to replace what the client had; `session/backgroundTerminals/agentEnded` says a background agent ended `completed`, `failed` or `stopped` as it ends, before the `changed` that drops it, where before its end reached clients only as a line in the parent's next step. The TUI's panel and the app's Background tasks follow them instead of asking: the TUI listed every second, and the app after each of its session's items and turns; each now lists once when it opens a session or reconnects. Codex has no notification for its background terminals, and tells of a sub-agent with a `subAgentActivity` item in the parent thread.
