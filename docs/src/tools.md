@@ -175,8 +175,11 @@ project's instructions ask for delegation, as with any sub-agent.
   name, as Claude Code counts a background agent's. It isn't held to the
   starting turn's `turn_token_budget`, since it outlives that turn.
 - **Stopping it:** `TaskStop` with its ID, `/stop`, or the end of the
-  session. Esc stops the turn, not background agents. A stopped agent sends
-  no report; its session keeps what it did, and `SendMessage` continues it.
+  session: closing it (deleted, archived, or no client left) stops its
+  agents mid-run and withdraws an approval one was waiting on, as Codex
+  closes a thread's spawned agents with it. Esc stops the turn, not
+  background agents. A stopped agent sends no report; its session keeps
+  what it did, and `SendMessage` continues it.
 
 ### Fetching pages
 

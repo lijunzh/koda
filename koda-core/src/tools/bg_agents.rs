@@ -536,6 +536,44 @@ impl BgAgents {
             .count()
     }
 
+    /// The session is closing: stop every agent and wait up to `grace` for
+    /// their runs to end, then stop what is left where it stands; how many
+    /// were running. Codex shuts a thread's spawned agents down with it and
+    /// waits for each to end, rather than leaving them to finish a run
+    /// nobody sees. A run stopped here ends at its next step, or as its
+    /// model call or tool returns, and withdraws an approval it was waiting
+    /// on; one that doesn't end in time is aborted, which drops what it was
+    /// waiting on all the same. The table can't wait for its own drop to do
+    /// this: each run holds the table while it goes on.
+    pub async fn shut_down(&self, grace: std::time::Duration) -> usize {
+        let stopped = self.stop_all();
+        let tasks: Vec<AbortOnDropHandle<()>> = self
+            .inner
+            .lock()
+            .values_mut()
+            .filter_map(|e| e.task.take())
+            .collect();
+        let deadline = tokio::time::Instant::now() + grace;
+        for task in tasks {
+            // A handle dropped unfinished aborts its run.
+            let _ = tokio::time::timeout_at(deadline, task).await;
+        }
+        stopped
+    }
+
+    /// [`Self::shut_down`] without the wait, for a session that can't wait:
+    /// every run is told to stop, and aborted.
+    pub fn shut_down_now(&self) {
+        self.stop_all();
+        let tasks: Vec<AbortOnDropHandle<()>> = self
+            .inner
+            .lock()
+            .values_mut()
+            .filter_map(|e| e.task.take())
+            .collect();
+        drop(tasks);
+    }
+
     /// The notices due now, each once.
     pub fn take_notices(&self) -> Vec<AgentNotice> {
         let mut notices: Vec<AgentNotice> = self
@@ -927,6 +965,53 @@ mod tests {
         assert_eq!(table.stop_all(), 1);
         assert!(a.cancel.is_cancelled());
         assert_eq!(table.running(), 0);
+    }
+
+    /// A closing session's runs are told to stop and waited for; one that
+    /// doesn't stop in the grace is aborted, so neither outlives it.
+    #[tokio::test]
+    async fn shutting_down_waits_for_runs_then_aborts_the_rest() {
+        let table = std::sync::Arc::new(BgAgents::new());
+        let polite = table.start("explore", "one").unwrap();
+        let stubborn = table.start("explore", "two").unwrap();
+        let (polite_ended, mut polite_end) = tokio::sync::oneshot::channel::<()>();
+        let cancel = polite.cancel.clone();
+        table.attach(
+            &polite,
+            AbortOnDropHandle::new(tokio::spawn(async move {
+                cancel.cancelled().await;
+                let _ = polite_ended.send(());
+            })),
+        );
+        // Ignores its stop; its sender goes only when the task is dropped.
+        let (stubborn_alive, mut stubborn_gone) = tokio::sync::oneshot::channel::<()>();
+        table.attach(
+            &stubborn,
+            AbortOnDropHandle::new(tokio::spawn(async move {
+                let _alive = stubborn_alive;
+                std::future::pending::<()>().await;
+            })),
+        );
+
+        let started = std::time::Instant::now();
+        assert_eq!(
+            table.shut_down(std::time::Duration::from_millis(200)).await,
+            2
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(polite_end.try_recv(), Ok(()));
+        // Aborted: its task, and what it held, are gone.
+        tokio::time::timeout(std::time::Duration::from_secs(2), &mut stubborn_gone)
+            .await
+            .expect("the stubborn run wasn't aborted")
+            .unwrap_err();
+        assert_eq!(table.running(), 0);
+        assert!(
+            table
+                .snapshot()
+                .iter()
+                .all(|agent| agent.state == AgentState::Stopped)
+        );
     }
 
     #[test]
