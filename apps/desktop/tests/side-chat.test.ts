@@ -67,6 +67,17 @@ describe('side chats in the main process', () => {
     expect(deps.asked.at(-1)).toEqual({ method: 'session/delete', params: { sessionId: 'side-2' } });
     expect(chats.size).toBe(0);
   });
+
+  it('deletes a session’s side chats when it is archived or deleted, and only its', async () => {
+    const chats = new SideChats();
+    const deps = server();
+    await chats.start(deps, { sessionId: 'main' });
+    await chats.start(deps, { sessionId: 'other' });
+    await chats.closeSession(deps, 'main');
+    expect(deps.asked.filter((a) => a.method === 'session/delete')).toEqual([{ method: 'session/delete', params: { sessionId: 'side-1' } }]);
+    expect(chats.size).toBe(1);
+    expect(chats.parentOf('side-2')).toBe('other');
+  });
 });
 
 describe("the side chat's boundary", () => {

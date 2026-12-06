@@ -12,7 +12,14 @@
 // are watched (`fs/watch`, as Codex's), so what the model or a command
 // changes shows at once: a folder lists again, and the open file reloads
 // unless it has edits not saved, when the pane says it changed on disk.
+//
+// The open file, its edits and the folders open are the session's, kept
+// while another session is on screen (`kept.ts`), as Claude Code's panes
+// are each session's own: the pane drawn again shows them as they were,
+// and a save waiting on auto save goes once, whether or not a pane is drawn.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { keptBySession } from './kept';
+import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
 import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
@@ -101,6 +108,57 @@ export function Watch({ sessionId, path, onChange }: { sessionId: string; path: 
 /** How long typing rests before an auto save. */
 const SAVE_AFTER_MS = 800;
 
+type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null };
+
+/** A session's Files pane, kept while it isn't drawn. */
+export interface FilesView {
+  file: OpenFile | null;
+  /** The file's text on disk as last read or saved: what edits not saved are against. */
+  base: string | null;
+  saved: 'saved' | 'unsaved' | 'saving' | string;
+  /** The open file changed on disk while it had edits not saved. */
+  stale: boolean;
+  expanded: ReadonlySet<string>;
+}
+
+const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, expanded: new Set() };
+export const keptFiles = keptBySession<FilesView>(NO_VIEW);
+/** Each session's auto save, waiting: one per session, so a pane drawn again doesn't save twice. */
+const saving = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelSave(sessionId: string) {
+  const timer = saving.get(sessionId);
+  if (timer) clearTimeout(timer);
+  saving.delete(sessionId);
+}
+
+const unquoted = (e: Error) => e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '');
+
+/**
+ * Save `text` to `path` in session `sessionId`'s folder. What the session's
+ * pane shows says so if the file is still the one open there; edits made
+ * while it saved stay unsaved, for the save after.
+ */
+export async function saveFile(sessionId: string, path: string, text: string): Promise<void> {
+  const mine = (change: (v: FilesView) => FilesView) =>
+    keptFiles.set(sessionId, (v) => (v.file?.path === path ? change(v) : v));
+  mine((v) => ({ ...v, saved: 'saving' }));
+  try {
+    await window.koda.fileWrite({ sessionId, path, text });
+    // What's on disk is now these edits.
+    mine((v) => ({ ...v, base: text, stale: false, saved: v.file!.text === text ? 'saved' : 'unsaved' }));
+  } catch (e) {
+    mine((v) => ({ ...v, saved: `Not saved: ${unquoted(e as Error)}` }));
+  }
+}
+
+onPaneEnd('files', {
+  // Closing the tab lets the open file go; a save already waiting still goes.
+  closed: (id) => keptFiles.drop(id),
+  // The session went: nothing more is written into its folder.
+  forgotten: cancelSave,
+});
+
 interface Props {
   sessionId: string;
   /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
@@ -111,16 +169,15 @@ export function FilesPane({ sessionId, openPath }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
   // Each folder's entries, by its path ('' is the session's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // The open file, its edits and the folders open: the session's (`kept.ts`).
+  const [view, setView] = keptFiles.use(sessionId);
+  const { file, saved, stale, expanded } = view;
+  const setExpanded = (change: (now: ReadonlySet<string>) => ReadonlySet<string>) =>
+    setView((v) => ({ ...v, expanded: change(v.expanded) }));
   const [filter, setFilter] = useState('');
   const [found, setFound] = useState<FoundFile[] | null>(null);
-  const [file, setFile] = useState<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null } | null>(null);
-  const [saved, setSaved] = useState<'saved' | 'unsaved' | 'saving' | string>('saved');
   const [error, setError] = useState<string | null>(null);
-  // The open file changed on disk while it had edits not saved.
-  const [stale, setStale] = useState(false);
   const filterBox = useRef<HTMLInputElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const change = (next: Partial<FilesPrefs>) =>
     setPrefs((now) => {
@@ -142,12 +199,27 @@ export function FilesPane({ sessionId, openPath }: Props) {
     [sessionId],
   );
 
-  // The folder's top, and again when the window comes back (files change elsewhere).
+  // The folder's top and the folders open, and again when the window comes
+  // back (files change elsewhere). Drawn again, the pane reads the open file
+  // too: one without edits shows what is on disk now, and one with edits
+  // says so if the disk changed while no pane watched it.
   useEffect(() => {
-    setChildren(new Map());
-    setExpanded(new Set());
-    setFile(null);
     void load('');
+    const now = keptFiles.get(sessionId);
+    for (const dir of now.expanded) void load(dir);
+    const path = now.file?.path;
+    if (!path || now.file!.readOnly) return;
+    void window.koda.fileRead({ sessionId, path }).then(
+      (opened) =>
+        setView((v) => {
+          if (v.file?.path !== path) return v;
+          if (v.saved === 'saved') return v.file.text === opened.text ? v : { ...v, file: opened, base: opened.text };
+          return opened.text === v.base ? v : { ...v, stale: true };
+        }),
+      () => {},
+    );
+    // Once a drawing: `setView` is the session's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
   useEffect(() => {
     const again = () => {
@@ -179,20 +251,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
     };
   }, [filter, sessionId]);
 
-  const save = useCallback(
-    async (path: string, text: string) => {
-      setSaved('saving');
-      try {
-        await window.koda.fileWrite({ sessionId, path, text });
-        setSaved('saved');
-        // What's on disk is now these edits.
-        setStale(false);
-      } catch (e) {
-        setSaved(`Not saved: ${(e as Error).message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}`);
-      }
-    },
-    [sessionId],
-  );
+  const save = useCallback((path: string, text: string) => saveFile(sessionId, path, text), [sessionId]);
 
   // Asked from elsewhere, as the Environment card's Instructions.
   useEffect(() => {
@@ -202,14 +261,11 @@ export function FilesPane({ sessionId, openPath }: Props) {
   }, [openPath]);
 
   const open = (path: string) => {
-    if (timer.current) clearTimeout(timer.current);
+    cancelSave(sessionId);
     setError(null);
-    setStale(false);
+    setView((v) => ({ ...v, stale: false }));
     void window.koda.fileRead({ sessionId, path }).then(
-      (opened) => {
-        setFile(opened);
-        setSaved('saved');
-      },
+      (opened) => setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false })),
       (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
     );
   };
@@ -220,13 +276,17 @@ export function FilesPane({ sessionId, openPath }: Props) {
   const fileChanged = () => {
     if (!file) return;
     if (saved !== 'saved') {
-      setStale(true);
+      setView((v) => ({ ...v, stale: true }));
       return;
     }
     const path = file.path;
     void window.koda.fileRead({ sessionId, path }).then(
       (opened) => {
-        setFile((now) => (now?.path !== path || (now.text === opened.text && now.readOnly === opened.readOnly) ? now : opened));
+        setView((v) =>
+          v.file?.path !== path || (v.file.text === opened.text && v.file.readOnly === opened.readOnly)
+            ? v
+            : { ...v, file: opened, base: opened.text },
+        );
         setError(null);
       },
       (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
@@ -235,10 +295,18 @@ export function FilesPane({ sessionId, openPath }: Props) {
 
   const edit = (text: string) => {
     if (!file) return;
-    setFile({ ...file, text });
-    setSaved('unsaved');
-    if (timer.current) clearTimeout(timer.current);
-    if (prefs.autoSave) timer.current = setTimeout(() => void save(file.path, text), SAVE_AFTER_MS);
+    const path = file.path;
+    setView((v) => (v.file?.path === path ? { ...v, file: { ...v.file, text }, saved: 'unsaved' } : v));
+    cancelSave(sessionId);
+    if (prefs.autoSave) {
+      saving.set(
+        sessionId,
+        setTimeout(() => {
+          saving.delete(sessionId);
+          void save(path, text);
+        }, SAVE_AFTER_MS),
+      );
+    }
   };
 
   const toggle = (dir: string) => {
@@ -272,7 +340,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
       }
       if (e.key.toLowerCase() === 's' && file && !file.readOnly) {
         e.preventDefault();
-        if (timer.current) clearTimeout(timer.current);
+        cancelSave(sessionId);
         void save(file.path, file.text);
       }
     };
@@ -284,7 +352,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
     { type: 'item', id: 'goto', label: 'Go to file or search', hint: '⌘P', onPick: goTo },
     { type: 'separator' },
     { type: 'item', id: 'tree', label: 'Show file tree', hint: '⇧⌘Y', checked: prefs.tree, toggle: true, onPick: () => change({ tree: !prefs.tree }) },
-    { type: 'item', id: 'collapse', label: 'Collapse all folders', disabled: expanded.size === 0, onPick: () => setExpanded(new Set()) },
+    { type: 'item', id: 'collapse', label: 'Collapse all folders', disabled: expanded.size === 0, onPick: () => setExpanded(() => new Set<string>()) },
     { type: 'separator' },
     { type: 'item', id: 'wrap', label: 'Word wrap', checked: prefs.wrap, toggle: true, onPick: () => change({ wrap: !prefs.wrap }) },
     { type: 'item', id: 'save', label: 'Auto save', checked: prefs.autoSave, toggle: true, onPick: () => change({ autoSave: !prefs.autoSave }) },
@@ -391,7 +459,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
           aria-label="Collapse all folders"
           title="Collapse all folders"
           disabled={expanded.size === 0}
-          onClick={() => setExpanded(new Set())}
+          onClick={() => setExpanded(() => new Set<string>())}
         >
           <CollapseAllIcon />
         </button>

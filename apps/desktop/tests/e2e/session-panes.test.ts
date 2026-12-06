@@ -3,13 +3,15 @@
 // another session and back finds the same Terminal shell, with what it
 // printed, and the same Browser page, hidden meanwhile, never drawn over the
 // other session. A popped-out Terminal's window stays open through the
-// switch; Changes docks back. Archiving or deleting a session closes its
+// switch; Changes docks back. The side chat, with its answer and what is
+// typed in its box, unsaved edits in Files and Changes' line comments are
+// there when you come back. Archiving or deleting a session closes its
 // shell and its page.
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import type { ElectronApplication, Page } from 'playwright-core';
+import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
@@ -69,8 +71,11 @@ async function countTerminations(app: ElectronApplication): Promise<() => Promis
   return () => app.evaluate(() => (globalThis as unknown as { terminated: unknown[] }).terminated.length);
 }
 
+const editorText = (editor: Locator) => editor.locator('.cm-line').allTextContents().then((lines) => lines.join('\n'));
+type Answer = Parameters<typeof scriptedModel>[0][number];
+
 /** An app with a project folder, a site to browse, and the model's answers. */
-async function start(answers: string[]) {
+async function start(answers: Array<string | Answer> | ((project: string) => Array<string | Answer>), files: Record<string, string> = {}) {
   site = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end('<title>Page one</title><p>one</p>');
@@ -81,7 +86,9 @@ async function start(answers: string[]) {
   homes.push(home);
   mkdirSync(path.join(home, 'project'));
   const project = realpathSync(path.join(home, 'project'));
-  model = await scriptedModel(answers.map((text) => ({ text })));
+  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(project, name), text);
+  const script = typeof answers === 'function' ? answers(project) : answers;
+  model = await scriptedModel(script.map((a) => (typeof a === 'string' ? { text: a } : a)));
   useModel(home, model);
   open = await openApp(home);
   const { app, page } = open;
@@ -114,7 +121,7 @@ async function start(answers: string[]) {
     await address.press('Enter');
     await expect.poll(() => views(app), { timeout: 15_000 }).toEqual([true]);
   };
-  return { app, page, ask, shell, browse, list: page.getByRole('navigation') };
+  return { app, page, ask, shell, browse, project, list: page.getByRole('navigation') };
 }
 
 describe.skipIf(!koda)('each session’s panes', () => {
@@ -235,5 +242,107 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await page.getByTestId('terminal-pane').locator('.xterm').click();
     await page.keyboard.type('clear; echo shell-$$\n');
     await expect.poll(() => pidOf(page), { timeout: 15_000 }).toBe(alpha);
+  });
+
+  it('keeps the side chat, with its answer and what is typed in its box, while another session is shown', async () => {
+    const { app, page, ask, list } = await start(['First answer.', 'Side answer: three.', 'Second answer.']);
+    const sideChats = () => app.evaluate(() => (globalThis as unknown as { kodaTestSideChats: { size: number } }).kodaTestSideChats.size);
+    await ask('Alpha question', 'First answer.');
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).click();
+    await page.keyboard.press('Meta+;');
+    const chat = page.getByTestId('side-chat');
+    await chat.getByText('No messages yet').waitFor({ timeout: 15_000 });
+    const box = page.getByRole('textbox', { name: 'Side chat prompt' });
+    await box.fill('How many retries?');
+    await box.press('Enter');
+    await chat.getByTestId('agent-message').filter({ hasText: 'Side answer: three.' }).waitFor({ timeout: 30_000 });
+    await box.fill('and a follow-up, not sent');
+
+    // Beta shown: the side chat's fork stays.
+    await ask('Beta question', 'Second answer.');
+    expect(await page.getByTestId('side-chat').count()).toBe(0);
+    await page.waitForTimeout(1_000);
+    expect(await sideChats()).toBe(1);
+
+    // Back to Alpha: the side chat in front, its answer and its box as left.
+    await list.getByRole('button', { name: /Alpha question/ }).click();
+    await page.getByRole('tab', { name: 'Side chat', selected: true }).waitFor({ timeout: 10_000 });
+    await chat.getByTestId('agent-message').filter({ hasText: 'Side answer: three.' }).waitFor({ timeout: 10_000 });
+    expect(await chat.getByTestId('user-message').allTextContents()).toEqual(['How many retries?']);
+    expect(await box.inputValue()).toBe('and a follow-up, not sent');
+    expect(await sideChats()).toBe(1);
+
+    // Closing its tab still deletes it.
+    await page.getByRole('button', { name: 'Close Side chat' }).click();
+    await expect.poll(sideChats).toBe(0);
+  });
+
+  it('keeps unsaved Files edits and Changes’ line comments while another session is shown', async () => {
+    const { page, ask, list, project } = await start(
+      (folder) => [
+        { tool: 'Read', args: { file_path: path.join(folder, 'greeting.txt') } },
+        { tool: 'Edit', args: { file_path: path.join(folder, 'greeting.txt'), old_str: 'hello', new_str: 'hello, world' } },
+        'Changed the greeting.',
+        'Second answer.',
+      ],
+      { 'greeting.txt': 'one\nhello\nthree\n' },
+    );
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Make the greeting friendlier');
+    await prompt.press('Enter');
+    // An edit may ask first, depending on the mode.
+    const done = page.getByTestId('agent-message').filter({ hasText: 'Changed the greeting.' });
+    const asked = page.getByTestId('request');
+    await expect.poll(async () => (await done.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
+    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    await done.waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+
+    // A comment on the changed line, not sent.
+    await page.keyboard.press('Meta+Shift+d');
+    const review = page.getByTestId('review');
+    const added = review.locator('.review-line.add');
+    await added.first().waitFor({ timeout: 10_000 });
+    await added.hover();
+    await added.getByRole('button', { name: 'Comment on line 2' }).click();
+    await review.getByRole('textbox', { name: 'Comment' }).fill('Drop the comma');
+    await review.getByRole('textbox', { name: 'Comment' }).press('Enter');
+    await review.getByRole('button', { name: /Send 1 comment/ }).waitFor();
+
+    // An edit in Files, with auto save off: not saved.
+    await page.keyboard.press('Meta+Shift+f');
+    const files = page.getByTestId('files-pane');
+    await files.getByRole('button', { name: 'Files settings' }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Auto save' }).click();
+    await files.getByRole('navigation', { name: 'Files' }).getByRole('button', { name: 'greeting.txt' }).click();
+    const editor = files.getByTestId('code-editor');
+    await expect.poll(() => editorText(editor)).toBe('one\nhello, world\nthree\n');
+    await files.getByRole('textbox', { name: 'File text' }).click();
+    await page.keyboard.press('Meta+ArrowDown');
+    await page.keyboard.type('four, not saved');
+    await expect.poll(() => files.getByTestId('file-status').textContent()).toBe('Unsaved (⌘S)');
+
+    // Beta shown, then Alpha again: the edit and the comment are there, and
+    // the file on disk is as it was.
+    await ask('Beta question', 'Second answer.');
+    await page.waitForTimeout(1_000);
+    await list.getByRole('button', { name: /Make the greeting friendlier/ }).click();
+    const side = page.getByTestId('side-panel');
+    await side.getByRole('tab', { name: 'Files', selected: true }).waitFor({ timeout: 10_000 });
+    await expect.poll(() => editorText(editor), { timeout: 10_000 }).toBe('one\nhello, world\nthree\nfour, not saved');
+    expect(await files.getByTestId('file-status').textContent()).toBe('Unsaved (⌘S)');
+    expect(readFileSync(path.join(project, 'greeting.txt'), 'utf8')).toBe('one\nhello, world\nthree\n');
+    await side.getByRole('tab', { name: 'Changes' }).click();
+    expect(await review.getByTestId('review-comment').textContent()).toContain('Drop the comma');
+    await review.getByRole('button', { name: /Send 1 comment/ }).waitFor();
+
+    // Saved now, once.
+    await side.getByRole('tab', { name: 'Files' }).click();
+    await files.getByRole('textbox', { name: 'File text' }).click();
+    await page.keyboard.press('Meta+s');
+    await expect.poll(() => files.getByTestId('file-status').textContent(), { timeout: 10_000 }).toBe('Saved');
+    expect(readFileSync(path.join(project, 'greeting.txt'), 'utf8')).toBe('one\nhello, world\nthree\nfour, not saved');
   });
 });

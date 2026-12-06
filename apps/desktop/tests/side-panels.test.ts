@@ -1,11 +1,12 @@
 // Sessions' side panels, kept while they're off screen: each session's tabs
 // are its own, closing a tab ends what its pane runs (hiding, minimizing or
 // leaving the session doesn't), a session left keeps its shell's and
-// Terminal's window but docks Changes and drops the side chat, and an
-// archived or deleted session's panel, windows and panes go.
+// Terminal's window and its side chat's tab but docks Changes, and an
+// archived or deleted session's panel, windows, panes and kept values go.
 import { describe, expect, it, vi } from 'vitest';
 import type { RpcMessage } from '../src/renderer/bridge';
 import type { PaneWindow } from '../src/renderer/paneWindow';
+import { keptBySession } from '../src/renderer/kept';
 import { minimizedPane, poppedPane, withoutPane, withPane } from '../src/renderer/SidePanel';
 import {
   browserIdOf,
@@ -71,7 +72,7 @@ describe('kept side panels', () => {
     expect(window.close).not.toHaveBeenCalled();
   });
 
-  it('keeps a popped-out Terminal’s window when its session is left, and docks Changes and drops the side chat', () => {
+  it('keeps a popped-out Terminal’s window and the side chat’s tab when its session is left, and docks Changes', () => {
     open('p', 'terminal', 'changes', 'side');
     const terminal = fakeWindow();
     const changes = fakeWindow();
@@ -79,7 +80,7 @@ describe('kept side panels', () => {
     keepPoppedWindow('p', 'changes', changes);
     updatePanel('p', (p) => ({ ...p, side: poppedPane(poppedPane(p.side, 'terminal'), 'changes') }));
     leavePanel('p');
-    expect(panelOf('p').side.tabs).toEqual(['terminal', 'changes']);
+    expect(panelOf('p').side.tabs).toEqual(['terminal', 'changes', 'side']);
     expect(panelOf('p').side.popped).toEqual(['terminal']);
     expect(poppedWindow('p', 'terminal')).toBe(terminal);
     expect(terminal.close).not.toHaveBeenCalled();
@@ -96,8 +97,13 @@ describe('kept side panels', () => {
     const window = fakeWindow();
     keepPoppedWindow('gone', 'terminal', window);
     updatePanel('gone', (p) => ({ ...p, side: poppedPane(p.side, 'terminal') }));
+    const comments = keptBySession<string[]>([]);
+    comments.set('gone', ['line 3: why?']);
+    comments.set('stays', ['kept']);
     hearForPanels([archived('gone')]);
     expect(panelOf('gone')).toBe(NO_PANEL);
+    expect(comments.get('gone')).toEqual([]);
+    expect(comments.get('stays')).toEqual(['kept']);
     expect(window.close).toHaveBeenCalled();
     expect(ended).toEqual(['forgotten gone']);
     leavePanel('gone');

@@ -1,0 +1,92 @@
+// What a session's side panes keep while the session isn't on screen: its
+// side chat (the fork, its transcript as events come, what its box holds),
+// gone with its session; and the Files pane's open file, whose auto save
+// marks it saved only if it still shows what was written.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RpcMessage } from '../src/renderer/bridge';
+import { draftOf, editDraft } from '../src/renderer/drafts';
+
+const koda = {
+  startSideChat: vi.fn(async ({ sessionId }: { sessionId: string }) => ({
+    session: { id: `fork-of-${sessionId}`, turns: [{ id: 'inherited', status: 'completed', items: [] }] },
+  })),
+  closeSideChat: vi.fn(async () => {}),
+  request: vi.fn(async () => ({})),
+  fileWrite: vi.fn(async () => {}),
+};
+(globalThis as unknown as { window: unknown }).window = { koda };
+
+const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
+const { keptFiles, saveFile } = await import('../src/renderer/FilesPane');
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('a kept side chat', () => {
+  it('keeps its fork and transcript with no pane drawn, and moves what was typed while it opened to the fork', async () => {
+    editDraft(openingDraftKey('parent'), (d) => ({ ...d, text: 'typed while it opened' }));
+    startSideChat('parent');
+    expect(sideChatOf('parent').opening).toBe(true);
+    await settled();
+    const chat = sideChatOf('parent');
+    expect(chat).toMatchObject({ id: 'fork-of-parent', inherited: 1, opening: false });
+    expect(draftOf('fork-of-parent').text).toBe('typed while it opened');
+    expect(draftOf(openingDraftKey('parent')).text).toBe('');
+    // A turn in the fork, with no pane showing it.
+    hearForSideChats([event('turn/started', { sessionId: 'fork-of-parent', turn: { id: 't2', status: 'inProgress', items: [] } })]);
+    expect(sideChatOf('parent').transcript!.turns.map((t) => t.id)).toEqual(['inherited', 't2']);
+    // Another session's events leave it as it was.
+    const before = sideChatOf('parent');
+    hearForSideChats([event('turn/started', { sessionId: 'elsewhere', turn: { id: 'x', status: 'inProgress', items: [] } })]);
+    expect(sideChatOf('parent')).toBe(before);
+  });
+
+  it('goes with its session, leaving the deleting to the main process, and is deleted when closed', async () => {
+    startSideChat('archived');
+    startSideChat('closed');
+    await settled();
+    editDraft('fork-of-archived', (d) => ({ ...d, text: 'half a question' }));
+    hearForSideChats([event('session/archived', { sessionId: 'archived' })]);
+    expect(sideChatOf('archived').id).toBeNull();
+    expect(draftOf('fork-of-archived').text).toBe('');
+    expect(koda.closeSideChat).not.toHaveBeenCalled();
+    closeSideChat('closed');
+    expect(koda.closeSideChat).toHaveBeenCalledWith({ sessionId: 'fork-of-closed' });
+    expect(sideChatOf('closed').id).toBeNull();
+  });
+
+  it('deletes a fork that comes after its side chat was closed', async () => {
+    startSideChat('quick');
+    closeSideChat('quick');
+    await settled();
+    expect(koda.closeSideChat).toHaveBeenCalledWith({ sessionId: 'fork-of-quick' });
+    expect(sideChatOf('quick').id).toBeNull();
+  });
+});
+
+describe('a kept Files pane', () => {
+  const open = (text: string) =>
+    keptFiles.set('s', (v) => ({ ...v, file: { path: 'a.txt', text, readOnly: null }, base: 'on disk', saved: 'unsaved' }));
+
+  it('is saved once written, if it still shows what was written', async () => {
+    open('edited');
+    await saveFile('s', 'a.txt', 'edited');
+    expect(koda.fileWrite).toHaveBeenCalledTimes(1);
+    expect(keptFiles.get('s')).toMatchObject({ saved: 'saved', base: 'edited', stale: false });
+    // Typed on while it saved: still unsaved, for the save after.
+    open('edited');
+    const saving = saveFile('s', 'a.txt', 'edited');
+    keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'edited more' }, saved: 'unsaved' }));
+    await saving;
+    expect(keptFiles.get('s')).toMatchObject({ saved: 'unsaved', base: 'edited' });
+  });
+
+  it('leaves a pane whose tab closed alone', async () => {
+    open('edited');
+    keptFiles.drop('s');
+    await saveFile('s', 'a.txt', 'edited');
+    expect(keptFiles.get('s').file).toBeNull();
+  });
+});

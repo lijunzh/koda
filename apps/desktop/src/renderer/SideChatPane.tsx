@@ -35,7 +35,9 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
       <div className="bottom">
         <Requests requests={requests} onAnswer={onAnswer} />
         <Composer
-          sessionId={chat.id ?? ''}
+          // Kept as a session's box is, under the fork's id once it exists
+          // (`sideChat.ts`), so a switch away and back keeps it.
+          sessionId={chat.box}
           running={running}
           turns={transcript?.turns ?? NO_TURNS}
           ready={Boolean(chat.id)}
@@ -44,7 +46,6 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           label="Side chat prompt"
           placeholder="Ask a quick question"
           prepare={chat.prepare}
-          keep={false}
         />
       </div>
     </div>

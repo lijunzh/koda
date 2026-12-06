@@ -17,6 +17,7 @@ import { EMPTY, type SessionsState, title, withMessages, withPage, withSession }
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
 import { hearForPanels } from './sidePanels';
+import { hearForSideChats, rejoinSideChats } from './sideChat';
 import { Sidebar } from './Sidebar';
 import { type View, VIEWS } from './transcript';
 import { WindowTools } from './WindowTools';
@@ -171,8 +172,10 @@ export function App() {
       for (const listener of listeners.current) listener(batch);
       // Sessions' prompt boxes, kept while they're off screen (`drafts.ts`).
       hearForDrafts(batch, QUEUE_DEPS);
-      // And their side panels, with their shells and pages (`sidePanels.ts`).
+      // And their side panels, with their shells and pages (`sidePanels.ts`),
+      // and their side chats (`sideChat.ts`).
       hearForPanels(batch);
+      hearForSideChats(batch);
       for (const message of batch) {
         const params = message.params as { sessionId?: string } | undefined;
         if (!params?.sessionId) continue;
@@ -215,6 +218,10 @@ export function App() {
   // Each time the connection comes back after it was lost, everything tied to
   // the old one is made again ([`Reconnects`]).
   const [reconnects, setReconnects] = useState(0);
+  // Side chats are kept whether or not their session is shown: each joins its fork again.
+  useEffect(() => {
+    if (reconnects > 0) rejoinSideChats();
+  }, [reconnects]);
   const everConnected = useRef(false);
   // The list, afresh each time the app (re)connects; requests from before are
   // gone with the connection, and each open pane joins its session again,

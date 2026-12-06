@@ -303,9 +303,10 @@ config file?` asks at once.
   unless you ask it to there. It starts no sub-agents.
 - **The session goes on:** a turn running there keeps running, and nothing
   said in the side chat reaches it.
-- **Closing its tab ends it:** the side chat is deleted. One per session; it
-  also goes when you switch the pane to another session, when the session's
-  pane closes, or when the app quits.
+- **Closing its tab ends it:** the side chat is deleted. One per session,
+  kept while you work in another session (its answers, a turn still
+  running, what you typed in its box); it also goes when the session is
+  archived or deleted, or when the app quits.
 
 It is the TUI's [`/side`](./tui.md#side-conversations) in a tab: a fork of
 the session, never listed, with the same instructions after any
@@ -333,8 +334,9 @@ Each session has its own side panel, as each of Claude Code's sessions has
 its own panes. Switch to another session and back, and its panel is as you
 left it: its tabs and the one in front, a minimized pane, shown or hidden,
 expanded or not, with the Terminal's shell and the Browser's page still
-running. What only the session's view holds starts again: Changes' line
-comments, unsaved edits in Files and the side chat, which closes.
+running, the side chat, Changes' line comments not yet sent, and the file
+open in Files with its edits not yet saved (if the file changed on disk
+meanwhile, Files says so).
 
 Arrange the panes as in Claude Code's app:
 

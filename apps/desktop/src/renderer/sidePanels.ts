@@ -9,8 +9,10 @@
 // do (`drafts.ts`), and goes when the session is deleted or archived.
 //
 // What the panes run lives on with it: the Terminal's shell (`TerminalPane`
-// keeps it, with what it printed, for the pane drawn next) and the
-// Browser's page (the main process's, hidden while its pane isn't drawn).
+// keeps it, with what it printed, for the pane drawn next), the Browser's
+// page (the main process's, hidden while its pane isn't drawn) and the side
+// chat (`sideChat.ts`); and what they hold: Files' open file and Changes'
+// comments (`kept.ts`).
 // Either closes when its tab closes, when its session is archived or
 // deleted (the main process closes them as it hears so), when the window's
 // page loads again (`page-reset.ts`) or when the app quits. There is no cap:
@@ -18,8 +20,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { Task } from './BackgroundTasks';
 import type { RpcMessage } from './bridge';
+import { dropKept } from './kept';
 import type { PaneWindow } from './paneWindow';
-import { dockedPane, type PaneKind, type SideState, withoutPane } from './SidePanel';
+import { dockedPane, type PaneKind, type SideState } from './SidePanel';
 
 /** One session's side panel. */
 export interface Panel {
@@ -141,17 +144,14 @@ export function updatePanel(id: string, change: (panel: Panel) => Panel): void {
 }
 
 /**
- * Session `id` is no longer on screen: what its view drew goes with it, the
- * rest stays. Changes popped out docks back (its window closes), and the
- * side chat's tab goes, since the side chat closes with the view
- * (`sideChat.ts`).
+ * Session `id` is no longer on screen: what only its view draws goes with
+ * it, the rest stays. Changes popped out docks back (its window closes).
  */
 export function leavePanel(id: string): void {
   if (!panels.has(id)) return;
   updatePanel(id, (p) => {
     let side = p.side;
     for (const kind of side.popped ?? []) if (!KEPT_POPPED.includes(kind)) side = dockedPane(side, kind);
-    if (side.tabs.includes('side')) side = withoutPane(side, 'side');
     return side === p.side ? p : { ...p, side };
   });
 }
@@ -160,6 +160,7 @@ export function leavePanel(id: string): void {
 export function forgetPanel(id: string): void {
   for (const kind of [...(windows.get(id)?.keys() ?? [])]) closeWindow(id, kind);
   for (const end of ends.values()) end.forgotten(id);
+  dropKept(id);
   if (panels.delete(id)) notify(id);
 }
 

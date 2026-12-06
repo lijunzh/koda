@@ -16,7 +16,7 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type Draft, dropDraft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
+import { type Draft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
 import { statusLine, type TurnView, workedFor } from './transcript';
 
@@ -55,15 +55,9 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
-  /**
-   * Whether what is typed and queued is kept for the session while it is off
-   * screen; the side chat's isn't, as the side chat closes with its pane.
-   */
-  keep?: boolean;
 }
 
 const NO_COMMANDS: readonly Command[] = [];
-let nextUnkept = 1;
 
 /** A setter for one field of a draft, as `useState`'s takes a value or a change. */
 function fieldSetter<K extends keyof Draft>(edit: (change: (d: Draft) => Draft) => void, field: K) {
@@ -104,17 +98,15 @@ export function Composer({
   onCommand,
   refill,
   suggestion,
-  keep = true,
 }: Props) {
-  // A box that isn't kept has a draft of its own, gone when it is.
-  const [unkept] = useState(() => `unkept-${nextUnkept++}`);
-  const key = keep ? sessionId : unkept;
+  // What is typed and queued is the session's, kept while it is off screen
+  // (`drafts.ts`); the side chat's under its fork's id (`sideChat.ts`).
+  const key = sessionId;
   const [draft, edit] = useDraft(key);
   // Once the session is open here, this box sends its queue as it sees the
   // turn end; until then (and once it is gone) `drafts.ts` does, so a turn
   // that ends as the session comes back on screen isn't missed by both.
   useEffect(() => (ready ? showDraft(key) : undefined), [key, ready]);
-  useEffect(() => (keep ? undefined : () => dropDraft(key)), [key, keep]);
   const text = draft.text;
   const setText = fieldSetter(edit, 'text');
   // A rewound turn's prompt comes back to an empty box, to edit or send again.
