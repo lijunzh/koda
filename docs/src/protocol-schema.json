@@ -6171,7 +6171,7 @@
           "description": "The latest model call of the session's own: not a sub-agent's."
         },
         "modelContextWindow": {
-          "description": "The context window, in tokens.",
+          "description": "The context window, in tokens. A sub-agent's session reports the\nwindow its run has, as each Codex thread's token usage does, so a\nclient can tell one running on a smaller window than its session.",
           "format": "uint64",
           "minimum": 0,
           "type": [

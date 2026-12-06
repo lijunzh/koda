@@ -2480,7 +2480,26 @@ async fn lm_studio_s_reported_window_reaches_the_session_and_its_sub_agents() {
         _dir: dir,
     };
     koda.turn("Ask the explore agent to say hello").await;
-    koda.until("turn/completed").await;
+    let sent = koda.until("turn/completed").await;
+    // Each session's token usage says its window, the sub-agent's too, as
+    // each Codex thread's does: a client can compare them.
+    let reported: Vec<(String, Option<u64>)> = sent
+        .iter()
+        .filter_map(|m| match m {
+            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(n)) => {
+                Some((n.session_id.clone(), n.token_usage.model_context_window))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reported.iter().any(|(session, _)| *session != koda.session),
+        "the sub-agent's usage: {reported:?}"
+    );
+    assert!(
+        reported.iter().all(|(_, window)| *window == Some(262_144)),
+        "{reported:?}"
+    );
 
     // Every turn's stored context, the sub-agent's in its own session.
     let config_dir = koda._dir.path().join("config");

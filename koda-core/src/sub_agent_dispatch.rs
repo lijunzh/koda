@@ -1061,6 +1061,7 @@ fn run_sub_agent<'a>(
             agent_name: agent_name.to_string(),
             prompt: prompt.to_string(),
             call_id: parent_tool_call_id.map(str::to_string),
+            context_window: sub_config.max_context_tokens,
         });
         *session_started.lock() = true;
         let effective_root_ref = effective_root.as_path();

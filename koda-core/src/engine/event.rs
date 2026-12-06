@@ -139,6 +139,10 @@ pub enum EngineEvent {
         /// The call that started a blocking run, whose id its turn has; a
         /// background run outlives its call and has none.
         call_id: Option<String>,
+        /// The context window it runs with, which its session's token usage
+        /// reports, as each Codex thread's does: a client can see a
+        /// sub-agent running on a smaller window than its session.
+        context_window: usize,
     },
     /// A sub-agent's run that had a session ([`Self::SubAgentSession`])
     /// ended: its turn ends with it.

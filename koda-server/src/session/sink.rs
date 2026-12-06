@@ -469,12 +469,21 @@ impl HostSink {
                 agent_name: _,
                 prompt,
                 call_id,
+                context_window,
             } => {
                 // A blocking agent's turn has its call's id; a background
                 // agent's runs outlive the call, so each gets an id.
                 let turn_id = call_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 state.projector.agent_session(key, &session_id);
                 let mut projector = EventProjector::for_sub_agent(&session_id);
+                // Its window, for its session's token usage.
+                projector.project(
+                    None,
+                    EngineEvent::ContextUsage {
+                        used: 0,
+                        max: context_window,
+                    },
+                );
                 let mut out = projector.project(
                     None,
                     EngineEvent::TurnStart {
