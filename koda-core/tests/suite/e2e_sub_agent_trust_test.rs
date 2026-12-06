@@ -1,8 +1,9 @@
 //! A sub-agent declared with `trust: "auto"` can write, and can't run a
-//! destructive command nobody approved.
+//! destructive command nobody approved; one declared `trust: "plan"` can't
+//! write, whatever the session's mode.
 //!
-//! A sub-agent's calls are judged by the session's mode and rules, as Claude
-//! Code's sub-agents inherit the session's mode. What would ask the main agent
+//! A sub-agent's calls are judged in its own trust, capped by the session's
+//! mode, and by the session's rules. What would ask the main agent
 //! asks in the main session (`approval_flow::Approver`); with nobody to ask, as
 //! in these tests, it is refused. (#1250 had sub-agents auto-approve edits and
 //! block destructive commands instead, since they couldn't ask.)
@@ -179,4 +180,144 @@ async fn auto_trust_sub_agent_destructive_bash_is_still_blocked() {
     );
     let surviving = std::fs::read_to_string(&target).unwrap();
     assert_eq!(surviving, "survive me", "file content must be intact");
+}
+
+/// An agent that declares `trust: "plan"`, as the built-in `explore`
+/// does, is read-only in an Auto session too: its calls are judged in Plan
+/// and its commands run with the project read-only. Its loop ran in the
+/// session's Auto, so a `Write` went through and a `Bash` write ran under a
+/// fresh Auto sandbox, though its tools had been built for Plan. Blocking
+/// and background runs both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_agent_in_an_auto_session_cant_write() {
+    for background in [false, true] {
+        let _lock = ENV_MUTEX.lock().await;
+        let mut env = Env::builder().trust(TrustMode::Auto).build().await;
+        let server = FakeLlmServer::spawn().await;
+        env.config.base_url = server.url();
+        let agents_dir = env.root.join(".koda/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("looker.json"),
+            serde_json::json!({
+                "name": "looker",
+                "system_prompt": "You only look.",
+                "allowed_tools": [],
+                "trust": "plan",
+                "skip_memory": true,
+                "model": "stub"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let written = env.root.join("written.txt");
+        let touched = env.root.join("touched.txt");
+        let script = serde_json::json!([
+            {
+                "tool": "Write",
+                "args": { "file_path": written.to_string_lossy(), "content": "x" }
+            },
+            {
+                "tool": "Bash",
+                "args": { "command": format!("echo x > {}", touched.display()) }
+            },
+            { "text": "Looked." }
+        ]);
+        server.mount_script_json(&script.to_string()).await;
+
+        env.insert_user_message("have the looker look").await;
+        let provider = MockProvider::new(vec![
+            MockResponse::tool_call(
+                "InvokeAgent",
+                serde_json::json!({
+                    "agent_name": "looker",
+                    "prompt": "look around",
+                    "run_in_background": background,
+                }),
+            ),
+            MockResponse::Text("Done.".into()),
+        ]);
+        env.run_inference(&provider).await;
+        if background {
+            let agents = env.tools.bg_registry.agents();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while agents.running() > 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the background agent never finished"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+
+        // What the agent's model was told of its two calls: the Write
+        // refused as in Plan, the command stopped by Plan's sandbox.
+        let calls = server.chat_messages().await;
+        let results: Vec<String> = calls
+            .last()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let told = results.join("\n---\n");
+        assert_eq!(results.len(), 2, "background {background}: {told}");
+        assert_eq!(
+            results[0],
+            koda_core::trust::PLAN_BLOCKED_MESSAGE,
+            "background {background}: the Write wasn't refused as in Plan"
+        );
+        assert!(
+            results[1].contains("Operation not permitted") || results[1].contains("Read-only"),
+            "background {background}: the command wasn't stopped by the sandbox: {told}"
+        );
+        assert!(
+            !written.exists(),
+            "background {background}: a Plan agent's Write landed: {told}"
+        );
+        assert!(
+            !touched.exists(),
+            "background {background}: a Plan agent's command wrote: {told}"
+        );
+    }
+}
+
+/// A session built for Plan and switched to Auto hands its sub-agents
+/// Auto's sandbox, as a Codex child takes its parent turn's: an Auto agent's
+/// command can write. It was handed the Plan policy the session's tools were
+/// built with, so the agent's own was composed read-only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_agent_of_a_session_switched_to_auto_can_write() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::builder().trust(TrustMode::Plan).build().await;
+    env.trust = TrustMode::Auto;
+    let server = FakeLlmServer::spawn().await;
+    write_auto_trust_sub_agent(&mut env, &server, "maker");
+    let made = env.root.join("made.txt");
+    let script = serde_json::json!([
+        {
+            "tool": "Bash",
+            "args": { "command": format!("echo made > {}", made.display()) }
+        },
+        { "text": "Made." }
+    ]);
+    server.mount_script_json(&script.to_string()).await;
+
+    env.insert_user_message("have the maker make it").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            serde_json::json!({ "agent_name": "maker", "prompt": "make it" }),
+        ),
+        MockResponse::Text("Done.".into()),
+    ]);
+    env.run_inference(&provider).await;
+
+    let calls = server.chat_messages().await;
+    let told = serde_json::to_string(calls.last().unwrap()).unwrap();
+    assert!(
+        made.exists(),
+        "an Auto agent's command couldn't write: {told}"
+    );
 }

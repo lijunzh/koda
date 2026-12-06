@@ -316,6 +316,12 @@ pub struct ToolRegistry {
     /// so behavior is byte-for-byte unchanged — PR-3 starts populating it
     /// with non-default values via [`crate::sandbox::policy_for_agent`].
     sandbox_policy: koda_sandbox::SandboxPolicy,
+    /// The policy a command run in another mode than [`Self::trust`] is
+    /// narrowed from ([`Self::policy_in`]): one installed with
+    /// [`Self::with_sandbox_policy`], a sub-agent's composed over its
+    /// parent's, which no mode may widen. `None` for a session's own
+    /// registry, whose commands take the mode's own policy.
+    mode_base: Option<koda_sandbox::SandboxPolicy>,
     /// Loopback port of the per-session HTTP CONNECT proxy (Phase 3b of
     /// #934). When `Some`, [`crate::sandbox::build`] attaches the
     /// canonical `HTTPS_PROXY`/`NO_PROXY`/etc. env-var bouquet to every
@@ -440,6 +446,7 @@ impl ToolRegistry {
             // Plan's policy instead, which makes the project read-only in
             // the kernel sandbox as well as at the trust layer.
             sandbox_policy,
+            mode_base: None,
             trust,
             proxy_port: std::sync::RwLock::new(None),
             takes_images: std::sync::atomic::AtomicBool::new(false),
@@ -467,9 +474,46 @@ impl ToolRegistry {
     /// registry. The main agent path doesn't call this and inherits
     /// the `strict_default()` seed from `with_trust` — byte-for-byte
     /// unchanged behavior in PR-2.
+    ///
+    /// The policy is also the most a command may have in any mode: a
+    /// command run in another mode than the registry's is narrowed from it
+    /// ([`Self::policy_in`]), never given a broader one.
     pub fn with_sandbox_policy(mut self, policy: koda_sandbox::SandboxPolicy) -> Self {
+        self.mode_base = Some(policy.clone());
         self.sandbox_policy = policy;
         self
+    }
+
+    /// The sandbox policy a command run in `mode` gets. The registry's own
+    /// in its own mode. In another, as when a session a person answers
+    /// changed mode since its tools were built, the mode's policy: one
+    /// started in Plan can write after a switch to Auto, and the reverse
+    /// can't. A sub-agent's policy, composed over its parent's
+    /// ([`Self::with_sandbox_policy`]), only narrows: a Plan sub-agent's
+    /// project stays read-only whatever mode its commands are run in, and
+    /// keeps its parent's denies, as a Codex child's sandbox is the one its
+    /// own config was given.
+    pub fn policy_in(
+        &self,
+        mode: crate::trust::TrustMode,
+    ) -> std::borrow::Cow<'_, koda_sandbox::SandboxPolicy> {
+        use std::borrow::Cow;
+        if mode == self.trust {
+            return Cow::Borrowed(&self.sandbox_policy);
+        }
+        Cow::Owned(match &self.mode_base {
+            Some(base) => crate::sandbox::compose_child_policy(base, mode, &self.project_root),
+            None => {
+                // Local ports are the session's setting, not the mode's
+                // ([`crate::config::KodaConfig::allow_local_binding`]): kept,
+                // as the session keeps it whatever its mode. The rest of what
+                // is the session's own, its proxies and a granted notes vault,
+                // goes onto each command, not into this policy.
+                let mut policy = crate::sandbox::policy_for_agent(mode, &self.project_root);
+                policy.net.allow_local_binding = self.sandbox_policy.net.allow_local_binding;
+                policy
+            }
+        })
     }
 
     /// Let commands use every local port, both ways: the session's
@@ -843,7 +887,7 @@ impl ToolRegistry {
     /// [`Self::execute_for`] in the turn's `mode`, which a session a
     /// person answers can change between turns. A Plan turn on a registry
     /// built for another mode runs a command under Plan's sandbox policy
-    /// ([`crate::sandbox::policy_for_agent`]), so the project is read-only
+    /// ([`Self::policy_in`]), so the project is read-only
     /// in the kernel too, as in a headless Plan session. `approval` is what
     /// the person allowed this call beyond the mode ([`CallApproval`]).
     #[allow(clippy::too_many_arguments)]
@@ -900,11 +944,9 @@ impl ToolRegistry {
             // would have read.
             // A session a person answers may have changed mode since its
             // tools were built: a command runs under the policy of the mode
-            // it runs in, so one started in Plan can write after a switch to
-            // Auto, and the reverse can't.
-            let mode_policy = (mode != self.trust)
-                .then(|| crate::sandbox::policy_for_agent(mode, &self.project_root));
-            let policy = mode_policy.as_ref().unwrap_or(self.sandbox_policy());
+            // it runs in ([`Self::policy_in`]).
+            let mode_policy = self.policy_in(mode);
+            let policy = mode_policy.as_ref();
             // Once the person allowed the notes vault for the session, an
             // Auto command may write there too, as Codex adds a granted
             // root to the sandbox; its `.git` stays read-only.
@@ -2304,6 +2346,75 @@ mod tests {
         assert!(
             root.join("made").exists(),
             "a Plan-built session couldn't write in Auto"
+        );
+    }
+
+    /// `[sandbox] allow_local_binding` is the session's, so a command run
+    /// in another mode than the session's tools were built for keeps it: a
+    /// session opened in Plan and switched to Auto, or the reverse. The
+    /// mode's policy was built afresh, and since local ports became the
+    /// session's setting it always said no.
+    #[test]
+    fn a_command_in_another_mode_keeps_the_sessions_local_ports() {
+        use crate::trust::TrustMode::{Auto, Plan};
+        let dir = tempfile::tempdir().unwrap();
+        for (built, run) in [(Plan, Auto), (Auto, Plan)] {
+            for allow in [true, false] {
+                let mut registry = ToolRegistry::with_trust(dir.path().into(), 128_000, built);
+                registry.set_local_binding(allow);
+                assert_eq!(
+                    registry.policy_in(run).net.allow_local_binding,
+                    allow,
+                    "built for {built}, run in {run}, allow_local_binding = {allow}"
+                );
+            }
+        }
+    }
+
+    /// A sub-agent's registry, built for Plan over an Auto parent's policy,
+    /// keeps the project read-only for a command run in Auto: its composed
+    /// policy is the most any mode gets. A command in another mode than the
+    /// registry's used to take a fresh policy for that mode, which dropped
+    /// the composed read-only, offline policy and the parent's denies.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sub_agents_policy_isnt_widened_by_the_mode() {
+        if !crate::sandbox::is_available() {
+            koda_sandbox::skip_test(format_args!("needs the kernel sandbox"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let parent = crate::sandbox::policy_for_agent(crate::trust::TrustMode::Auto, &root);
+        let composed =
+            crate::sandbox::compose_child_policy(&parent, crate::trust::TrustMode::Plan, &root);
+        let registry =
+            ToolRegistry::with_trust(root.clone(), 128_000, crate::trust::TrustMode::Plan)
+                .with_sandbox_policy(composed.clone());
+        assert_eq!(
+            *registry.policy_in(crate::trust::TrustMode::Auto),
+            composed,
+            "an Auto command widened the sub-agent's policy"
+        );
+        let args = serde_json::json!({ "command": "touch made" }).to_string();
+        let made = registry
+            .execute_in(
+                "Bash",
+                &args,
+                None,
+                None,
+                true,
+                crate::trust::TrustMode::Auto,
+                CallApproval::default(),
+            )
+            .await;
+        assert!(!made.success, "{made:?}");
+        assert!(
+            made.output.contains("Operation not permitted") || made.output.contains("Read-only"),
+            "{made:?}"
+        );
+        assert!(
+            !root.join("made").exists(),
+            "a Plan sub-agent's command wrote"
         );
     }
 

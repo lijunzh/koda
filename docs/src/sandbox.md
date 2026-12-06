@@ -225,6 +225,17 @@ Child agents inherit the parent's trust mode and sandbox via
 its caller. If the parent runs in Plan mode, the child runs in Plan mode
 even if the agent JSON specifies `"trust": "auto"`.
 
+The child then runs in that mode, as a Codex child's turns run under its
+own config's approval and sandbox policy: an agent declaring
+`"trust": "plan"`, as the built-in `explore`, has its calls judged as in
+Plan and its commands sandboxed read-only and offline in an Auto session
+too. Its sandbox is composed over the parent's in the mode the parent runs
+in, so a session built for Plan and switched to Auto hands its children
+Auto's, and no mode its commands run in widens it. A blocking child runs
+inside its caller's turn, whose mode can't change before the turn ends (a
+mode chosen meanwhile applies from the next turn); a background child keeps
+the mode of the turn that started it.
+
 Within that clamp, a sub-agent's calls go through the same rules as the main
 agent's and its commands through the same proxy, and what would ask asks in
 the main session, naming the agent. See
@@ -349,7 +360,10 @@ allow_local_binding = true
 
 `-c sandbox.allow_local_binding=true` does the same for one run. Each
 session keeps the value it opened with, as each Codex thread keeps its
-own config: changing the file reaches the sessions opened after.
+own config: changing the file reaches the sessions opened after. It holds
+in every mode the session switches to, and for its sub-agents. The desktop
+app's sandboxed Terminal, which belongs to no session, takes the file's
+value each time a shell starts.
 
 A command can then reach any server listening on your machine, such as a
 database or LM Studio, and accept connections on any port, from other

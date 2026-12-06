@@ -92,7 +92,10 @@ shell commands. The TUI status bar shows the sandbox state (🛡 sandboxed /
 
 A sub-agent's tool calls go through the same rules as the main agent's, in
 the session's mode, as Claude Code's sub-agents inherit the session's mode and
-rules. What would ask for the main agent asks for a sub-agent too, blocking or
+rules, unless the agent declares Plan: an agent with `"trust": "plan"`, as
+the built-in `explore`, works as in Plan even in an Auto session (see
+[Sub-agent inheritance](./sandbox.md#sub-agent-inheritance)). What would ask
+for the main agent asks for a sub-agent too, blocking or
 [in the background](./tools.md#background-agents), in the main session:
 
 ```
