@@ -101,6 +101,20 @@ describe('watching files in the session folder', () => {
     await expect(watches.unwatch(deps, 'terminal-1')).rejects.toThrow(/refused/);
     expect(watched).toHaveLength(3);
   });
+
+  it('stops every watch when the page that made them is gone', async () => {
+    const { deps, watched } = setup();
+    const watches = new FileWatches();
+    const top = await watches.watch(deps, { sessionId: 's', path: '' });
+    const file = await watches.watch(deps, { sessionId: 's', path: 'a.txt' });
+    await watches.clear(deps);
+    expect(watched.slice(2)).toEqual([
+      { method: 'fs/unwatch', watchId: top },
+      { method: 'fs/unwatch', watchId: file },
+    ]);
+    // A new page's ids aren't the old page's.
+    await expect(watches.unwatch(deps, top)).rejects.toThrow(/refused/);
+  });
 });
 
 describe('the file tree filter', () => {

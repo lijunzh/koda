@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   nativeImage,
   Notification,
   powerSaveBlocker,
@@ -37,6 +38,8 @@ import {
   vouchImagesIn,
 } from './attachments';
 import { appPrefs, DEFAULT_APP_PREFS, KeepAwake } from './app-prefs';
+import { HELP_URL, menuTemplate } from './app-menu';
+import { releaseWithPage } from './page-reset';
 import { Connection } from './connection';
 import { type FolderDeps, openTerminalIn, revealFolder, workingTreeDiff } from './folders';
 import type { RpcId } from './koda-client';
@@ -143,6 +146,10 @@ function guarded<A extends unknown[], R>(handler: (...args: A) => R) {
 
 async function main() {
   await app.whenReady();
+  // Claude Code's menus, without Electron's Reload and Force Reload (`app-menu.ts`).
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(menuTemplate(process.platform, !app.isPackaged, () => void shell.openExternal(HELP_URL))),
+  );
 
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
@@ -601,6 +608,31 @@ async function main() {
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(ORIGIN + '/')) event.preventDefault();
+  });
+  // A page that loads again, or whose process ends, can't close what the
+  // last one opened: it goes here (`page-reset.ts`). A page that ended
+  // without being asked to is offered again, since the menu has no Reload.
+  releaseWithPage(win.webContents, {
+    release: () => {
+      browsers.closeAll();
+      void terminals.closeAll(terminalDeps);
+      void fileWatches.clear(folderDeps);
+      void sideChats.closeAll(sideDeps);
+      for (const other of BrowserWindow.getAllWindows()) if (other !== win) other.close();
+    },
+    crashed: (reason) => {
+      if (!win || TEST) return;
+      void dialog
+        .showMessageBox(win, {
+          type: 'error',
+          message: 'Koda’s window stopped',
+          detail: `Its page ended (${reason}). Your sessions are kept by Koda’s server, and running turns go on; open the window again to see them.`,
+          buttons: ['Open again', 'Quit'],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        .then((answer) => (answer.response === 0 ? void win?.loadURL(`${ORIGIN}/index.html`).catch(() => {}) : app.quit()));
+    },
   });
   // A popped-out pane's window goes nowhere and opens nothing but web links
   // in the browser; it closes with the app's window.

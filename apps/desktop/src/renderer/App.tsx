@@ -3,6 +3,7 @@ import type { Session, UserInput } from '../protocol/types.gen';
 import { onAppAction } from './appActions';
 import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
+import { hearForDrafts, type QueueDeps } from './drafts';
 import { type Listener, Pane } from './Pane';
 import { forSession, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
@@ -54,6 +55,12 @@ export const MAX_PANES = 4;
 
 let nextKey = 1;
 let nextPlace = 1;
+
+/** What a session's queue needs to go out while the session is off screen. */
+const QUEUE_DEPS: QueueDeps = {
+  turns: async (sessionId) => (await call('session/read', { sessionId, includeTurns: true })).session.turns ?? [],
+  start: (sessionId, input) => call('turn/start', { sessionId, input }),
+};
 
 export function App() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
@@ -160,6 +167,8 @@ export function App() {
       setPending((state) => withRequests(state, batch));
       setNotes((state) => withServerNotes(state, batch));
       for (const listener of listeners.current) listener(batch);
+      // Sessions' prompt boxes, kept while they're off screen (`drafts.ts`).
+      hearForDrafts(batch, QUEUE_DEPS);
       for (const message of batch) {
         const params = message.params as { sessionId?: string } | undefined;
         if (!params?.sessionId) continue;

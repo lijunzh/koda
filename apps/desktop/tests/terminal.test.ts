@@ -67,6 +67,19 @@ describe('terminals', () => {
     await expect(terminals.write(d, { processId: 'terminal-9', data: 'x' })).rejects.toThrow(/refused/);
     await expect(terminals.resize(d, { processId: 'terminal-9', size: { rows: 1, cols: 1 } })).rejects.toThrow(/refused/);
   });
+
+  it('stops every shell when the page that opened them is gone', async () => {
+    const { d, asked } = deps(false);
+    const terminals = new Terminals();
+    await terminals.start(d, { sessionId: 's' });
+    await terminals.start(d, { sessionId: 's' });
+    await terminals.closeAll(d);
+    expect(asked.filter((a) => a.method === 'command/exec/terminate').map((a) => a.params)).toEqual([
+      { processId: 'terminal-1' },
+      { processId: 'terminal-2' },
+    ]);
+    await expect(terminals.write(d, { processId: 'terminal-1', data: 'x' })).rejects.toThrow(/refused/);
+  });
 });
 
 describe("the terminal's page side", () => {

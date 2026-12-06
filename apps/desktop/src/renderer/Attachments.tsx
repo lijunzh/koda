@@ -4,7 +4,7 @@
 // is attached shows as chips above the text, each with a button to take it
 // off. The main process hands the page every path it attaches
 // (`main/attachments.ts`), so the page never names a file of its own.
-import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react';
+import { type ClipboardEvent, type Dispatch, type DragEvent, type KeyboardEvent, type RefObject, type SetStateAction, useEffect, useRef, useState } from 'react';
 import { type Attachment, atQuery, type FoundFile, inputFor, type Mentioned, PASTE_TYPES, withMention } from './attach';
 import { CloseIcon, FileIcon, FolderIcon, ImageIcon, PlusIcon } from './Icons';
 import { MenuButton } from './Menu';
@@ -23,10 +23,22 @@ interface Search {
   selected: number;
 }
 
-/** A prompt box's attachments and the handlers that add them. */
-export function useAttachments(scope: SearchScope, box: RefObject<HTMLTextAreaElement | null>) {
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [mentions, setMentions] = useState<Mentioned[]>([]);
+/** Attachments kept outside the prompt box, as a session's are while it is off screen (`drafts.ts`). */
+export interface KeptAttachments {
+  attachments: Attachment[];
+  mentions: Mentioned[];
+  setAttachments: Dispatch<SetStateAction<Attachment[]>>;
+  setMentions: Dispatch<SetStateAction<Mentioned[]>>;
+}
+
+/** A prompt box's attachments and the handlers that add them; `kept`, where they are kept instead of in the box. */
+export function useAttachments(scope: SearchScope, box: RefObject<HTMLTextAreaElement | null>, kept?: KeptAttachments) {
+  const [ownAttachments, setOwnAttachments] = useState<Attachment[]>([]);
+  const [ownMentions, setOwnMentions] = useState<Mentioned[]>([]);
+  const attachments = kept ? kept.attachments : ownAttachments;
+  const setAttachments = kept ? kept.setAttachments : setOwnAttachments;
+  const mentions = kept ? kept.mentions : ownMentions;
+  const setMentions = kept ? kept.setMentions : setOwnMentions;
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [search, setSearch] = useState<Search | null>(null);

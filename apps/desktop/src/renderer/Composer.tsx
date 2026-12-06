@@ -5,8 +5,9 @@
 // Files go with the prompt as Claude Code's desktop app attaches them: the
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
 // Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
-// typed at the start runs in the app.
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+// typed at the start runs in the app. What is typed, attached and queued is
+// the session's, kept while another session is on screen (`drafts.ts`).
+import { type ReactNode, type SetStateAction, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
@@ -15,7 +16,8 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type SentSteer, settle, steerId, withDropped } from './steers';
+import { type Draft, dropDraft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
+import { settle, steerId, withDropped } from './steers';
 import { statusLine, type TurnView, workedFor } from './transcript';
 
 interface Props {
@@ -53,17 +55,24 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
+  /**
+   * Whether what is typed and queued is kept for the session while it is off
+   * screen; the side chat's isn't, as the side chat closes with its pane.
+   */
+  keep?: boolean;
 }
 
 const NO_COMMANDS: readonly Command[] = [];
+let nextUnkept = 1;
 
-/** A prompt queued for after the running turn: what shows, and what goes. */
-interface Queued {
-  id: number;
-  text: string;
-  input: UserInput[];
+/** A setter for one field of a draft, as `useState`'s takes a value or a change. */
+function fieldSetter<K extends keyof Draft>(edit: (change: (d: Draft) => Draft) => void, field: K) {
+  return (value: SetStateAction<Draft[K]>) =>
+    edit((d) => {
+      const next = typeof value === 'function' ? (value as (now: Draft[K]) => Draft[K])(d[field]) : value;
+      return next === d[field] ? d : { ...d, [field]: next };
+    });
 }
-let nextQueued = 1;
 
 /** The status line while Koda waits on you, in the TUI's words. */
 function waitingLabel(method: string): string {
@@ -95,24 +104,44 @@ export function Composer({
   onCommand,
   refill,
   suggestion,
+  keep = true,
 }: Props) {
-  const [text, setText] = useState('');
+  // A box that isn't kept has a draft of its own, gone when it is.
+  const [unkept] = useState(() => `unkept-${nextUnkept++}`);
+  const key = keep ? sessionId : unkept;
+  const [draft, edit] = useDraft(key);
+  // Once the session is open here, this box sends its queue as it sees the
+  // turn end; until then (and once it is gone) `drafts.ts` does, so a turn
+  // that ends as the session comes back on screen isn't missed by both.
+  useEffect(() => (ready ? showDraft(key) : undefined), [key, ready]);
+  useEffect(() => (keep ? undefined : () => dropDraft(key)), [key, keep]);
+  const text = draft.text;
+  const setText = fieldSetter(edit, 'text');
   // A rewound turn's prompt comes back to an empty box, to edit or send again.
   useEffect(() => {
     if (refill) setText((draft) => (draft.trim() ? draft : refill.text));
   }, [refill]);
-  const [error, setError] = useState<string | null>(null);
+  const error = draft.error;
+  const setError = fieldSetter(edit, 'error');
   // Enter came while the session was opening: the prompt goes once it is open.
   const [pending, setPending] = useState(false);
   // Text added to a running turn that the model hasn't taken yet.
-  const [steers, setSteers] = useState<SentSteer[]>([]);
+  const steers = draft.steers;
+  const setSteers = fieldSetter(edit, 'steers');
   // Prompts queued with ⌘↩ while a turn runs, as Claude Code's desktop app
   // queues them and Codex's Tab does: each goes out as its own turn once the
-  // one before completes; a turn stopped or failed gives them all back.
-  const [queued, setQueued] = useState<Queued[]>([]);
+  // one before completes; a turn stopped or failed gives them all back. One
+  // whose turn ends while the session is off screen goes from `drafts.ts`.
+  const queued = draft.queued;
+  const setQueued = fieldSetter(edit, 'queued');
   const box = useRef<HTMLTextAreaElement>(null);
   const now = useClock(running !== undefined);
-  const attach = useAttachments({ sessionId }, box);
+  const attach = useAttachments({ sessionId }, box, {
+    attachments: draft.attachments,
+    mentions: draft.mentions,
+    setAttachments: fieldSetter(edit, 'attachments'),
+    setMentions: fieldSetter(edit, 'mentions'),
+  });
   const menu = usePromptMenu(folder, commands, box);
   // One line, as Claude Code's prompt box, growing with the text to a cap.
   useLayoutEffect(() => {
@@ -175,7 +204,7 @@ export function Composer({
     if (prompt) recallHistory.remember(prompt, sessionId);
     const held = attach.clear();
     const names = held.attachments.map((a) => a.name).join(', ');
-    setQueued((now) => [...now, { id: nextQueued++, text: prompt || names, input }]);
+    setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input }]);
     setText('');
     setError(null);
   };
@@ -195,15 +224,14 @@ export function Composer({
     endedTurn.current = null;
     if (!queued.length) return;
     if (turn.status === 'completed') {
-      const [next, ...rest] = queued;
-      setQueued(rest);
+      const next = queued[0];
+      setQueued((now) => now.filter((q) => q.id !== next.id));
       void call('turn/start', { sessionId, input: prepare ? prepare(next.input) : next.input }).catch((e: Error) => {
         setQueued((now) => [next, ...now]);
         setError(e.message);
       });
     } else {
-      setQueued([]);
-      setText((draft) => [...queued.map((q) => q.text), draft].filter((t) => t.trim()).join('\n\n'));
+      edit(withQueuedBack);
     }
     // Only the turn's end decides: `queued` is read as it stands then.
     // eslint-disable-next-line react-hooks/exhaustive-deps

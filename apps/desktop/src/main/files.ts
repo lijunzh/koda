@@ -107,6 +107,13 @@ export class FileWatches {
     return watchId;
   }
 
+  /** Stop every watch: the page that made them is gone (`page-reset.ts`). */
+  async clear(deps: FilesDeps): Promise<void> {
+    const ids = [...this.ids];
+    this.ids.clear();
+    await Promise.allSettled(ids.map((watchId) => deps.request('fs/unwatch', { watchId })));
+  }
+
   async unwatch(deps: FilesDeps, watchId: unknown): Promise<void> {
     if (typeof watchId !== 'string' || !this.ids.has(watchId)) throw new Error('refused: not a watch this window made');
     this.ids.delete(watchId);

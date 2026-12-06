@@ -91,6 +91,13 @@ export class Terminals {
     await deps.request('command/exec/resize', { processId, size: size((sent as { size?: unknown }).size) });
   }
 
+  /** Close every terminal: the page that opened them is gone (`page-reset.ts`). */
+  async closeAll(deps: TerminalDeps): Promise<void> {
+    const ids = [...this.open];
+    this.open.clear();
+    await Promise.allSettled(ids.map((processId) => deps.request('command/exec/terminate', { processId })));
+  }
+
   /** Close it: the shell and what it started stop. */
   async close(deps: TerminalDeps, sent: unknown): Promise<void> {
     const processId = this.mine(sent);
