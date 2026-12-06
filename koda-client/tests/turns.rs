@@ -5467,7 +5467,8 @@ async fn local_site(body: &'static str) -> u16 {
 /// allow-list asks, as Codex's managed proxy does: the request is the
 /// command's, with the host in `networkApprovalContext`. A yes lets the
 /// connection through; a no refuses it and stops the command, and the model
-/// is told why.
+/// is told why. (The test's site is local, which the proxy reaches, and
+/// asks about, only with `allow_local_binding`, as Codex's.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unlisted_host_asks_and_the_answer_decides() {
     if !koda_core::sandbox::is_available() {
@@ -5486,6 +5487,10 @@ async fn an_unlisted_host_asks_and_the_answer_decides() {
         ])
         .await;
         let mut koda = Koda::start(config(&server)).await;
+        koda.write_config(&[("sandbox.allow_local_binding", json!(true))])
+            .await
+            .unwrap();
+        koda.switch_to_new_session().await;
         koda.turn("Fetch the page").await;
 
         let request = koda.request().await;
