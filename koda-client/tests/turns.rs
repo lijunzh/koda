@@ -3789,6 +3789,270 @@ async fn closing_a_session_withdraws_its_background_agent_s_approval() {
     koda.client.shutdown().await;
 }
 
+// ── A background agent follows a stricter session mode ──────────────────
+
+/// How the scribe's system prompt begins: only its requests have it, so the
+/// gate holds them and the model tells them from the main agent's.
+const SCRIBE: &str = "You are the gated scribe.";
+
+/// A session's project with a `scribe` agent of `trust`, whose model is the
+/// session's.
+fn with_scribe(trust: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("project/.koda/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("scribe.json"),
+        json!({
+            "name": "scribe",
+            "description": "Writes what it is told to.",
+            "system_prompt": SCRIBE,
+            "allowed_tools": [],
+            "trust": trust,
+            "skip_memory": true,
+            "model": "stub"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+/// A model whose main agent starts the scribe in the background and ends
+/// its turn, and whose scribe gets `scribe`'s replies in order.
+async fn model_with_scribe(scribe: Vec<ResponseTemplate>) -> FakeLlmServer {
+    use std::sync::Mutex;
+    let server = FakeLlmServer::spawn().await;
+    let main = Mutex::new(std::collections::VecDeque::from(vec![
+        tool_call(
+            "call_1",
+            "InvokeAgent",
+            json!({"agent_name": "scribe", "prompt": "Write the report.", "run_in_background": true}),
+        ),
+        text("Started."),
+    ]));
+    let scribe = Mutex::new(std::collections::VecDeque::from(scribe));
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let queue = if body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|system| system.starts_with(SCRIBE))
+            {
+                &scribe
+            } else {
+                &main
+            };
+            queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    server
+}
+
+impl Koda {
+    /// The session's background agents, once one is listed with `mode`.
+    async fn agents_in(
+        &self,
+        mode: TrustMode,
+    ) -> Vec<koda_client::protocol::background::BackgroundAgent> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let agents = self
+                .client
+                .request::<methods::SessionBackgroundTerminalsList>(BackgroundTerminalsListParams {
+                    session_id: self.session.clone(),
+                })
+                .await
+                .unwrap()
+                .agents;
+            if agents.iter().any(|a| a.mode == mode) {
+                return agents;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no agent in {mode:?}: {agents:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Wait until no background agent runs.
+    async fn agents_done(&self) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let listed = self
+                .client
+                .request::<methods::SessionBackgroundTerminalsList>(BackgroundTerminalsListParams {
+                    session_id: self.session.clone(),
+                })
+                .await
+                .unwrap();
+            if listed.agents.is_empty() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the agent never finished: {listed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// What the scribe's model was told of its calls, at its last request.
+async fn scribe_told(server: &FakeLlmServer) -> Vec<String> {
+    server
+        .chat_messages()
+        .await
+        .into_iter()
+        .rfind(|messages| {
+            messages[0]["content"]
+                .as_str()
+                .is_some_and(|system| system.starts_with(SCRIBE))
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// A background agent started in an Auto session follows the session into
+/// Plan: its next Write is refused as in Plan and its next command runs in
+/// Plan's read-only sandbox, and the list shows it in Plan. Koda departs
+/// from Codex here, whose child keeps the mode it was spawned with, and
+/// follows Claude Code's teammates, which run in the lead's current mode.
+/// Up to 0.8.9 the agent kept the Auto of the turn that started it, and
+/// wrote both files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_agent_follows_its_session_into_plan() {
+    let dir = with_scribe("auto");
+    let written = dir.path().join("project/written.txt");
+    let server = model_with_scribe(vec![
+        koda_test_utils::openai::tool_calls(&[
+            (
+                "call_w",
+                "Write",
+                json!({"file_path": written, "content": "x"}),
+            ),
+            (
+                "call_b",
+                "Bash",
+                json!({"command": "printf x > touched.txt"}),
+            ),
+        ]),
+        text("Done."),
+    ])
+    .await;
+    // The scribe's first reply waits until the session is in Plan.
+    let gate = server.gate(SCRIBE).await;
+    let mut config = config(&server);
+    config.base_url = gate.url();
+    let mut koda = Koda::start_in(config, dir).await;
+    koda.turn("Have the scribe write the report").await;
+    koda.until("turn/completed").await;
+    let agents = koda.agents_in(TrustMode::Auto).await;
+    assert_eq!(agents.len(), 1, "{agents:?}");
+
+    koda.update(None, Some(TrustMode::Plan)).await.unwrap();
+    assert_eq!(koda.settings_updated().await.mode, TrustMode::Plan);
+    koda.agents_in(TrustMode::Plan).await;
+    gate.release();
+    koda.agents_done().await;
+
+    // The two calls' results, in the order they ended.
+    let told = scribe_told(&server).await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told.iter()
+            .any(|result| result == koda_core::trust::PLAN_BLOCKED_MESSAGE),
+        "the Write wasn't refused as in Plan: {told:?}"
+    );
+    assert!(
+        told.iter().any(
+            |result| result.contains("Operation not permitted") || result.contains("Read-only")
+        ),
+        "the command didn't run in Plan's sandbox: {told:?}"
+    );
+    assert!(!written.exists(), "{told:?}");
+    assert!(!koda.project.join("touched.txt").exists(), "{told:?}");
+    koda.client.shutdown().await;
+}
+
+/// A switch back to Auto gives a running agent back no more than it started
+/// with: an agent declared Plan stays Plan in a session switched Auto, Plan,
+/// Auto, and the list says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_back_to_auto_never_widens_a_plan_agent() {
+    let dir = with_scribe("plan");
+    let written = dir.path().join("project/written.txt");
+    let server = model_with_scribe(vec![
+        tool_call(
+            "call_w",
+            "Write",
+            json!({"file_path": written, "content": "x"}),
+        ),
+        text("Done."),
+    ])
+    .await;
+    let gate = server.gate(SCRIBE).await;
+    let mut config = config(&server);
+    config.base_url = gate.url();
+    let mut koda = Koda::start_in(config, dir).await;
+    koda.turn("Have the scribe write the report").await;
+    koda.until("turn/completed").await;
+    koda.agents_in(TrustMode::Plan).await;
+
+    for mode in [TrustMode::Plan, TrustMode::Auto] {
+        koda.update(None, Some(mode)).await.unwrap();
+        assert_eq!(koda.settings_updated().await.mode, mode);
+    }
+    let agents = koda.agents_in(TrustMode::Plan).await;
+    assert_eq!(agents[0].mode, TrustMode::Plan, "{agents:?}");
+    gate.release();
+    koda.agents_done().await;
+
+    let told = scribe_told(&server).await;
+    assert_eq!(told, [koda_core::trust::PLAN_BLOCKED_MESSAGE]);
+    assert!(!written.exists());
+    koda.client.shutdown().await;
+}
+
+/// A call that waited for its approval while the session switched to Plan
+/// isn't run on the yes: Plan refuses it, as it would have refused it had
+/// it come after the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_approved_after_a_switch_to_plan_is_refused() {
+    let server = model_with_scribe(vec![asked_write("call_a", "asked.txt"), text("Done.")]).await;
+    // The scribe asks only once the main turn has ended, so the switch
+    // applies at once.
+    let gate = server.gate(SCRIBE).await;
+    let mut config = config(&server);
+    config.base_url = gate.url();
+    let mut koda = Koda::start_in(config, with_scribe("auto")).await;
+    koda.turn("Have the scribe write the report").await;
+    koda.until("turn/completed").await;
+    gate.release();
+    let asked = koda.request().await;
+    let ServerRequest::ToolCallApproval { id, .. } = &asked else {
+        panic!("expected an approval, got {asked:?}");
+    };
+
+    koda.update(None, Some(TrustMode::Plan)).await.unwrap();
+    assert_eq!(koda.settings_updated().await.mode, TrustMode::Plan);
+    koda.answer(id, json!({"decision": "accept"})).await;
+    koda.agents_done().await;
+
+    let told = scribe_told(&server).await;
+    assert_eq!(told, [koda_core::trust::PLAN_BLOCKED_MESSAGE]);
+    assert!(!koda.project.join("asked.txt").exists());
+    koda.client.shutdown().await;
+}
+
 /// `agent/list` names the sub-agents the model can call: Koda's own, the
 /// user's and the project's, a project's `.koda/agents/` winning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

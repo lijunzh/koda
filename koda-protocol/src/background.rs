@@ -75,6 +75,11 @@ pub struct BackgroundAgent {
     /// run has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The mode its next tool call runs in: its own trust (its declared
+    /// trust, clamped to the mode it was started or continued in), or the
+    /// session's mode when that is stricter. A session switched to Plan
+    /// shows its agents in Plan; switched back, each returns to its own.
+    pub mode: crate::state::TrustMode,
 }
 
 /// `session/backgroundTerminals/terminate`: stop one, and whatever it

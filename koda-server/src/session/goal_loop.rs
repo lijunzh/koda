@@ -86,7 +86,7 @@ impl SessionTask {
 
     /// Whether Koda may start a turn on the goal by itself now.
     pub(super) fn goal_may_run(&self) -> bool {
-        self.config.goals && !self.held && self.session.mode != koda_core::trust::TrustMode::Plan
+        self.config.goals && !self.held && self.session.mode() != koda_core::trust::TrustMode::Plan
     }
 
     /// The session's goal, if it is active.

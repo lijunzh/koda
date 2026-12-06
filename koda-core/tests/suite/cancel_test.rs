@@ -128,6 +128,7 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
         prompt_parts: None,
         pending_images: None,
         mode: koda_core::trust::TrustMode::Auto,
+        follows: None,
         sink: &sink,
         cancel,
         cmd_rx: &mut cmd_rx,

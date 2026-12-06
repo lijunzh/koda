@@ -55,7 +55,7 @@ async fn make_session(env: &Env, provider: Box<dyn LlmProvider>) -> (KodaSession
         agent,
         db: env.db.clone(),
         provider,
-        mode: TrustMode::Auto,
+        mode: koda_core::trust::new_shared_trust(TrustMode::Auto),
         cancel: cancel.clone(),
         title_set: false,
         proxy: None,
@@ -594,7 +594,7 @@ async fn each_turn_stores_the_context_it_ran_with() {
     switched.model_settings.reasoning_effort = Some("high".into());
     let provider = Box::new(MockProvider::new(vec![MockResponse::Text("two".into())]));
     let (mut session, _cancel) = make_session(&env, provider).await;
-    session.mode = TrustMode::Plan;
+    session.set_mode(TrustMode::Plan);
     session
         .run_turn_as(
             "t2".into(),

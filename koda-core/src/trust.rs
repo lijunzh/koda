@@ -198,6 +198,52 @@ pub fn cycle_trust(shared: &SharedTrustMode) -> TrustMode {
     next
 }
 
+/// The mode a background agent's tool calls run in: the stricter of its own
+/// trust and its session's mode now.
+///
+/// A background agent outlives the turn that started it, so the session's
+/// mode can change under it. Its own trust is its declared trust clamped to
+/// the mode of the turn that started it (or continued it), and it never
+/// widens; the session's mode is read at each call's approval gate. So a
+/// switch to Plan reaches a running agent at its next call, and a switch
+/// back to Auto gives it back no more than it started with.
+///
+/// This departs from Codex, whose child keeps the approval policy and
+/// sandbox it was spawned with (`agent/child_config.rs`), and follows
+/// Claude Code, whose agent-team teammates run in the lead's current mode.
+/// It only ever narrows: someone who switches to Plan expects nothing in
+/// the session to write from then on, background agents included.
+#[derive(Debug, Clone)]
+pub struct FollowedMode {
+    own: SharedTrustMode,
+    session: Option<SharedTrustMode>,
+}
+
+impl FollowedMode {
+    /// `own` until set otherwise, under `session`'s mode when there is one.
+    pub fn new(own: TrustMode, session: Option<SharedTrustMode>) -> Self {
+        Self {
+            own: new_shared_trust(own),
+            session,
+        }
+    }
+
+    /// The mode a call that starts now runs in.
+    pub fn now(&self) -> TrustMode {
+        let own = read_trust(&self.own);
+        match &self.session {
+            Some(session) => TrustMode::clamp(read_trust(session), own),
+            None => own,
+        }
+    }
+
+    /// The agent's own trust, as a run of it starts: its declared trust
+    /// clamped to the mode it was started or continued in.
+    pub fn set_own(&self, mode: TrustMode) {
+        set_trust(&self.own, mode);
+    }
+}
+
 // ── Tool Approval Decision ──────────────────────────────────
 
 /// What the trust system decides for a given tool call.
@@ -851,6 +897,34 @@ pub fn session_allow_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A background agent's call runs in the stricter of its own trust and
+    /// its session's mode now: a switch to Plan reaches it, a switch back
+    /// gives it back its own and no more, and without a session it keeps
+    /// its own.
+    #[test]
+    fn a_followed_mode_is_the_stricter_of_its_own_and_the_session_s() {
+        use TrustMode::{Auto, Plan};
+        for (own, session, expected) in [
+            (Auto, Some(Auto), Auto),
+            (Auto, Some(Plan), Plan),
+            (Plan, Some(Auto), Plan),
+            (Plan, Some(Plan), Plan),
+            (Auto, None, Auto),
+            (Plan, None, Plan),
+        ] {
+            let shared = session.map(new_shared_trust);
+            let followed = FollowedMode::new(own, shared.clone());
+            assert_eq!(followed.now(), expected, "own {own:?}, session {session:?}");
+            // Read at each call: the session's later switch is seen.
+            if let Some(shared) = &shared {
+                set_trust(shared, Plan);
+                assert_eq!(followed.now(), Plan, "own {own:?}, switched to Plan");
+                set_trust(shared, Auto);
+                assert_eq!(followed.now(), own, "own {own:?}, switched back to Auto");
+            }
+        }
+    }
 
     // ── Mode tests ──
 

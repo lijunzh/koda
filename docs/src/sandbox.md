@@ -233,8 +233,31 @@ too. Its sandbox is composed over the parent's in the mode the parent runs
 in, so a session built for Plan and switched to Auto hands its children
 Auto's, and no mode its commands run in widens it. A blocking child runs
 inside its caller's turn, whose mode can't change before the turn ends (a
-mode chosen meanwhile applies from the next turn); a background child keeps
-the mode of the turn that started it.
+mode chosen meanwhile applies from the next turn).
+
+A background child outlives that turn, so the session's mode can change
+under it. It follows the session to a stricter mode, never to a looser one:
+each of its tool calls is judged and sandboxed in the stricter of its own
+trust (its declared trust, clamped to the mode it was started or continued
+in) and the session's mode as that call starts. Switch the session to Plan
+and a running background agent's next `Write` is refused and its next
+command runs read-only; switch back to Auto and it returns to its own trust,
+and no further: an agent declared Plan, or started from a Plan session,
+stays Plan. A call already running when the mode changes finishes as it
+started, as Claude Code's mode applies from the next action; a call waiting
+for your approval is judged again in the new mode when you answer, so one
+Plan refuses isn't run on a yes. `SendMessage` to a finished agent starts
+its next run clamped to the session's mode at that time. The session's mode
+counts once the session has taken it: a switch made while the main turn runs
+applies, there and to background agents, when that turn ends. The
+background list (the TUI's panel, the app's Background tasks) shows each
+agent's mode, `Plan` or `Auto`.
+
+This departs from Codex, whose child keeps the approval policy and sandbox
+it was spawned with and is only ever sent a new service tier. It follows
+Claude Code, whose agent-team teammates run in the lead's current mode: when
+you switch a session to Plan you expect nothing in it to write from then on,
+background agents included.
 
 Within that clamp, a sub-agent's calls go through the same rules as the main
 agent's and its commands through the same proxy, and what would ask asks in

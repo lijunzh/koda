@@ -837,13 +837,14 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// persistence and early-return on interruption.
 ///
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
-/// itself is stopped there ([`ReplyRepetition`]).
+/// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
+/// call let through now runs in, read again for each call.
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
     tools: &ToolRegistry,
-    mode: TrustMode,
+    mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
 ) -> StreamResult {
@@ -947,6 +948,9 @@ async fn collect_stream(
                 }
                 let args: serde_json::Value =
                     serde_json::from_str(&tc.arguments).unwrap_or_default();
+                // A background agent's call runs in its session's mode as it
+                // is now, if that is stricter ([`crate::trust::FollowedMode`]).
+                let mode = mode();
                 let is_read_only = !tools.catalog().is_mutating_call(&tc.function_name, &args);
                 let is_auto_approved = !matches!(
                     crate::trust::check_tool(&tc.function_name, &args, mode, Some(project_root),),
@@ -971,8 +975,18 @@ async fn collect_stream(
                     // what their model requests used, as when dispatched
                     // later.
                     let started = std::time::Instant::now();
+                    // In the mode it was let through in, under that mode's
+                    // sandbox, as a call dispatched later runs.
                     let r = tools
-                        .execute(&tc.function_name, &tc.arguments, Some((sink, &tc.id)), None)
+                        .execute_in(
+                            &tc.function_name,
+                            &tc.arguments,
+                            Some((sink, &tc.id)),
+                            None,
+                            sink.can_ask(),
+                            mode,
+                            crate::tools::CallApproval::default(),
+                        )
                         .await;
                     let ran = crate::tool_dispatch::Ran {
                         exit_code: r.exit_code,
@@ -1121,8 +1135,12 @@ pub struct InferenceContext<'a> {
     /// Images sent with the prompt: stored on its message as the turn
     /// starts, then sent from the history like the rest of it.
     pub pending_images: Option<Vec<ImageData>>,
-    /// Current trust mode.
+    /// The mode the turn runs in.
     pub mode: TrustMode,
+    /// A background agent's mode as its session's changes: its calls run in
+    /// the stricter of `mode` and the session's mode at each call
+    /// ([`crate::trust::FollowedMode`]). `None` for every other turn.
+    pub follows: Option<crate::trust::FollowedMode>,
     /// Event sink for streaming output to the client.
     pub sink: &'a dyn EngineSink,
     /// Cancellation token for graceful interruption.
@@ -1334,6 +1352,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         prompt_parts,
         pending_images,
         mode,
+        follows,
         sink,
         cancel,
         cmd_rx,
@@ -1390,7 +1409,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // 11–13 explicit args. Reconstructed each turn (`mode` can change
     // between turns), but borrows the same long-lived locals from the
     // destructure above.
-    let turn_ctx = crate::turn_context::TurnContext::new(
+    let mut turn_ctx = crate::turn_context::TurnContext::new(
         project_root,
         config,
         db,
@@ -1403,6 +1422,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         tools,
         session_allows,
     );
+    turn_ctx.follows = follows.as_ref();
     // Phase E of #996: top-level inference has no spawner identity —
     // bg-task tools see the global scope. Sub-agents construct their
     // own `ToolExecutionContext` with `Some(parent_spawner)` inside
@@ -1424,6 +1444,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         tool_defs,
         prompt_parts,
         mode,
+        follows: follows.as_ref(),
         sink,
         cancel: &cancel,
         output_schema,
@@ -1583,6 +1604,9 @@ struct LoopEnv<'a> {
     tool_defs: &'a [ToolDefinition],
     prompt_parts: Option<&'a crate::context_usage::PromptParts>,
     mode: TrustMode,
+    /// A background agent's mode as its session's changes
+    /// ([`InferenceContext::follows`]).
+    follows: Option<&'a crate::trust::FollowedMode>,
     sink: &'a dyn EngineSink,
     cancel: &'a CancellationToken,
     output_schema: Option<&'a serde_json::Value>,
@@ -2095,7 +2119,7 @@ async fn read_reply(
         sink,
         cancel,
         tools,
-        mode,
+        || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
     )
@@ -2626,10 +2650,19 @@ async fn run_tools(
         db,
         session_id,
         tools,
-        mode,
         sink,
         ..
     } = *env;
+    // The batch runs in the mode it starts in: a background agent's
+    // session may have switched to a stricter one since its last batch.
+    // Calls run one at a time read it again, each as it starts
+    // ([`crate::tool_dispatch::execute_tools_sequential`]).
+    let batch_turn = turn_ctx.now();
+    let mode = batch_turn.mode;
+    let tool_ctx = crate::turn_context::ToolExecutionContext {
+        turn: &batch_turn,
+        ..tool_ctx
+    };
     let tool_calls = &reply.tool_calls;
     let eager_results = &reply.eager_results;
     st.made_tool_calls = true;
@@ -2943,7 +2976,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
-            TrustMode::Auto,
+            || TrustMode::Auto,
             tmp.path(),
             true,
         )
@@ -3075,7 +3108,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
-            TrustMode::Auto,
+            || TrustMode::Auto,
             tmp.path(),
             true,
         )
@@ -3116,7 +3149,7 @@ mod tests {
                 &sink,
                 &cancel,
                 &tools,
-                TrustMode::Auto,
+                || TrustMode::Auto,
                 tmp.path(),
                 true,
             )
@@ -3204,7 +3237,7 @@ mod tests {
             sink.as_ref(),
             &cancel,
             &tools,
-            TrustMode::Auto,
+            || TrustMode::Auto,
             tmp.path(),
             true,
         )

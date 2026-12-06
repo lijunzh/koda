@@ -782,13 +782,23 @@ pub(crate) async fn execute_tools_sequential(
     let TurnContext {
         project_root,
         tools,
-        mode,
         sink,
         ref cancel,
         session_allows,
         ..
     } = *ctx;
     for (i, tc) in tool_calls.iter().enumerate() {
+        // Each call is let through, and runs, in the mode it starts in: a
+        // background agent's session may have switched to a stricter one
+        // while an earlier call ran or asked ([`crate::trust::FollowedMode`]).
+        // A call already running when it switches finishes as it started,
+        // as Claude Code's mode applies from the next action.
+        let call_turn = ctx.now();
+        let mode = call_turn.mode;
+        let tx = ToolExecutionContext {
+            turn: &call_turn,
+            ..tx
+        };
         // Check for interrupt before each tool
         if cancel.is_cancelled() {
             sink.emit(EngineEvent::Warn {
@@ -977,7 +987,7 @@ pub(crate) async fn execute_tools_sequential(
                         tool_name: tc.function_name.clone(),
                         detail,
                         command,
-                        preview: diff_preview,
+                        preview: diff_preview.clone(),
                         effect,
                         allow_for_session: session_key.is_some(),
                         grant_root,
@@ -1008,7 +1018,7 @@ pub(crate) async fn execute_tools_sequential(
                         &tc.function_name,
                         &detail,
                         command,
-                        diff_preview,
+                        diff_preview.clone(),
                         effect,
                         session_key.is_some(),
                         grant_root,
@@ -1055,6 +1065,46 @@ pub(crate) async fn execute_tools_sequential(
             }
         }
 
+        // A background agent's session may have switched to a stricter mode
+        // while the call waited for its answer: it runs in that mode, and
+        // isn't run at all if that mode refuses it, whatever the answer.
+        let answered_turn;
+        let tx = match ctx.follows.map(crate::trust::FollowedMode::now) {
+            Some(now) if asked && now < mode => {
+                let approval = trust::check_tool_with_registry(
+                    &tc.function_name,
+                    &parsed_args,
+                    now,
+                    Some(project_root),
+                    tools,
+                );
+                if approval == ToolApproval::Blocked {
+                    sink.emit(EngineEvent::ActionBlocked {
+                        tool_call_id: tc.id.clone(),
+                        tool_name: tc.function_name.clone(),
+                        detail: tools::describe_action(&tc.function_name, &parsed_args),
+                        preview: diff_preview,
+                    });
+                    record_unrun_call(
+                        tc,
+                        crate::trust::PLAN_BLOCKED_MESSAGE,
+                        ToolOutcome::Declined,
+                        ctx,
+                    )
+                    .await?;
+                    continue;
+                }
+                answered_turn = TurnContext {
+                    mode: now,
+                    ..call_turn.clone()
+                };
+                ToolExecutionContext {
+                    turn: &answered_turn,
+                    ..tx
+                }
+            }
+            _ => tx,
+        };
         let tx = if asked { tx.confirmed() } else { tx };
         let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
             match crate::inference_helpers::finish_unless_cancelled(

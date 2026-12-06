@@ -1035,7 +1035,8 @@ impl SessionTask {
             self.session.update_provider(&next);
         }
         if let Some(asked) = params.mode {
-            self.session.mode = asked;
+            // The session's background agents see it at their next call.
+            self.session.set_mode(asked);
             self.session
                 .db
                 .set_session_mode(&id, asked.as_str())
@@ -1079,7 +1080,7 @@ impl SessionTask {
     /// Send `session/settings/updated` with the settings as they are now.
     fn report_settings(&self) {
         let settings =
-            crate::settings::report(&self.config, self.alias.as_deref(), self.session.mode);
+            crate::settings::report(&self.config, self.alias.as_deref(), self.session.mode());
         self.sink.notify(ServerNotification::SessionSettingsUpdated(
             SessionSettingsUpdatedNotification {
                 session_id: self.session.id.clone(),
@@ -1289,8 +1290,8 @@ impl SessionTask {
             let mode = core_mode(mode);
             // Said like any other change of settings: another client of
             // the session shows its mode too.
-            let changed = mode != self.session.mode;
-            self.session.mode = mode;
+            let changed = mode != self.session.mode();
+            self.session.set_mode(mode);
             if changed {
                 self.report_settings();
             }
