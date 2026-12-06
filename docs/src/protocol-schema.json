@@ -228,6 +228,61 @@
       ],
       "type": "object"
     },
+    "BackgroundAgentEndedNotification": {
+      "description": "`session/backgroundTerminals/agentEnded`: a background agent's run ended,\nsent as it ends, before the `changed` that drops it from the list, as\nClaude Code's `task_notification` (completed, failed or stopped) comes\nbefore its `background_tasks_changed`. The model is told of a finish at\nits next step, or in a turn Koda starts for it; a stopped agent isn't\ntold. Not `exited`, which says the model is being told of a process and\nnames the turn telling it. Codex's nearest is a `subAgentActivity` item\nin the parent thread.",
+      "properties": {
+        "agentId": {
+          "description": "Its id, as `list` gave it.",
+          "type": "string"
+        },
+        "agentName": {
+          "description": "Which agent it is (`explore`, `task`, ...).",
+          "type": "string"
+        },
+        "agentSessionId": {
+          "description": "Its own session, where the run's turn is; absent if it ended before\nit had one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session that started it.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/BackgroundAgentStatus",
+          "description": "How it ended."
+        }
+      },
+      "required": [
+        "sessionId",
+        "agentId",
+        "agentName",
+        "status"
+      ],
+      "type": "object"
+    },
+    "BackgroundAgentStatus": {
+      "description": "How a background agent ended.",
+      "oneOf": [
+        {
+          "const": "completed",
+          "description": "It finished with an answer.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It ended with an error.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The model, a client or Koda stopped it.",
+          "type": "string"
+        }
+      ]
+    },
     "BackgroundTerminal": {
       "description": "A background process that is still running.",
       "properties": {
@@ -287,6 +342,39 @@
       "required": [
         "processId",
         "command"
+      ],
+      "type": "object"
+    },
+    "BackgroundTerminalsChangedNotification": {
+      "description": "`session/backgroundTerminals/changed`: what `list` would answer now, sent\nwhenever that changes: a process or agent starts or ends, an agent's\nsession, mode or wait for an approval changes, or `waiting` flips. A\nburst of changes sends one. Also sent to a client right after it joins\nan open session, so it learns what runs without waiting for the next\nchange. The whole set each time, to replace what the client had, as\nClaude Code's `background_tasks_changed` does; Codex has no\nnotification for its background terminals.",
+      "properties": {
+        "agents": {
+          "description": "The model's background agents still running, oldest first. Koda's\nown; Claude Code lists its background agents beside its background\ncommands. `terminate` stops one by its `agentId`, and `clean` stops\nthem with the processes.",
+          "items": {
+            "$ref": "#/$defs/BackgroundAgent"
+          },
+          "type": "array"
+        },
+        "data": {
+          "description": "The running processes.",
+          "items": {
+            "$ref": "#/$defs/BackgroundTerminal"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        },
+        "waiting": {
+          "default": false,
+          "description": "Whether the session will start a turn by itself for the model's\nbackground commands: one is still running, or has ended and the\nmodel hasn't been told yet. A sub-agent's commands don't count, nor\ndo processes an ordinary command left running.\nKoda's own; `koda exec` waits while it's true, as `claude -p` waits\nfor background work.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "data"
       ],
       "type": "object"
     },
@@ -8165,6 +8253,16 @@
     "session/archived": {
       "params": {
         "$ref": "#/$defs/SessionArchivedNotification"
+      }
+    },
+    "session/backgroundTerminals/agentEnded": {
+      "params": {
+        "$ref": "#/$defs/BackgroundAgentEndedNotification"
+      }
+    },
+    "session/backgroundTerminals/changed": {
+      "params": {
+        "$ref": "#/$defs/BackgroundTerminalsChangedNotification"
       }
     },
     "session/backgroundTerminals/exited": {

@@ -144,6 +144,11 @@ server_notifications! {
     /// Code's prompt suggestions.
     SessionPromptSuggestion => "session/promptSuggestion" (crate::turn::SessionPromptSuggestionNotification),
     SessionBackgroundTerminalsExited => "session/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
+    /// The session's background processes and agents, whole, after they
+    /// changed, or for a client that has just joined.
+    SessionBackgroundTerminalsChanged => "session/backgroundTerminals/changed" (crate::background::BackgroundTerminalsChangedNotification),
+    /// A background agent ended: completed, failed or stopped.
+    SessionBackgroundTerminalsAgentEnded => "session/backgroundTerminals/agentEnded" (crate::background::BackgroundAgentEndedNotification),
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.
     FsChanged => "fs/changed" (crate::fs::FsChangedNotification),

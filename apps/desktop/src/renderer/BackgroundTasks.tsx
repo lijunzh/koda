@@ -9,12 +9,23 @@
 // Koda's server lists only what still runs (commands, and sub-agents the
 // model sent to the background), so what finished is kept here, while the
 // app runs: a task that leaves the list has finished, with the exit code
-// `session/backgroundTerminals/exited` gave, or stopped from here. The
-// session's view keeps watching (`useBackgroundTracking`) whether the pane
-// is open or not.
+// `session/backgroundTerminals/exited` gave, the status an agent's
+// `agentEnded` gave, or stopped from here. The server sends the whole list
+// each time it changes (`session/backgroundTerminals/changed`), as Claude
+// Code's `background_tasks_changed` carries its live set, and once more to
+// a window that joins the session; the app lists it itself only when it
+// opens the session or gets its connection back. The session's view keeps
+// watching (`useBackgroundTracking`) whether the pane is open or not.
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { BackgroundTerminalsListResponse, TrustMode } from '../protocol/types.gen';
+import type {
+  BackgroundAgentEndedNotification,
+  BackgroundTerminalsChangedNotification,
+  BackgroundTerminalsExitedNotification,
+  BackgroundTerminalsListResponse,
+  TrustMode,
+} from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
+import { useReconnects } from './reconnects';
 import { ChevronDownIcon, ChevronRightIcon, TrashIcon } from './Icons';
 import { workedFor } from './transcript';
 import { EmptyPane } from './EmptyPane';
@@ -48,13 +59,16 @@ export function modeLabel(mode: TrustMode): string {
 
 export interface FinishedTask extends Task {
   endedAt: number;
-  /** How it ended: an exit code, stopped from here, or gone from the list. */
-  ending: { kind: 'exit'; code: number | null } | { kind: 'stopped' } | { kind: 'done' };
+  /**
+   * How it ended: an exit code, stopped (from here, or as the server said of
+   * an agent), an agent's run that failed, or gone from the list.
+   */
+  ending: { kind: 'exit'; code: number | null } | { kind: 'stopped' } | { kind: 'failed' } | { kind: 'done' };
 }
 
-/** Whether a finished task failed: a non-zero exit, or ended by a signal. */
+/** Whether a finished task failed: a non-zero exit, ended by a signal, or an agent's error. */
 export function failed(task: FinishedTask): boolean {
-  return task.ending.kind === 'exit' && task.ending.code !== 0;
+  return (task.ending.kind === 'exit' && task.ending.code !== 0) || task.ending.kind === 'failed';
 }
 
 /** What a finished task's row says at the right. */
@@ -159,7 +173,7 @@ function endings(sessionId: string) {
   return map;
 }
 
-/** Read the list again, now. */
+/** Read the list now: once as the session opens, or the connection comes back. */
 function refresh(sessionId: string) {
   call('session/backgroundTerminals/list', { sessionId }).then(
     (list) => update(sessionId, runningTasks(list), endings(sessionId)),
@@ -167,40 +181,46 @@ function refresh(sessionId: string) {
   );
 }
 
-/** Stop a running task from here: it finishes as stopped. */
+/** Stop a running task from here: it finishes as stopped, when the server's list drops it. */
 export function stopTask(sessionId: string, task: Task) {
   endings(sessionId).set(task.id, { kind: 'stopped' });
-  void call('session/backgroundTerminals/terminate', { sessionId, processId: task.id }).finally(() => refresh(sessionId));
+  void call('session/backgroundTerminals/terminate', { sessionId, processId: task.id }).catch(() => {});
 }
 
 /**
- * Keep the session's tasks current while it is open: read at once, and
- * again when a turn or an item ends, a background process exits, or the
- * session's settings change (a new mode reaches its background agents).
+ * Take what the server says of session `sessionId`'s background work from
+ * `batch`: how processes exited and agents ended, then each whole list,
+ * which replaces what was running. The server sends an agent's end before
+ * the list that drops it, as Claude Code does.
+ */
+export function applyMessages(sessionId: string, batch: RpcMessage[], now = Date.now()) {
+  for (const m of batch) {
+    if ((m.params as { sessionId?: string } | undefined)?.sessionId !== sessionId) continue;
+    if (m.method === 'session/backgroundTerminals/exited') {
+      const exited = m.params as BackgroundTerminalsExitedNotification;
+      for (const exit of exited.data) endings(sessionId).set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
+    } else if (m.method === 'session/backgroundTerminals/agentEnded') {
+      const ended = m.params as BackgroundAgentEndedNotification;
+      endings(sessionId).set(ended.agentId, ended.status === 'completed' ? { kind: 'done' } : { kind: ended.status });
+    } else if (m.method === 'session/backgroundTerminals/changed') {
+      update(sessionId, runningTasks(m.params as BackgroundTerminalsChangedNotification), endings(sessionId), now);
+    }
+  }
+}
+
+/**
+ * Keep the session's tasks current while it is open: listed once as it
+ * opens and each time the connection comes back, then kept by the server's
+ * `changed`, `exited` and `agentEnded`. Nothing is asked again on its own
+ * events.
  */
 export function useBackgroundTracking(sessionId: string, enabled: boolean) {
+  const reconnects = useReconnects();
   useEffect(() => {
     if (!enabled) return;
     refresh(sessionId);
-    return window.koda.onMessages((batch: RpcMessage[]) => {
-      let mine = false;
-      for (const m of batch) {
-        const p = m.params as { sessionId?: string; data?: Array<{ processId: string; exitCode?: number | null }> } | undefined;
-        if (p?.sessionId !== sessionId) continue;
-        if (m.method === 'session/backgroundTerminals/exited') {
-          for (const exit of p.data ?? []) endings(sessionId).set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
-        }
-        if (
-          m.method === 'item/completed' ||
-          m.method === 'turn/completed' ||
-          m.method === 'session/backgroundTerminals/exited' ||
-          m.method === 'session/settings/updated'
-        )
-          mine = true;
-      }
-      if (mine) refresh(sessionId);
-    });
-  }, [sessionId, enabled]);
+    return window.koda.onMessages((batch: RpcMessage[]) => applyMessages(sessionId, batch));
+  }, [sessionId, enabled, reconnects]);
 }
 
 /** The trash at the tab row's right, while Background tasks is in front. */

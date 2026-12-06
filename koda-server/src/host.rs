@@ -585,6 +585,10 @@ impl Host {
                     let _ = reply.send(Err(archived));
                     return;
                 }
+                if let Err(owned) = self.refuse_sub_agent(&session_id).await {
+                    let _ = reply.send(Err(owned));
+                    return;
+                }
                 // Without a folder, the session's own, as Codex's
                 // `thread/resume` falls back to the thread's stored cwd: a
                 // client that resumes by id (the desktop app) gets the
@@ -1657,14 +1661,22 @@ impl Host {
     /// or still open: laid over the stored turns as a join gets them, as
     /// Codex's `thread/read` merges a thread's active turn.
     async fn session_turns(&self, id: &str) -> Result<Vec<koda_protocol::turn::Turn>, ErrorObject> {
-        let (open, live) = self.settle(id).await;
+        let (open, mut live) = self.settle(id).await;
         // A sub-agent's session isn't open here, but its run's turn may
-        // still be going on in the session that started it.
+        // still be going on in the session that started it: laid over the
+        // stored turns the same way, with the items still open, so a
+        // client that comes to a running sub-agent late has its turn so
+        // far and follows the rest live. Neither Codex nor Claude Code
+        // replays a child's history to a late client; Codex's TUI reads a
+        // child thread with `thread/read`, which is what this serves.
         let running = open
             || self
                 .sub_agents_of(id)
                 .await
                 .is_ok_and(|agents| agents.session_running(id));
+        if running && !open {
+            live = self.child_turn(id).await;
+        }
         let mut turns = crate::history::turns(&self.context.db, id, running)
             .await
             .map_err(history_error)?;
@@ -1672,6 +1684,29 @@ impl Host {
             live.over(&mut turns);
         }
         Ok(turns)
+    }
+
+    /// The turn of sub-agent session `id`'s run going on in the open
+    /// session that started it, once what it has sent is stored.
+    async fn child_turn(&self, id: &str) -> Option<crate::live_turn::LiveTurn> {
+        use koda_state::session_store::SessionStore;
+        let parent = self
+            .context
+            .db
+            .get_session(id)
+            .await
+            .ok()
+            .flatten()?
+            .parent_session_id?;
+        let commands = self.sessions.lock().await.get(&parent).cloned()?;
+        let (done, turn) = oneshot::channel();
+        commands
+            .send(crate::session::SessionCommand::ChildTurn {
+                child: id.to_string(),
+                done,
+            })
+            .ok()?;
+        turn.await.ok().flatten()
     }
 
     /// `session/read`: a stored session as `session/list` gives it, with its
@@ -1947,6 +1982,36 @@ impl Host {
             )));
         }
         Ok(())
+    }
+
+    /// Refuse to open sub-agent session `id` as a session of its own while
+    /// the session that started it is open: that session's agents table
+    /// runs the sub-agent on it, now or when the model messages it again,
+    /// and opening it would put a second engine on the same history
+    /// (neither seeing the other's turns, both writing) while every
+    /// message of it went to the parent's clients, not the client that
+    /// opened it. Its turns are read with `session/read`, and a running
+    /// one takes text with `turn/steer`, as Claude Code continues a
+    /// sub-agent only through the agent that started it. Once the parent
+    /// has closed, it opens as any stored session does.
+    async fn refuse_sub_agent(&self, id: &str) -> Result<(), ErrorObject> {
+        use koda_state::session_store::SessionStore;
+        let parent = self
+            .context
+            .db
+            .get_session(id)
+            .await
+            .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?
+            .and_then(|stored| stored.parent_session_id);
+        match parent {
+            Some(parent) if self.sessions.lock().await.contains_key(&parent) => {
+                Err(invalid(format!(
+                    "session {id} is a sub-agent's, run by session {parent}, which is open: \
+                     read it with session/read, and steer a run of it with turn/steer"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `session/archive`: archive session `id` and the sessions of the

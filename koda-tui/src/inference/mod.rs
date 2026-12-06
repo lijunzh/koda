@@ -100,18 +100,9 @@ impl TurnStop {
 
     /// `/stop` during the turn: stop the session's background processes,
     /// which the turn's own interruption leaves running.
-    pub(crate) async fn stop_background(
-        &self,
-        buffer: &mut crate::scroll_buffer::ScrollBuffer,
-        tracker: &mut crate::child_activity::ChildActivityTracker,
-    ) {
-        crate::tui_context::background::stop_background(
-            &self.requests,
-            &self.session_id,
-            buffer,
-            tracker,
-        )
-        .await;
+    pub(crate) async fn stop_background(&self, buffer: &mut crate::scroll_buffer::ScrollBuffer) {
+        crate::tui_context::background::stop_background(&self.requests, &self.session_id, buffer)
+            .await;
     }
 
     /// `/goal` during the turn: an interrupt stops only the turn, so this is

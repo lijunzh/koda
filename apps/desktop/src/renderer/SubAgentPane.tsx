@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react';
 import { call, type RpcMessage } from './bridge';
 import { Conversation } from './Conversation';
 import type { Task } from './BackgroundTasks';
-import { fromSession, runningTurn, type TranscriptState, type View, withEvents } from './transcript';
+import { fromSession, overRead, runningTurn, type TranscriptState, type View, withEvents } from './transcript';
 
 interface Props {
   task: Task;
@@ -23,8 +23,9 @@ export function SubAgentPane({ task, view }: Props) {
   const [text, setText] = useState('');
   const [sent, setSent] = useState<string | null>(null);
 
-  // Its turns as stored, then as they go on: its session's messages reach
-  // this window with its parent's.
+  // Its turns as they stand (a running one's items so far, open ones
+  // included), then as they go on: its session's messages reach this
+  // window with its parent's.
   useEffect(() => {
     if (!sessionId) return;
     let queued: RpcMessage[] = [];
@@ -36,7 +37,8 @@ export function SubAgentPane({ task, view }: Props) {
       });
     });
     void call('session/read', { sessionId, includeTurns: true }).then(
-      (answer) => setTranscript(withEvents(fromSession(answer.session), queued)),
+      // The read has a running turn's items so far, open ones included.
+      (answer) => setTranscript(overRead(fromSession(answer.session), queued)),
       (e: Error) => setError(e.message),
     );
     return stop;

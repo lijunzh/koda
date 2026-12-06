@@ -859,7 +859,9 @@ impl TuiContext {
             if std::mem::take(&mut self.model_names_stale) {
                 self.refresh_model_names().await;
             }
-            self.refresh_background(false).await;
+            // Once for a session the TUI has just come to; its `changed`
+            // notifications keep the overlay current from then on.
+            self.list_background_once().await;
 
             // ── A turn running in the session when the TUI opened it ──
             if let Some(turn_id) = self.follow_first.take() {

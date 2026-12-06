@@ -50,6 +50,9 @@ pub(super) struct SinkState {
     /// The plan and the turn's diff as last sent, for a client that joins.
     pub(super) last_plan: Option<Outgoing>,
     pub(super) last_diff: Option<Outgoing>,
+    /// The background list as last sent, for a client that joins
+    /// ([`HostSink::background_changed`]).
+    pub(super) last_background: Option<Outgoing>,
     /// Whether a turn is running, by the clients' account of it.
     pub(super) turn_running: bool,
     /// What the session was last said to be doing.
@@ -76,9 +79,16 @@ pub(super) struct SinkState {
 /// thread's turn goes out under its own id: its own projector, and its own
 /// history so the session reads back with its turns.
 pub(crate) struct ChildRun {
+    /// The sub-agent's session.
+    pub(super) session_id: String,
     pub(super) turn_id: String,
     pub(super) projector: EventProjector,
-    pub(super) history: Option<crate::history::HistoryWriter>,
+    /// Shared, so a read can wait for it outside the sink's lock.
+    pub(super) history: Option<Arc<crate::history::HistoryWriter>>,
+    /// Its turn as the clients have been told of it, for a read of its
+    /// session while it runs ([`HostSink::child_turn`]), as the parent's
+    /// own `live_turn` serves a read of an open session.
+    pub(super) live: Option<crate::live_turn::LiveTurn>,
 }
 
 /// A turn's prompt, waiting for the turn to start: its text, the client's
@@ -491,17 +501,22 @@ impl HostSink {
                     },
                 );
                 out.extend(projector.user_message(vec![UserInput::text(prompt)], Vec::new()));
-                let run = ChildRun {
-                    history: self.history.as_ref().map(|h| h.for_session(&session_id)),
+                let mut run = ChildRun {
+                    history: self
+                        .history
+                        .as_ref()
+                        .map(|h| Arc::new(h.for_session(&session_id))),
+                    session_id: session_id.clone(),
                     turn_id,
                     projector,
+                    live: None,
                 };
                 // Its clients are the parent's: told before its first message.
                 let _ = self.events.send(Outgoing::ChildSession {
                     session_id,
                     parent_session_id: self.session_id.clone(),
                 });
-                Self::send_child(state, &run, out, &self.events);
+                Self::send_child(state, &mut run, out, &self.events);
                 state.children.insert(key.to_string(), run);
                 None
             }
@@ -514,7 +529,7 @@ impl HostSink {
                             reason,
                         },
                     );
-                    Self::send_child(state, &run, out, &self.events);
+                    Self::send_child(state, &mut run, out, &self.events);
                 }
                 None
             }
@@ -527,7 +542,7 @@ impl HostSink {
                     let out = run
                         .projector
                         .user_message(vec![UserInput::text(texts.join("\n\n"))], Vec::new());
-                    Self::send_child(state, &run, out, &self.events);
+                    Self::send_child(state, &mut run, out, &self.events);
                     state.children.insert(key.to_string(), run);
                 }
                 None
@@ -540,7 +555,7 @@ impl HostSink {
                             usage: usage.clone(),
                         },
                     );
-                    Self::send_child(state, &run, out, &self.events);
+                    Self::send_child(state, &mut run, out, &self.events);
                     state.children.insert(key.to_string(), run);
                 }
                 Some(EngineEvent::ModelUsage { usage })
@@ -548,7 +563,7 @@ impl HostSink {
             event => match state.children.remove(key) {
                 Some(mut run) => {
                     let out = run.projector.project(None, event);
-                    Self::send_child(state, &run, out, &self.events);
+                    Self::send_child(state, &mut run, out, &self.events);
                     state.children.insert(key.to_string(), run);
                     None
                 }
@@ -562,7 +577,7 @@ impl HostSink {
     /// the parent's turn, plan and diff.
     fn send_child(
         state: &SinkState,
-        run: &ChildRun,
+        run: &mut ChildRun,
         out: Vec<Outgoing>,
         events: &mpsc::UnboundedSender<Outgoing>,
     ) {
@@ -573,8 +588,79 @@ impl HostSink {
             history.record(&out);
         }
         for message in out {
+            crate::live_turn::LiveTurn::observe(&mut run.live, &message);
             let _ = events.send(message);
         }
+    }
+
+    /// The turn of the sub-agent run going on in session `child`, as its
+    /// clients have been told of it, once what the run has sent is stored;
+    /// `None` when no run of it goes on here. A read of the sub-agent's
+    /// session lays it over the stored turns, as a read of an open session
+    /// does with the session's own turn.
+    pub(super) async fn child_turn(&self, child: &str) -> Option<crate::live_turn::LiveTurn> {
+        let (history, live) = {
+            let state = self.lock();
+            let run = state
+                .children
+                .values()
+                .find(|run| run.session_id == child)?;
+            (run.history.clone(), run.live.clone())
+        };
+        // Everything in `live` was queued for storing before it was taken.
+        if let Some(history) = history {
+            history.flush().await;
+        }
+        live
+    }
+
+    /// Send `list`, the session's background work as it now stands, to its
+    /// clients (`session/backgroundTerminals/changed`), and keep it for a
+    /// client that joins. Not stored: it isn't part of a turn.
+    pub(crate) fn background_changed(
+        &self,
+        list: koda_protocol::background::BackgroundTerminalsListResponse,
+    ) {
+        let mut state = self.lock();
+        self.publish(
+            &mut state,
+            vec![Outgoing::Notification(
+                ServerNotification::SessionBackgroundTerminalsChanged(
+                    koda_protocol::background::BackgroundTerminalsChangedNotification {
+                        session_id: self.session_id.clone(),
+                        list,
+                    },
+                ),
+            )],
+        );
+    }
+
+    /// Tell the session's clients a background agent's run ended
+    /// (`session/backgroundTerminals/agentEnded`).
+    pub(crate) fn agent_ended(&self, ending: koda_core::tools::bg_agents::AgentEnding) {
+        use koda_core::tools::bg_agents::AgentState;
+        use koda_protocol::background::{BackgroundAgentEndedNotification, BackgroundAgentStatus};
+        let status = match ending.state {
+            AgentState::Completed => BackgroundAgentStatus::Completed,
+            AgentState::Failed => BackgroundAgentStatus::Failed,
+            // Never sent running.
+            AgentState::Stopped | AgentState::Running => BackgroundAgentStatus::Stopped,
+        };
+        let mut state = self.lock();
+        self.publish(
+            &mut state,
+            vec![Outgoing::Notification(
+                ServerNotification::SessionBackgroundTerminalsAgentEnded(
+                    BackgroundAgentEndedNotification {
+                        session_id: self.session_id.clone(),
+                        agent_id: ending.id,
+                        agent_name: ending.agent_name,
+                        agent_session_id: ending.session_id,
+                        status,
+                    },
+                ),
+            )],
+        );
     }
 
     /// Store what `out` adds to the session's turns, and put it on the
@@ -614,6 +700,11 @@ impl HostSink {
                 }
                 Outgoing::Notification(ServerNotification::TurnDiffUpdated(_)) => {
                     state.last_diff = Some(message.clone());
+                }
+                Outgoing::Notification(ServerNotification::SessionBackgroundTerminalsChanged(
+                    _,
+                )) => {
+                    state.last_background = Some(message.clone());
                 }
                 // A new turn has changed nothing yet.
                 Outgoing::Notification(ServerNotification::TurnStarted(_)) => {
@@ -659,6 +750,18 @@ impl HostSink {
         }
         replay.extend(state.last_plan.clone());
         replay.extend(state.last_diff.clone());
+        // What runs in the background, as last sent, or nothing when none
+        // has been: a client that joins learns it without waiting for the
+        // next change, as Claude Code sends its live set to a host that
+        // initializes again. The next change follows it in order.
+        replay.push(state.last_background.clone().unwrap_or_else(|| {
+            Outgoing::Notification(ServerNotification::SessionBackgroundTerminalsChanged(
+                koda_protocol::background::BackgroundTerminalsChangedNotification {
+                    session_id: self.session_id.clone(),
+                    list: Default::default(),
+                },
+            ))
+        }));
         let _ = self.events.send(Outgoing::Joined {
             token,
             session: Box::new(session),

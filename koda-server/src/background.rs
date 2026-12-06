@@ -15,14 +15,10 @@ use koda_protocol::rpc::ErrorObject;
 
 use crate::session::invalid;
 
-/// When something `age` old started, in Unix milliseconds.
-fn started_at(age: Duration) -> i64 {
-    let started = SystemTime::now()
-        .checked_sub(age)
-        .unwrap_or(UNIX_EPOCH)
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(started.as_millis()).unwrap_or(i64::MAX)
+/// `time` in Unix milliseconds.
+fn unix_ms(time: SystemTime) -> i64 {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The session's running background processes, oldest first.
@@ -42,7 +38,9 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
                     // Every background command starts in the project.
                     cwd: agent.project_root.display().to_string(),
                     os_pid: p.pid,
-                    started_at: started_at(p.age),
+                    // From the clock it started by, not its age: the same
+                    // in every list, so `changed` goes out only on a change.
+                    started_at: unix_ms(p.started),
                 },
             )
         })
@@ -61,11 +59,7 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
             agent_name: a.agent_name,
             prompt: a.prompt,
             mode: a.mode,
-            started_at: a
-                .started
-                .duration_since(UNIX_EPOCH)
-                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-                .unwrap_or(0),
+            started_at: unix_ms(a.started),
         })
         .collect();
     agents.sort_by_key(|a| a.started_at);
@@ -131,4 +125,70 @@ pub(crate) fn list_agents(agent: &KodaAgent) -> AgentListResponse {
             })
             .collect();
     AgentListResponse { data }
+}
+
+/// How long a change waits for the rest of its burst before the list goes
+/// out: an agent starting records its session and sets its mode a moment
+/// later, and clients should hear of it once.
+const SETTLE: Duration = Duration::from_millis(50);
+
+/// How often the list is looked at again while something in it runs: a
+/// process that exits by itself, and a session's mode that a background
+/// agent follows, tell nothing, so they are seen here. The session's own
+/// look-in for exits runs as often.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+/// Send the session's clients its background list whenever it changes
+/// (`session/backgroundTerminals/changed`), and each background agent's
+/// end as it happens (`agentEnded`, first, as Claude Code sends a task's
+/// `task_notification` before the `background_tasks_changed` that drops
+/// it). Runs until the session's agent is gone or the handle is dropped.
+pub(crate) fn watch(
+    agent: &std::sync::Arc<KodaAgent>,
+    sink: std::sync::Arc<crate::session::HostSink>,
+) -> tokio_util::task::AbortOnDropHandle<()> {
+    let changes = agent.tools.bg_registry.changes();
+    let mut changed = changes.subscribe();
+    let mut endings = changes.subscribe_endings();
+    // Held weakly: the agent's drop is what stops its background work.
+    let agent = std::sync::Arc::downgrade(agent);
+    tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        // What the clients last heard: nothing runs, as they assume when a
+        // session opens.
+        let mut sent = BackgroundTerminalsListResponse::default();
+        let mut busy = false;
+        loop {
+            tokio::select! {
+                biased;
+                heard = changed.changed() => {
+                    if heard.is_err() {
+                        return;
+                    }
+                    // The rest of the burst, then everything it changed.
+                    tokio::time::sleep(SETTLE).await;
+                    changed.mark_unchanged();
+                }
+                () = tokio::time::sleep(LOOK_EVERY), if busy => {}
+            }
+            loop {
+                match endings.try_recv() {
+                    Ok(ending) => sink.agent_ended(ending),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => {
+                        tracing::warn!("{missed} background agent ending(s) went untold");
+                    }
+                    Err(_) => break,
+                }
+            }
+            let Some(agent) = agent.upgrade() else {
+                return;
+            };
+            let now = list(&agent);
+            drop(agent);
+            busy = !now.data.is_empty() || !now.agents.is_empty() || now.waiting;
+            if now != sent {
+                sink.background_changed(now.clone());
+                sent = now;
+            }
+        }
+    }))
 }

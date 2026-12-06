@@ -368,7 +368,8 @@ waits on, or one in the background), with how long it ran, or **Failed** in
 red. A command's row opens to show the whole command and its folder, with
 **Stop** while it runs; ten finished show at first, then **Show more**, and
 the trash at the tab row's right clears them. Koda's server lists only what
-still runs, so the app keeps what finished while it is open.
+still runs, and says so each time it changes, so the list stays current
+without the app asking again; the app keeps what finished while it is open.
 
 **Plan**, as Claude Code's Plan pane, holds the plan Plan mode proposed (the
 model's `<proposed_plan>`), and opens by itself when one comes, with the

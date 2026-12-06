@@ -270,6 +270,16 @@ impl TuiContext {
                     tui_output::dim_msg(&mut self.scroll_buffer, exit_line(exit));
                 }
             }
+            // The whole list, each time it changes: the overlay's rows.
+            ServerNotification::SessionBackgroundTerminalsChanged(changed)
+                if changed.session_id == self.session.id =>
+            {
+                self.child_activity.set_background(
+                    &changed.session_id,
+                    changed.list.data.clone(),
+                    changed.list.agents.clone(),
+                );
+            }
             ServerNotification::SessionGoalHeld(held) if held.session_id == self.session.id => {
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,

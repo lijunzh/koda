@@ -1,6 +1,9 @@
 //! Background processes and agent definitions through Koda's host (6f).
 //!
-//! The overlay's process rows come from `session/backgroundTerminals/list`;
+//! The overlay's process rows come from `session/backgroundTerminals/list`,
+//! asked once when the TUI comes to a session, then from the host's
+//! `session/backgroundTerminals/changed`, which carries the whole list each
+//! time it changes ([`TuiContext::note_session`]);
 //! `/stop` (alias `/clean`, as in Codex) stops them all with
 //! `session/backgroundTerminals/clean`, during a turn as between turns.
 //! Esc and Ctrl+C stop only the turn. `/agents` lists the agent definitions
@@ -20,10 +23,11 @@ use crate::scroll_buffer::ScrollBuffer;
 use crate::tui_output::{self, BOLD, CYAN, DIM};
 
 impl TuiContext {
-    /// List the background processes again when it's time: about once a
-    /// second during a turn, or while one is listed.
-    pub(crate) async fn refresh_background(&mut self, turn_running: bool) {
-        if self.child_activity.list_due(turn_running) {
+    /// List the session's background work if the TUI hasn't for this
+    /// session yet: it has just opened, switched to or reconnected to it.
+    /// The host says when it changes from then on.
+    pub(crate) async fn list_background_once(&mut self) {
+        if self.child_activity.list_due(&self.session.id) {
             list_background(
                 &self.client.request_handle(),
                 &self.session.id,
@@ -47,9 +51,13 @@ pub(crate) async fn list_background(
         .request::<methods::SessionBackgroundTerminalsList>(params)
         .await
     {
-        Ok(listed) => tracker.set_background(listed.data, listed.agents),
-        // Keep the last list; the next tick asks again.
-        Err(e) => tracing::debug!("session/backgroundTerminals/list: {e}"),
+        Ok(listed) => tracker.set_background(session_id, listed.data, listed.agents),
+        // Keep the last list; a sub-agent's session, viewed, has none of
+        // its own, and isn't asked again.
+        Err(e) => {
+            tracing::debug!("session/backgroundTerminals/list: {e}");
+            tracker.listed(session_id);
+        }
     }
 }
 
@@ -58,7 +66,6 @@ pub(crate) async fn stop_background(
     requests: &RequestHandle,
     session_id: &str,
     buffer: &mut ScrollBuffer,
-    tracker: &mut ChildActivityTracker,
 ) {
     let params = BackgroundTerminalsCleanParams {
         session_id: session_id.to_string(),
@@ -77,7 +84,7 @@ pub(crate) async fn stop_background(
         }
         Err(e) => tui_output::err_msg(buffer, format!("Couldn't stop them: {e}")),
     }
-    list_background(requests, session_id, tracker).await;
+    // The rows go when the host's `changed` says they have stopped.
 }
 
 /// `/agents`: the sub-agents Koda can invoke, built in or defined in the

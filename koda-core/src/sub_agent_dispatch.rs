@@ -249,6 +249,9 @@ pub(crate) struct Background {
     /// The mode its calls run in, which follows its session's to a
     /// stricter one, and which the client's list shows.
     pub mode: crate::trust::FollowedMode,
+    /// Told when it records its session or sets its mode, which the
+    /// client's list shows.
+    pub changes: crate::tools::bg_agents::BgChanges,
 }
 
 pub(crate) fn execute_sub_agent<'a>(
@@ -578,6 +581,7 @@ pub(crate) async fn prepare(
         }
         if let Some(background) = background {
             *background.session.lock() = Some(sid.clone());
+            background.changes.notify();
         }
         sid
     };
@@ -1065,6 +1069,7 @@ fn run_sub_agent<'a>(
         // it, or in the session's mode when that is stricter.
         if let Some(background) = background {
             background.mode.set_own(sub_config.trust);
+            background.changes.notify();
         }
         // A blocking run's mailbox and stop, held for a client from before
         // its session is announced, so one that answers the announcement
@@ -1735,6 +1740,7 @@ fn spawn_run(
     // or is continued, in. Each run of it on this task is clamped again
     // to that mode, never to a later, looser one.
     run.mode.set_own(mode);
+    run.changes.notify();
     let first = run.clone();
     let task = async move {
         let mut run = run;
@@ -1744,9 +1750,10 @@ fn spawn_run(
                 id: run.id.clone(),
                 mailbox: std::sync::Arc::clone(&run.mailbox),
                 session: std::sync::Arc::clone(&run.session),
-                waiting: std::sync::Arc::clone(&run.waiting),
+                waiting: run.waiting.clone(),
                 unread: std::sync::Arc::clone(&run.unread),
                 mode: run.mode.clone(),
+                changes: run.changes.clone(),
             };
             // Its steps go to its own session's turn, which the session's
             // clients hear of live; what it spends goes to the session's

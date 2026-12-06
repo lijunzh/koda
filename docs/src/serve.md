@@ -471,11 +471,22 @@ a parent's connections to a new child thread.
   (`-32600`) once no run goes on in that session. Its session isn't opened
   for them: it runs in the session that started it, which has to be open.
 - **Read back:** `session/read` of its session gives its turns, its last
-  one still `inProgress` while its run goes on;
+  one still `inProgress` while its run goes on, with its items so far, the
+  ones still open included (a reply with its text so far, a call waiting on
+  an approval), as reading an open session gives its running turn. A
+  client that comes to a running sub-agent late reads it so, then follows
+  the rest live, as Codex's TUI backfills a child thread with `thread/read`;
+  neither Codex nor Claude Code replays a child's history to it;
   `session/list` with `parentSessionId` lists a session's sub-agents, each
   `active` while its run goes on and with its `agentRole`, as Codex's TUI
   rebuilds its agent list from the server. The session they started keeps
   only its calls.
+- **Not opened on its own:** `session/resume` of a sub-agent's session is
+  refused (`-32600`) while the session that started it is open, since that
+  session runs it, now or when its model messages it again: opened, it
+  would have a second engine on the same history, marking the running turn
+  interrupted, and its messages would still go to the parent's clients.
+  Once the parent has closed, it opens as any stored session.
 
 ## A session's goal
 
@@ -585,6 +596,35 @@ with the `turnId` of the turn that tells the model:
 A process a client or Koda stopped isn't reported. While one the model started
 is running, Koda starts no turn on the session's goal by itself; its exit
 does, and a check-in follows if the goal waits past `goal_checkin_minutes`.
+
+### Told as it changes
+
+A client needn't list again to stay current. Each time what `list` would
+answer changes (a process or background agent starts or ends, an agent's
+session, mode or wait for an approval changes, `waiting` flips),
+`session/backgroundTerminals/changed` carries the whole answer, as Claude
+Code's `background_tasks_changed` carries its live set: replace what you
+had with it. A burst of changes sends one. It is also sent to a client right
+after it joins an open session (`session/resume`), after the answer, so a
+client that comes back learns what runs without waiting for the next change,
+as Claude Code sends its live set to a host that initializes again. Codex has
+no notification for its background terminals.
+
+```json
+{"jsonrpc":"2.0","method":"session/backgroundTerminals/changed","params":{"sessionId":"a3f8bc12-…","data":[],"waiting":true,"agents":[{"agentId":"a1b2c3d4e5f6","agentName":"explore","prompt":"Find the retries","startedAt":1796573190617,"sessionId":"6cbd…","mode":"auto"}]}}
+```
+
+A background agent's end comes as it happens, before the `changed` that drops
+it, as Claude Code's `task_notification` comes before its
+`background_tasks_changed`: `session/backgroundTerminals/agentEnded` with its
+`status`, `completed`, `failed` or `stopped` (by the model, a client or
+Koda), and its session. The model is told of a finish at its next step, or in
+a turn Koda starts for it; a stopped agent isn't told. Codex's nearest is the
+`subAgentActivity` item it adds to the parent thread.
+
+```json
+{"jsonrpc":"2.0","method":"session/backgroundTerminals/agentEnded","params":{"sessionId":"a3f8bc12-…","agentId":"a1b2c3d4e5f6","agentName":"explore","agentSessionId":"6cbd…","status":"completed"}}
+```
 
 `list`'s `waiting` says whether Koda will start a turn by itself for the
 model's background commands: one is running, or has ended and the model hasn't

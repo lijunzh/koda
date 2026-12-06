@@ -236,7 +236,7 @@ impl TuiContext {
         if let Err(e) = stopped {
             tui_output::warn_msg(&mut self.scroll_buffer, format!("Couldn't stop it: {e}"));
         }
-        self.refresh_background(true).await;
+        // Its row goes when the host's `changed` says it has stopped.
     }
 
     /// A prompt in a sub-agent's session while none of its turns runs:

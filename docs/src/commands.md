@@ -367,7 +367,10 @@ reported, and a dev server that keeps running never wakes anything.
 The **activity overlay** just above the status bar shows, in real time, the
 sub-agents of the current turn and every background process: name, the last
 tool call each sub-agent fired, the command each process runs, and its age.
-Its last row says what stops them.
+Its last row says what stops them. The background rows change as Koda's
+server says they have, the moment a process or background agent starts or
+ends, as Claude Code's panel follows its tasks; the TUI asks for the list
+only when it opens a session or reconnects.
 
 ```text
   🤖 explore   (12s)  · Read src/lib.rs

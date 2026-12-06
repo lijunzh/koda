@@ -164,6 +164,25 @@ function merge(item: Item, turn?: TurnView): ItemView {
   };
 }
 
+/** The messages that add to an item's text or output so far. */
+const DELTAS = new Set(['item/agentMessage/delta', 'item/reasoning/textDelta', 'item/toolCall/outputDelta']);
+
+/**
+ * `read`, a session read while its turn runs (a running sub-agent's, whose
+ * read has the items still open with their text so far), with `queued`,
+ * the session's messages that came while the read was on its way, laid
+ * over it. A delta for an item the read already has may be in its text
+ * already, so it is left out: the item's completion brings it whole. Every
+ * other message replaces what it names, so one the read had says it again.
+ */
+export function overRead(read: TranscriptState, queued: readonly RpcMessage[]): TranscriptState {
+  const known = new Set(read.turns.flatMap((turn) => turn.items.map((item) => item.id)));
+  const rest = queued.filter(
+    (m) => !(m.method && DELTAS.has(m.method) && known.has((m.params as { itemId?: string } | undefined)?.itemId ?? '')),
+  );
+  return withEvents(read, rest);
+}
+
 /** The transcript of a session the server just opened. */
 export function fromSession(session: Session): TranscriptState {
   return { sessionId: session.id, turns: (session.turns ?? []).map((turn) => turnView(turn)) };
