@@ -1188,7 +1188,16 @@ fn run_sub_agent<'a>(
                     deferred_tools: &deferred_tools,
                     prompt_parts: None,
                     pending_images: None,
-                    mode,
+                    // In its own trust, clamped to the parent's mode above
+                    // (`prepare`), as a Codex child's turns run under the
+                    // approval and sandbox policy of its own config: a
+                    // `"trust": "plan"` agent called from an Auto session
+                    // is asked and sandboxed as in Plan, as its registry and
+                    // composed policy were built. The parent's mode can't
+                    // change under a blocking run (a session takes a new
+                    // mode once its turn has ended), and a background one
+                    // keeps the mode of the turn that started it.
+                    mode: sub_config.trust,
                     sink: &quiet,
                     cancel: cancel.clone(),
                     cmd_rx: &mut cmd_rx,
@@ -1664,7 +1673,9 @@ fn spawn_run(
     let web_search_budget = turn.tools.web_search_budget();
     let caller_spawner = tx.caller_spawner;
     let parent_cache = turn.tools.file_read_cache();
-    let policy = turn.tools.sandbox_policy().clone();
+    // The parent's policy in the mode it runs in, which the agent's own is
+    // composed over.
+    let policy = turn.tools.policy_in(mode).into_owned();
     let table = std::sync::Arc::downgrade(agents);
     let approver = turn.tools.approver();
     let network = Network::of(turn.tools);

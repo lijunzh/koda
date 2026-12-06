@@ -297,7 +297,7 @@ pub(crate) async fn execute_one_tool(
             ),
         }
     } else if tc.function_name == "InvokeAgent" {
-        // Sub-agents inherit the parent's approval mode.
+        // A sub-agent runs in its own trust, which the parent's mode caps.
         //
         // Runtime invariant: the sub-agent dispatch loop short-circuits
         // `InvokeAgent` with a refusal (#1022 B7 revised), so this
@@ -323,7 +323,10 @@ pub(crate) async fn execute_one_tool(
         // the sub-agent dispatch loop maps that to a clean auto-reject
         // tool result the model can act on. Sub-agents have no path to
         // the user's prompt by design.
-        let policy = tools.sandbox_policy().clone();
+        // The parent's policy in the turn's mode, as a Codex child takes its
+        // parent turn's sandbox: a session built for Plan and now in Auto
+        // hands on Auto's, not the read-only one it was built with.
+        let policy = tools.policy_in(tx.turn.mode).into_owned();
         let read_cache = tools.file_read_cache();
         let fut = sub_agent_dispatch::execute_sub_agent(
             sub_agent_dispatch::Parent::of(&tx),
@@ -412,7 +415,7 @@ pub(crate) async fn execute_one_tool(
                 ),
             };
         }
-        let policy = tools.sandbox_policy().clone();
+        let policy = tools.policy_in(tx.turn.mode).into_owned();
         let read_cache = tools.file_read_cache();
         let fut = sub_agent_dispatch::execute_sub_agent(
             sub_agent_dispatch::Parent::of(&tx),
@@ -1297,7 +1300,7 @@ mod tests {
         assert!(cat.is_mutating_call("MemoryWrite", &null));
         assert!(!cat.is_mutating_call("Read", &null));
         assert!(!cat.is_mutating_call("List", &null));
-        // InvokeAgent is ReadOnly (sub-agents inherit parent's approval mode)
+        // InvokeAgent is ReadOnly (a sub-agent's mode is capped by its parent's)
         assert!(!cat.is_mutating_call("InvokeAgent", &null));
 
         // A command can change whatever the sandbox lets it, so every
