@@ -132,12 +132,12 @@ pub fn process_alive(_pid: u32) -> bool {
     false
 }
 
-/// How long [`kill_group`] goes on killing a group whose processes are still
-/// running. Codex waits as long for a group it killed
+/// How long [`kill_group`] and [`kill_session`] go on killing processes that
+/// are still running. Codex waits as long for a group it killed
 /// (`wait_for_process_group_exit` in its `utils/pty`, a second where its MCP
 /// launcher calls it). A killed process is gone as soon as the kernel runs it
 /// again, so this only runs out on a machine too busy to.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// SIGKILL every process in the group `leader` led, and say whether that
@@ -255,6 +255,131 @@ fn died_unreaped(leader: u32) -> bool {
 #[cfg(not(unix))]
 pub fn kill_group(_leader: u32) -> bool {
     true
+}
+
+/// SIGKILL every process in the session `leader` leads, every group in it,
+/// and say whether that settled it, as [`kill_group`] does for one group:
+/// `true` when nothing in the session runs any more, `false` (logged) when
+/// something still did after a second. For a command in a terminal
+/// ([`crate::pty::attach`] makes it the session's leader).
+///
+/// The leader's group isn't all a terminal's session holds. A shell with job
+/// control, as every interactive one is, gives each job a group of its own,
+/// and moves itself to one when it doesn't lead the session: under Linux's
+/// `sh -c` (dash runs `bash -l` as its child) and bwrap, the Terminal's
+/// shell is in a group of its own. [`kill_group`] killed only `sh`, and the
+/// shell lived on as long as the kernel's hangup missed it: for good when a
+/// command was running in the foreground, which the hangup reaches instead.
+/// A background job (`server &`) outlived the Terminal on every platform.
+///
+/// Each pass lists the session's processes, kills each with its group (a
+/// group never spans sessions, so that reaches nothing else), and looks
+/// again, until two passes find nothing: a process forked as its parent was
+/// killed is in the session by the next one.
+#[cfg(unix)]
+pub fn kill_session(leader: u32) -> bool {
+    if leader == 0 {
+        // Not a process: 0 would name our own session and group.
+        return true;
+    }
+    let deadline = std::time::Instant::now() + KILL_WAIT;
+    // Nothing was found running after the last kill.
+    let mut quiet = false;
+    loop {
+        let members = session_members(leader);
+        // SAFETY: `killpg` and `kill` take plain integers and touch no
+        // memory. They fail harmlessly for a group or process already gone.
+        unsafe {
+            libc::killpg(leader as libc::pid_t, libc::SIGKILL);
+            for &(pid, group) in &members {
+                libc::killpg(group, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        if !members.is_empty() {
+            quiet = false;
+        } else if quiet {
+            return true;
+        } else {
+            quiet = true;
+        }
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!(
+                "session {leader} still has running processes {KILL_WAIT:?} after its kill"
+            );
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn kill_session(_leader: u32) -> bool {
+    true
+}
+
+/// The processes of the session `leader` leads that haven't died, each with
+/// its group: from `/proc`, where a process that died and isn't reaped yet
+/// shows as `Z`.
+#[cfg(target_os = "linux")]
+fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid: libc::pid_t = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // `pid (comm) state ppid pgrp session ...`: comm may hold spaces
+            // and parentheses, so read what follows its last `)`.
+            let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+            let state = fields.next()?;
+            let group: libc::pid_t = fields.nth(1)?.parse().ok()?;
+            let session: u32 = fields.next()?.parse().ok()?;
+            (session == leader && state != "Z" && state != "X").then_some((pid, group))
+        })
+        .collect()
+}
+
+/// The processes of the session `leader` leads that haven't died, each with
+/// its group. macOS answers "no such process" for the session of one that
+/// has died and isn't reaped yet, so the leader, dead and waiting for its
+/// `Child` to be waited on, isn't listed.
+#[cfg(target_os = "macos")]
+fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+    // SAFETY: a null buffer of size 0 asks only for the number of processes.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let Ok(count) = usize::try_from(count) else {
+        return Vec::new();
+    };
+    // Room for processes started since.
+    let mut pids = vec![0 as libc::pid_t; count + 64];
+    // SAFETY: `pids` is a writable buffer of the size given, in bytes.
+    let listed = unsafe {
+        libc::proc_listallpids(
+            pids.as_mut_ptr().cast(),
+            libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0),
+        )
+    };
+    let listed = usize::try_from(listed).unwrap_or(0);
+    pids.into_iter()
+        .take(listed)
+        .filter(|&pid| pid > 0)
+        // SAFETY: `getsid` and `getpgid` take a plain integer and fail
+        // with -1 for a process that is gone.
+        .filter(|&pid| unsafe { libc::getsid(pid) } == leader as libc::pid_t)
+        .filter_map(|pid| {
+            // SAFETY: as above.
+            let group = unsafe { libc::getpgid(pid) };
+            (group > 0).then_some((pid, group))
+        })
+        .collect()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn session_members(_leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+    Vec::new()
 }
 
 #[cfg(all(test, unix))]

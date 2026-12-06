@@ -59,8 +59,32 @@ struct Process {
     queue: tokio::sync::mpsc::UnboundedSender<Job>,
     /// Whether it runs in a terminal.
     tty: bool,
-    /// The group leader, for stopping it and what it started.
+    /// The group leader (a terminal's session leader), for stopping it and
+    /// what it started.
     pid: u32,
+}
+
+impl Process {
+    /// Kill it and what it started: a terminal's whole session, as closing a
+    /// terminal hangs up everything in it, else its group.
+    fn kill(&self) {
+        kill_started(self.pid, self.tty);
+    }
+}
+
+/// Kill the command `pid` leads and what it started: in a terminal (`tty`),
+/// every process in its session, else its group. A terminal's shell with job
+/// control puts each job in a group of its own, and itself too when it
+/// isn't the session's leader (Linux's `sh -c`, bwrap), so the leader's
+/// group alone left the Terminal's shell running after Close Terminal while
+/// a command ran in it, and a job it had started (`server &`) on every
+/// platform ([`koda_sandbox::process_group::kill_session`]).
+fn kill_started(pid: u32, tty: bool) {
+    if tty {
+        koda_sandbox::process_group::kill_session(pid);
+    } else {
+        koda_sandbox::process_group::kill_group(pid);
+    }
 }
 
 /// What a process's queue carries.
@@ -459,7 +483,7 @@ impl Running {
             Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
                 Ok(status) => status.ok(),
                 Err(_) => {
-                    koda_sandbox::process_group::kill_group(pid);
+                    kill_started(pid, process.tty);
                     let _ = child.kill().await;
                     None
                 }
@@ -549,8 +573,7 @@ impl CommandExecs {
         &self,
         params: CommandExecTerminateParams,
     ) -> Result<CommandExecEmptyResponse, ErrorObject> {
-        let process = self.get(&params.process_id)?;
-        koda_sandbox::process_group::kill_group(process.pid);
+        self.get(&params.process_id)?.kill();
         Ok(CommandExecEmptyResponse {})
     }
 
@@ -563,7 +586,7 @@ impl CommandExecs {
             .drain()
             .collect();
         for (_, process) in processes {
-            koda_sandbox::process_group::kill_group(process.pid);
+            process.kill();
         }
     }
 }
@@ -868,6 +891,102 @@ print('connected')";
             .unwrap();
         assert_ne!(answer.exit_code, 0);
         assert!(execs.get("t1").is_err(), "it was forgotten");
+    }
+
+    /// Closing a terminal stops its shell and all it started, though the
+    /// shell's job control put each in a group of its own: the shell, which
+    /// doesn't lead the session here (as under Linux's `sh -c` and bwrap),
+    /// the command running in the foreground, and a job in the background.
+    /// Only the leader's group was killed: the shell lived on for good on
+    /// Linux (the likely cause of the app's session-panes test failing now
+    /// and then: its Close Terminal can land while `clear` runs), and the
+    /// job on every platform.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_terminal_stops_its_shell_and_every_job() {
+        let execs = Arc::new(CommandExecs::default());
+        let (send, seen) = collect();
+        // `; true`: sh waits for bash instead of becoming it.
+        let mut p = params(&["sh", "-c", "bash --norc --noprofile -i; true"]);
+        p.process_id = Some("t3".into());
+        p.tty = true;
+        p.disable_timeout = true;
+        let running = execs.start(p, send).unwrap();
+        // The number printed after `tag`, once it has been.
+        let printed = |tag: &'static str| {
+            let seen = Arc::clone(&seen);
+            async move {
+                for _ in 0..500 {
+                    let text = output(&seen);
+                    let found = text.match_indices(tag).find_map(|(at, _)| {
+                        let digits: String = text[at + tag.len()..]
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect();
+                        digits.parse::<u32>().ok()
+                    });
+                    if let Some(pid) = found {
+                        return pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("never saw {tag:?} in {:?}", output(&seen));
+            }
+        };
+        let typed = |text: &str| {
+            execs.write(CommandExecWriteParams {
+                process_id: "t3".into(),
+                delta_base64: Some(base64::engine::general_purpose::STANDARD.encode(text)),
+                close_stdin: false,
+            })
+        };
+        // 81411 and 81412 s: no other test sleeps that long.
+        typed("echo shell-$$; sleep 81411 & echo job-$!\n")
+            .unwrap()
+            .answer()
+            .await
+            .unwrap();
+        let shell = printed("shell-").await;
+        let job = printed("job-").await;
+        typed("sh -c 'echo fg-$$; exec sleep 81412'\n")
+            .unwrap()
+            .answer()
+            .await
+            .unwrap();
+        let foreground = printed("fg-").await;
+        assert_ne!(
+            koda_sandbox::process_group::group_of(shell),
+            Some(running.pid),
+            "the shell is in a group of its own"
+        );
+
+        execs
+            .terminate(CommandExecTerminateParams {
+                process_id: "t3".into(),
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), running.finish())
+            .await
+            .expect("it stopped")
+            .unwrap();
+        // Killed, they are gone once reaped, which a busy machine can take
+        // a moment over.
+        let alive = |pid| koda_sandbox::process_group::process_alive(pid);
+        for _ in 0..250 {
+            if ![shell, job, foreground].into_iter().any(alive) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for pid in [shell, job, foreground] {
+            // SAFETY: plain integers; don't leave them running.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        panic!(
+            "still running: shell {} job {} foreground {}",
+            alive(shell),
+            alive(job),
+            alive(foreground)
+        );
     }
 
     /// Once `start` returns, its id names the process: a write the client
