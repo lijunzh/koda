@@ -44,6 +44,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           label="Side chat prompt"
           placeholder="Ask a quick question"
           prepare={chat.prepare}
+          keep={false}
         />
       </div>
     </div>

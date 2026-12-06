@@ -1,7 +1,9 @@
 // Queueing a prompt while a turn runs, as Claude Code's desktop app does
 // with ⌘↩ (and Codex's Tab): it waits above the box, ↑ takes it back, and
 // it goes out as the next turn once the running one completes; a stopped
-// turn gives it back to the box.
+// turn gives it back to the box. The queue and the draft are the session's:
+// they survive switching to another session and back, and the queue goes
+// to its own session even while another is on screen.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -20,7 +22,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-async function start(replies: Parameters<typeof scriptedModel>[0]) {
+async function start(replies: Parameters<typeof scriptedModel>[0], before?: string) {
   const home = scratch();
   homes.push(home);
   const project = path.join(home, 'project');
@@ -33,6 +35,14 @@ async function start(replies: Parameters<typeof scriptedModel>[0]) {
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
+  // A session that has finished, to switch to.
+  if (before) {
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(before);
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').first().waitFor({ timeout: 30_000 });
+  }
   await page.getByRole('button', { name: 'New session' }).click();
   const first = page.getByRole('textbox', { name: 'Prompt', exact: true });
   await first.fill('first');
@@ -77,5 +87,41 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('later');
     expect(await page.getByTestId('queued').count()).toBe(0);
     held.open();
+  });
+
+  it('keeps the queue and the draft across a switch, and sends the queue to its session while another is on screen', async () => {
+    const held = gate();
+    const page = await start([{ text: 'Other reply.' }, { text: 'First reply.', after: held }, { text: 'Tests ran.' }], 'other work');
+    const listed = (name: RegExp) => page.getByRole('navigation').getByRole('button', { name });
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('then run the tests');
+    await prompt.press('Meta+Enter');
+    const queued = page.getByTestId('queued');
+    await expect.poll(() => queued.locator('.queued-text').allTextContents()).toEqual(['then run the tests']);
+    await prompt.fill('a draft not sent');
+
+    // Away and back while the turn runs: both are still there.
+    await listed(/other work/).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Other reply.' }).waitFor();
+    await expect.poll(() => prompt.inputValue()).toBe('');
+    expect(await queued.count()).toBe(0);
+    await listed(/first/).click();
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+    await expect.poll(() => queued.locator('.queued-text').allTextContents()).toEqual(['then run the tests']);
+    expect(await prompt.inputValue()).toBe('a draft not sent');
+
+    // Away again, and the turn completes: the queued prompt goes, to its own session.
+    await listed(/other work/).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Other reply.' }).waitFor();
+    held.open();
+    await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(3);
+    expect(model!.bodies()[2]).toContain('then run the tests');
+    expect(model!.bodies()[2]).toContain('First reply.');
+    expect(await page.getByTestId('user-message').allTextContents()).toEqual(['other work']);
+    await listed(/first/).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Tests ran.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('user-message').allTextContents()).toEqual(['first', 'then run the tests']);
+    expect(await queued.count()).toBe(0);
+    expect(await prompt.inputValue()).toBe('a draft not sent');
   });
 });

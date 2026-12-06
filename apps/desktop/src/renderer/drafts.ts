@@ -1,0 +1,167 @@
+// A session's prompt box, kept while the session isn't on screen: what is
+// typed and attached, the prompts queued with ⌘↩, the text added to a
+// running turn, and why the last send failed. Claude Code's desktop app
+// keeps a session's draft and queue when you switch to another session and
+// back. A pane makes its composer again for each session it shows, so this
+// state can't live in the component: it lives here, by session id, and goes
+// when the session is deleted or archived.
+//
+// A queued prompt still goes when its session's turn ends while another
+// session is on screen. Each session in Claude Code's desktop app runs on
+// its own whether or not you look at it, and what you queued in it is that
+// session's next message, not the window's; holding it until you came back
+// would leave a session you left working idle instead.
+import { useCallback, useSyncExternalStore } from 'react';
+import type { Turn, UserInput } from '../protocol/types.gen';
+import type { Attachment, Mentioned } from './attach';
+import type { RpcMessage } from './bridge';
+import type { SentSteer } from './steers';
+
+/** A prompt queued for after the running turn: what shows, and what goes. */
+export interface Queued {
+  id: number;
+  text: string;
+  /** The prompt's parts, with what was attached to it when it was queued. */
+  input: UserInput[];
+}
+
+/** One session's prompt box. */
+export interface Draft {
+  text: string;
+  attachments: Attachment[];
+  mentions: Mentioned[];
+  queued: Queued[];
+  steers: SentSteer[];
+  error: string | null;
+}
+
+export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], queued: [], steers: [], error: null };
+
+const drafts = new Map<string, Draft>();
+const watchers = new Map<string, Set<() => void>>();
+/** How many prompt boxes show each session now. */
+const shown = new Map<string, number>();
+/** Sessions whose next queued prompt is being sent from here. */
+const sending = new Set<string>();
+let nextQueued = 1;
+
+/** An id for a queued prompt, unique in the window. */
+export function queuedId(): number {
+  return nextQueued++;
+}
+
+/** Session `key`'s prompt box: the same object until it changes. */
+export function draftOf(key: string): Draft {
+  return drafts.get(key) ?? EMPTY_DRAFT;
+}
+
+function emptied(draft: Draft): boolean {
+  return !draft.text && !draft.attachments.length && !draft.mentions.length && !draft.queued.length && !draft.steers.length && !draft.error;
+}
+
+/** Change session `key`'s prompt box; one left empty isn't kept. */
+export function editDraft(key: string, change: (draft: Draft) => Draft): void {
+  const before = draftOf(key);
+  const after = change(before);
+  if (after === before) return;
+  if (emptied(after)) drafts.delete(key);
+  else drafts.set(key, after);
+  for (const watcher of watchers.get(key) ?? []) watcher();
+}
+
+/** Session `key`'s prompt box goes: the session was deleted or archived, or the box was never to be kept. */
+export function dropDraft(key: string): void {
+  if (drafts.has(key)) editDraft(key, () => EMPTY_DRAFT);
+}
+
+function watchDraft(key: string, watcher: () => void): () => void {
+  const set = watchers.get(key) ?? new Set();
+  set.add(watcher);
+  watchers.set(key, set);
+  return () => {
+    set.delete(watcher);
+    if (!set.size) watchers.delete(key);
+  };
+}
+
+/**
+ * A prompt box shows session `key`: it sends the queue itself as it sees
+ * the turn end. Returns the way to say it no longer does.
+ */
+export function showDraft(key: string): () => void {
+  shown.set(key, (shown.get(key) ?? 0) + 1);
+  return () => {
+    const left = (shown.get(key) ?? 1) - 1;
+    if (left > 0) shown.set(key, left);
+    else shown.delete(key);
+  };
+}
+
+/** Session `key`'s prompt box in a component, and the way to change it. */
+export function useDraft(key: string): [Draft, (change: (draft: Draft) => Draft) => void] {
+  const draft = useSyncExternalStore(
+    useCallback((watcher: () => void) => watchDraft(key, watcher), [key]),
+    () => draftOf(key),
+  );
+  const edit = useCallback((change: (draft: Draft) => Draft) => editDraft(key, change), [key]);
+  return [draft, edit];
+}
+
+/** The queued prompts' text back in front of what is typed, as a stopped turn gives them back. */
+export function withQueuedBack(draft: Draft): Draft {
+  if (!draft.queued.length) return draft;
+  const text = [...draft.queued.map((q) => q.text), draft.text].filter((t) => t.trim()).join('\n\n');
+  return { ...draft, queued: [], text };
+}
+
+/** What sending a session's queue off screen needs from the server. */
+export interface QueueDeps {
+  /** Session `sessionId`'s turns, the running one's state laid over them. */
+  turns(sessionId: string): Promise<readonly Turn[]>;
+  /** Start a turn in session `sessionId` with `input`. */
+  start(sessionId: string, input: UserInput[]): Promise<unknown>;
+}
+
+/**
+ * The server's events, for the prompt boxes kept here: a deleted or archived
+ * session's goes, and a session no box shows sends its next queued prompt
+ * once its turn has ended, as the box would have.
+ */
+export function hearForDrafts(batch: readonly RpcMessage[], deps: QueueDeps): void {
+  for (const message of batch) {
+    const params = message.params as { sessionId?: string; status?: { type?: string } } | undefined;
+    const id = params?.sessionId;
+    if (!id) continue;
+    if (message.method === 'session/deleted' || message.method === 'session/archived') dropDraft(id);
+    // A session that isn't this connection's any more is still told to
+    // every client as it goes idle; its turns aren't.
+    else if (message.method === 'session/status/changed' && params?.status?.type === 'idle') void sendQueued(id, deps);
+  }
+}
+
+async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
+  if (shown.has(id) || sending.has(id) || !draftOf(id).queued.length) return;
+  sending.add(id);
+  try {
+    // Idle says the turn ended, not how: the session's last turn does.
+    const last = (await deps.turns(id)).at(-1);
+    if (!last || last.status === 'inProgress' || !draftOf(id).queued.length) return;
+    if (last.status !== 'completed') {
+      // Stopped or failed: the queue goes back to the box, as it does on screen.
+      editDraft(id, withQueuedBack);
+      return;
+    }
+    const next = draftOf(id).queued[0];
+    editDraft(id, (d) => ({ ...d, queued: d.queued.filter((q) => q.id !== next.id), error: null }));
+    try {
+      await deps.start(id, next.input);
+    } catch (e) {
+      // Kept at the front, with why, for when the session is on screen again.
+      editDraft(id, (d) => ({ ...d, queued: [next, ...d.queued], error: (e as Error).message }));
+    }
+  } catch {
+    // The session couldn't be read: the queue stays, shown when it is back on screen.
+  } finally {
+    sending.delete(id);
+  }
+}
