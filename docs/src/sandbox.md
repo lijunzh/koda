@@ -295,32 +295,43 @@ run in the host's sandbox.
 
 ## When a command needs to leave the sandbox
 
-Bash commands reach the network only through Koda's proxy, which lets
-through the main package registries and GitHub's file downloads
-(`*.githubusercontent.com`). GitHub itself (`github.com`, its API, its
-archive downloads) asks the first time a session's command reaches it, as
-Claude Code's proxy asks for a new domain: a command there acts with your
-credentials (`git push`, `gh`). Servers on your local network and on
-`localhost` are unreachable from inside the sandbox.
+Bash commands reach the network only through Koda's proxy, and no host is
+allowed out of the box, as Codex's proxy has no default domains and Claude
+Code's allowed domains start empty. The first time a session's command
+reaches a host, Koda asks (see [A host that isn't on the
+list](#a-host-that-isnt-on-the-list)), package registries and GitHub's
+file downloads included: a download host can carry data out too, as
+GitHub's image proxy (`camo.githubusercontent.com`) or a package publish
+can. Answer "always" once for the hosts you use, or list them in your
+config, below. Servers on your local network and on `localhost` are
+unreachable from inside the sandbox.
 
 ### Allowing or denying hosts in your config
 
 `[sandbox.network.domains]` in your config file allows a host without
 asking, or refuses it without asking, as Codex's `network.domains` does.
-A pattern is a host or `*.` and a domain (one label). Deny wins, even over
-the built-in list:
+A pattern is a host or `*.` and a domain (one label). Deny wins over an
+allow:
 
 ```toml
 # ~/.config/koda/config.toml
 [sandbox.network.domains]
 "github.com" = "allow"
 "api.github.com" = "allow"
+"crates.io" = "allow"
+"static.crates.io" = "allow"
+"index.crates.io" = "allow"
+"registry.npmjs.org" = "allow"
+"pypi.org" = "allow"
+"files.pythonhosted.org" = "allow"
 "registry-1.docker.io" = "deny"
 ```
 
 A run with nobody to answer (`koda exec`) refuses a host that isn't
-allowed, so an unattended run that pushes or calls `gh` needs GitHub
-allowed here. Only your own config file sets this, not a project's.
+allowed, so an unattended run that downloads packages, pushes or calls
+`gh` needs those hosts allowed here. So does a parallel batch of commands,
+whose new hosts are refused without asking (below). Only your own config
+file sets this, not a project's.
 
 ### A host that isn't on the list
 
