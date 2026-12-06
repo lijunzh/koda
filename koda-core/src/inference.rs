@@ -279,19 +279,20 @@ fn request_messages(turn: &TurnState<'_>, history: &[koda_state::db::Message]) -
 /// before sending to the provider. Re-assembles context after successful compaction.
 /// `context_used` is the token estimate `assemble_context` returned for `messages`.
 ///
-/// Returns the (possibly updated) message vec.
+/// Returns the (possibly updated) message vec, or [`Step::Stop`] when the
+/// turn was cancelled during the compaction.
 async fn preflight_compact_if_needed(
     turn: &TurnState<'_>,
     messages: Vec<ChatMessage>,
     context_used: usize,
-) -> Result<Vec<ChatMessage>> {
+) -> Result<Step<Vec<ChatMessage>>> {
     let ctx_pct = crate::context::percent_of(context_used, turn.max_context_tokens);
     let compact_at = auto_compact_at(
         turn.max_context_tokens,
         turn.config.auto_compact_token_limit,
     );
     if context_used < compact_at {
-        return Ok(messages);
+        return Ok(Step::Go(messages));
     }
 
     // The system prompt and tools can't be compacted. On a window they nearly
@@ -306,14 +307,18 @@ async fn preflight_compact_if_needed(
     };
     if history_tokens < room / MIN_COMPACTABLE_DIVISOR {
         tracing::info!("Pre-flight: context at {ctx_pct}% but the history is too small to compact");
-        return shrink_if_over_window(turn, messages, context_used).await;
+        return shrink_if_over_window(turn, messages, context_used)
+            .await
+            .map(Step::Go);
     }
 
     // Circuit breaker: stop wasting API calls after repeated failures. It only
     // stops the summary call; a context past the window is still shrunk below.
     if crate::compact::is_compact_circuit_broken(turn.session_id) {
         tracing::warn!("Pre-flight: context at {ctx_pct}% but circuit breaker tripped — skipping");
-        return shrink_if_over_window(turn, messages, context_used).await;
+        return shrink_if_over_window(turn, messages, context_used)
+            .await
+            .map(Step::Go);
     }
 
     tracing::warn!("Pre-flight: context at {ctx_pct}%, attempting auto-compact");
@@ -333,16 +338,28 @@ async fn preflight_compact_if_needed(
         messages: &messages,
         tool_defs: turn.tool_defs,
     };
-    match crate::compact::compact_session_with_provider(
-        turn.db,
-        turn.session_id,
-        turn.max_context_tokens,
-        &turn.config.model_settings,
-        turn.provider,
-        Some(request),
+    // Esc stops the compaction, as Codex's compaction samples on the turn's
+    // cancellation: dropping it closes the summary's stream and rolls back
+    // its transaction, if it got that far, so the history is as it was.
+    let compacted = crate::inference_helpers::finish_unless_cancelled(
+        crate::compact::compact_session_with_provider(
+            turn.db,
+            turn.session_id,
+            turn.max_context_tokens,
+            &turn.config.model_settings,
+            turn.provider,
+            Some(request),
+        ),
+        turn.cancel,
     )
-    .await
-    {
+    .await;
+    let Some(compacted) = compacted else {
+        turn.sink.emit(EngineEvent::Warn {
+            message: "Interrupted".into(),
+        });
+        return Ok(Step::Stop);
+    };
+    let messages = match compacted {
         Ok(Ok(result)) => {
             let notice = if result.no_summary {
                 Notice::Warn(format!(
@@ -406,7 +423,8 @@ async fn preflight_compact_if_needed(
             });
             shrink_if_over_window(turn, messages, context_used).await
         }
-    }
+    }?;
+    Ok(Step::Go(messages))
 }
 
 /// The status for a compaction that replaced history.
@@ -478,8 +496,11 @@ pub(crate) async fn compact_now(
         }
     };
     match compacted {
+        // The compaction has counted itself: a summary reset the session's
+        // failures and a marker added one. Resetting here too undid the
+        // marker's, so a model that never summarized never tripped the
+        // breaker.
         Ok(Ok(result)) => {
-            crate::compact::reset_compact_failures(session_id);
             let notice = if result.no_summary {
                 Notice::Warn(format!(
                     "\u{26a0}\u{fe0f} The model returned no summary; dropped {} older messages",
@@ -686,7 +707,8 @@ async fn try_with_rate_limit(
 /// context, and retry the provider call once.
 ///
 /// Returns `Ok(Some((rx, messages)))` on success (receiver + updated messages),
-/// `Ok(None)` if cancelled during retry, or `Err` if compaction/retry fails.
+/// `Ok(None)` if cancelled during the compaction or the retry, or `Err` if
+/// compaction/retry fails.
 async fn try_overflow_recovery(
     turn: &TurnState<'_>,
     original_err: anyhow::Error,
@@ -722,16 +744,23 @@ async fn try_overflow_recovery(
     });
     tracing::warn!("Context overflow from provider: {original_err:#}");
 
-    // The request is what didn't fit: the older history goes as text.
-    let compacted = crate::compact::compact_session_with_provider(
-        turn.db,
-        turn.session_id,
-        turn.max_context_tokens,
-        &turn.config.model_settings,
-        turn.provider,
-        None,
+    // The request is what didn't fit: the older history goes as text. Esc
+    // stops it, leaving the history as it was (see the pre-flight's).
+    let Some(compacted) = crate::inference_helpers::finish_unless_cancelled(
+        crate::compact::compact_session_with_provider(
+            turn.db,
+            turn.session_id,
+            turn.max_context_tokens,
+            &turn.config.model_settings,
+            turn.provider,
+            None,
+        ),
+        turn.cancel,
     )
-    .await;
+    .await
+    else {
+        return Ok(None);
+    };
     let status = match compacted {
         Ok(Ok(result)) => {
             turn.context_correction.store(0, Ordering::Relaxed);
@@ -1439,7 +1468,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         let (messages, context_used) = assemble_context(&turn).await?;
 
         // Pre-flight budget check: if context is critically high, compact first
-        let messages = preflight_compact_if_needed(&turn, messages, context_used).await?;
+        let messages = step!(preflight_compact_if_needed(&turn, messages, context_used).await?);
 
         // Stream the response (with rate limit retry)
         sink.emit(EngineEvent::SpinnerStart {

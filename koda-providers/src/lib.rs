@@ -494,6 +494,15 @@ pub trait LlmProvider: Send + Sync {
         Ok(ModelCapabilities::default())
     }
 
+    /// Whether a request with [`ModelSettings::no_tool_calls`] still reads
+    /// the prompt cache that the same request without it wrote. True where
+    /// barring tool calls leaves the prompt as it was: llama.cpp renders the
+    /// tools into the chat template whatever `tool_choice` says, and the
+    /// setting is no part of the prefix an OpenAI-compatible cache matches.
+    fn no_tool_calls_keeps_cache(&self) -> bool {
+        true
+    }
+
     /// Provider display name (for UI).
     fn provider_name(&self) -> &str;
 

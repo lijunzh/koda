@@ -728,6 +728,10 @@ pub(crate) async fn finish_unless_cancelled<F: std::future::Future>(
 #[derive(Debug, Default)]
 pub(crate) struct WholeReply {
     pub text: String,
+    /// Tool calls the model made anyway. Nothing runs them; a caller that
+    /// wanted text alone can tell a reply that called a tool from one that
+    /// had nothing to say.
+    pub tool_calls: Vec<crate::providers::ToolCall>,
     pub usage: crate::providers::TokenUsage,
     pub first_chunk: Option<std::time::Duration>,
 }
@@ -767,6 +771,8 @@ pub(crate) async fn read_whole_reply(
         reply.first_chunk.get_or_insert_with(|| started.elapsed());
         match chunk {
             Some(StreamChunk::TextDelta(delta)) => reply.text.push_str(&delta),
+            Some(StreamChunk::ToolCallReady(call)) => reply.tool_calls.push(call),
+            Some(StreamChunk::ToolCalls(calls)) => reply.tool_calls.extend(calls),
             Some(StreamChunk::Done(usage)) => reply.usage = usage,
             Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
             Some(_) => {}

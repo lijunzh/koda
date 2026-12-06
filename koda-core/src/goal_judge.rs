@@ -144,6 +144,7 @@ async fn ask(
         text,
         usage,
         first_chunk,
+        tool_calls,
     } = reply;
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),
@@ -165,7 +166,7 @@ async fn ask(
         first_chunk,
         elapsed: started.elapsed(),
         usage: &usage,
-        tool_calls: 0,
+        tool_calls: tool_calls.len(),
         text_chars: text.len(),
     }
     .log();

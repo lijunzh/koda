@@ -50,6 +50,7 @@
 //!   dropped. Don't share across tests; spawn fresh per test for isolation.
 
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -648,6 +649,166 @@ impl Drop for ScriptedServer {
     fn drop(&mut self) {
         let _inside = self.runtime.enter();
         self.server.take();
+    }
+}
+
+/// A model server whose streamed reply never ends, and which says when the
+/// client hangs up.
+///
+/// Every request is answered with an SSE body that sends `line` (an SSE
+/// `data:` payload in the provider's own format) and then, with `every`
+/// set, sends it again at that pace until the client closes the connection,
+/// as a model generating toward a large output cap does; without it, the
+/// body goes quiet after the first line, as a server reading a long prompt
+/// does. It never ends on its own, so a client that stops reading without
+/// closing the connection keeps it busy for good: what a test of closing
+/// one checks with [`wait_until_closed`](Self::wait_until_closed).
+pub struct EndlessSseServer {
+    url: String,
+    state: Arc<EndlessState>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct EndlessState {
+    /// Replies started, and replies whose client has gone.
+    started: std::sync::atomic::AtomicUsize,
+    closed: std::sync::atomic::AtomicUsize,
+    changed: tokio::sync::Notify,
+    /// The body of each request, in arrival order.
+    bodies: Mutex<Vec<String>>,
+}
+
+impl EndlessSseServer {
+    /// Bind an ephemeral port on `127.0.0.1` and start serving.
+    pub async fn spawn(line: &str, every: Option<Duration>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(EndlessState::default());
+        let payload = format!("data: {line}\n\n");
+        let chunk = format!("{:x}\r\n{payload}\r\n", payload.len());
+        let accept = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(Self::serve(
+                        socket,
+                        chunk.clone(),
+                        every,
+                        Arc::clone(&state),
+                    ));
+                }
+            }
+        });
+        Self { url, state, accept }
+    }
+
+    /// Base URL with no trailing slash, e.g. `http://127.0.0.1:54321`.
+    pub fn url(&self) -> String {
+        self.url.clone()
+    }
+
+    /// The body of each request so far, in arrival order.
+    pub fn bodies(&self) -> Vec<String> {
+        self.state.bodies.lock().unwrap().clone()
+    }
+
+    /// Wait until a reply has started.
+    pub async fn wait_for_reply(&self) {
+        self.wait_for(|state| state.started.load(Ordering::SeqCst) > 0)
+            .await;
+    }
+
+    /// Wait until a reply has started and every client has hung up.
+    pub async fn wait_until_closed(&self) {
+        self.wait_for(|state| {
+            let started = state.started.load(Ordering::SeqCst);
+            started > 0 && state.closed.load(Ordering::SeqCst) == started
+        })
+        .await;
+    }
+
+    async fn wait_for(&self, done: impl Fn(&EndlessState) -> bool) {
+        loop {
+            let changed = self.state.changed.notified();
+            if done(&self.state) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    async fn serve(
+        mut socket: tokio::net::TcpStream,
+        chunk: String,
+        every: Option<Duration>,
+        state: Arc<EndlessState>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // The whole request first, so the next read sees only the client
+        // hanging up.
+        let mut request = Vec::new();
+        let mut buf = [0u8; 8192];
+        let body_start = loop {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => request.extend_from_slice(&buf[..n]),
+            }
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break end + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&request[..body_start]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while request.len() < body_start + length {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => request.extend_from_slice(&buf[..n]),
+            }
+        }
+        let body = String::from_utf8_lossy(&request[body_start..]).into_owned();
+        state.bodies.lock().unwrap().push(body);
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                    transfer-encoding: chunked\r\n\r\n";
+        if socket.write_all(head.as_bytes()).await.is_err()
+            || socket.write_all(chunk.as_bytes()).await.is_err()
+        {
+            return;
+        }
+        state.started.fetch_add(1, Ordering::SeqCst);
+        state.changed.notify_waiters();
+        loop {
+            let next_line = async {
+                match every {
+                    Some(every) => tokio::time::sleep(every).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                read = socket.read(&mut buf) => {
+                    if matches!(read, Ok(0) | Err(_)) {
+                        break;
+                    }
+                }
+                () = next_line => {
+                    if socket.write_all(chunk.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        state.closed.fetch_add(1, Ordering::SeqCst);
+        state.changed.notify_waiters();
+    }
+}
+
+impl Drop for EndlessSseServer {
+    fn drop(&mut self) {
+        self.accept.abort();
     }
 }
 

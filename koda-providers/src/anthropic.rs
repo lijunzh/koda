@@ -1080,6 +1080,14 @@ impl LlmProvider for AnthropicProvider {
             .collect())
     }
 
+    /// A change of `tool_choice` keeps the tools and system caches but not
+    /// the messages one (the prompt caching guide's "What invalidates the
+    /// cache": changes to it only affect message blocks), so a request that bars
+    /// tool calls reads the whole conversation again.
+    fn no_tool_calls_keeps_cache(&self) -> bool {
+        false
+    }
+
     fn provider_name(&self) -> &str {
         "anthropic"
     }

@@ -40,7 +40,11 @@
 //! `messages`; local chat templates put them in the system block), so
 //! leaving them out would change the request from its first tokens and lose
 //! the cache on any provider. The instruction says not to call them, as
-//! Qwen Code's does, and a reply with only tool calls has no summary.
+//! Qwen Code's does, and so does `tool_choice` where the provider's cache
+//! survives it
+//! ([`LlmProvider::no_tool_calls_keeps_cache`](koda_providers::LlmProvider::no_tool_calls_keeps_cache)).
+//! A reply with no summary, a tool call in its place or anything else, is
+//! asked for once more as text before the marker.
 //!
 //! When there is no such request (a context overflow, where the request is
 //! what didn't fit), the older part of the history is sent as text in one
@@ -245,6 +249,11 @@ pub async fn compact_session(
 ///
 /// Used by the inference loop for pre-flight compaction (where we already
 /// have a `&dyn LlmProvider` and don't need the Arc<RwLock<>> wrapper).
+///
+/// Stop it by dropping the future, as Codex stops a compaction's sampling
+/// on the turn's cancellation: the model call's connection closes, and
+/// nothing is stored until the summary is complete, in one transaction, so
+/// a compaction dropped part-way leaves the history as it was.
 pub async fn compact_session_with_provider(
     db: &Database,
     session_id: &str,
@@ -326,6 +335,13 @@ pub async fn compact_session_with_provider(
             } else {
                 Some(0.3)
             },
+            // The conversation keeps its tools so it reads as the turn's own
+            // request, but its reply may not call one: a summary answered
+            // with a tool call (Qwen through LM Studio does) has no summary.
+            // Where barring them would itself lose the cache (Anthropic's
+            // messages cache keys on `tool_choice`), the instruction alone
+            // asks, and a reply with no summary goes as text below.
+            no_tool_calls: shape == "conversation" && provider.no_tool_calls_keeps_cache(),
             ..model_settings.clone()
         };
         let call_started = std::time::Instant::now();
@@ -334,6 +350,9 @@ pub async fn compact_session_with_provider(
         // the earlier thinking blocks that `chat_stream` replays, and the
         // request would part from the cached one at the first of them.
         let response = if shape == "conversation" {
+            // No cancel of its own: the caller stops a compaction by
+            // dropping it (`finish_unless_cancelled` on the turn's), which
+            // drops this stream and so closes its connection.
             let reply = match crate::inference_helpers::read_whole_reply(
                 provider.chat_stream(&messages, tool_defs, &compact_settings),
                 &tokio_util::sync::CancellationToken::new(),
@@ -370,7 +389,7 @@ pub async fn compact_session_with_provider(
             };
             crate::providers::LlmResponse {
                 content: Some(reply.text),
-                tool_calls: Vec::new(),
+                tool_calls: reply.tool_calls,
                 reasoning: None,
                 usage: reply.usage,
             }
@@ -414,10 +433,17 @@ pub async fn compact_session_with_provider(
         } else {
             "untagged"
         };
+        // A reply that called a tool instead of writing <summary> holds a
+        // preamble to the call ("Let me read the file first"), not a summary.
+        let called_a_tool = !response.tool_calls.is_empty() && branch == "untagged";
+        if called_a_tool {
+            summary.clear();
+            branch = "tool_call";
+        }
         // A finished reply that never opened <summary> still holds what the
         // model worked out: Gemini sent 6-9K of analysis like this. It beats
         // the marker.
-        if summary.is_empty() && response.usage.stop_reason != "max_tokens" {
+        if summary.is_empty() && response.usage.stop_reason != "max_tokens" && !called_a_tool {
             tracing::warn!(
                 "Compact reply has no usable <summary> block; keeping its {} chars of text",
                 content.len()
@@ -461,6 +487,28 @@ pub async fn compact_session_with_provider(
                 content.len()
             );
             cap = retry_cap;
+            continue;
+        }
+        // Whatever left the conversation's reply without a summary (a tool
+        // call in its place, an empty or too-short answer, a cut-off one
+        // with no room to ask again), the text is a different request with
+        // no tools to call: it gets one try before the marker.
+        if summary.is_empty()
+            && shape == "conversation"
+            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
+        {
+            tracing::warn!(
+                "Compact reply to the conversation has no usable summary ({} chars, {} tool \
+                 calls, stop reason {:?}); summarizing the older history as text instead",
+                content.len(),
+                response.tool_calls.len(),
+                response.usage.stop_reason
+            );
+            (messages, tool_defs, room, prompt_chars, truncated) = text;
+            shape = "text";
+            first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
+            retry_cap = room.min(first_cap * 2);
+            cap = first_cap;
             continue;
         }
         if summary.is_empty() {
