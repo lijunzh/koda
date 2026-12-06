@@ -384,10 +384,15 @@ it back, as Codex's `thread/archive` and `thread/unarchive` do:
 - **A session's own worktree** (one `worktree` or `koda --worktree` made)
   is removed as it is archived, as Claude Code's desktop app removes an
   archived session's, and the session then works in the repository's
-  folder. With uncommitted changes (ignored files don't count) archiving is
-  refused (`-32600`, with `data` `{"worktreeChanges": true, "worktree":
-  path}`) unless `discardWorktreeChanges` is `true`, which removes it with
-  them.
+  folder. With uncommitted changes (ignored files don't count) or commits
+  that no branch, remote branch or tag holds (the worktree is detached, so
+  nothing else keeps them), archiving is refused (`-32600`, with `data`
+  `{"worktreeChanges": true, "worktree": path, "uncommittedChanges": bool,
+  "commitsOnNoBranch": n}`, `n` `null` when git couldn't count them) unless
+  `discardWorktreeChanges` is `true`, which removes it with them. It is
+  checked again once the session has closed, so what a turn wrote as it
+  stopped counts too, and without `discardWorktreeChanges` the worktree is
+  removed without `--force`.
 - **Sub-agents' sessions** (the ones whose `parentSessionId` leads to it)
   are archived and unarchived with it. Every client hears one
   `session/archived` or `session/unarchived` for each session changed, the

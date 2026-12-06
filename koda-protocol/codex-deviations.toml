@@ -69,7 +69,7 @@
 # Endpoints: Koda runs against local servers and gateways, per session.
 "SessionStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "SessionStartParams.worktree" = "The session in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"
-"SessionArchiveParams.discardWorktreeChanges" = "Archiving removes the session's own worktree, as Claude Code's desktop app does; this discards its uncommitted changes (\"Archive anyway\")"
+"SessionArchiveParams.discardWorktreeChanges" = "Archiving removes the session's own worktree, as Claude Code's desktop app does; this discards its uncommitted changes and its commits on no branch (\"Archive anyway\")"
 "SessionResumeParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "SessionForkParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "SessionSettings.baseUrl" = "The provider's endpoint, for a local server or a gateway"

@@ -45,6 +45,7 @@ describe('session actions', () => {
 
   it("archives a session, asking first when its worktree's changes would go with it", async () => {
     let refuse = true;
+    let refusal: Record<string, unknown> = { uncommittedChanges: true, commitsOnNoBranch: 0 };
     const asked: string[] = [];
     const run = (answer: boolean) =>
       deps({
@@ -52,19 +53,32 @@ describe('session actions', () => {
           if (method === 'session/read') return { session: { id: 's1', name: 'Fix it', preview: '' } };
           const p = params as { discardWorktreeChanges?: boolean };
           if (method === 'session/archive' && refuse && !p.discardWorktreeChanges) {
-            throw Object.assign(new Error('uncommitted changes'), { data: { worktreeChanges: true, worktree: '/wt/proj' } });
+            throw Object.assign(new Error('work to lose'), { data: { worktreeChanges: true, worktree: '/wt/proj', ...refusal } });
           }
           sent.push([method, params]);
           return {};
         },
-        confirmArchiveAnyway: async (label, worktree) => (asked.push(`${label} ${worktree}`), answer),
+        confirmArchiveAnyway: async (label, worktree, lost) => (asked.push(`${label} ${worktree}: ${lost}`), answer),
       });
     const sent: Array<[string, unknown]> = [];
     expect(await archiveSession(run(false).all, 's1')).toBe(false);
     expect(sent).toEqual([]);
     expect(await archiveSession(run(true).all, 's1')).toBe(true);
     expect(sent).toEqual([['session/archive', { sessionId: 's1', discardWorktreeChanges: true }]]);
-    expect(asked).toEqual(['Fix it /wt/proj', 'Fix it /wt/proj']);
+    expect(asked).toEqual(['Fix it /wt/proj: uncommitted changes', 'Fix it /wt/proj: uncommitted changes']);
+    // Commits on no branch are work too, and the dialog says which.
+    asked.length = 0;
+    for (const [data, lost] of [
+      [{ uncommittedChanges: false, commitsOnNoBranch: 1 }, 'a commit on no branch'],
+      [{ uncommittedChanges: false, commitsOnNoBranch: 3 }, '3 commits on no branch'],
+      [{ uncommittedChanges: true, commitsOnNoBranch: 2 }, 'uncommitted changes and 2 commits on no branch'],
+    ] as const) {
+      refusal = data;
+      sent.length = 0;
+      expect(await archiveSession(run(false).all, 's1')).toBe(false);
+      expect(sent).toEqual([]);
+      expect(asked.pop()).toBe(`Fix it /wt/proj: ${lost}`);
+    }
     // Nothing to lose: archived at once.
     refuse = false;
     sent.length = 0;

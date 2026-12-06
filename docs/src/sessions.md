@@ -119,6 +119,13 @@ In the TUI, as in Codex's:
   `koda unarchive`, the next prompt there goes on with it.
 - **Sub-agents' sessions go with it,** and come back with it. A fork is a
   conversation of its own and stays.
+- **A session's own worktree goes with it** (the one `koda --worktree`
+  made), as Claude Code's app removes an archived session's: at once when
+  nothing in it would be lost. While it has uncommitted changes, or commits
+  on no branch (it is detached, so nothing else keeps them), archiving is
+  refused, saying so: put the work on a branch (`git switch -c <name>` in
+  the worktree, then commit) and archive again. Brought back, the session
+  works in the repository's folder.
 - **Forking still works:** `koda fork <full ID>` copies an archived session
   into a new one, which isn't archived.
 - **`SESSION`** is the session's ID or its first characters. A full ID names
@@ -156,7 +163,8 @@ checkout and from other sessions':
 - **Afterwards:** Koda keeps the worktree and prints how to remove it once
   you're done: `git worktree remove <path>`, run from your repository. Git
   refuses while the worktree holds changes; don't add `--force` unless you
-  mean to lose them.
+  mean to lose them. Git doesn't look at commits: one made in the worktree
+  is on no branch, so make one (`git switch -c <name>`) before removing it.
 
 To carry a conversation into a worktree, fork it there, as
 `codex fork <id> --worktree` does:
