@@ -413,6 +413,32 @@ queue to the client, unbounded so unread events never hold up a response. A
 server request's id is unique across the host's sessions, so a client's answer
 names one session's request.
 
+**Updating the shared server keeps background work.** A newer client asks
+the older server to make way (`serve/stop` with `forUpdate`); a session with
+a turn, a waiting request or background agents or commands running counts as
+working, and the user chooses to wait or restart now, as Claude Code's
+supervisor doesn't interrupt a working session. Waiting gives running turns
+as long as they take, the user having chosen it, and background work Codex's
+grace (`shutdownGraceSeconds`, 60 s), since an agent can run for hours.
+Whatever is still running when a host stops is recorded in the session's
+metadata (`interrupted_background`), not in a file beside the socket as
+Codex's daemon keeps its snapshot, because every host (the shared server,
+the TUI's own with `--no-daemon`, `koda exec`) has the store and not
+necessarily a daemon folder. The next host takes the record as the session
+opens and continues each agent in its own conversation with Codex's
+continuation text, in the mode its calls ran in (never wider, and following
+the session to a stricter mode afterwards, as any background agent), unless
+the session's mode is now stricter than that, which would change its calls'
+mode across the restart (Codex skips a turn whose permission profile
+changed); `koda serve` opens such
+sessions as it starts, before it takes clients, as Codex's daemon restores
+its threads and Claude Code carries background agents to the next process,
+so an agent the user left running unviewed doesn't wait for them to come
+back. Codex continues only root threads and reloads a child when its parent
+messages it; Koda's background agents are the session's own work and report
+to it, so they are continued. Commands can't move between processes and are
+reported as stopped.
+
 ### Extensibility: Thin Core + First-Party Libraries (P1, P2)
 
 The core binary contains only essential tools (file ops, shell, search, web

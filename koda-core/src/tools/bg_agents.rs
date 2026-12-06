@@ -87,7 +87,9 @@ pub struct AgentNotice {
     pub id: String,
     /// Which agent it is (`explore`, `task`, ...).
     pub agent_name: String,
-    /// [`AgentState::Completed`] or [`AgentState::Failed`].
+    /// [`AgentState::Completed`] or [`AgentState::Failed`];
+    /// [`AgentState::Stopped`] for one an earlier process ran and this one
+    /// didn't take up ([`BgAgents::left_behind`]).
     pub state: AgentState,
     /// Its final answer, or the error.
     pub result: String,
@@ -334,6 +336,109 @@ impl BgAgents {
             },
         );
         Some(run)
+    }
+
+    /// Take up agent `id`, which an earlier process of the session ran
+    /// until it stopped (a server making way for an update): a new run on
+    /// its own `session`, under the same id, so the model's `SendMessage`
+    /// and `TaskStop` still reach it, as Claude Code carries a background
+    /// agent over to its session's next process. `None` when `id` is
+    /// already here or [`MAX_RUNNING`] already run.
+    pub fn carry_over(
+        &self,
+        id: &str,
+        agent_name: &str,
+        prompt: &str,
+        session: &str,
+    ) -> Option<Run> {
+        let mut inner = self.inner.lock();
+        let running = inner
+            .values()
+            .filter(|e| e.state == AgentState::Running)
+            .count();
+        if inner.contains_key(id) || running >= MAX_RUNNING {
+            return None;
+        }
+        let (inbox, mailbox) = channel();
+        let run = Run {
+            id: id.to_string(),
+            generation: 0,
+            cancel: CancellationToken::new(),
+            mailbox,
+            session: Arc::new(Mutex::new(Some(session.to_string()))),
+            waiting: Waiting::default(),
+            unread: Unread::default(),
+            // As a new agent's: Plan until its run sets its own, and under
+            // the session's mode from then on, as any background agent.
+            mode: crate::trust::FollowedMode::new(
+                crate::trust::TrustMode::Plan,
+                self.session_mode.get().cloned(),
+            ),
+        };
+        inner.insert(
+            id.to_string(),
+            Entry {
+                agent_name: agent_name.to_string(),
+                prompt: prompt.to_string(),
+                state: AgentState::Running,
+                started: SystemTime::now(),
+                session: Arc::clone(&run.session),
+                inbox,
+                waiting: Arc::clone(&run.waiting),
+                cancel: run.cancel.clone(),
+                mode: run.mode.clone(),
+                generation: 0,
+                task: None,
+                notice: None,
+            },
+        );
+        Some(run)
+    }
+
+    /// Record agent `id`, which an earlier process of the session ran until
+    /// it stopped, as stopped and not taken up, `why` told to the model as
+    /// its notice. One with its `session` can still be continued with
+    /// `SendMessage`, as a Codex child agent reloads when its parent
+    /// messages it.
+    pub fn left_behind(
+        &self,
+        id: &str,
+        agent_name: &str,
+        prompt: &str,
+        session: Option<&str>,
+        why: &str,
+    ) {
+        let mut inner = self.inner.lock();
+        if inner.contains_key(id) {
+            return;
+        }
+        let (inbox, _) = channel();
+        inner.insert(
+            id.to_string(),
+            Entry {
+                agent_name: agent_name.to_string(),
+                prompt: prompt.to_string(),
+                state: AgentState::Stopped,
+                started: SystemTime::now(),
+                session: Arc::new(Mutex::new(session.map(str::to_string))),
+                inbox,
+                waiting: Waiting::default(),
+                cancel: CancellationToken::new(),
+                // A run `SendMessage` starts sets its own.
+                mode: crate::trust::FollowedMode::new(
+                    crate::trust::TrustMode::Plan,
+                    self.session_mode.get().cloned(),
+                ),
+                generation: 0,
+                task: None,
+                notice: Some(AgentNotice {
+                    id: id.to_string(),
+                    agent_name: agent_name.to_string(),
+                    state: AgentState::Stopped,
+                    result: why.to_string(),
+                }),
+            },
+        );
     }
 
     /// Keep the task doing `run`, so it stops when the table goes.
@@ -757,6 +862,39 @@ fn resume(entry: &mut Entry, id: &str, message: &str) -> Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent carried over from an earlier process runs under its old id
+    /// on its own session; one left behind is told to the model once and
+    /// can still be continued on its session.
+    #[test]
+    fn agents_from_an_earlier_process_keep_their_ids() {
+        use crate::trust::{TrustMode, new_shared_trust, set_trust};
+        let table = BgAgents::new();
+        let session_mode = new_shared_trust(TrustMode::Auto);
+        table.follow_session_mode(session_mode.clone());
+        let run = table.carry_over("a1", "task", "audit", "s1").unwrap();
+        assert_eq!(run.id, "a1");
+        // It follows the session into a stricter mode, as any background
+        // agent: its run sets its own as it starts.
+        run.mode.set_own(TrustMode::Auto);
+        assert_eq!(run.mode.now(), TrustMode::Auto);
+        set_trust(&session_mode, TrustMode::Plan);
+        assert_eq!(run.mode.now(), TrustMode::Plan);
+        assert_eq!(run.session.lock().as_deref(), Some("s1"));
+        assert!(table.carry_over("a1", "task", "audit", "s1").is_none());
+        assert_eq!(table.running(), 1);
+
+        table.left_behind("a2", "explore", "look", Some("s2"), "not continued");
+        let notices = table.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].state, AgentState::Stopped);
+        assert_eq!(notices[0].result, "not continued");
+        assert!(!table.has_notices());
+        assert!(matches!(
+            table.deliver("a2", "go on"),
+            Delivery::Resume { session, .. } if session == "s2"
+        ));
+    }
 
     #[test]
     fn ids_look_like_agent_ids_and_not_pids() {

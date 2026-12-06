@@ -237,6 +237,10 @@ pub(crate) enum HostCommand {
         session_id: String,
         reply: oneshot::Sender<bool>,
     },
+    /// The sessions whose background agents the process before this one
+    /// cut off as it stopped, on `reply`: `koda serve` opens them as it
+    /// starts, so the agents go on at once ([`crate::session::carry_over`]).
+    Interrupted { reply: oneshot::Sender<Vec<String>> },
     /// Stop every session and the host; say so on `done`.
     Shutdown { done: oneshot::Sender<()> },
 }
@@ -390,6 +394,9 @@ async fn run(
                         background.any_working() || background.has_notices()
                     });
                     let _ = reply.send(busy);
+                }
+                Some(HostCommand::Interrupted { reply }) => {
+                    let _ = reply.send(host.interrupted_sessions().await);
                 }
                 Some(HostCommand::Shutdown { done }) => {
                     running.shutdown().await;
@@ -1069,6 +1076,41 @@ impl Host {
     /// The agent an open session runs.
     fn agent(&self, id: &str) -> Result<Arc<koda_core::agent::KodaAgent>, ErrorObject> {
         self.open_handles(id).map(|handles| handles.agent)
+    }
+
+    /// The sessions whose background agents an earlier process cut off as
+    /// it stopped ([`crate::session::carry_over`]): not archived and not a
+    /// side chat (as Codex restores only persistent root threads), and with
+    /// an agent to take up. A record of commands alone waits for the
+    /// session to be opened.
+    async fn interrupted_sessions(&self) -> Vec<String> {
+        use koda_state::session_store::{INTERRUPTED_BACKGROUND_KEY, SessionStore};
+        let db = &self.context.db;
+        let ids = match db.sessions_with_metadata(INTERRUPTED_BACKGROUND_KEY).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!(
+                    "couldn't read the sessions with interrupted background work: {e:#}"
+                );
+                return Vec::new();
+            }
+        };
+        let mut sessions = Vec::new();
+        for id in ids {
+            let Ok(Some(stored)) = db.get_session(&id).await else {
+                continue;
+            };
+            if stored.archived_unix.is_some() || stored.ephemeral {
+                continue;
+            }
+            if crate::session::carry_over::peek(db, &id)
+                .await
+                .is_some_and(|record| record.has_agents())
+            {
+                sessions.push(id);
+            }
+        }
+        sessions
     }
 
     /// Whether session `id` is open here.
@@ -1824,7 +1866,10 @@ impl Host {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(id);
             let (done, stopped) = oneshot::channel();
-            let _ = session.send(SessionCommand::Shutdown { done: Some(done) });
+            let _ = session.send(SessionCommand::Shutdown {
+                done: Some(done),
+                carry_over: false,
+            });
             // Dropped once the session's turn has stopped and said so. One
             // that takes too long is cut off, so its turn's end is still
             // said before the session is said to be closed.
@@ -2334,7 +2379,10 @@ impl Host {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
-        let _ = session.send(SessionCommand::Shutdown { done: None });
+        let _ = session.send(SessionCommand::Shutdown {
+            done: None,
+            carry_over: false,
+        });
         SessionUnsubscribeStatus::Unsubscribed
     }
 
@@ -2591,8 +2639,14 @@ impl Host {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
         let open: Vec<OpenSession> = self.sessions.lock().await.drain().map(|(_, s)| s).collect();
+        // The process is going, not the sessions: what runs in their
+        // background is recorded for their next process, as Codex's daemon
+        // snapshots the turns its shutdown interrupts.
         for session in &open {
-            let _ = session.send(SessionCommand::Shutdown { done: None });
+            let _ = session.send(SessionCommand::Shutdown {
+                done: None,
+                carry_over: true,
+            });
         }
         let mut tasks = self.tasks.lock().await;
         let _ = tokio::time::timeout(SESSION_STOP, async {

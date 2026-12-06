@@ -1639,6 +1639,22 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
     }
 }
 
+/// Start `run` of background agent `agent_name` on `message` outside any
+/// tool call: an agent an earlier process of the session ran until it
+/// stopped, taken up in this one
+/// ([`crate::session::KodaSession::continue_background_agent`]). It runs
+/// and reports as one `SendMessage` continues.
+pub(crate) fn continue_run(
+    tx: &ToolExecutionContext<'_>,
+    agents: &std::sync::Arc<crate::tools::bg_agents::BgAgents>,
+    run: crate::tools::bg_agents::Run,
+    agent_name: &str,
+    message: &str,
+) {
+    let arguments = serde_json::json!({ "agent_name": agent_name, "prompt": message });
+    spawn_run(tx, agents, run, arguments.to_string());
+}
+
 /// A background agent's sink: its events reach the session's sink as a
 /// sub-agent's of `parent`, live, as a Codex child's notifications reach its
 /// parent's clients: its steps as its own session's turn, and its usage in

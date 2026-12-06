@@ -149,8 +149,9 @@ async fn choose(theirs: &str, ours: &str, working: u32) -> Restart {
         "Koda was updated to {ours}. Its server still runs {theirs}, with {sessions} working \
          (a turn, or background agents or commands, running).\n  \
          w  wait for them to finish, then restart it (new turns there are refused meanwhile; \
-         background work gets a minute)\n  \
-         r  restart it now: turns stop, saved as interrupted, and background work stops\n  \
+         background work gets a minute, and agents still running go on in the new server)\n  \
+         r  restart it now: turns stop, saved as interrupted; background agents go on in the \
+         new server, and commands stop\n  \
          q  quit and leave it running\n\
          Restart Koda's server? [W/r/q] "
     );

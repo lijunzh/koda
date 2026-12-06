@@ -339,6 +339,10 @@ async fn serve_on(
         })
     };
 
+    // Before any client: a client resuming one of these as it opens would
+    // otherwise race the server's own resume.
+    router.reopen_interrupted().await;
+
     tracing::info!("koda serve: listening at {}", socket.display());
     let own_uid = own_uid();
     let next_connection = AtomicU64::new(1);
@@ -861,6 +865,46 @@ impl Router {
         if method == "turn/completed" || method == "serverRequest/resolved" {
             drop(state);
             self.unload_if_idle(&session);
+        }
+    }
+
+    /// Open the sessions whose background agents the server before this one
+    /// cut off as it stopped, with no client, so the agents go on at once
+    /// ([`crate::session::carry_over`]), as Codex's daemon resumes the
+    /// threads it snapshotted as it starts and Claude Code carries
+    /// background agents over to a session's next process. Each closes by
+    /// the idle rule once its agents are done and their finish is told.
+    async fn reopen_interrupted(self: &Arc<Self>) {
+        let (reply, sessions) = oneshot::channel();
+        let asked = HostCommand::Interrupted { reply };
+        if self.handle.commands.send(asked).await.is_err() {
+            return;
+        }
+        for session in sessions.await.unwrap_or_default() {
+            let resumed = self
+                .handle
+                .request::<methods::SessionResume>(koda_protocol::session::SessionResumeParams {
+                    session_id: session.clone(),
+                    ..Default::default()
+                })
+                .await;
+            match resumed {
+                Ok(_) => {
+                    tracing::info!(
+                        "koda serve: opened session {session} for its interrupted background agents"
+                    );
+                    {
+                        let mut state = self.lock();
+                        state.open.insert(session.clone());
+                        *state.activity.entry(session.clone()).or_default() += 1;
+                    }
+                    self.unload_if_idle(&session);
+                }
+                Err(e) => tracing::warn!(
+                    "koda serve: couldn't open session {session} for its interrupted background \
+                     agents: {e}"
+                ),
+            }
         }
     }
 
@@ -1792,9 +1836,13 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                             let _ = done.send(());
                             break;
                         }
-                        // Only the server's own router asks this, of its host.
+                        // Only the server's own router asks these, of its host.
                         Some(HostCommand::BackgroundWork { reply, .. }) => {
                             let _ = reply.send(false);
+                            continue;
+                        }
+                        Some(HostCommand::Interrupted { reply }) => {
+                            let _ = reply.send(Vec::new());
                             continue;
                         }
                         // Only the server's own router joins a session.

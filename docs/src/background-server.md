@@ -30,7 +30,9 @@ window, the server and a restart of the Mac.
   replaces the older server: at once if nothing runs in it, otherwise after
   asking whether to wait for the working sessions (a turn, or background
   agents or commands, running; background work gets a minute) or stop
-  them. See
+  them. Background agents still running when it stops go on in the new
+  server, in their own conversations; background commands stop, and the
+  model is told. See
   [One version, and updates](./serve.md#one-version-and-updates).
 
 ## Sessions on the server

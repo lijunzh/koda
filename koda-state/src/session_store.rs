@@ -164,6 +164,14 @@ pub struct SessionEvent {
 /// the key stays for a Koda from before the column.
 pub const PARENT_SESSION_KEY: &str = "parent_session";
 
+/// Metadata key on a session whose background agents and commands were
+/// still running when the process that had it open stopped: what they were,
+/// for the session's next process to take up, as Codex's daemon snapshots
+/// the turns its shutdown interrupts for the next daemon. The value is the
+/// host's to read and write; it is taken ([`SessionStore::take_metadata`])
+/// when the session next opens.
+pub const INTERRUPTED_BACKGROUND_KEY: &str = "interrupted_background";
+
 /// How a session came to be, as Codex's `SessionSource` says of a thread.
 /// Stored as text; a session from before it was recorded has none.
 pub mod source {
@@ -739,6 +747,11 @@ pub trait SessionStore: Send + Sync {
     /// The sessions whose [`PARENT_SESSION_KEY`] is `parent`: the
     /// sub-agents it ran, oldest first.
     async fn child_session_ids(&self, parent: &str) -> Result<Vec<String>>;
+    /// The sessions that have metadata `key`, in no order.
+    async fn sessions_with_metadata(&self, key: &str) -> Result<Vec<String>>;
+    /// Remove metadata `key` of a session, returning its value: one step,
+    /// so of two processes taking it only one gets it.
+    async fn take_metadata(&self, session_id: &str, key: &str) -> Result<Option<String>>;
     /// Everything stored for a session, as the backend holds it, for a
     /// feedback report: its session row, metadata, every message (compacted
     /// ones too), turn records and events, each a list of rows with every
