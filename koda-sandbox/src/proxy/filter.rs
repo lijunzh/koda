@@ -38,44 +38,14 @@
 //! contract as TLS certificate matching. Saves a `idna` dep and makes
 //! the matcher branch-free.
 //!
-//! ## Default allowlist
+//! ## No built-in list
 //!
-//! [`DEFAULT_DEV_ALLOWLIST`] ships a tiny set of hosts a dependency
-//! download needs (GitHub's raw-content CDN, npmjs, PyPI, crates.io, Docker
-//! Hub). GitHub itself isn't on it: a command that reaches `github.com` or
-//! its API asks first ([`HostAsker`]). The user's config can allow or deny
-//! more hosts ([`Filter::with_domains`]).
+//! The list starts empty, as Codex's network proxy has no default domains
+//! and Claude Code's allowed domains start empty: every host a command
+//! reaches asks the first time ([`HostAsker`]), unless the user's config
+//! allows or denies it ([`Filter::with_domains`]).
 
 use anyhow::{Result, bail};
-
-/// The hosts a sandboxed command reaches without asking, before the user's
-/// config adds or denies any.
-///
-/// Download hosts only. GitHub (`github.com`, `api.github.com`,
-/// `codeload.github.com`) asks, as Claude Code's proxy asks the first time
-/// a command reaches a new domain and Codex's sandbox has no network
-/// without approval: there a command acts with the user's credentials (a
-/// `git push`, a `gh` call, the API), and an allowed host let it do so
-/// without a prompt. "This session" in the question covers the host after
-/// that. `*.githubusercontent.com` stays: it serves files (raw content,
-/// release downloads), and nothing there acts for the user.
-pub const DEFAULT_DEV_ALLOWLIST: &[&str] = &[
-    // GitHub's file CDN (raw content, release assets)
-    "*.githubusercontent.com",
-    // Package registries
-    "*.npmjs.org",
-    "registry.npmjs.org",
-    "*.pypi.org",
-    "pypi.org",
-    "files.pythonhosted.org",
-    "crates.io",
-    "static.crates.io",
-    "index.crates.io",
-    // Container registries
-    "*.docker.io",
-    "registry-1.docker.io",
-    "auth.docker.io",
-];
 
 /// One pattern in the allowlist. Two shapes only — exact or wildcard.
 ///
@@ -567,39 +537,6 @@ mod tests {
         assert!(f.allows("registry.npmjs.org"));
     }
 
-    // ── DEFAULT_DEV_ALLOWLIST ───────────────────────────────────────────
-
-    #[test]
-    fn default_dev_allowlist_parses_cleanly() {
-        // Regression guard: no typos sneaking into the default list.
-        let f = Filter::new(DEFAULT_DEV_ALLOWLIST).expect("default allowlist must parse");
-        assert_eq!(f.len(), DEFAULT_DEV_ALLOWLIST.len());
-    }
-
-    #[test]
-    fn default_dev_allowlist_covers_common_cases() {
-        let f = Filter::new(DEFAULT_DEV_ALLOWLIST).unwrap();
-        // The hosts a dependency download reaches for.
-        assert!(f.allows("raw.githubusercontent.com"));
-        assert!(f.allows("registry.npmjs.org"));
-        assert!(f.allows("pypi.org"));
-        assert!(f.allows("files.pythonhosted.org"));
-        assert!(f.allows("crates.io"));
-        assert!(f.allows("registry-1.docker.io"));
-        // GitHub acts with the user's credentials there: it asks.
-        for host in [
-            "github.com",
-            "api.github.com",
-            "codeload.github.com",
-            "uploads.github.com",
-        ] {
-            assert!(!f.allows(host), "{host}");
-        }
-        // And the obvious negatives.
-        assert!(!f.allows("evil.example.com"));
-        assert!(!f.allows("nation-state.adversary.io"));
-    }
-
     // ── Misc ────────────────────────────────────────────────────────────
 
     #[test]
@@ -635,7 +572,7 @@ mod tests {
                 true
             }
         }
-        let f = Filter::new(DEFAULT_DEV_ALLOWLIST)
+        let f = Filter::new(["pypi.org"])
             .unwrap()
             .with_domains(
                 &["github.com", "*.example.org"],

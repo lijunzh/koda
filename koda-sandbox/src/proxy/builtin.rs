@@ -35,8 +35,8 @@ use tracing::debug;
 pub struct BuiltInProxy {
     /// Hostname allowlist. `Filter::default()` is deny-all (refuses
     /// every CONNECT with `403`); use [`super::Filter::new`] with a
-    /// list of patterns. See [`super::DEFAULT_DEV_ALLOWLIST`] for a
-    /// reasonable seed.
+    /// list of patterns, and [`super::Filter::with_asker`] to ask about
+    /// the rest.
     pub filter: Filter,
 
     /// Bind port. `None` selects an ephemeral port. Same defaulting
