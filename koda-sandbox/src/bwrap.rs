@@ -88,6 +88,7 @@ pub fn build_command(
         apply_git_config_deny(&mut cmd, &root);
     }
     apply_policy_overlay(&mut cmd, policy)?;
+    apply_koda_protection(&mut cmd, project_root, policy);
     apply_server_socket_masks(&mut cmd, &home);
     // A network namespace of its own with no bridge out: loopback only.
     if policy.net.offline {
@@ -147,6 +148,7 @@ pub fn build_command_with_proxy(
         apply_git_config_deny(&mut cmd, &root);
     }
     apply_policy_overlay(&mut cmd, policy)?;
+    apply_koda_protection(&mut cmd, project_root, policy);
     apply_server_socket_masks(&mut cmd, &home);
 
     // #1228: scrub the LLM-bound shell's env down to the allowlist BEFORE
@@ -601,8 +603,8 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     }
     cmd.args(["--dev", "/dev"]).args(["--proc", "/proc"]);
 
-    // Deny writes to protected project subdirs (.koda/agents, .koda/skills).
-    // Re-bind as read-only after the project-root writable bind (CC parity #844).
+    // Deny writes to protected project subdirs (.koda/agents, .koda/skills),
+    // bound read-only by `apply_koda_protection` (CC parity #844).
     // Pre-create if absent so bwrap has a mountpoint — otherwise a sandboxed
     // command could `mkdir -p` and write agent definitions.
     // Not in a shared temp root, which would leave `.koda/` in `/tmp` for
@@ -614,11 +616,29 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
             let _ = std::fs::create_dir_all(&p);
         }
     }
+
+    (cmd, home)
+}
+
+/// Bind `.koda` onto itself and its agents and skills read-only. After the
+/// policy overlay: a later `--bind` of the project, which every session's
+/// policy has, mounts the project's folder again over these binds and makes
+/// the folders writable, as it did `.git/config` before SEC-001.
+fn apply_koda_protection(cmd: &mut Command, project_root: &Path, policy: &SandboxPolicy) {
+    let root = project_root.to_string_lossy();
     // `.koda` bound onto itself, so it can't be moved aside and replaced:
-    // the kernel refuses to rename a mount point (EBUSY).
+    // the kernel refuses to rename a mount point (EBUSY). Read-only where
+    // the policy denies writes above it, as Plan does the whole project,
+    // since this bind comes after that deny.
     let koda = format!("{root}/.koda");
     if Path::new(&koda).is_dir() {
-        cmd.args(["--bind", &koda, &koda]);
+        let real = Path::new(&koda).canonicalize().ok();
+        let denied = policy.fs.deny_write_within_allow.iter().any(|p| {
+            Path::new(&koda).starts_with(p.as_path())
+                || real.as_ref().is_some_and(|r| r.starts_with(p.as_path()))
+        });
+        let bind = if denied { "--ro-bind" } else { "--bind" };
+        cmd.args([bind, &koda, &koda]);
     }
     for rel in PROTECTED_PROJECT_SUBDIRS {
         let p = format!("{root}/{rel}");
@@ -626,8 +646,6 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
             cmd.args(["--ro-bind", &p, &p]);
         }
     }
-
-    (cmd, home)
 }
 
 /// Phase 1b of #934: render `policy.fs.*` into bwrap arg pairs.
