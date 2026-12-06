@@ -769,7 +769,12 @@ export function SessionView({
             {!floatingDetails && details(false)}
           </div>
         </div>
-        {(sideShown || side.minimized || Boolean(side.popped?.length)) && transcript && (
+        {/* Hidden, the panel stays drawn while any pane is open, its panes
+            out of sight but alive: unmounting them closed the Terminal's
+            shell, the Browser's page, the side chat's draft and Changes'
+            comments, where Claude Code's panes keep theirs until the panel
+            comes back. */}
+        {(sideShown || side.tabs.length > 0) && transcript && (
           <SidePanel
             collapsed={!sideShown}
             sessionId={selected.id}

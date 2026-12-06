@@ -2,7 +2,11 @@
 // a tab to move it, drag the panel's edge to resize it (kept for the next
 // run), and Minimize the Terminal to a corner of the conversation, which a
 // drag of its header moves to another corner and Expand brings back.
+// Hiding the panel keeps its panes, the Terminal's shell and the Browser's
+// page among them, out of sight until it shows again.
 import { mkdirSync, realpathSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -11,6 +15,7 @@ import { type Model, scriptedModel, useModel } from './model';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
+let site: http.Server | undefined;
 const homes: string[] = [];
 
 afterEach(async () => {
@@ -18,6 +23,8 @@ afterEach(async () => {
   open = undefined;
   model?.close();
   model = undefined;
+  site?.close();
+  site = undefined;
 });
 
 describe.skipIf(!koda)('arranging panes', () => {
@@ -100,5 +107,70 @@ describe.skipIf(!koda)('arranging panes', () => {
     await expect.poll(() => mini.count()).toBe(0);
     await expect.poll(tabNames).toEqual(['Changes', 'Terminal']);
     expect(await side.getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps the Terminal’s shell and the Browser’s page while the panel is hidden', async () => {
+    site = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<title>Page one</title>');
+    });
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+    const base = `127.0.0.1:${(site.address() as AddressInfo).port}`;
+    const home = scratch();
+    homes.push(home);
+    mkdirSync(path.join(home, 'project'));
+    const project = realpathSync(path.join(home, 'project'));
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, project);
+    await page.getByRole('button', { name: 'New session' }).click();
+    const box = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await box.fill('Hi');
+    await box.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    // A shell that says its process id, then a page in the Browser, in front.
+    const views = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].contentView.children.map((v) => (v as unknown as { getVisible(): boolean }).getVisible()),
+      );
+    await page.keyboard.press('Meta+j');
+    const terminal = page.getByTestId('terminal-pane');
+    const screen = terminal.locator('.xterm-accessibility-tree');
+    await expect.poll(() => screen.innerText(), { timeout: 15_000 }).toContain("In Koda's sandbox");
+    await terminal.locator('.xterm').click();
+    await page.keyboard.type('echo shell-$$\n');
+    const pid = async () => (await screen.innerText()).match(/^shell-(\d+)$/m)?.[1];
+    await expect.poll(pid, { timeout: 15_000 }).toMatch(/^\d+$/);
+    const before = await pid();
+    await page.keyboard.press('Meta+Shift+b');
+    const address = page.getByTestId('browser-pane').getByRole('textbox', { name: 'Address' });
+    await address.fill(base);
+    await address.press('Enter');
+    await expect.poll(views, { timeout: 15_000 }).toEqual([true]);
+
+    // Hidden past the Terminal's handover (a second): the Browser's page is
+    // out of sight over the conversation, not closed.
+    const side = page.getByTestId('side-panel');
+    await side.getByRole('button', { name: 'Hide side panel' }).click();
+    await expect.poll(() => side.isVisible()).toBe(false);
+    await expect.poll(views).toEqual([false]);
+    await page.waitForTimeout(2_000);
+    expect(await views()).toEqual([false]);
+
+    // Shown again: the page back where it was, and the same shell, with
+    // what it printed.
+    await page.getByRole('button', { name: 'Side panel', exact: true }).click();
+    await expect.poll(views).toEqual([true]);
+    await side.getByRole('tab', { name: 'Terminal' }).click();
+    expect(await screen.innerText()).toContain(`shell-${before}`);
+    await terminal.locator('.xterm').click();
+    await page.keyboard.type('clear; echo shell-$$\n');
+    await expect.poll(pid, { timeout: 15_000 }).toBe(before);
   });
 });

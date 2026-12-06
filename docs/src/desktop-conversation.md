@@ -311,7 +311,10 @@ point at it. **+** lists every pane with its shortcut: **Changes**
 another tab keeps going: a shell keeps running, a side chat keeps
 answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
-you collapse it, and **Hide**.
+you collapse it, and **Hide**. Hiding the panel keeps its panes as they
+are, out of sight: the Terminal's shell and what it printed, the Browser's
+page, a side chat's draft, Changes' comments and unsaved edits in Files are
+all there when it shows again.
 
 Arrange the panes as in Claude Code's app:
 

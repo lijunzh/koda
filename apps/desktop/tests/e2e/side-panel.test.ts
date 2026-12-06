@@ -80,8 +80,8 @@ describe.skipIf(!koda)('the side panel', () => {
     await side.getByRole('button', { name: 'Collapse side panel' }).click();
     await expect.poll(() => conversation.isVisible()).toBe(true);
 
-    // Hide puts the panel away.
+    // Hide puts the panel out of sight; its panes are kept for when it shows again.
     await side.getByRole('button', { name: 'Hide side panel' }).click();
-    await expect.poll(() => page.getByTestId('side-panel').count()).toBe(0);
+    await expect.poll(() => side.isVisible()).toBe(false);
   });
 });

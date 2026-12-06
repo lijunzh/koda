@@ -103,7 +103,7 @@ describe.skipIf(!koda)('reviewing changes', () => {
     await page.keyboard.press('Meta+Shift+d');
     await page.getByTestId('review').waitFor();
     await page.keyboard.press('Meta+.');
-    await expect.poll(() => page.getByTestId('side-panel').count()).toBe(0);
+    await expect.poll(() => page.getByTestId('side-panel').isVisible()).toBe(false);
   });
 
   it("shows what a command changed, against the last commit, in a repository", async () => {
