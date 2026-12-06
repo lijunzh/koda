@@ -763,6 +763,49 @@ async fn a_compaction_turn_stores_its_context() {
     assert!(contexts[0].system_prompt_sha256.is_some());
 }
 
+/// A `/compact` that stores the "(no summary available)" marker counts as a
+/// failure, as an automatic one does: the third in a row trips the session's
+/// breaker. Resetting on every compaction that replaced history undid the
+/// count, so a model that never summarized was asked again every turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_with_no_summary_counts_toward_the_breaker() {
+    use koda_core::compact::{is_compact_circuit_broken, record_compact_failure};
+    use koda_state::session_store::Role;
+    let env = Env::builder().max_context_tokens(100_000).build().await;
+    for i in 0..10 {
+        env.insert_message(&Role::User, &format!("question {i}"))
+            .await;
+        env.insert_message(&Role::Assistant, &format!("answer {i}"))
+            .await;
+    }
+    record_compact_failure(&env.session_id);
+    record_compact_failure(&env.session_id);
+    // Every reply empty: the conversation's, then the text's.
+    let provider = Box::new(MockProvider::new(vec![]));
+    let (mut session, _cancel) = make_session(&env, provider).await;
+    let sink = TestSink::new();
+    session
+        .compact_as("c1".into(), &env.config, &sink, None)
+        .await
+        .unwrap();
+
+    assert!(
+        sink.events().iter().any(|e| matches!(
+            e,
+            EngineEvent::Compaction {
+                status: koda_core::engine::event::CompactionStatus::Completed {
+                    summary_tokens: None,
+                    ..
+                },
+                ..
+            }
+        )),
+        "the marker was stored: {:?}",
+        sink.events()
+    );
+    assert!(is_compact_circuit_broken(&env.session_id));
+}
+
 /// An image sent with a prompt stays in the conversation, as in Claude
 /// Code: the call after a tool call and the next turn still carry it
 /// (before Read v2 only the turn's first call did). A model that takes no

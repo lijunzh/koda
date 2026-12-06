@@ -478,8 +478,11 @@ pub(crate) async fn compact_now(
         }
     };
     match compacted {
+        // The compaction has counted itself: a summary reset the session's
+        // failures and a marker added one. Resetting here too undid the
+        // marker's, so a model that never summarized never tripped the
+        // breaker.
         Ok(Ok(result)) => {
-            crate::compact::reset_compact_failures(session_id);
             let notice = if result.no_summary {
                 Notice::Warn(format!(
                     "\u{26a0}\u{fe0f} The model returned no summary; dropped {} older messages",

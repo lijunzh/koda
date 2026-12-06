@@ -22,6 +22,8 @@ struct Sent {
     messages: Vec<ChatMessage>,
     tools: Vec<String>,
     effort: Option<String>,
+    /// Tool calls were barred (`tool_choice: none`).
+    no_tool_calls: bool,
     /// Sent through `chat_stream`, the main loop's call, not `chat`.
     streamed: bool,
 }
@@ -37,6 +39,11 @@ struct Recording {
     /// The streamed reply stops at its cap before the summary, as a
     /// reasoning model's does when it thinks past the room it was given.
     cut_off: bool,
+    /// The streamed reply calls a tool instead of summarizing, as Qwen
+    /// through LM Studio has, after a line of preamble.
+    calls_a_tool: bool,
+    /// Barring tool calls would lose the provider's cache, as on Anthropic.
+    tool_choice_loses_cache: bool,
 }
 
 impl Recording {
@@ -51,6 +58,7 @@ impl Recording {
             messages: messages.to_vec(),
             tools: tools.iter().map(|t| t.name.clone()).collect(),
             effort: settings.reasoning_effort.clone(),
+            no_tool_calls: settings.no_tool_calls,
             streamed,
         });
     }
@@ -94,7 +102,26 @@ impl LlmProvider for Recording {
             .into());
         }
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        if self.cut_off {
+        if self.calls_a_tool {
+            tx.send(StreamChunk::TextDelta(
+                "Let me read the file before I summarize.".into(),
+            ))
+            .await?;
+            tx.send(StreamChunk::ToolCalls(vec![
+                koda_core::providers::ToolCall {
+                    id: "call_1".into(),
+                    function_name: "Read".into(),
+                    arguments: r#"{"path":"src/main.rs"}"#.into(),
+                    thought_signature: None,
+                },
+            ]))
+            .await?;
+            tx.send(StreamChunk::Done(TokenUsage {
+                stop_reason: "tool_use".into(),
+                ..TokenUsage::default()
+            }))
+            .await?;
+        } else if self.cut_off {
             tx.send(StreamChunk::TextDelta("<analysis>The user asked".into()))
                 .await?;
             tx.send(StreamChunk::Done(TokenUsage {
@@ -114,6 +141,10 @@ impl LlmProvider for Recording {
 
     async fn list_models(&self) -> anyhow::Result<Vec<ModelInfo>> {
         Ok(Vec::new())
+    }
+
+    fn no_tool_calls_keeps_cache(&self) -> bool {
+        !self.tool_choice_loses_cache
     }
 
     fn provider_name(&self) -> &str {
@@ -407,4 +438,68 @@ async fn a_conversation_leaving_under_8k_goes_as_text_at_once() {
     assert_eq!(sent.len(), 1, "no conversation attempt first");
     assert!(!sent[0].streamed);
     assert_eq!(sent[0].messages.len(), 1, "the text, in one message");
+}
+
+/// A summary request answered with a tool call has no summary: the text is
+/// asked for next, not the "(no summary available)" marker that archived
+/// the older history. The conversation's request keeps its tools but bars
+/// calling them, except where barring them loses the provider's cache (as
+/// on Anthropic), where the instruction alone asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_in_place_of_the_summary_is_asked_again_as_text() {
+    for tool_choice_loses_cache in [false, true] {
+        let env = env_with_history("high").await;
+        let history = env.db.load_context(&env.session_id).await.unwrap();
+        let system = ChatMessage::text("system", "You are Koda.");
+        let messages =
+            koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
+        let provider = Recording {
+            calls_a_tool: true,
+            tool_choice_loses_cache,
+            ..Default::default()
+        };
+
+        let result = compact::compact_session_with_provider(
+            &env.db,
+            &env.session_id,
+            env.config.max_context_tokens,
+            &env.config.model_settings,
+            &provider,
+            Some(ConversationRequest {
+                messages: &messages,
+                tool_defs: &[tool("Read")],
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let case = format!("tool_choice_loses_cache: {tool_choice_loses_cache}");
+        assert!(!result.no_summary, "{case}: the marker was stored");
+        let stored: String = env
+            .db
+            .load_context(&env.session_id)
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.content.clone())
+            .collect();
+        assert!(stored.contains("ten questions"), "{case}: {stored}");
+        assert!(!stored.contains("Let me read the file"), "{case}: {stored}");
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{case}: the conversation, then the text");
+        assert!(sent[0].streamed, "{case}");
+        assert_eq!(sent[0].tools, ["Read"], "{case}: the tools stay");
+        assert_eq!(
+            sent[0].no_tool_calls, !tool_choice_loses_cache,
+            "{case}: calling them is barred where the cache survives it"
+        );
+        assert!(!sent[1].streamed, "{case}");
+        assert_eq!(
+            sent[1].messages.len(),
+            1,
+            "{case}: the text, in one message"
+        );
+        assert!(sent[1].tools.is_empty(), "{case}");
+    }
 }
