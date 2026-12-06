@@ -276,6 +276,7 @@ impl Env {
             prompt_parts: None,
             pending_images: None,
             mode: self.trust,
+            follows: None,
             sink: sink.as_ref(),
             cancel,
             cmd_rx: &mut cmd_rx,

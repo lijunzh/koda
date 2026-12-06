@@ -2864,6 +2864,15 @@ button.link {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A background agent's mode, beside its title */
+.task-mode {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
 .task-time {
   flex: none;
   color: var(--muted);

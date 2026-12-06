@@ -194,6 +194,10 @@
           "description": "Which agent it is (`explore`, `task`, ...).",
           "type": "string"
         },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The mode its next tool call runs in: its own trust (its declared\ntrust, clamped to the mode it was started or continued in), or the\nsession's mode when that is stricter. A session switched to Plan\nshows its agents in Plan; switched back, each returns to its own."
+        },
         "prompt": {
           "description": "The task it was last given.",
           "type": "string"
@@ -219,7 +223,8 @@
         "agentId",
         "agentName",
         "prompt",
-        "startedAt"
+        "startedAt",
+        "mode"
       ],
       "type": "object"
     },

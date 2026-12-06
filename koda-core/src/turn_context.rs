@@ -64,6 +64,7 @@ use koda_state::db::Database;
 /// by `&` reference through dispatch. All fields are immutable
 /// borrows or `Clone`-by-value handles — see module docs for why
 /// `cmd_rx` stays outside.
+#[derive(Clone)]
 pub struct TurnContext<'a> {
     /// Project root — used for path safety + workspace scoping.
     pub project_root: &'a Path,
@@ -92,9 +93,16 @@ pub struct TurnContext<'a> {
     /// `CancelTask`, `WaitTask`, and bg-sub-agent reservations.
     pub bg_agents: &'a Arc<ChildAgentRegistry>,
 
-    /// Per-turn trust snapshot. Read once at turn entry; the user
-    /// can cycle trust between turns but not mid-turn.
+    /// The mode the turn's calls run in. A main turn's is read once at its
+    /// start: the session takes a new mode between turns. A background
+    /// agent's is read again for each batch and each call that asks
+    /// ([`Self::now`]), from [`Self::follows`].
     pub mode: TrustMode,
+
+    /// A background agent's mode as its session's changes; `None` for a
+    /// main turn and a blocking sub-agent, which can't see the session's
+    /// mode change under them.
+    pub follows: Option<&'a crate::trust::FollowedMode>,
 
     /// Tool registry (built-in + MCP). Per-session; constant within
     /// a single turn.
@@ -133,9 +141,21 @@ impl<'a> TurnContext<'a> {
             sub_agent_cache,
             bg_agents,
             mode,
+            follows: None,
             tools,
             session_allows,
         }
+    }
+
+    /// This context with the mode a call that starts now runs in: for a
+    /// background agent, the stricter of its own and its session's mode
+    /// now; otherwise the turn's.
+    pub fn now(&self) -> Self {
+        let mut now = self.clone();
+        if let Some(follows) = self.follows {
+            now.mode = follows.now();
+        }
+        now
     }
 }
 

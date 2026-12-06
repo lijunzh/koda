@@ -60,6 +60,7 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
             agent_id: a.id,
             agent_name: a.agent_name,
             prompt: a.prompt,
+            mode: a.mode,
             started_at: a
                 .started
                 .duration_since(UNIX_EPOCH)

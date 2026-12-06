@@ -88,6 +88,15 @@ pub struct ChildActivityTracker {
     focus: Option<usize>,
 }
 
+/// A mode as the panel names it.
+fn mode_name(mode: koda_client::protocol::state::TrustMode) -> &'static str {
+    use koda_client::protocol::state::TrustMode;
+    match mode {
+        TrustMode::Plan => "Plan",
+        TrustMode::Auto => "Auto",
+    }
+}
+
 /// How often the TUI asks the host for its background processes.
 const LIST_EVERY: Duration = Duration::from_secs(1);
 
@@ -314,7 +323,14 @@ impl ChildActivityTracker {
         });
         let background_agents = self.background_agents.iter().map(|a| ActivityRow {
             icon: "\u{1f916}", // 🤖
-            label: format!("{} {}", a.agent_name, a.agent_id),
+            // The mode its next call runs in: a session switched to Plan
+            // shows its background agents in Plan too.
+            label: format!(
+                "{} {} \u{b7} {}",
+                a.agent_name,
+                a.agent_id,
+                mode_name(a.mode)
+            ),
             age: format_age(Duration::from_millis(
                 now_ms.saturating_sub(a.started_at).max(0) as u64,
             )),
@@ -482,11 +498,12 @@ mod tests {
                 started_at: 0,
                 waiting_for_approval: false,
                 session_id: None,
+                mode: koda_client::protocol::state::TrustMode::Auto,
             }],
         );
         let (rows, total) = t.build_rows();
         assert_eq!(total, 3);
-        assert_eq!(rows[1].label, "task a1b2");
+        assert_eq!(rows[1].label, "task a1b2 \u{b7} Auto");
         assert_eq!(rows[1].activity.as_deref(), Some("write the tests"));
         assert!(rows[2].label.starts_with("process:"));
         t.set_background(
@@ -498,12 +515,17 @@ mod tests {
                 started_at: 0,
                 waiting_for_approval: true,
                 session_id: None,
+                mode: koda_client::protocol::state::TrustMode::Plan,
             }],
         );
         let (rows, _) = t.build_rows();
         assert_eq!(
             rows[1].activity.as_deref(),
             Some("\u{23f8} waiting for your approval")
+        );
+        assert_eq!(
+            rows[1].label, "task a1b2 \u{b7} Plan",
+            "the mode its next call runs in, as the host lists it"
         );
         t.clear_agents();
         assert!(
@@ -657,6 +679,7 @@ mod tests {
                 started_at: 0,
                 waiting_for_approval: false,
                 session_id: Some("bg-session".into()),
+                mode: koda_client::protocol::state::TrustMode::Auto,
             }],
         );
         assert!(t.focus_panel());

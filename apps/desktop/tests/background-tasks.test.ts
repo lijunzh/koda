@@ -7,6 +7,7 @@ import {
   endLabel,
   failed,
   type FinishedTask,
+  modeLabel,
   runningTasks,
   type Task,
   tasksOf,
@@ -47,12 +48,14 @@ describe('background tasks', () => {
     expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])).toEqual([['call-1', '10s']]);
   });
 
-  it("names a background agent's session", () => {
+  it("names a background agent's session and the mode its next call runs in", () => {
     const [agent] = runningTasks({
       data: [],
-      agents: [{ agentId: 'a1', agentName: 'task', prompt: 'Do it', startedAt: 5, sessionId: 'child' }],
+      agents: [{ agentId: 'a1', agentName: 'task', prompt: 'Do it', startedAt: 5, sessionId: 'child', mode: 'plan' }],
     });
-    expect(agent).toMatchObject({ kind: 'agent', sessionId: 'child' });
+    expect(agent).toMatchObject({ kind: 'agent', sessionId: 'child', mode: 'plan' });
+    expect(modeLabel(agent.mode!)).toBe('Plan');
+    expect(modeLabel('auto')).toBe('Auto');
   });
 
   it('moves what left the list to Finished, with how it ended', () => {

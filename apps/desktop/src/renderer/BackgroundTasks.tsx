@@ -13,7 +13,7 @@
 // session's view keeps watching (`useBackgroundTracking`) whether the pane
 // is open or not.
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { BackgroundTerminalsListResponse } from '../protocol/types.gen';
+import type { BackgroundTerminalsListResponse, TrustMode } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import { ChevronDownIcon, ChevronRightIcon, TrashIcon } from './Icons';
 import { workedFor } from './transcript';
@@ -34,6 +34,16 @@ export interface Task {
   sessionId?: string | null;
   /** A blocking sub-agent's, from the conversation: the turn waits on it. */
   blocking?: boolean;
+  /**
+   * A background agent's: the mode its next call runs in, the session's
+   * when that is stricter than its own (a switch to Plan reaches it).
+   */
+  mode?: TrustMode;
+}
+
+/** What a background agent's row says of its mode. */
+export function modeLabel(mode: TrustMode): string {
+  return mode === 'plan' ? 'Plan' : 'Auto';
 }
 
 export interface FinishedTask extends Task {
@@ -70,6 +80,7 @@ export function runningTasks(list: BackgroundTerminalsListResponse | null): Task
         agentName: a.agentName,
         startedAt: a.startedAt,
         sessionId: a.sessionId ?? null,
+        mode: a.mode,
       }),
     ),
   ];
@@ -164,7 +175,8 @@ export function stopTask(sessionId: string, task: Task) {
 
 /**
  * Keep the session's tasks current while it is open: read at once, and
- * again when a turn or an item ends or a background process exits.
+ * again when a turn or an item ends, a background process exits, or the
+ * session's settings change (a new mode reaches its background agents).
  */
 export function useBackgroundTracking(sessionId: string, enabled: boolean) {
   useEffect(() => {
@@ -178,7 +190,13 @@ export function useBackgroundTracking(sessionId: string, enabled: boolean) {
         if (m.method === 'session/backgroundTerminals/exited') {
           for (const exit of p.data ?? []) endings(sessionId).set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
         }
-        if (m.method === 'item/completed' || m.method === 'turn/completed' || m.method === 'session/backgroundTerminals/exited') mine = true;
+        if (
+          m.method === 'item/completed' ||
+          m.method === 'turn/completed' ||
+          m.method === 'session/backgroundTerminals/exited' ||
+          m.method === 'session/settings/updated'
+        )
+          mine = true;
       }
       if (mine) refresh(sessionId);
     });
@@ -243,6 +261,11 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
             {opened ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
           </span>
           <span className="task-title">{task.title}</span>
+          {live && task.mode && (
+            <span className="task-mode" title="The mode its next step runs in">
+              {modeLabel(task.mode)}
+            </span>
+          )}
           <span className={bad ? 'task-time failed' : 'task-time'}>{right}</span>
         </button>
         {opened && (

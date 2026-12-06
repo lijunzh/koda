@@ -1166,6 +1166,18 @@ different set.
   root)` calls `SandboxPolicy::compose()` (denies = union, allows = intersect,
   limits = min). Bg agents snapshot the parent's effective policy at spawn
   time — they do not regress to `strict_default()`.
+- **A background agent follows a stricter session mode.** Its calls run in
+  `FollowedMode::now()`: the stricter of its own clamped trust and the
+  session's mode, which `KodaSession::set_mode` writes to an atomic the
+  session's agents table shares. It is read as each batch and each call
+  run one at a time starts, and again after an approval wait; a call
+  already running finishes as started. A switch back never widens it past
+  its own trust. **This is a recorded deviation from Codex**, whose child
+  keeps the approval policy and sandbox copied into its config at spawn
+  (`agent/child_config.rs`); it follows Claude Code's agent-team teammates,
+  which run in the lead's current mode. Rationale: switching a session to
+  Plan should stop everything in it from writing, and following only a
+  stricter mode can't give an agent more than it started with.
 - **Cancellation cascades, one way**. A blocking sub-agent runs on a child of
   its caller's turn token (#1956): stopping the turn stops it, and stopping
   it ("No, and stop" at one of its approvals) leaves the turn running, as

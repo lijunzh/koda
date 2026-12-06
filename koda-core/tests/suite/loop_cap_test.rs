@@ -44,6 +44,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         prompt_parts: None,
         pending_images: None,
         mode: env.trust,
+        follows: None,
         sink: sink.as_ref(),
         cancel: CancellationToken::new(),
         cmd_rx: &mut cmd_rx,

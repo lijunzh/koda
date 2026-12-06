@@ -242,6 +242,9 @@ pub(crate) struct Background {
     pub session: crate::tools::bg_agents::SessionSlot,
     /// Where its loop leaves the messages it read but didn't get to.
     pub unread: crate::tools::bg_agents::Unread,
+    /// The mode its calls run in, which follows its session's to a
+    /// stricter one, and which the client's list shows.
+    pub mode: crate::trust::FollowedMode,
 }
 
 pub(crate) fn execute_sub_agent<'a>(
@@ -1045,6 +1048,11 @@ fn run_sub_agent<'a>(
             Setup::Ready(prepared) => *prepared,
             Setup::Failed(marker) => return Ok(marker),
         };
+        // A background run's own trust is the clamped one; its calls run in
+        // it, or in the session's mode when that is stricter.
+        if let Some(background) = background {
+            background.mode.set_own(sub_config.trust);
+        }
         // A blocking run's mailbox and stop, held for a client from before
         // its session is announced, so one that answers the announcement
         // at once finds them (a background run's are its table entry's).
@@ -1195,9 +1203,17 @@ fn run_sub_agent<'a>(
                     // is asked and sandboxed as in Plan, as its registry and
                     // composed policy were built. The parent's mode can't
                     // change under a blocking run (a session takes a new
-                    // mode once its turn has ended), and a background one
-                    // keeps the mode of the turn that started it.
+                    // mode once its turn has ended).
                     mode: sub_config.trust,
+                    // A background run outlives the turn that started it,
+                    // so its session's mode can change under it: each call
+                    // runs in the stricter of its own trust and the
+                    // session's mode then, as Claude Code's teammates run in
+                    // the lead's current mode. Codex's child keeps the mode
+                    // it was spawned with; Koda departs from it here so that
+                    // switching the session to Plan stops background writes
+                    // too. A switch back never widens it past `mode`.
+                    follows: background.map(|b| b.mode.clone()),
                     sink: &quiet,
                     cancel: cancel.clone(),
                     cmd_rx: &mut cmd_rx,
@@ -1378,6 +1394,7 @@ pub(crate) async fn run_reviewer(
             prompt_parts: None,
             pending_images: None,
             mode: TrustMode::Plan,
+            follows: None,
             sink: &quiet,
             cancel,
             cmd_rx: &mut cmd_rx,
@@ -1684,6 +1701,10 @@ fn spawn_run(
     let session_sink = turn.tools.session_sink();
     // The session's "allow for session" set, shared.
     let allows = turn.session_allows.clone();
+    // Until its setup clamps it, the most it can have: the mode it starts,
+    // or is continued, in. Each run of it on this task is clamped again
+    // to that mode, never to a later, looser one.
+    run.mode.set_own(mode);
     let first = run.clone();
     let task = async move {
         let mut run = run;
@@ -1695,6 +1716,7 @@ fn spawn_run(
                 session: std::sync::Arc::clone(&run.session),
                 waiting: std::sync::Arc::clone(&run.waiting),
                 unread: std::sync::Arc::clone(&run.unread),
+                mode: run.mode.clone(),
             };
             // Its steps go to its own session's turn, which the session's
             // clients hear of live; what it spends goes to the session's

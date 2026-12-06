@@ -133,8 +133,12 @@ pub struct KodaSession {
     pub db: Database,
     /// LLM provider for this session.
     pub provider: Box<dyn LlmProvider>,
-    /// Current trust mode (Plan / Safe / Auto).
-    pub mode: TrustMode,
+    /// The session's mode (Plan / Auto), shared with its background agents,
+    /// which follow it to a stricter one between their calls
+    /// ([`crate::trust::FollowedMode`]). Read with [`Self::mode`], changed
+    /// with [`Self::set_mode`]; `pub` only for integration tests that build
+    /// a session field by field, as [`Self::cancel`] is.
+    pub mode: crate::trust::SharedTrustMode,
     /// Session-lifetime cancellation root (#1216).
     ///
     /// Wrapped in [`RwLock`] so an `Esc`/`Ctrl+C` Gemini-style cascade
@@ -387,6 +391,12 @@ impl KodaSession {
         };
 
         let bg_agents = child_agent::new_shared();
+        let mode = crate::trust::new_shared_trust(mode);
+        agent
+            .tools
+            .bg_registry
+            .agents()
+            .follow_session_mode(mode.clone());
 
         Self {
             id,
@@ -415,6 +425,18 @@ impl KodaSession {
             output_schema: None,
             sent_folder_instructions: Default::default(),
         }
+    }
+
+    /// The session's mode: what its next turn runs in.
+    pub fn mode(&self) -> TrustMode {
+        crate::trust::read_trust(&self.mode)
+    }
+
+    /// Change the session's mode. A turn running now keeps the mode it
+    /// started in; the session's background agents run their next call in
+    /// it if it is stricter than their own ([`crate::trust::FollowedMode`]).
+    pub fn set_mode(&self, mode: TrustMode) {
+        crate::trust::set_trust(&self.mode, mode);
     }
 
     /// Wire the registry's status-event channel into a long-lived
@@ -594,7 +616,9 @@ impl KodaSession {
             ..Default::default()
         };
         let deferred_tools = mcp.deferred_tools;
-        let base_prompt = self.agent.system_prompt_for_turn(&config.model, self.mode);
+        let base_prompt = self
+            .agent
+            .system_prompt_for_turn(&config.model, self.mode());
         let system_prompt = format!(
             "{base_prompt}{}{}",
             parts.mcp_instructions, parts.deferred_note
@@ -726,7 +750,7 @@ impl KodaSession {
         crate::turn_context::context_item(
             &turn_id,
             config,
-            self.mode,
+            self.mode(),
             &self.agent.project_root,
             &tool_defs,
             Some(&system_prompt),
@@ -749,7 +773,8 @@ impl KodaSession {
             deferred_tools: &deferred_tools,
             prompt_parts: Some(&prompt_parts),
             pending_images,
-            mode: self.mode,
+            mode: self.mode(),
+            follows: None,
             sink,
             // #1208: prefer the caller-supplied per-turn cancel so the TUI
             // can stop *just this turn* with Ctrl+C without nuking the
@@ -845,7 +870,7 @@ impl KodaSession {
         crate::turn_context::context_item(
             &turn_id,
             config,
-            self.mode,
+            self.mode(),
             &self.agent.project_root,
             &request.tool_defs,
             Some(&request.system_prompt),

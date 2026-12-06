@@ -105,7 +105,7 @@ async fn make_session_with_mcp(
         agent,
         db: env.db.clone(),
         provider: Box::new(provider),
-        mode: TrustMode::Auto,
+        mode: koda_core::trust::new_shared_trust(TrustMode::Auto),
         cancel: cancel.clone(),
         title_set: false,
         proxy: None,

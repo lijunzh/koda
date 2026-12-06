@@ -110,6 +110,8 @@ pub struct AgentSnapshot {
     pub waiting: bool,
     /// Its own session, once its first run has one.
     pub session_id: Option<String>,
+    /// The mode its next call runs in ([`crate::trust::FollowedMode`]).
+    pub mode: crate::trust::TrustMode,
 }
 
 struct Entry {
@@ -121,6 +123,7 @@ struct Entry {
     inbox: Inbox,
     waiting: Waiting,
     cancel: CancellationToken,
+    mode: crate::trust::FollowedMode,
     /// Which run is current: a stopped run still winding down mustn't
     /// report as a later one.
     generation: u64,
@@ -148,6 +151,8 @@ pub struct Run {
     /// Messages its loop read but didn't get to before it ended; with
     /// what is still in its mailbox, the table starts a new run on them.
     pub unread: Unread,
+    /// The mode its calls run in, which follows a stricter session mode.
+    pub mode: crate::trust::FollowedMode,
 }
 
 /// A run that ended with messages it hadn't read: the agent takes them up
@@ -214,6 +219,9 @@ pub struct BgAgents {
             ),
         >,
     >,
+    /// The session's mode as it changes, which its background agents follow
+    /// to a stricter one ([`crate::trust::FollowedMode`]).
+    session_mode: std::sync::OnceLock<crate::trust::SharedTrustMode>,
 }
 
 /// How a message to a sub-agent's session went
@@ -256,6 +264,12 @@ impl BgAgents {
         Self::default()
     }
 
+    /// Have the session's background agents follow `mode`, the session's
+    /// mode as it changes; set once, by the session.
+    pub fn follow_session_mode(&self, mode: crate::trust::SharedTrustMode) {
+        let _ = self.session_mode.set(mode);
+    }
+
     /// Whether `id` looks like an agent's id rather than a process's.
     pub fn is_agent_id(id: &str) -> bool {
         id.starts_with('a') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_hexdigit())
@@ -296,6 +310,11 @@ impl BgAgents {
             session: SessionSlot::default(),
             waiting: Waiting::default(),
             unread: Unread::default(),
+            // Plan until its run sets its own, before it does anything.
+            mode: crate::trust::FollowedMode::new(
+                crate::trust::TrustMode::Plan,
+                self.session_mode.get().cloned(),
+            ),
         };
         inner.insert(
             id,
@@ -308,6 +327,7 @@ impl BgAgents {
                 inbox,
                 waiting: Arc::clone(&run.waiting),
                 cancel: run.cancel.clone(),
+                mode: run.mode.clone(),
                 generation: 0,
                 task: None,
                 notice: None,
@@ -606,6 +626,7 @@ impl BgAgents {
                 waiting: e.state == AgentState::Running
                     && e.waiting.load(std::sync::atomic::Ordering::Relaxed),
                 session_id: e.session.lock().clone(),
+                mode: e.mode.now(),
             })
             .collect();
         all.sort_by_key(|a| std::cmp::Reverse(a.started));
@@ -720,6 +741,7 @@ fn resume(entry: &mut Entry, id: &str, message: &str) -> Run {
         session: Arc::clone(&entry.session),
         waiting: Waiting::default(),
         unread: Unread::default(),
+        mode: entry.mode.clone(),
     };
     entry.state = AgentState::Running;
     entry.prompt = message.to_string();
