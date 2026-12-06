@@ -114,6 +114,75 @@ describe.skipIf(!koda)('requests', () => {
     expect(model!.bodies().at(-1)).toContain('Move it to old/ instead');
   });
 
+  it('leaves Esc to an open menu, Find and the feedback box, then answers it', async () => {
+    const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Removed it.' }], 'Remove the notes');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    // The model menu, opened from the prompt box: Esc closes it, and only it.
+    await page.keyboard.press('Meta+Shift+i');
+    await page.getByRole('menu').waitFor();
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.getByRole('menu').count()).toBe(0);
+    expect(await card.count()).toBe(1);
+    // Find.
+    await page.keyboard.press('Meta+f');
+    const find = page.getByRole('textbox', { name: 'Find in conversation' });
+    await find.waitFor();
+    await find.press('Escape');
+    await expect.poll(() => find.count()).toBe(0);
+    expect(await card.count()).toBe(1);
+    // "No, and tell Koda what to do instead": Esc goes back to the choices,
+    // and a second one, with the box gone and focus on nothing, stops.
+    await card.getByRole('button', { name: /tell Koda what to do instead/ }).click();
+    await card.getByRole('textbox', { name: 'What Koda should do instead' }).press('Escape');
+    await card.getByRole('button', { name: 'Yes', exact: true }).waitFor();
+    expect(await card.count()).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => card.count(), { timeout: 30_000 }).toBe(0);
+    expect(existsSync(notes)).toBe(true);
+  });
+
+  it("answers Esc in a card's own pane only, in split view", async () => {
+    const home = scratch();
+    homes.push(home);
+    model = await scriptedModel([{ text: 'Alpha answer.' }, { tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Removed it.' }]);
+    useModel(home, model);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    const ask = async (prompt: string) => {
+      await page.getByRole('button', { name: 'New session' }).click();
+      await expect.poll(() => page.getByTestId('agent-message').count()).toBe(0);
+      const box = page.getByRole('textbox', { name: 'Prompt' });
+      await box.fill(prompt);
+      await box.press('Enter');
+    };
+    await ask('Alpha question');
+    await page.getByTestId('agent-message').filter({ hasText: 'Alpha answer.' }).waitFor({ timeout: 30_000 });
+    await ask('Remove the notes');
+    const panes = page.getByTestId('pane');
+    const card = panes.nth(0).getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open in split view' }).click();
+    await expect.poll(() => panes.count()).toBe(2);
+    await panes.nth(1).getByTestId('agent-message').filter({ hasText: 'Alpha answer.' }).waitFor({ timeout: 30_000 });
+    // Esc in the other pane's prompt box isn't the card's.
+    await panes.nth(1).getByRole('textbox', { name: 'Prompt' }).press('Escape');
+    await page.waitForTimeout(500);
+    expect(await card.count()).toBe(1);
+    // In its own pane it is.
+    await panes.nth(0).getByRole('textbox', { name: 'Prompt' }).press('Escape');
+    await expect.poll(() => card.count(), { timeout: 30_000 }).toBe(0);
+    expect(existsSync(path.join(project, 'notes.txt'))).toBe(true);
+  });
+
   it("answers the model's question with a choice", async () => {
     const { page } = await turn(
       [{ tool: 'AskUser', args: { question: 'Which color?', options: ['red (Recommended)', 'blue'] } }, { text: 'Blue it is.' }],
