@@ -6,6 +6,7 @@
 // portal, with the session's state and the app's bridge as before. The
 // window has no bridge of its own; the main process lets this page open
 // only such windows.
+import { guardDrops } from './dropGuard';
 
 export interface PaneWindow {
   /** The window's own `window`. */
@@ -47,6 +48,9 @@ export function openPaneWindow(name: string, title: string, onClosed: () => void
   const root = doc.createElement('div');
   root.className = 'pane-window-root';
   doc.body.appendChild(root);
+  // A drop on the pane's window is refused there as in the app's
+  // (`dropGuard.ts`); the window goes with its listeners.
+  guardDrops(view);
 
   let closed = false;
   const gone = () => {

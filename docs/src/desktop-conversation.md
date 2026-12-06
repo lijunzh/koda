@@ -124,7 +124,8 @@ As in Claude Code's desktop app, a file can go with a prompt four ways:
 
 - **The + button** under the box: **Add files or photos** opens the system's
   file dialog, for one file or several.
-- **Drop files** (or a folder) from Finder onto the box.
+- **Drop files** (or a folder) from Finder onto the box. Dropped anywhere
+  else in the window, a file or link does nothing.
 - **Paste** an image, a screenshot say, with Cmd+V; a file copied in Finder
   pastes as that file.
 - **Type `@`** and a few letters of a file's name: a list of the session's
@@ -311,7 +312,10 @@ point at it. **+** lists every pane with its shortcut: **Changes**
 another tab keeps going: a shell keeps running, a side chat keeps
 answering. At the tabs' right are the pane's own
 buttons, then **Expand**, which gives the panel the session's width until
-you collapse it, and **Hide**.
+you collapse it, and **Hide**. Hiding the panel keeps its panes as they
+are, out of sight: the Terminal's shell and what it printed, the Browser's
+page, a side chat's draft, Changes' comments and unsaved edits in Files are
+all there when it shows again.
 
 Arrange the panes as in Claude Code's app:
 

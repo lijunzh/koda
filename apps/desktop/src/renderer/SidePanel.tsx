@@ -203,7 +203,7 @@ interface Props {
   onExpand(expanded: boolean): void;
   /** Hide the panel (Cmd+.). */
   onHide(): void;
-  /** Whether the panel is hidden, drawn only for its minimized or popped-out panes. */
+  /** Whether the panel is hidden: its panes are kept, only the minimized and popped-out ones in sight. */
   collapsed?: boolean;
   /** The session's id and title, for a popped-out pane's window. */
   sessionId?: string;

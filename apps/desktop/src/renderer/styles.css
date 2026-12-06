@@ -2207,7 +2207,7 @@ kbd {
 .side-tab.dragging {
   opacity: 0.5;
 }
-/* Hidden, drawn only for its minimized pane */
+/* Hidden: its panes kept but out of sight, all but the minimized one */
 .side-panel.collapsed {
   display: contents;
 }
