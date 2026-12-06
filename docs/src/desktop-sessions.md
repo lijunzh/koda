@@ -85,6 +85,12 @@ with them. To keep the work, cancel, put it on a branch (`git switch -c
 <name>` in the worktree, then commit) and archive again. Brought back, the
 session works in the repository's folder.
 
+A fork of a worktree session works in the same worktree, which stays while
+either goes on, as Claude Code keeps a worktree another session is still
+in: archiving one leaves the worktree, with any changes in it, to the
+other, and only archiving the last asks about its changes and removes it.
+A side chat doesn't hold the worktree: archiving its session closes it.
+
 **Archived**, under Search, shows the sessions put away, the most recent
 hundred. Click one to read it: its conversation and changes show, with
 **Unarchive** where the prompt box would be. **Unarchive** (there, in the

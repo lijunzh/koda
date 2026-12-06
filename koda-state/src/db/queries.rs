@@ -1357,6 +1357,24 @@ impl SessionStore for Database {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    async fn sessions_in_folder(&self, folder: &str) -> Result<Vec<SessionInfo>> {
+        // A folder inside it starts with the folder and a separator, so
+        // `/w/proj` doesn't take in `/w/project`. Compared by bytes, not
+        // with LIKE, whose `_` and `%` a path may hold.
+        let folder = folder.trim_end_matches('/');
+        let inside = format!("{folder}/");
+        let rows: Vec<SessionInfoRow> = sqlx::query_as(concat!(
+            session_info_select!(),
+            " WHERE s.project_root = ? OR substr(s.project_root, 1, length(?)) = ?"
+        ))
+        .bind(folder)
+        .bind(&inside)
+        .bind(&inside)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     /// Get the model's final answer since the last user message (for headless
     /// JSON output).
     ///

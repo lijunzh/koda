@@ -227,6 +227,16 @@ pub(crate) enum HostCommand {
         token: u64,
         reply: oneshot::Sender<Result<(), ErrorObject>>,
     },
+    /// Whether open session `session_id` has background work going on: a
+    /// background agent or command running, or one's end not yet told to
+    /// the model, which starts a turn. `false` on `reply` for a session not
+    /// open here. The socket's router asks before it closes a session
+    /// nobody is using, as Codex's eviction of a running agent's thread
+    /// answers `Busy`.
+    BackgroundWork {
+        session_id: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// Stop every session and the host; say so on `done`.
     Shutdown { done: oneshot::Sender<()> },
 }
@@ -373,6 +383,13 @@ async fn run(
                                 .send(Err(invalid(format!("session {session_id} isn't open"))));
                         }
                     }
+                }
+                Some(HostCommand::BackgroundWork { session_id, reply }) => {
+                    let busy = host.agent(&session_id).is_ok_and(|agent| {
+                        let background = &agent.tools.bg_registry;
+                        background.any_working() || background.has_notices()
+                    });
+                    let _ = reply.send(busy);
                 }
                 Some(HostCommand::Shutdown { done }) => {
                     running.shutdown().await;
@@ -1683,7 +1700,9 @@ impl Host {
         // forks and opens side chats by id alone, on a server started in
         // the user's home, so the host's folder would put the copy there,
         // with another folder's instructions and file tools. A worktree
-        // session's copy works in the same worktree, its recorded folder. A
+        // session's copy works in the same worktree, its recorded folder,
+        // as Codex's fork shares its source's checkout; archiving either
+        // leaves the worktree to the other ([`Self::archive_session`]). A
         // source too old to record a folder opens in the host's, as resume
         // does.
         let root = match params.cwd {
@@ -1892,21 +1911,35 @@ impl Host {
         // deletes an archived session's: at once when nothing in it would
         // be lost, else only when the client says to discard it. Checked
         // before the session closes, so a refused archive leaves its turn
-        // running.
+        // running. A worktree another session goes on working in (a fork
+        // made by id opens in its source's folder) stays, as Claude Code
+        // keeps a worktree another session is still in even when told to
+        // remove it: its work, uncommitted or not, is that session's too,
+        // so nothing is checked or lost.
         let worktree = self.own_worktree(&id, stored.project_root.as_deref()).await;
+        let shared = self.worktree_shared(&id, worktree.as_ref()).await?;
         if let Some(worktree) = &worktree
+            && !shared
             && !discard_worktree_changes
         {
             refuse_unkept_work(&id, worktree).await?;
         }
         self.close_for_removal(&id).await;
+        if let Some(worktree) = &worktree
+            && !shared
+        {
+            self.close_side_chats_in(worktree).await;
+        }
         // Not while another process writes it, as Codex's `thread/archive`
         // takes the thread's writer lock.
         let _writer = session::take_writer(&self.context.db, &id).await?;
         // And again now that nothing runs in it: a turn still writing when
-        // first checked may have changed or committed something since. The
-        // session stays closed, unarchived, if this refuses.
+        // first checked may have changed or committed something since, and
+        // a fork may have opened in it. The session stays closed,
+        // unarchived, if this refuses.
+        let shared = self.worktree_shared(&id, worktree.as_ref()).await?;
         if let Some(worktree) = &worktree
+            && !shared
             && !discard_worktree_changes
         {
             refuse_unkept_work(&id, worktree).await?;
@@ -1926,10 +1959,128 @@ impl Host {
             self.close_for_removal(descendant).await;
         }
         if let Some(worktree) = worktree {
-            self.remove_worktree(&id, worktree, discard_worktree_changes)
-                .await;
+            // Looked at once more as it goes: a session that opened in it
+            // since is left its folder.
+            match self.others_in_worktree(&id, &worktree).await {
+                Ok(others) if others.is_empty() && !shared => {
+                    self.close_side_chats_in(&worktree).await;
+                    self.remove_worktree(&id, worktree, discard_worktree_changes)
+                        .await;
+                }
+                Ok(others) => self.hand_over_worktree(&id, &worktree, &others).await,
+                Err(e) => tracing::warn!(
+                    "kept worktree {}: couldn't tell who works in it: {}",
+                    worktree.root.display(),
+                    e.message
+                ),
+            }
         }
         Ok((SessionArchiveResponse {}, archived))
+    }
+
+    /// The sessions other than `id` that go on working in `worktree`,
+    /// newest first: recorded in its checkout or a folder inside it, not
+    /// archived, and neither a sub-agent's (it goes with its parent) nor a
+    /// side chat or review (ephemeral: never archived, so it can't hold a
+    /// worktree; [`Self::close_side_chats_in`]).
+    async fn others_in_worktree(
+        &self,
+        id: &str,
+        worktree: &koda_git::worktree::ManagedWorktree,
+    ) -> Result<Vec<koda_state::session_store::SessionInfo>, ErrorObject> {
+        use koda_state::session_store::SessionStore;
+        let mut others: Vec<_> = self
+            .context
+            .db
+            .sessions_in_folder(&worktree.root.to_string_lossy())
+            .await
+            .map_err(|e| internal(format!("couldn't read the worktree's sessions: {e:#}")))?
+            .into_iter()
+            .filter(|other| {
+                other.id != id
+                    && other.archived_unix.is_none()
+                    && other.parent_session_id.is_none()
+                    && !other.ephemeral
+            })
+            .collect();
+        others.sort_by_key(|other| std::cmp::Reverse((other.updated_unix, other.sequence)));
+        Ok(others)
+    }
+
+    /// Whether another session goes on working in session `id`'s
+    /// `worktree` ([`Self::others_in_worktree`]).
+    async fn worktree_shared(
+        &self,
+        id: &str,
+        worktree: Option<&koda_git::worktree::ManagedWorktree>,
+    ) -> Result<bool, ErrorObject> {
+        match worktree {
+            Some(worktree) => Ok(!self.others_in_worktree(id, worktree).await?.is_empty()),
+            None => Ok(false),
+        }
+    }
+
+    /// Close the side chats and reviews open in `worktree`, which is about
+    /// to go with the session archived: as a sub-agent's session goes with
+    /// its parent, a side question goes with the session it was asked of,
+    /// rather than run on in a folder that is gone. Closed before the last
+    /// look for work, so what one changed counts.
+    async fn close_side_chats_in(&self, worktree: &koda_git::worktree::ManagedWorktree) {
+        use koda_state::session_store::SessionStore;
+        let inside = match self
+            .context
+            .db
+            .sessions_in_folder(&worktree.root.to_string_lossy())
+            .await
+        {
+            Ok(inside) => inside,
+            Err(e) => {
+                tracing::warn!("couldn't read the worktree's sessions: {e:#}");
+                return;
+            }
+        };
+        for side in inside {
+            if side.ephemeral && self.is_open(&side.id) {
+                self.close_for_removal(&side.id).await;
+            }
+        }
+    }
+
+    /// Record the newest of `others` as the session working in session
+    /// `id`'s `worktree`, which `id` no longer will (archived or deleted),
+    /// so the worktree goes when the last session working in it is
+    /// archived, through that session's own checks.
+    async fn hand_over_worktree(
+        &self,
+        id: &str,
+        worktree: &koda_git::worktree::ManagedWorktree,
+        others: &[koda_state::session_store::SessionInfo],
+    ) {
+        let Some(next) = others.first() else {
+            return;
+        };
+        let root = worktree.root.clone();
+        let (from, to) = (id.to_string(), next.id.clone());
+        let handed =
+            tokio::task::spawn_blocking(move || koda_git::worktree::hand_over(&root, &from, &to))
+                .await;
+        match handed {
+            Ok(Ok(())) => tracing::info!(
+                "kept worktree {} for session {}, which works in it",
+                worktree.root.display(),
+                next.id
+            ),
+            Ok(Err(e)) => tracing::warn!(
+                "couldn't hand worktree {} over to session {}: {e}",
+                worktree.root.display(),
+                next.id
+            ),
+            Err(e) => tracing::warn!(
+                "couldn't hand worktree {} over to session {}: {e}",
+                worktree.root.display(),
+                next.id
+            ),
+        }
     }
 
     /// The worktree Koda made for session `id`, which works in `folder`
@@ -1951,7 +2102,9 @@ impl Host {
     /// Remove session `id`'s worktree as it is archived. The session then
     /// works in the repository the worktree came from, where it opens again
     /// if brought back, as Claude Code's app brings back an archived
-    /// worktree session. Only `discard` forces it: otherwise git refuses a
+    /// worktree session; so does every other session recorded in it (a
+    /// fork archived before it, a side chat), each in the same folder of
+    /// the repository. Only `discard` forces it: otherwise git refuses a
     /// checkout that has changes after all, and it stays, named in the log.
     async fn remove_worktree(
         &self,
@@ -1960,12 +2113,8 @@ impl Host {
         discard: bool,
     ) {
         use koda_state::session_store::SessionStore;
-        let inside = worktree
-            .cwd
-            .strip_prefix(&worktree.root)
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        let home = worktree.source_root.join(inside);
+        let checkout = worktree.root.clone();
+        let source = worktree.source_root.clone();
         let root = worktree.root.clone();
         let removed =
             tokio::task::spawn_blocking(move || koda_git::worktree::remove(&worktree, discard))
@@ -1973,13 +2122,39 @@ impl Host {
         match removed {
             Ok(Ok(())) => {
                 tracing::info!("removed session {id}'s worktree {}", root.display());
-                if let Err(e) = self
+                let inside = match self
                     .context
                     .db
-                    .set_session_project_root(id, &home.to_string_lossy())
+                    .sessions_in_folder(&checkout.to_string_lossy())
                     .await
                 {
-                    tracing::warn!("couldn't move session {id} to {}: {e:#}", home.display());
+                    Ok(inside) => inside,
+                    Err(e) => {
+                        tracing::warn!("couldn't read the worktree's sessions: {e:#}");
+                        Vec::new()
+                    }
+                };
+                for moved in inside {
+                    let Some(folder) = moved.project_root else {
+                        continue;
+                    };
+                    let within = Path::new(&folder)
+                        .strip_prefix(&checkout)
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default();
+                    let home = source.join(within);
+                    if let Err(e) = self
+                        .context
+                        .db
+                        .set_session_project_root(&moved.id, &home.to_string_lossy())
+                        .await
+                    {
+                        tracing::warn!(
+                            "couldn't move session {} to {}: {e:#}",
+                            moved.id,
+                            home.display()
+                        );
+                    }
                 }
             }
             Ok(Err(e)) => tracing::warn!("couldn't remove worktree {}: {e}", root.display()),
@@ -2017,6 +2192,14 @@ impl Host {
     /// `thread/delete` does, and say so with `session/deleted`.
     async fn delete_session(&self, id: String) -> Result<SessionDeleteResponse, ErrorObject> {
         use koda_state::session_store::SessionStore;
+        // Deleting a session leaves its worktree, but one another session
+        // works in passes to that session, so archiving the last of them
+        // removes it ([`Self::archive_session`]).
+        let folder = match self.context.db.get_session(&id).await {
+            Ok(stored) => stored.and_then(|stored| stored.project_root),
+            Err(_) => None,
+        };
+        let worktree = self.own_worktree(&id, folder.as_deref()).await;
         self.close_for_removal(&id).await;
         // Not while another process writes it, as Codex's `thread/delete`
         // takes the thread's writer lock. An id that names no session is
@@ -2033,6 +2216,12 @@ impl Host {
             .map_err(|e| internal(format!("couldn't delete the session: {e:#}")))?;
         if !deleted {
             return Err(invalid(format!("no session {id:?}")));
+        }
+        if let Some(worktree) = worktree {
+            match self.others_in_worktree(&id, &worktree).await {
+                Ok(others) => self.hand_over_worktree(&id, &worktree, &others).await,
+                Err(e) => tracing::warn!("{}", e.message),
+            }
         }
         let _ =
             self.context

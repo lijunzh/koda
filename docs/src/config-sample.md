@@ -169,8 +169,9 @@ unknown key in `-c` stops the run instead.
 # approval_wait_timeout_secs = 3600
 
 # How long a session on the shared server stays open with no client and
-# nothing running, as Codex's `thread_unload_delay_secs`. Closing it stops
-# its background commands, background agents and goal. Unset: 60.
+# nothing running (no turn, no request waiting, no background agent or
+# command), as Codex's `thread_unload_delay_secs`. Closing it stops its
+# goal. Unset: 60.
 # session_unload_delay_secs = 86400
 
 # Also write the log to <log_dir>/koda.log, at RUST_LOG's level. "~/" is

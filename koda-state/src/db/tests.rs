@@ -3292,3 +3292,39 @@ async fn a_shortened_id_finds_the_sessions_it_starts() {
     let capped = db.sessions_with_id_prefix("28545", 1).await.unwrap();
     assert_eq!(capped.len(), 1);
 }
+
+/// The sessions in a folder are those recorded in it or a folder inside
+/// it, archived and ephemeral ones too; a folder whose name only starts
+/// the same, or one with `_` or `%` in its name, is told apart.
+#[tokio::test]
+async fn sessions_in_a_folder_are_those_in_it_or_inside_it() {
+    let (db, _tmp) = setup().await;
+    for sql in [
+        "INSERT INTO sessions (id, agent_name, project_root) VALUES ('a', 'default', '/w/proj')",
+        "INSERT INTO sessions (id, agent_name, project_root, archived_at, ephemeral) \
+         VALUES ('b', 'default', '/w/proj/sub', datetime('now'), 1)",
+        "INSERT INTO sessions (id, agent_name, project_root) VALUES ('c', 'default', '/w/project')",
+        "INSERT INTO sessions (id, agent_name, project_root) VALUES ('d', 'default', '/w/pr_j')",
+        "INSERT INTO sessions (id, agent_name) VALUES ('e', 'default')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    for (folder, expected) in [
+        ("/w/proj", vec!["a", "b"]),
+        ("/w/proj/", vec!["a", "b"]),
+        ("/w/proj/sub", vec!["b"]),
+        ("/w/pr_j", vec!["d"]),
+        ("/w/pr%", vec![]),
+        ("/w", vec!["a", "b", "c", "d"]),
+    ] {
+        let mut found: Vec<String> = db
+            .sessions_in_folder(folder)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        found.sort();
+        assert_eq!(found, expected, "{folder:?}");
+    }
+}

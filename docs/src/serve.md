@@ -74,8 +74,9 @@ Koda doesn't know, or a folder that isn't one, is refused. So one shared
 server serves every project. `session/fork` takes both for the copy, which
 belongs to its `cwd`. Without one the copy opens in the source's folder, as
 Codex's `thread/fork` takes the source thread's cwd: a worktree session's
-copy works in the same worktree, and a source whose folder is gone is
-refused, as `session/resume` refuses it.
+copy works in the same worktree, which then stays while either goes on
+(`session/archive`), and a source whose folder is gone is refused, as
+`session/resume` refuses it.
 
 With `"worktree": true`, a new session works in a worktree of its own, as
 `koda --worktree` does: a detached checkout of the repository's `HEAD` that
@@ -392,7 +393,15 @@ it back, as Codex's `thread/archive` and `thread/unarchive` do:
   `discardWorktreeChanges` is `true`, which removes it with them. It is
   checked again once the session has closed, so what a turn wrote as it
   stopped counts too, and without `discardWorktreeChanges` the worktree is
-  removed without `--force`.
+  removed without `--force`. While another session works in the worktree
+  (recorded in it or a folder inside it, not archived, and neither a
+  sub-agent's nor ephemeral: a fork made without `cwd`), it stays, as Claude
+  Code keeps a worktree another session is still in: nothing is checked or
+  discarded, and the newest such session is recorded as its owner, so
+  archiving the last of them removes it with these checks; `session/delete`
+  hands it over the same way. Ephemeral sessions open in it (side chats) are
+  closed before it is removed. Once removed, every session recorded in it
+  works in the repository's matching folder.
 - **Sub-agents' sessions** (the ones whose `parentSessionId` leads to it)
   are archived and unarchived with it. Every client hears one
   `session/archived` or `session/unarchived` for each session changed, the
@@ -647,12 +656,19 @@ and `nc -U ~/.config/koda/serve/koda.sock` is enough to try it.)
   its subscribers, and a message that belongs to no session goes to every
   connection.
 - **A session outlives its client.** A connection that closes, or sends
-  `session/unsubscribe`, leaves its sessions open, and a running turn goes on.
-  A session with no client and no running turn for a minute is closed, as
-  Codex unloads an idle thread, and its background commands and agents and
-  its goal stop with it. `session_unload_delay_secs` in the config file sets
-  how long, as Codex's `thread_unload_delay_secs` does; a server started by
-  the TUI still stops after ten minutes with no client and no work.
+  `session/unsubscribe`, leaves its sessions open, and a running turn goes on,
+  as do its background agents and commands. A session with no client and
+  nothing going on for a minute is closed, as Codex unloads an idle thread:
+  nothing going on is no running turn, no request waiting for an answer
+  (Codex's thread is active while it waits on an approval), and no
+  background agent or command running or with an end not yet told to the
+  model (Codex's eviction of a running agent's thread answers `Busy`). The
+  minute counts from when the last of these ended, and a session found with
+  background work running is looked at again a minute later. Its goal stops
+  when it closes. `session_unload_delay_secs` in the config file sets how
+  long, as Codex's `thread_unload_delay_secs` does; a server started by the
+  TUI still stops after ten minutes with no client and no work, background
+  work counted once the session's minute has passed.
 - **Attaching.** `session/resume` with the id of a session that's open
   attaches the client to it, as Codex's `thread/resume` subscribes to a loaded
   thread: the answer is the session as it runs, with its turns, and nothing

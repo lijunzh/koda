@@ -125,7 +125,12 @@ In the TUI, as in Codex's:
   on no branch (it is detached, so nothing else keeps them), archiving is
   refused, saying so: put the work on a branch (`git switch -c <name>` in
   the worktree, then commit) and archive again. Brought back, the session
-  works in the repository's folder.
+  works in the repository's folder. A fork made without `--worktree` works
+  in the same worktree, and while it isn't archived the worktree stays,
+  changes and all, as Claude Code keeps a worktree another session is
+  still in: archiving or deleting either leaves it to the other, and the
+  last one archived removes it, checked as above. A side conversation
+  (`/side`) doesn't hold it; archiving closes it.
 - **Forking still works:** `koda fork <full ID>` copies an archived session
   into a new one, which isn't archived.
 - **`SESSION`** is the session's ID or its first characters. A full ID names
