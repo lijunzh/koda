@@ -5888,6 +5888,230 @@ async fn a_worktree_session_works_apart_and_its_checkout_goes_when_archived() {
     client.shutdown().await;
 }
 
+/// A repository with one commit in `dir`'s `project`, and Koda's config
+/// folder in `dir`'s `xdg`, held for the test.
+async fn worktree_project(
+    dir: &tempfile::TempDir,
+) -> (std::path::PathBuf, tokio::sync::MutexGuard<'static, ()>) {
+    let xdg = dir.path().join("xdg");
+    std::fs::create_dir_all(&xdg).unwrap();
+    let config = own_config_dir(&xdg).await;
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "one\n").unwrap();
+    git_in(&project, &["init", "-q", "-b", "main"]);
+    git_in(&project, &["add", "."]);
+    git_in(&project, &["commit", "-q", "-m", "first"]);
+    (project, config)
+}
+
+/// A fork made by id of a worktree session works in the same worktree, and
+/// archiving the source leaves the worktree to the fork, as Claude Code
+/// keeps a worktree another session is still in: the fork's tools keep
+/// their folder and it resumes there. The worktree goes when the last
+/// session in it is archived, and each then opens in the repository. Up
+/// to #2035 archiving the source removed the folder under the fork, whose
+/// resume was then refused ("no longer exists").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_keeps_its_source_s_worktree_when_the_source_is_archived() {
+    use koda_client::protocol::session::{
+        SessionArchiveParams, SessionForkParams, SessionResumeParams, SessionUnarchiveParams,
+        SessionUnsubscribeParams,
+    };
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (project, _config) = worktree_project(&dir).await;
+    let client = client(config(&server), &dir).await;
+    let source = client
+        .request::<methods::SessionStart>(SessionStartParams {
+            worktree: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    let cwd = std::path::PathBuf::from(source.cwd.clone().unwrap());
+    let fork = client
+        .request::<methods::SessionFork>(SessionForkParams {
+            session_id: source.id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(fork.cwd.as_deref(), source.cwd.as_deref());
+    let archive = |id: &str| {
+        client.request::<methods::SessionArchive>(SessionArchiveParams {
+            session_id: id.to_string(),
+            discard_worktree_changes: None,
+        })
+    };
+
+    archive(&source.id).await.unwrap();
+    assert!(cwd.join("a.txt").exists(), "removed under the fork");
+    // The fork, closed and opened again, is still in the worktree.
+    client
+        .request::<methods::SessionUnsubscribe>(SessionUnsubscribeParams {
+            session_id: fork.id.clone(),
+        })
+        .await
+        .unwrap();
+    let resume = |id: &str| {
+        client.request::<methods::SessionResume>(SessionResumeParams {
+            session_id: id.to_string(),
+            ..Default::default()
+        })
+    };
+    let resumed = resume(&fork.id).await.unwrap().session;
+    assert_eq!(resumed.cwd.as_deref(), source.cwd.as_deref());
+
+    // The last one in it archived, the worktree goes, and each opens in
+    // the repository once brought back.
+    archive(&fork.id).await.unwrap();
+    assert!(
+        !cwd.exists(),
+        "kept after the last session in it was archived"
+    );
+    for id in [&source.id, &fork.id] {
+        client
+            .request::<methods::SessionUnarchive>(SessionUnarchiveParams {
+                session_id: id.clone(),
+            })
+            .await
+            .unwrap();
+        let reopened = resume(id).await.unwrap().session;
+        assert_eq!(
+            std::path::PathBuf::from(reopened.cwd.unwrap())
+                .canonicalize()
+                .unwrap(),
+            project.canonicalize().unwrap()
+        );
+    }
+    client.shutdown().await;
+}
+
+/// Changes a fork made in the worktree it shares with its source are the
+/// fork's to keep: archiving the source isn't refused for them and leaves
+/// them in place, where "Archive anyway" deleted them. Archiving the fork,
+/// the last session in the worktree, is refused for them as any worktree
+/// session's archive is. Deleting the source leaves the worktree to the
+/// fork the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_s_changes_in_a_shared_worktree_stop_only_the_last_archive() {
+    use koda_client::protocol::session::{
+        SessionArchiveParams, SessionDeleteParams, SessionForkParams,
+    };
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_project, _config) = worktree_project(&dir).await;
+    let client = client(config(&server), &dir).await;
+    let start_with_fork = || async {
+        let source = client
+            .request::<methods::SessionStart>(SessionStartParams {
+                worktree: Some(true),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .session;
+        let fork = client
+            .request::<methods::SessionFork>(SessionForkParams {
+                session_id: source.id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .session;
+        let cwd = std::path::PathBuf::from(source.cwd.clone().unwrap());
+        // The fork's work, not yet committed.
+        std::fs::write(cwd.join("a.txt"), "the fork's\n").unwrap();
+        (source.id, fork.id, cwd)
+    };
+    let archive = |id: &str| {
+        client.request::<methods::SessionArchive>(SessionArchiveParams {
+            session_id: id.to_string(),
+            discard_worktree_changes: None,
+        })
+    };
+
+    let (source, fork, cwd) = start_with_fork().await;
+    archive(&source).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.txt")).unwrap(),
+        "the fork's\n"
+    );
+    let refused = server_error(archive(&fork).await);
+    assert_eq!(refused.data.as_ref().unwrap()["worktreeChanges"], true);
+    assert!(cwd.exists());
+
+    // Deleting the source hands the worktree over too.
+    let (source, fork, cwd) = start_with_fork().await;
+    client
+        .request::<methods::SessionDelete>(SessionDeleteParams {
+            session_id: source.clone(),
+        })
+        .await
+        .unwrap();
+    let refused = server_error(archive(&fork).await);
+    assert_eq!(refused.data.as_ref().unwrap()["worktreeChanges"], true);
+    std::fs::write(cwd.join("a.txt"), "one\n").unwrap();
+    archive(&fork).await.unwrap();
+    assert!(!cwd.exists(), "the fork's archive removes it once clean");
+    client.shutdown().await;
+}
+
+/// A side chat (an ephemeral fork) doesn't hold its source's worktree: it
+/// is closed with the source's archive, as a side question goes with the
+/// session it was asked of, and the worktree goes as it would without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_goes_with_its_source_s_worktree() {
+    use koda_client::protocol::session::{SessionArchiveParams, SessionForkParams};
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_project, _config) = worktree_project(&dir).await;
+    let client = client(config(&server), &dir).await;
+    let source = client
+        .request::<methods::SessionStart>(SessionStartParams {
+            worktree: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    let cwd = std::path::PathBuf::from(source.cwd.clone().unwrap());
+    let side = client
+        .request::<methods::SessionFork>(SessionForkParams {
+            session_id: source.id.clone(),
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    client
+        .request::<methods::SessionArchive>(SessionArchiveParams {
+            session_id: source.id.clone(),
+            discard_worktree_changes: None,
+        })
+        .await
+        .unwrap();
+    assert!(!cwd.exists(), "a side chat kept the worktree");
+    let listed = client
+        .request::<methods::SessionRead>(koda_client::protocol::session::SessionReadParams {
+            session_id: side.id.clone(),
+            include_turns: false,
+        })
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(
+        listed.status,
+        Some(koda_client::protocol::session::SessionStatus::NotLoaded),
+        "the side chat runs on in a folder that's gone"
+    );
+    client.shutdown().await;
+}
+
 /// A commit made in a worktree session's detached checkout is on no branch,
 /// so removing the checkout would lose it: archiving is refused, as for
 /// uncommitted changes, saying how to keep it, and once a branch holds the

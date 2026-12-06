@@ -528,6 +528,10 @@ pub trait SessionStore: Send + Sync {
     /// The sessions whose id starts with `prefix`, `limit` of them at most
     /// in no order, of every kind: what a shortened id may name.
     async fn sessions_with_id_prefix(&self, prefix: &str, limit: i64) -> Result<Vec<SessionInfo>>;
+    /// The sessions recorded as working in `folder` or a folder inside it,
+    /// of every kind, archived ones too, in no order: those a worktree's
+    /// removal would take the folder from.
+    async fn sessions_in_folder(&self, folder: &str) -> Result<Vec<SessionInfo>>;
 
     /// Copy `source` into a new session named `title`, and return its id:
     /// the session's provider, model and mode, its messages (token counts

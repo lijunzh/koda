@@ -11,10 +11,13 @@
 //!   the new worktree's own config, then checks the files out with every
 //!   filter turned off ([`crate::Operation::WorkingTree`]).
 //! - **Whose:** the session that runs in it is recorded in the worktree's
-//!   git metadata (`koda-session.json`), as Codex records its thread.
+//!   git metadata (`koda-session.json`), as Codex records its thread; a
+//!   fork working in it takes it over when that session is archived or
+//!   deleted ([`hand_over`]).
 //! - **Removal** is the user's: `git worktree remove <path>`, which refuses
-//!   a checkout with changes, or archiving the session, which also refuses
-//!   one whose commits are on no branch ([`commits_on_no_branch`]).
+//!   a checkout with changes, or archiving the last session working in it,
+//!   which also refuses one whose commits are on no branch
+//!   ([`commits_on_no_branch`]).
 
 use std::ffi::OsStr;
 use std::io;
@@ -191,6 +194,31 @@ pub fn bind_session(checkout: &Path, session_id: &str) -> io::Result<()> {
         .create_new(true)
         .open(&path)?;
     io::Write::write_all(&mut file, record.to_string().as_bytes())
+}
+
+/// Record `to` in place of `from` as the session working in `checkout`,
+/// for a worktree another session goes on using when `from` is archived or
+/// deleted: whoever archives the last of them removes it. Refused unless
+/// `from` is the session recorded. The record is replaced whole, by a
+/// rename, so a reader sees one owner or the other.
+pub fn hand_over(checkout: &Path, from: &str, to: &str) -> io::Result<()> {
+    if to.is_empty() {
+        return Err(io::Error::other("no session id to record"));
+    }
+    match owner(checkout)? {
+        Some(existing) if existing == from => {}
+        Some(existing) => {
+            return Err(io::Error::other(format!(
+                "the worktree belongs to session {existing}, not {from}"
+            )));
+        }
+        None => return Err(io::Error::other("the worktree has no session recorded")),
+    }
+    let path = owner_path(checkout)?;
+    let next = path.with_extension("json.next");
+    let record = serde_json::json!({ "version": 1, "ownerSessionId": to });
+    std::fs::write(&next, record.to_string())?;
+    std::fs::rename(&next, &path)
 }
 
 /// The session recorded for `checkout`, if any.
@@ -581,6 +609,22 @@ mod tests {
         assert!(bind_session(&wt.root, "s-2").is_err());
         // The record sits in git's metadata, not in the checkout.
         assert!(!wt.root.join(OWNER_FILE).exists());
+        assert_eq!(git(&wt.root, &["status", "--porcelain"]), "");
+    }
+
+    /// The session recorded hands the worktree over to another, which
+    /// then finds it as its own; only the one recorded can.
+    #[test]
+    fn a_worktree_is_handed_over_by_its_owner_only() {
+        let (_tmp, repo, root) = setup();
+        let wt = create(&root, &repo.join("sub")).unwrap();
+        assert!(hand_over(&wt.root, "s-1", "s-2").is_err(), "nobody owns it");
+        bind_session(&wt.root, "s-1").unwrap();
+        assert!(hand_over(&wt.root, "s-3", "s-2").is_err(), "not the owner");
+        hand_over(&wt.root, "s-1", "s-2").unwrap();
+        assert_eq!(owner(&wt.root).unwrap().as_deref(), Some("s-2"));
+        assert!(of_session(&root, &wt.cwd, "s-2").is_some());
+        assert_eq!(of_session(&root, &wt.cwd, "s-1"), None);
         assert_eq!(git(&wt.root, &["status", "--porcelain"]), "");
     }
 
