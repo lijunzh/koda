@@ -566,7 +566,7 @@ impl ToolRegistry {
     /// Inject a custom [`FileSystem`] implementation, which reads go
     /// through, and writes too when the kernel sandbox is unavailable.
     /// With a sandbox, `Write` and `Edit` write through a sandboxed worker
-    /// whatever this is ([`write_sandbox`]).
+    /// whatever this is (`write_sandbox`).
     pub fn set_fs(&mut self, fs: Arc<dyn FileSystem + Send + Sync>) {
         self.fs = fs;
     }

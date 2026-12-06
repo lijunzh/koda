@@ -106,6 +106,11 @@ jobs:
         if: steps.install.outcome == 'success'
         continue-on-error: true
         run: |
+          # Write and Edit write through `koda-fs-worker` inside the sandbox.
+          # `--lib -p koda-core` doesn't build it, and llvm-cov cleans its own
+          # target folder, so build it uninstrumented in `target/` and name it.
+          cargo build -p koda-sandbox --bin koda-fs-worker
+          export KODA_FS_WORKER_BIN="$PWD/target/debug/koda-fs-worker"
           # --test-threads=1: compact::test_circuit_breaker mutates global
           # atomic state; concurrent sibling tests can re-trip the circuit
           # between reset_compact_failures() and the assertion.

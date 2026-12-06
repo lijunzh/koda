@@ -160,7 +160,7 @@ pub struct ToolExecCtx<'a> {
 
     /// Filesystem trait object: the call's view, which reads in Koda's
     /// process and writes through the kernel sandbox when there is one
-    /// ([`crate::tools::write_sandbox`]); a fake in tests.
+    /// (`tools::write_sandbox`); a fake in tests.
     pub fs: &'a dyn koda_sandbox::fs::FileSystem,
 
     /// Output caps — token-budget-derived limits for tool output
