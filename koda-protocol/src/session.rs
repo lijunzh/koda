@@ -783,7 +783,9 @@ pub struct TokenUsage {
     pub total: TokenUsageBreakdown,
     /// The latest model call of the session's own: not a sub-agent's.
     pub last: TokenUsageBreakdown,
-    /// The context window, in tokens.
+    /// The context window, in tokens. A sub-agent's session reports the
+    /// window its run has, as each Codex thread's token usage does, so a
+    /// client can tell one running on a smaller window than its session.
     pub model_context_window: Option<u64>,
     /// `total` by agent, with its model calls: the session's own under
     /// `main`, each sub-agent's under its name. Koda's own: a Codex

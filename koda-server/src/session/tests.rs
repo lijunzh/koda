@@ -364,6 +364,7 @@ async fn a_sub_agents_refused_call_says_what_was_refused() {
             agent_name: "explore".into(),
             prompt: "look".into(),
             call_id: Some("agent".into()),
+            context_window: 32_000,
         },
     );
     sink.emit_child(
@@ -572,6 +573,7 @@ fn opened(session: &str, call: Option<&str>) -> EngineEvent {
         agent_name: "explore".into(),
         prompt: "look".into(),
         call_id: call.map(str::to_string),
+        context_window: 32_000,
     }
 }
 
@@ -641,10 +643,15 @@ fn a_sub_agents_run_is_a_turn_of_its_own_session() {
     assert!(child.iter().any(|m| matches!(m,
         Outgoing::Notification(ServerNotification::ItemCompleted(done))
             if done.item.id() == "read-1")));
-    assert!(child.iter().any(|m| matches!(
-        m,
-        Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(_))
-    )));
+    // Its usage, with the window it runs on, as each Codex thread's.
+    assert!(
+        child.iter().any(|m| matches!(
+            m,
+            Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(n))
+                if n.token_usage.model_context_window == Some(32_000)
+        )),
+        "{child:#?}"
+    );
     let Some(Outgoing::Notification(ServerNotification::TurnCompleted(done))) = child.last() else {
         panic!("the run ends its turn: {child:#?}");
     };
@@ -664,10 +671,12 @@ fn a_sub_agents_run_is_a_turn_of_its_own_session() {
         Outgoing::Notification(ServerNotification::ItemCompleted(n))
             if matches!(&n.item, Item::ToolCall { id, receiver_session_ids, .. }
                 if id == "call-1" && *receiver_session_ids == vec!["child".to_string()]))));
-    // Its usage counts in the session's totals too, by agent.
+    // Its usage counts in the session's totals too, by agent; its window
+    // isn't the session's.
     assert!(own.iter().any(|m| matches!(m,
         Outgoing::Notification(ServerNotification::SessionTokenUsageUpdated(n))
-            if n.token_usage.by_agent.contains_key("explore"))));
+            if n.token_usage.by_agent.contains_key("explore")
+                && n.token_usage.model_context_window.is_none())));
 }
 
 /// A background agent's runs outlive the call that started them: each is a
