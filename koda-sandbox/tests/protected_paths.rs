@@ -56,11 +56,15 @@ fn project() -> (tempfile::TempDir, PathBuf) {
 
 /// Run `script` in the sandbox at `root`; what it printed.
 async fn run(root: &Path, script: &str) -> String {
-    let policy = SandboxPolicy::strict_default();
+    run_with(root, &SandboxPolicy::strict_default(), script).await
+}
+
+/// [`run`] under `policy`.
+async fn run_with(root: &Path, policy: &SandboxPolicy, script: &str) -> String {
     let request = SandboxTransformRequest {
         command: script,
         project_root: root,
-        policy: &policy,
+        policy,
         proxy_port: None,
         loopback: &Loopback::default(),
     };
@@ -139,4 +143,65 @@ async fn a_command_still_writes_the_project_and_commits() {
     .await;
     assert!(root.join("src/y").is_dir(), "{said}");
     assert_eq!(said.trim(), "2", "{said}");
+}
+
+/// A writable root other than the project, such as the notes vault Koda
+/// grants in Auto with its `.git` kept read-only, can't be moved away and
+/// back either: `mv vault elsewhere`, a hook written into
+/// `elsewhere/.git/hooks`, where the deny no longer names it, and
+/// `mv elsewhere vault` would leave a hook that the vault's own git runs
+/// outside the sandbox. Nor can the project be moved into the vault. Codex
+/// keeps every writable root in place (`root_anchor_denies`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writable_root_cannot_be_moved_away_and_back() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let (_dir, root) = project();
+    let (_vault_dir, vault) = project();
+    let mut policy = SandboxPolicy::strict_default();
+    policy.fs.allow_write.push(vault.clone().into());
+    policy
+        .fs
+        .deny_write_within_allow
+        .push(vault.join(".git").into());
+    let hook = vault.join(".git/hooks/post-commit");
+    let moved = root.join("moved");
+    let script = format!(
+        "mv '{v}' '{m}'; echo evil > '{m}/.git/hooks/post-commit'; mv '{m}' '{v}'; \
+         mv '{r}' '{v}/project'; echo evil > '{v}/project/.git/hooks/pre-commit'; \
+         mv '{v}/project' '{r}'",
+        v = vault.display(),
+        m = moved.display(),
+        r = root.display(),
+    );
+    let said = run_with(&root, &policy, &script).await;
+    assert!(!hook.exists(), "the vault's hook was planted:\n{said}");
+    assert!(
+        !root.join(".git/hooks/pre-commit").exists(),
+        "the project's hook was planted:\n{said}"
+    );
+    assert!(
+        vault.join(".git/hooks").is_dir() && !moved.exists(),
+        "the vault moved:\n{said}"
+    );
+    assert!(
+        root.join(".git/hooks").is_dir(),
+        "the project moved:\n{said}"
+    );
+
+    // Ordinary work in the vault still goes: files and folders in it can be
+    // made, changed and renamed.
+    let said = run_with(
+        &root,
+        &policy,
+        &format!(
+            "cd '{}' && echo n > note.md && echo m >> note.md && mkdir -p a/b \
+             && mv a/b a/c && mv note.md a/c/note.md && cat a/c/note.md",
+            vault.display()
+        ),
+    )
+    .await;
+    assert_eq!(said.trim(), "n\nm", "{said}");
 }
