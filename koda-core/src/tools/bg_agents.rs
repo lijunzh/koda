@@ -969,7 +969,7 @@ mod tests {
 
     /// A closing session's runs are told to stop and waited for; one that
     /// doesn't stop in the grace is aborted, so neither outlives it.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutting_down_waits_for_runs_then_aborts_the_rest() {
         let table = std::sync::Arc::new(BgAgents::new());
         let polite = table.start("explore", "one").unwrap();
