@@ -712,3 +712,19 @@ fn notes_vault_loads_from_the_file_and_from_c() {
         .unwrap();
     assert_eq!(over.config.notes_vault.as_deref(), Some("/srv/notes"));
 }
+
+/// `shutdown_grace_secs` is a known key: it loads from the file, and
+/// `koda serve -c shutdown_grace_secs=5` sets it for that server, which
+/// reads its grace from this file.
+#[test]
+fn shutdown_grace_secs_loads_from_the_file_and_from_c() {
+    let (_dir, file) = file_with("shutdown_grace_secs = 120\n");
+    let loaded = file.load().unwrap();
+    assert_eq!(loaded.config.shutdown_grace_secs, Some(120));
+    assert!(loaded.unknown_keys.is_empty());
+    let over = file
+        .with_overrides(vec![parse_override("shutdown_grace_secs=5").unwrap()])
+        .load()
+        .unwrap();
+    assert_eq!(over.config.shutdown_grace_secs, Some(5));
+}

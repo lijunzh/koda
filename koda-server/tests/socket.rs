@@ -221,7 +221,6 @@ impl Server {
                 unload_delay: Some(unload_delay),
                 idle_exit: None,
                 approval_wait: Some(approval_wait),
-                ..Options::default()
             },
         )
         .await
@@ -644,7 +643,6 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
             unload_delay: None,
             idle_exit: None,
             approval_wait: Some(Duration::from_secs(60)),
-            ..Options::default()
         },
     )
     .await;
@@ -2262,12 +2260,17 @@ async fn a_newer_koda_waits_for_a_background_agent() {
     assert!(told, "the server went before the agent's finish was told");
 }
 
-/// Background work holds a server making way only for the grace Codex's
-/// daemon gives its turns (`shutdownGraceSeconds`): an agent that runs on
-/// past it is cut off, and the server goes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_newer_koda_waits_for_background_work_only_so_long() {
-    const GRACE: Duration = Duration::from_secs(1);
+/// Write `text` as the config file of a server whose state is in `dir`.
+fn write_config_file(dir: &Path, text: &str) {
+    let file = dir.join("config").join("config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+}
+
+/// A server whose config file says `shutdown_grace_secs = grace`, asked to
+/// make way for a newer Koda waiting for its work while a background agent
+/// runs on that never finishes: how long it took to stop, from the ask.
+async fn stopped_for_an_update_after(grace: u64) -> Duration {
     let server = model_with_agent(
         vec![background_agent("Audit the code."), text("Started.")],
         vec![text("Never read.")],
@@ -2275,15 +2278,10 @@ async fn a_newer_koda_waits_for_background_work_only_so_long() {
     .await;
     // Never released: the agent runs on.
     let gate = server.gate(TASK_AGENT).await;
-    let mut koda = Server::start_with(
-        config_at(gate.url()),
-        Options {
-            unload_delay: Some(Duration::from_secs(60)),
-            update_grace: Some(GRACE),
-            ..Options::default()
-        },
-    )
-    .await;
+    let dir = tempfile::tempdir().unwrap();
+    write_config_file(dir.path(), &format!("shutdown_grace_secs = {grace}\n"));
+    let mut koda =
+        Server::start_in(dir.path(), config_at(gate.url()), Duration::from_secs(60)).await;
     let mut other = Client::ready(&koda).await;
     with_background_agent(&mut other, &server).await;
 
@@ -2303,12 +2301,55 @@ async fn a_newer_koda_waits_for_background_work_only_so_long() {
         .expect("koda serve waited past the grace")
         .unwrap()
         .unwrap();
-    assert!(
-        asked.elapsed() >= GRACE,
-        "stopped after {:?}",
-        asked.elapsed()
-    );
+    let took = asked.elapsed();
     drop(gate);
+    took
+}
+
+/// Background work holds a server making way only for the grace Codex's
+/// daemon gives its turns, which `shutdown_grace_secs` sets as Codex's
+/// `shutdownGraceSeconds` does: an agent that runs on past it is cut off,
+/// and the server goes after the second asked for, not the default minute
+/// ([`WAIT`] gives up well before that).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_koda_waits_for_background_work_only_so_long() {
+    let took = stopped_for_an_update_after(1).await;
+    assert!(took >= Duration::from_secs(1), "stopped after {took:?}");
+}
+
+/// `shutdown_grace_secs = 0` lets background work hold nothing, as Codex's
+/// zero forces the shutdown right after asking for a graceful one: with no
+/// turn running, the server goes at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_grace_makes_way_at_once() {
+    let took = stopped_for_an_update_after(0).await;
+    assert!(took < Duration::from_secs(1), "stopped after {took:?}");
+}
+
+/// A grace past Codex's five minutes stops `koda serve` from starting, as
+/// Codex's daemon refuses the setting, rather than holding an update back
+/// longer than asked for or quietly taking another value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grace_past_five_minutes_stops_koda_serve_starting() {
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    write_config_file(dir.path(), "shutdown_grace_secs = 301\n");
+    let served = serve_with_config(
+        args(dir.path()),
+        config(&server),
+        dir.path().join("serve").join("koda.sock"),
+        Options::default(),
+        std::future::pending(),
+    );
+    let error = tokio::time::timeout(WAIT, served)
+        .await
+        .expect("koda serve started")
+        .unwrap_err();
+    assert!(matches!(error, ServeError::Config(_)), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "shutdown_grace_secs = 301 is out of range: it must be between 0 and 300 seconds"
+    );
 }
 
 /// Codex's words to a turn its daemon's restart cut off, which an agent
@@ -3453,7 +3494,6 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
             // is up, so not a short one.
             idle_exit: Some(Duration::from_secs(2)),
             approval_wait: None,
-            ..Options::default()
         },
     )
     .await;

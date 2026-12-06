@@ -4188,11 +4188,11 @@
     },
     "ServeStopParams": {
       "additionalProperties": false,
-      "description": "`serve/stop`: stop the shared server, as `claude daemon stop` stops\nClaude Code's supervisor. Only `koda serve` takes it; a host in the\nclient's process refuses it.",
+      "description": "`serve/stop`: stop the shared server, as `claude daemon stop` stops\nClaude Code's supervisor. Only `koda serve` on a socket takes it;\n`koda serve --stdio` refuses it, since it has one client and ends when\nthat client closes stdin, as Codex's stdio app-server does, and so does a\nhost in the client's process.",
       "properties": {
         "afterTurns": {
           "default": false,
-          "description": "With `forUpdate`: when sessions are working, let their turns finish\nand their background agents and commands run for up to a minute,\nand stop after that, refusing new turns meanwhile, as Codex's\napp-server drains within its grace. Without it and without `ifIdle`,\nrunning turns are stopped and end interrupted, and background work\nstops.",
+          "description": "With `forUpdate`: when sessions are working, let their turns finish\nand their background agents and commands run for up to the server's\ngrace (`shutdown_grace_secs` in its config file, a minute by\ndefault), and stop after that, refusing new turns meanwhile, as\nCodex's app-server drains within its grace. Without it and without\n`ifIdle`, running turns are stopped and end interrupted, and\nbackground work stops.",
           "type": "boolean"
         },
         "forUpdate": {

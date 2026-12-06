@@ -419,7 +419,8 @@ a turn, a waiting request or background agents or commands running counts as
 working, and the user chooses to wait or restart now, as Claude Code's
 supervisor doesn't interrupt a working session. Waiting gives running turns
 as long as they take, the user having chosen it, and background work Codex's
-grace (`shutdownGraceSeconds`, 60 s), since an agent can run for hours.
+grace (`shutdownGraceSeconds`, 60 s, 0 to 300; Koda's `shutdown_grace_secs`
+in `config.toml`), since an agent can run for hours.
 Whatever is still running when a host stops is recorded in the session's
 metadata (`interrupted_background`), not in a file beside the socket as
 Codex's daemon keeps its snapshot, because every host (the shared server,

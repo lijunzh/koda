@@ -29,8 +29,8 @@ window, the server and a restart of the Mac.
 - **It follows upgrades.** After `brew upgrade koda`, the next `koda` you run
   replaces the older server: at once if nothing runs in it, otherwise after
   asking whether to wait for the working sessions (a turn, or background
-  agents or commands, running; background work gets a minute) or stop
-  them. Background agents still running when it stops go on in the new
+  agents or commands, running; background work gets a minute, or what
+  `shutdown_grace_secs` in `config.toml` says) or stop them. Background agents still running when it stops go on in the new
   server, in their own conversations; background commands stop, and the
   model is told. See
   [One version, and updates](./serve.md#one-version-and-updates).

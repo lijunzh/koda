@@ -918,12 +918,16 @@ impl Host {
                 let _ = reply.send(self.search_sessions(params).await.and_then(to_json));
                 return;
             }
-            // The shared server answers this itself; a host in the
-            // client's process has no server to stop.
+            // The shared server on a socket answers this itself. What
+            // reaches the host is `koda serve --stdio`, which has one client
+            // and ends when it closes stdin, as Codex's stdio app-server
+            // does (Codex has no stop request), or a host in the client's
+            // process, which ends with it: neither has a server to stop.
             ClientRequest::ServeStop { .. } => {
                 let _ = reply.send(Err(invalid(
-                    "serve/stop is for the shared server (koda serve); this host runs in the \
-                     client's process"
+                    "serve/stop is for the shared server on a socket (koda serve); over stdio, \
+                     close stdin to stop Koda, and a host in the client's process stops with \
+                     its client"
                         .to_string(),
                 )));
                 return;

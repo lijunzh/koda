@@ -513,6 +513,28 @@ async fn bad_lines_and_unknown_methods_fail_explicitly() {
     wire.finish().await;
 }
 
+/// `serve/stop` is the shared server's: over stdio it is refused with
+/// what to do instead, close stdin, since `koda serve --stdio` has one
+/// client and ends when it closes stdin, as Codex's stdio app-server does
+/// (Codex has no stop request). Up to 0.9.0 the refusal said the host ran
+/// in the client's process, which isn't so here. The connection carries
+/// on, and closing stdin ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_stop_over_stdio_says_to_close_stdin() {
+    let server = model(vec![]).await;
+    let mut wire = Wire::open(config(&server)).await;
+    let error = wire
+        .call("serve/stop", json!({"forUpdate": "9.9.9"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], -32600, "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("shared server on a socket"), "{message}");
+    assert!(message.contains("over stdio, close stdin"), "{message}");
+    wire.call("state/read", json!({})).await.unwrap();
+    wire.finish().await;
+}
+
 /// EOF with an approval pending: the turn stops, and `koda serve` ends
 /// without waiting for an answer that can't come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

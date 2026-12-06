@@ -174,6 +174,13 @@ unknown key in `-c` stops the run instead.
 # goal. Unset: 60.
 # session_unload_delay_secs = 86400
 
+# How long the shared server, making way for a newer Koda, waits for its
+# sessions' background agents and commands, as Codex's daemon's
+# `shutdownGraceSeconds`; running turns are waited for as long as they
+# take. 0 to 300; 0 stops once turns have ended. Agents still running go
+# on in the new server. Unset: 60.
+# shutdown_grace_secs = 300
+
 # Also write the log to <log_dir>/koda.log, at RUST_LOG's level. "~/" is
 # your home folder; a relative path is under ~/.config/koda/.
 # Unset: only the log database (see the Debugging chapter).

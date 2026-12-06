@@ -675,7 +675,10 @@ Koda stops when stdin closes, when stdout breaks, or on Ctrl+C or `SIGTERM`
 (the client may keep stdin open). Running turns stop, each with one
 `turn/completed` (`interrupted`); open requests are closed with
 `serverRequest/resolved`; what is queued is written while the pipe takes it;
-and the process exits 0.
+and the process exits 0. `serve/stop` is refused here, with an error saying
+to close stdin: it is for the [shared server](#the-shared-server), and
+Codex's stdio app-server, which has no stop request either, ends the same
+way.
 
 ## The shared server
 
@@ -758,7 +761,10 @@ and `nc -U ~/.config/koda/serve/koda.sock` is enough to try it.)
   again as they were. Background work still running goes on in the next
   server (below). Over the protocol, `serve/stop` does the same; with
   `ifIdle` it stops only if no session is in use (a client, a running turn or a
-  request waiting) and no other client is connected.
+  request waiting) and no other client is connected. `serve/stop` is the
+  socket server's only: `koda serve --stdio` refuses it, since it has one
+  client and stops when that client closes stdin, as Codex's stdio
+  app-server does.
 
 ## One version, and updates
 
@@ -789,7 +795,13 @@ app (the desktop app included) follows the same rule:
   has finished and been told to the model, or a minute after it began
   waiting, whichever is first: running turns are waited for as long as they
   take, as the user chose, while background work can run for hours, and the
-  agents still running then go on in the next server.
+  agents still running then go on in the next server. `shutdown_grace_secs`
+  in the server's config file changes the minute, as Codex's daemon's
+  `shutdownGraceSeconds` does: 0 to 300 seconds, where 0 stops as soon as
+  the turns have ended; another value stops `koda serve` from starting.
+  It's read when the server starts, from `config.toml` (the file a server
+  the TUI or the app starts reads) or `-c shutdown_grace_secs=N` on a
+  `koda serve` you run yourself; `serve/stop` has no field for it.
 - **Background agents cut off go on in the next server.** When a server
   stops (for an update, or stopped) with background agents or commands
   still running, it records them with their session. The next server opens
@@ -825,8 +837,9 @@ app (the desktop app included) follows the same rule:
 Codex drains its app-server in the same way when its manager restarts it onto
 a new version (60 seconds, `shutdownGraceSeconds`, for running turns, then it
 stops them); its clients use a server of another version and warn. Koda
-waits for the user's choice, gives background work Codex's minute, and
-doesn't use a server of another version.
+waits for the user's choice, gives background work Codex's grace
+(`shutdown_grace_secs`, 60 seconds by default), and doesn't use a server of
+another version.
 
 ### `koda serve --start`
 
@@ -849,8 +862,8 @@ socket (or the one `--listen` names), then prints one JSON object and exits:
 Every answer has `socketPath` and `cliVersion`, `serverVersion` when a server
 answered, and `message` to show a person when it isn't ready. With
 `--running-turns wait` it returns once that work has finished (background
-work gets a minute) and the new server is up, which can take as long as the
-turns do. A server it starts has 30
+work gets `shutdown_grace_secs`, a minute by default) and the new server is
+up, which can take as long as the turns do. A server it starts has 30
 seconds to answer, as Codex's daemon has; one that exits without answering
 is `failed` a few seconds after, and `message` says it exited.
 
@@ -904,7 +917,8 @@ it was waiting for is still there.
   only open don't hold it back. If sessions are working (a turn, or
   background agents or commands, running), it asks: wait for them to finish
   (the default, and what it does with no terminal to ask on; background work
-  gets a minute; Ctrl+C leaves, and the server restarts after them anyway),
+  gets `shutdown_grace_secs`, a minute by default; Ctrl+C leaves, and the
+  server restarts after them anyway),
   restart now (turns stop, saved as interrupted, and background work stops),
   or quit and leave it running. The older windows say Koda was updated; once their server
   has gone they ask you to quit and run `koda --resume <id>` rather than
