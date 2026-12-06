@@ -451,7 +451,7 @@ mod tests {
     /// its answer to come on the wire; the client then refuses the next
     /// request rather than hand it that answer, and the caller starts a new
     /// worker. The worker here is a pipe nobody answers on.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dropped_request_retires_the_client() {
         let (ours, _theirs) = tokio::io::duplex(1 << 16);
         let (reader, writer) = tokio::io::split(ours);
