@@ -1,6 +1,6 @@
 // The Terminal's shells from the main process: in the sandbox by default,
 // outside it only once the user confirms; typing only into terminals this
-// window opened.
+// window opened; a session archived or deleted takes its shells with it.
 import { describe, expect, it } from 'vitest';
 import { type TerminalDeps, Terminals } from '../src/main/terminal';
 import { loadTerminalPrefs, outputFor } from '../src/renderer/TerminalPane';
@@ -79,6 +79,21 @@ describe('terminals', () => {
       { processId: 'terminal-2' },
     ]);
     await expect(terminals.write(d, { processId: 'terminal-1', data: 'x' })).rejects.toThrow(/refused/);
+  });
+
+  it('stops a session’s shells when it is archived or deleted, and only its', async () => {
+    const { d, asked } = deps(false);
+    const terminals = new Terminals();
+    await terminals.start(d, { sessionId: 'a' });
+    await terminals.start(d, { sessionId: 'b' });
+    await terminals.start(d, { sessionId: 'a' });
+    await terminals.closeSession(d, 'a');
+    expect(asked.filter((a) => a.method === 'command/exec/terminate').map((a) => a.params)).toEqual([
+      { processId: 'terminal-1' },
+      { processId: 'terminal-3' },
+    ]);
+    await expect(terminals.write(d, { processId: 'terminal-1', data: 'x' })).rejects.toThrow(/refused/);
+    await terminals.write(d, { processId: 'terminal-2', data: 'x' });
   });
 });
 

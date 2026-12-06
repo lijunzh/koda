@@ -5,6 +5,7 @@ import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { hearForDrafts, type QueueDeps } from './drafts';
 import { type Listener, Pane } from './Pane';
+import { PoppedPanes } from './PoppedPanes';
 import { forSession, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
 import { Reconnects } from './reconnects';
@@ -15,6 +16,7 @@ import { NewSession } from './NewSession';
 import { EMPTY, type SessionsState, title, withMessages, withPage, withSession } from './sessions';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
+import { hearForPanels } from './sidePanels';
 import { Sidebar } from './Sidebar';
 import { type View, VIEWS } from './transcript';
 import { WindowTools } from './WindowTools';
@@ -169,6 +171,8 @@ export function App() {
       for (const listener of listeners.current) listener(batch);
       // Sessions' prompt boxes, kept while they're off screen (`drafts.ts`).
       hearForDrafts(batch, QUEUE_DEPS);
+      // And their side panels, with their shells and pages (`sidePanels.ts`).
+      hearForPanels(batch);
       for (const message of batch) {
         const params = message.params as { sessionId?: string } | undefined;
         if (!params?.sessionId) continue;
@@ -382,6 +386,7 @@ export function App() {
         <Logo size={56} />
         <h1>Koda</h1>
         <ServerLine status={status} />
+        <PoppedPanes />
       </main>
     );
   }
@@ -390,6 +395,8 @@ export function App() {
     <Reconnects.Provider value={reconnects}>
     <div className={prefs.sidebar ? 'layout' : 'layout no-sidebar'}>
       <div className="window-band" />
+      {/* Popped-out panes kept open whichever session is shown (`PoppedPanes.tsx`). */}
+      <PoppedPanes />
       <WindowTools
         sidebarShown={prefs.sidebar}
         onSidebar={toggleSidebar}

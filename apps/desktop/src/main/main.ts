@@ -512,6 +512,16 @@ async function main() {
     },
     (keep) => win?.webContents.send('koda:browserKeepCookies', keep),
   );
+  // A session's shells and pages outlive its pane, as the session's own;
+  // archived or deleted, here or by another client, it takes them with it.
+  conn.on('messages', (batch: Array<{ method?: string; params?: { sessionId?: unknown } }>) => {
+    for (const message of batch) {
+      const id = message.params?.sessionId;
+      if (typeof id !== 'string' || (message.method !== 'session/archived' && message.method !== 'session/deleted')) continue;
+      void terminals.closeSession(terminalDeps, id);
+      browsers.closeSession(id);
+    }
+  });
   ipcMain.handle('koda:browserOpen', guarded((id: unknown, owner: unknown) => browsers.open(id, owner)));
   ipcMain.handle('koda:browserKeepCookies', guarded(() => browsers.keepCookies()));
   ipcMain.handle('koda:setBrowserKeepCookies', guarded((keep: unknown) => browsers.setKeepCookies(keep)));

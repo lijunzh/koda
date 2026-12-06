@@ -3,7 +3,7 @@
 import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session, SessionForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { ServerStatus } from '../main/server';
-import type { BrowserState } from '../main/browser';
+import type { BrowserState, Viewport } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
 import type { ImportProfile, ImportResult, ImportSites } from '../main/browser-views';
 
@@ -43,7 +43,8 @@ interface KodaBridge {
   deleteSession(id: string): Promise<boolean>;
   startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
   closeSideChat(target: { sessionId: string }): Promise<void>;
-  browserOpen(id: string, owner: { sessionId: string; folder: string | null }): Promise<void>;
+  /** Open a session's Browser page; one it has already comes back as it was left. */
+  browserOpen(id: string, owner: { sessionId: string; folder: string | null }): Promise<(BrowserState & { viewport: Viewport }) | null>;
   browserKeepCookies(): Promise<KeepCookies>;
   setBrowserKeepCookies(keep: KeepCookies): Promise<void>;
   onBrowserKeepCookies(listener: (keep: KeepCookies) => void): () => void;

@@ -23,6 +23,7 @@ import type { RpcMessage } from './bridge';
 import { CloseIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
+import { onPaneEnd } from './sidePanels';
 
 export type CursorStyle = 'block' | 'bar' | 'underline';
 
@@ -60,9 +61,12 @@ export function outputFor(message: RpcMessage, processId: string): Uint8Array | 
 }
 
 /**
- * A shell the pane started, kept while the pane moves: popping the pane out
- * to a window of its own, or docking it back, draws it again there, and
- * the new drawing takes the shell over, with what it printed so far.
+ * A shell the pane started, kept while the pane isn't drawn. Popping the
+ * pane out to a window of its own, docking it back, or showing its session
+ * again after another session was shown draws the pane again, and the new
+ * drawing takes the shell over, with what it printed so far. It closes only
+ * when its tab does, its session is archived or deleted (`sidePanels.ts`),
+ * or the page goes.
  */
 interface Shell {
   processId: string | null;
@@ -75,8 +79,8 @@ interface Shell {
   ended: string | null;
   /** The drawing it prints to now, if any. */
   sink: ((bytes: Uint8Array | string) => void) | null;
-  /** Closing it, if no drawing takes it over first. */
-  closing: ReturnType<typeof setTimeout> | null;
+  /** The window's document it was last drawn in. */
+  drawnIn: Document | null;
   /** Stop hearing its output and its end. */
   stop(): void;
 }
@@ -84,8 +88,6 @@ interface Shell {
 /** The shells by session: one Terminal pane each. */
 const shells = new Map<string, Shell>();
 const BACKLOG_BYTES = 512 * 1024;
-/** How long a shell waits for its pane to be drawn again before it is closed. */
-const HANDOVER_MS = 1_000;
 
 function keep(shell: Shell, bytes: Uint8Array) {
   shell.backlog.push(bytes);
@@ -95,17 +97,30 @@ function keep(shell: Shell, bytes: Uint8Array) {
 }
 
 function close(sessionId: string, shell: Shell) {
-  if (shell.closing) clearTimeout(shell.closing);
   shell.stop();
   if (shells.get(sessionId) === shell) shells.delete(sessionId);
   if (shell.processId && !shell.ended) void window.koda.terminalClose({ processId: shell.processId }).catch(() => {});
 }
 
+onPaneEnd('terminal', {
+  // The Terminal's tab closed: its shell does.
+  closed: (sessionId) => {
+    const shell = shells.get(sessionId);
+    if (shell) close(sessionId, shell);
+  },
+  // The session went: the main process closes its shells as it hears so;
+  // what is kept here goes.
+  forgotten: (sessionId) => {
+    shells.get(sessionId)?.stop();
+    shells.delete(sessionId);
+  },
+});
+
 /** Start a shell for `sessionId`, its output kept as it comes. */
 function startShell(sessionId: string, unsandboxed: boolean, size: { rows: number; cols: number }): Shell {
   // Output that comes before the page knows the shell's id waits for it.
   const early: RpcMessage[] = [];
-  const shell: Shell = { processId: null, intro: '', backlog: [], size: 0, ended: null, sink: null, closing: null, stop: () => {} };
+  const shell: Shell = { processId: null, intro: '', backlog: [], size: 0, ended: null, sink: null, drawnIn: null, stop: () => {} };
   const say = (line: string) => {
     shell.intro += line;
     shell.sink?.(line);
@@ -146,7 +161,7 @@ function startShell(sessionId: string, unsandboxed: boolean, size: { rows: numbe
         const bytes = outputFor(m, opened.processId);
         if (bytes) keep(shell, bytes);
       }
-      // A pane that closed meanwhile closes the shell it asked for.
+      // A tab that closed meanwhile, or a session that went, closes the shell it asked for.
       if (shells.get(sessionId) !== shell) close(sessionId, shell);
     },
     (e: Error) => say(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
@@ -252,10 +267,12 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       shell = undefined;
     }
     restarting.current = false;
+    // Taken over in another window (popped out, docked), the pane has the
+    // keyboard, as one just moved there; drawn again where it was (its
+    // session shown again), it leaves the keyboard where it is.
+    const moved = Boolean(shell) && shell!.drawnIn !== el.ownerDocument;
     const adopted = Boolean(shell);
     if (shell) {
-      if (shell.closing) clearTimeout(shell.closing);
-      shell.closing = null;
       t.write(shell.intro);
       for (const bytes of shell.backlog) t.write(bytes);
       if (shell.ended) t.write(shell.ended);
@@ -263,7 +280,10 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       shell = startShell(sessionId, run.unsandboxed, { rows: t.rows, cols: t.cols });
     }
     const mine = shell;
-    mine.sink = (bytes) => t.write(bytes);
+    const write = (bytes: Uint8Array | string) => t.write(bytes);
+    let focusing: typeof write | null = null;
+    mine.sink = write;
+    mine.drawnIn = el.ownerDocument;
     lostShell.current = () => {
       if (!mine.processId || mine.ended) return;
       mine.ended = "\r\n\x1b[2m[The shell ended with the connection to Koda's server. ⋯ › Restart starts another.]\x1b[0m\r\n";
@@ -282,27 +302,26 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       if (mine.processId && !mine.ended) void window.koda.terminalResize({ processId: mine.processId, size: { rows: t.rows, cols: t.cols } }).catch(() => {});
     });
     observer.observe(el);
-    if (adopted) t.focus();
-    else {
+    if (moved) t.focus();
+    else if (!adopted) {
       // Focus once the shell has said where it runs.
-      const first = mine.sink;
-      mine.sink = (bytes) => {
-        first(bytes);
+      focusing = (bytes) => {
+        write(bytes);
         if (mine.processId) {
-          mine.sink = first;
+          mine.sink = write;
           t.focus();
         }
       };
+      mine.sink = focusing;
     }
     return () => {
       lostShell.current = null;
       observer.disconnect();
       typed.dispose();
       selected.dispose();
-      mine.sink = null;
-      // Drawn again elsewhere (popped out, docked), the pane takes the shell
-      // over; otherwise it closes.
-      mine.closing = setTimeout(() => close(sessionId, mine), HANDOVER_MS);
+      // The shell runs on: the pane drawn next (popped out, docked, or its
+      // session shown again) takes it over. Closing its tab closes it.
+      if (mine.sink === write || mine.sink === focusing) mine.sink = null;
       t.dispose();
       term.current = null;
     };

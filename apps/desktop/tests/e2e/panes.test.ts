@@ -154,7 +154,7 @@ describe.skipIf(!koda)('arranging panes', () => {
     await address.press('Enter');
     await expect.poll(views, { timeout: 15_000 }).toEqual([true]);
 
-    // Hidden past the Terminal's handover (a second): the Browser's page is
+    // Hidden for a while (two seconds): the Browser's page is
     // out of sight over the conversation, not closed.
     const side = page.getByTestId('side-panel');
     await side.getByRole('button', { name: 'Hide side panel' }).click();

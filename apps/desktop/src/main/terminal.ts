@@ -4,6 +4,12 @@
 // with the other messages. The main process starts and types into them;
 // the page names only a session and a terminal this window opened.
 //
+// The main process's connection owns them, as Codex ties a `command/exec`
+// process to the connection that started it rather than to a thread. Each
+// is its session's, as Claude Code's terminal is: it runs on while another
+// session is on screen and closes when the page closes it (its tab), when
+// its session is archived or deleted, or with the page.
+//
 // A shell runs in Koda's sandbox for the session's folder (writes there and
 // in the temporary folders; no network), as Codex's `command/exec` runs in
 // the user's sandbox. One outside the sandbox, as the user, needs the user
@@ -36,9 +42,9 @@ function size(sent: unknown): Size {
   return s && ok(s.rows) && ok(s.cols) ? { rows: s.rows!, cols: s.cols! } : { rows: 24, cols: 80 };
 }
 
-/** The terminals this window opened. */
+/** The terminals this window opened, and the session each is for. */
 export class Terminals {
-  private readonly open = new Set<string>();
+  private readonly open = new Map<string, string>();
   private next = 1;
 
   /** A shell in the session `sent.sessionId` names, sandboxed unless `sent.unsandboxed` and the user confirms. */
@@ -48,7 +54,7 @@ export class Terminals {
     const unsandboxed = s?.unsandboxed === true;
     if (unsandboxed && !(await deps.confirmUnsandboxed(folder))) return null;
     const processId = `terminal-${this.next++}`;
-    this.open.add(processId);
+    this.open.set(processId, String(s?.sessionId));
     void deps
       .request('command/exec', {
         command: [deps.shell, '-l'],
@@ -93,8 +99,15 @@ export class Terminals {
 
   /** Close every terminal: the page that opened them is gone (`page-reset.ts`). */
   async closeAll(deps: TerminalDeps): Promise<void> {
-    const ids = [...this.open];
+    const ids = [...this.open.keys()];
     this.open.clear();
+    await Promise.allSettled(ids.map((processId) => deps.request('command/exec/terminate', { processId })));
+  }
+
+  /** Close session `sessionId`'s terminals: it was archived or deleted. */
+  async closeSession(deps: TerminalDeps, sessionId: string): Promise<void> {
+    const ids = [...this.open].filter(([, session]) => session === sessionId).map(([processId]) => processId);
+    for (const processId of ids) this.open.delete(processId);
     await Promise.allSettled(ids.map((processId) => deps.request('command/exec/terminate', { processId })));
   }
 

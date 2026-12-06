@@ -245,6 +245,11 @@ permission they ask for (camera, location, notifications), and they go only
 to web addresses or to the HTML file you opened. The page steps aside while
 one of the app's menus or dialogs is open over it.
 
+The page is the session's. Switch to another session and it is kept, out of
+sight (never over the other session); come back and it is where you left
+it, address, history and all. It closes when you close its tab, archive or
+delete the session, or quit the app.
+
 ## Files
 
 **Files** (Shift+Cmd+F) shows the session's folder as a tree at the right,
@@ -275,8 +280,14 @@ the session's folder and the temporary folders, and has no network, as the
 first line says. Its **⋯** menu has **Find in terminal** (Cmd+F),
 **Cursor style**, **Blink cursor**, **Copy on select** and **Scrollback**,
 then **Restart** and **Open outside the sandbox…**, a shell that runs as
-you, which a system dialog asks you to confirm each time. Closing the tab
-ends the shell and what it started.
+you, which a system dialog asks you to confirm each time.
+
+The shell is the session's, as Claude Code's terminal opens in the
+session's folder: switch to another session and it keeps running (a dev
+server or a long test run goes on), and coming back shows the same shell
+with what it printed meanwhile. Each session has its own. Closing the tab
+ends the shell and what it started; so do archiving or deleting the session
+and quitting the app.
 
 ## Side chat
 
@@ -293,7 +304,8 @@ config file?` asks at once.
 - **The session goes on:** a turn running there keeps running, and nothing
   said in the side chat reaches it.
 - **Closing its tab ends it:** the side chat is deleted. One per session; it
-  also goes when the session's pane closes or the app quits.
+  also goes when you switch the pane to another session, when the session's
+  pane closes, or when the app quits.
 
 It is the TUI's [`/side`](./tui.md#side-conversations) in a tab: a fork of
 the session, never listed, with the same instructions after any
@@ -317,6 +329,13 @@ are, out of sight: the Terminal's shell and what it printed, the Browser's
 page, a side chat's draft, Changes' comments and unsaved edits in Files are
 all there when it shows again.
 
+Each session has its own side panel, as each of Claude Code's sessions has
+its own panes. Switch to another session and back, and its panel is as you
+left it: its tabs and the one in front, a minimized pane, shown or hidden,
+expanded or not, with the Terminal's shell and the Browser's page still
+running. What only the session's view holds starts again: Changes' line
+comments, unsaved edits in Files and the side chat, which closes.
+
 Arrange the panes as in Claude Code's app:
 
 - **Move a tab** by dragging it onto another tab: it takes that tab's place.
@@ -335,8 +354,10 @@ Arrange the panes as in Claude Code's app:
   conversation goes on in the main window. The Terminal keeps its shell,
   and what it printed, as it moves. **Dock** in the window's header, or
   closing the window, puts the pane back in the panel, in front; so does
-  its shortcut. The windows close with the app's window, or when you open
-  another session in it.
+  its shortcut. A popped-out Terminal or Files stays open when the main
+  window shows another session, its shell running; Changes, which follows
+  the session's conversation, closes its window then and is back in the
+  session's panel when you return. The windows close with the app's window.
 
 **Background tasks** lists the session's background work and its
 sub-agents, as Claude Code's tasks pane does, in groups, **Running** and
