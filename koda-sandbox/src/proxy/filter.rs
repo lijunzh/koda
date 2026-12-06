@@ -183,8 +183,14 @@ impl Filter {
     /// Whether a connection to `host` (which may end in `:port`) on `port`
     /// goes through: on the list, or allowed by the asker. May wait for a
     /// person's answer, so call it outside any handshake timeout.
+    ///
+    /// A target that isn't a host name or an IP address (`*.example.com`,
+    /// an empty label) is refused without asking, as Codex's proxy refuses
+    /// what `Host::parse` doesn't take before any rule or question: asked
+    /// about, its "don't ask again" would be saved and read back as a
+    /// pattern.
     pub async fn decide(&self, host: &str, port: u16, protocol: NetworkProtocol) -> bool {
-        if self.denies(host) {
+        if !is_valid_host(strip_port(host)) || self.denies(host) {
             return false;
         }
         if self.allows(host) {
@@ -236,6 +242,31 @@ fn matches_any(patterns: &[Pattern], host: &str) -> bool {
     })
 }
 
+/// Whether `host` (no port) is a host name or an IP address, the only
+/// targets the proxy connects to or asks about, as Codex's `Host::parse`
+/// takes them: an IPv4 or IPv6 address (in brackets or not), or a name of
+/// dot-separated labels of letters, digits, `-` and `_`, each 1 to 63
+/// bytes, 253 at most in all, a trailing dot allowed. Never a pattern.
+pub fn is_valid_host(host: &str) -> bool {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if literal.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
 /// Strip a `:port` suffix if present. Loopback IPv6 (`[::1]:443`) is
 /// out of scope — those go through `NO_PROXY` and never hit us.
 fn strip_port(host: &str) -> &str {
@@ -280,6 +311,70 @@ fn parse_pattern(raw: &str) -> Result<Pattern> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── is_valid_host ────────────────────────────────────────────────────
+
+    #[test]
+    fn a_host_is_a_name_or_an_address_never_a_pattern() {
+        for good in [
+            "github.com",
+            "GitHub.com.",
+            "a-b_c.example",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(is_valid_host(good), "{good}");
+        }
+        let long_label = format!("{}.com", "a".repeat(64));
+        let long_name = format!("{}com", "a.".repeat(127));
+        for bad in [
+            "",
+            "*.s3.amazonaws.com",
+            "*",
+            "a..b",
+            ".example.com",
+            "exa mple.com",
+            "example.com/x",
+            "bücher.de",
+            long_label.as_str(),
+            long_name.as_str(),
+        ] {
+            assert!(!is_valid_host(bad), "{bad}");
+        }
+    }
+
+    /// A target that isn't a host is refused without asking, as Codex's
+    /// proxy refuses what `Host::parse` won't take.
+    #[tokio::test]
+    async fn a_target_that_is_no_host_is_never_asked_about() {
+        struct Yes(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl HostAsker for Yes {
+            async fn allow(&self, host: &str, _: u16, _: NetworkProtocol) -> bool {
+                self.0.lock().unwrap().push(host.to_string());
+                true
+            }
+        }
+        let asker = std::sync::Arc::new(Yes(std::sync::Mutex::new(Vec::new())));
+        let filter = Filter::new(["github.com"])
+            .unwrap()
+            .with_asker(asker.clone());
+        assert!(
+            !filter
+                .decide("*.s3.amazonaws.com:443", 443, NetworkProtocol::Https)
+                .await
+        );
+        assert!(!filter.decide("a..b", 443, NetworkProtocol::Socks5Tcp).await);
+        assert!(asker.0.lock().unwrap().is_empty());
+        assert!(
+            filter
+                .decide("bucket.s3.amazonaws.com:443", 443, NetworkProtocol::Https)
+                .await
+        );
+        assert_eq!(*asker.0.lock().unwrap(), ["bucket.s3.amazonaws.com"]);
+    }
 
     // ── parse_pattern ────────────────────────────────────────────────────
 
