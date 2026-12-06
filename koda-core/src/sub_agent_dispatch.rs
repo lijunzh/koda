@@ -589,8 +589,9 @@ pub(crate) async fn prepare(
     db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
         .await?;
 
-    // The same two blocks the main agent's request opens with, the
-    // instruction files' and the notes', unless the agent skips memory.
+    // The same blocks the main agent's request opens with, the
+    // instruction files' and the notes vault's, unless the agent skips
+    // memory.
     let memory_context = if sub_config.skip_memory {
         None
     } else {

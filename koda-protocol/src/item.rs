@@ -633,9 +633,10 @@ impl ToolKind {
     /// server's) is `Other`, as ACP's MCP bridges send it.
     pub fn of(name: &str) -> Self {
         match name {
-            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "MemoryRead"
-            | "ReadSession" => Self::Read,
-            "Edit" | "Write" | "MemoryWrite" => Self::Edit,
+            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadSession" => {
+                Self::Read
+            }
+            "Edit" | "Write" => Self::Edit,
             "Grep" | "Glob" | "RecallContext" | "SearchSessions" | "WebSearch" => Self::Search,
             "Bash" | "Cargo" | "WriteStdin" | "Monitor" => Self::Execute,
             "TodoWrite" | "AskUser" | "WrapUp" => Self::Think,

@@ -281,27 +281,11 @@ client_requests! {
         params: crate::session::SessionRevertParams,
         response: crate::session::SessionRevertResponse,
     },
-    /// Koda's notes the session's model reads: its project's and the
-    /// global ones.
-    SessionMemoryRead => "session/memory/read" {
-        params: crate::memory::SessionMemoryReadParams,
-        response: crate::memory::SessionMemoryReadResponse,
-    },
     /// What fills the session's context window, by category, as Claude
     /// Code's `/context` shows it.
     SessionContextRead => "session/context/read" {
         params: crate::context::SessionContextReadParams,
         response: crate::context::SessionContextReadResponse,
-    },
-    /// Save to Koda's notes; the session's next turn reads them.
-    SessionMemoryAdd => "session/memory/add" {
-        params: crate::memory::SessionMemoryAddParams,
-        response: crate::memory::SessionMemoryAddResponse,
-    },
-    /// Replace Koda's notes with the text a person edited.
-    SessionMemoryWrite => "session/memory/write" {
-        params: crate::memory::SessionMemoryWriteParams,
-        response: crate::memory::SessionMemoryWriteResponse,
     },
     /// A session's background processes that are still running.
     SessionBackgroundTerminalsList => "session/backgroundTerminals/list" {

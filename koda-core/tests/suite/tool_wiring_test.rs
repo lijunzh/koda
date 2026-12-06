@@ -109,7 +109,6 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("List", ToolEffect::ReadOnly),
         ("Grep", ToolEffect::ReadOnly),
         ("Glob", ToolEffect::ReadOnly),
-        ("MemoryRead", ToolEffect::ReadOnly),
         ("ListAgents", ToolEffect::ReadOnly),
         ("ListSkills", ToolEffect::ReadOnly),
         ("ActivateSkill", ToolEffect::ReadOnly),
@@ -143,7 +142,6 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         // Local mutations
         ("Write", ToolEffect::LocalMutation),
         ("Edit", ToolEffect::LocalMutation),
-        ("MemoryWrite", ToolEffect::LocalMutation),
         // Cargo runs build scripts, proc macros and tests, whatever the
         // subcommand: same verdict the Bash classifier gives `cargo build`.
         ("Cargo", ToolEffect::LocalMutation),

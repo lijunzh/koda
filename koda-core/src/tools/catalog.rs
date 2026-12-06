@@ -61,8 +61,8 @@ use std::sync::{Arc, RwLock};
 
 use super::{
     DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, cargo, file_tools, glob_tool,
-    goal, grep, memory, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo,
-    web_fetch, web_search, wrap_up, write_stdin,
+    goal, grep, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo, web_fetch,
+    web_search, wrap_up, write_stdin,
 };
 
 /// The read-only metadata side of [`crate::tools::ToolRegistry`].
@@ -183,9 +183,6 @@ impl ToolCatalog {
         for def in goal::definitions() {
             definitions.insert(def.name.clone(), def);
         }
-        for def in memory::definitions() {
-            definitions.insert(def.name.clone(), def);
-        }
         for def in skill_tools::definitions() {
             definitions.insert(def.name.clone(), def);
         }
@@ -242,8 +239,6 @@ impl ToolCatalog {
             // PR-7: misc cohort.
             boxed(web_fetch::WebFetchTool),
             boxed(web_search::WebSearchTool),
-            boxed(memory::MemoryReadTool),
-            boxed(memory::MemoryWriteTool),
             boxed(todo::TodoWriteTool),
             boxed(goal::GetGoalTool),
             boxed(goal::CreateGoalTool),
@@ -600,8 +595,6 @@ mod tests {
             "WebFetch",
             "WebSearch",
             "TodoWrite",
-            "MemoryRead",
-            "MemoryWrite",
             "ListSkills",
             "ActivateSkill",
             "RecallContext",

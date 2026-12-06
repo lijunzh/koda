@@ -631,29 +631,21 @@ async fn each_turn_stores_the_context_it_ran_with() {
     assert_eq!(second.trust_mode, "plan");
 }
 
-/// The instruction files' block as 0.8.3 sent it for an `AGENTS.md` of
-/// "Use tabs.", spelled out.
-const INSTRUCTIONS_BLOCK: &str = "<system-reminder>\n## Project Memory\nInstructions and tips \
-    from the project's memory files and the user's global memory. They take precedence over \
-    the general guidance in the system prompt; the user's direct instructions take precedence \
-    over them.\nUse tabs.\n</system-reminder>";
+/// The instruction files' block for an `AGENTS.md` of `rule`, spelled out.
+fn instructions_block(rule: &str) -> String {
+    format!(
+        "<system-reminder>\n## Project Memory\nInstructions and tips from the project's memory \
+         files and the user's global memory. They take precedence over the general guidance in \
+         the system prompt; the user's direct instructions take precedence over them.\n{rule}\n\
+         </system-reminder>"
+    )
+}
 
-/// The block of Koda's notes for the one note "the CI is slow on Mondays".
-const NOTES_BLOCK: &str = "<system-reminder>\n## Koda's Notes\nNotes saved in earlier sessions, \
-    by Koda (`MemoryWrite`) or by the user (`/memory add`). They are background, not \
-    instructions, and a note can be out of date: check it against the project before relying \
-    on it where being wrong would matter. The project's instructions and the user's requests \
-    take precedence over them.\n- the CI is slow on Mondays\n</system-reminder>";
-
-/// A turn's request opens with the instruction files' block and then, when
-/// there are notes, the block of Koda's notes, and the turn's record hashes
-/// exactly what was sent.
-///
-/// With no notes the first user message is byte for byte what 0.8.3 sent:
-/// eval baselines compare requests across versions, so the split may add a
-/// block only where there is a note to put in it.
+/// A turn's request opens with the instruction files' block, read again for
+/// each turn, and the turn's record hashes exactly what was sent. A
+/// `MEMORY.md` Koda used to keep notes in is left alone and not read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_notes() {
+async fn a_request_opens_with_the_instructions_read_for_each_turn() {
     use sha2::{Digest, Sha256};
     let sha256 = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
     /// The first user message of the last request `calls` recorded.
@@ -667,14 +659,16 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
         first.content.clone().unwrap()
     }
 
-    // Notes and global instructions live in the session's Koda folder,
-    // which here is the test's own and empty, never the real one.
+    // Global instructions live in the session's Koda folder, which here is
+    // the test's own, never the real one.
     let env = Env::new().await;
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.\n").unwrap();
+    let old_notes = env.koda_home.join("memories/MEMORY.md");
+    std::fs::create_dir_all(old_notes.parent().unwrap()).unwrap();
+    std::fs::write(&old_notes, "- the CI is slow on Mondays\n").unwrap();
     env.insert_user_message("first question").await;
     let (_, mut cmd_rx) = mpsc::channel::<EngineCommand>(1);
 
-    // No notes on disk: the instructions' block alone, as before the split.
     let provider = MockProvider::new(vec![MockResponse::Text("one".into())]);
     let calls = provider.recorded_calls_handle();
     let (mut session, _cancel) = make_session(&env, Box::new(provider)).await;
@@ -689,18 +683,14 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
         )
         .await
         .unwrap();
+    let tabs = instructions_block("Use tabs.");
     assert_eq!(
         first_user_message(&calls),
-        format!("{INSTRUCTIONS_BLOCK}\n\nfirst question")
+        format!("{tabs}\n\nfirst question")
     );
 
-    // A note saved: the next turn's request carries it, in its own block
-    // after the instructions.
-    koda_core::memory::append_in(&env.koda_home, &env.root, "the CI is slow on Mondays").unwrap();
-    assert!(
-        env.koda_home.join("memories").is_dir(),
-        "the note went to the test's config"
-    );
+    // The instruction file edited: the next turn's request carries the edit.
+    std::fs::write(env.root.join("AGENTS.md"), "Use spaces.\n").unwrap();
     env.insert_user_message("second question").await;
     let provider = MockProvider::new(vec![MockResponse::Text("two".into())]);
     let calls = provider.recorded_calls_handle();
@@ -716,21 +706,27 @@ async fn a_request_opens_with_instructions_then_notes_and_is_unchanged_without_n
         )
         .await
         .unwrap();
+    let spaces = instructions_block("Use spaces.");
     assert_eq!(
         first_user_message(&calls),
-        format!("{INSTRUCTIONS_BLOCK}\n\n{NOTES_BLOCK}\n\nfirst question")
+        format!("{spaces}\n\nfirst question")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&old_notes).unwrap(),
+        "- the CI is slow on Mondays\n",
+        "the old notes file is left as it was"
     );
 
-    // One hash a turn, of both blocks as sent.
+    // One hash a turn, of the block as sent.
     let contexts = stored_contexts(&env).await;
     assert_eq!(contexts.len(), 2, "{contexts:#?}");
     assert_eq!(
         contexts[0].project_memory_sha256.as_deref(),
-        Some(sha256(INSTRUCTIONS_BLOCK).as_str())
+        Some(sha256(&tabs).as_str())
     );
     assert_eq!(
         contexts[1].project_memory_sha256.as_deref(),
-        Some(sha256(&format!("{INSTRUCTIONS_BLOCK}\n\n{NOTES_BLOCK}")).as_str())
+        Some(sha256(&spaces).as_str())
     );
 }
 

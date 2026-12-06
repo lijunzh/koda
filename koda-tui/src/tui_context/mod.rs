@@ -1263,8 +1263,8 @@ impl TuiContext {
                     .await;
                 CommandOutcome::Handled
             }
-            SlashAction::Memory(arg) => {
-                self.memory_command(arg.as_deref()).await;
+            SlashAction::Memory => {
+                self.memory_command();
                 CommandOutcome::Handled
             }
             SlashAction::Context(arg) => {

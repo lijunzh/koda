@@ -1347,7 +1347,6 @@ mod tests {
         assert!(cat.is_mutating_call("Write", &null));
         assert!(cat.is_mutating_call("Edit", &null));
         assert!(cat.is_mutating_call("Bash", &null));
-        assert!(cat.is_mutating_call("MemoryWrite", &null));
         assert!(!cat.is_mutating_call("Read", &null));
         assert!(!cat.is_mutating_call("List", &null));
         // InvokeAgent is ReadOnly (a sub-agent's mode is capped by its parent's)

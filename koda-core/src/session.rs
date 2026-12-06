@@ -645,9 +645,8 @@ impl KodaSession {
     /// What a turn's requests are built from, as things stand: the system
     /// prompt with the MCP servers' sections, the tools, and the memory
     /// block. Per turn, not cached: MCP servers connect after the agent is
-    /// built and `/mcp` can change them mid-session, and a note saved with
-    /// `/memory add` or the memory tool, or an edit to an instruction file,
-    /// reaches the next turn.
+    /// built and `/mcp` can change them mid-session, and an edit to an
+    /// instruction file reaches the next turn.
     async fn turn_request(&self, config: &KodaConfig) -> TurnRequest {
         let mcp = crate::tools::catalog::mcp_request(
             self.agent.tools.mcp_manager().as_ref(),
@@ -688,7 +687,7 @@ impl KodaSession {
             system_prompt,
             deferred_tools,
             tool_defs,
-            // The instructions' block and the notes' block, as the request
+            // The instructions' block and the notes vault's, as the request
             // carries them; the turn's record hashes exactly this.
             memory_context: crate::prompt::memory_context_with_vault(
                 &memory,

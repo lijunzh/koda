@@ -210,7 +210,7 @@ impl<'a> ToolExecutionContext<'a> {
 
 /// The record of a turn about to run with `config` in `mode`, offered
 /// `tools`, in `cwd`, sending `system_prompt` and `memory_context` (the
-/// instructions' block and the notes' block as sent, an empty string when
+/// instructions' block and the notes vault's as sent, an empty string when
 /// there is neither), as the store keeps one per turn
 /// ([`koda_state::session_store::TurnContextItem`]).
 #[allow(clippy::too_many_arguments)]

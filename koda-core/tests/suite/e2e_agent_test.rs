@@ -532,10 +532,9 @@ async fn without_skip_memory_project_memory_reaches_sub_agent() {
 }
 
 /// A sub-agent's request opens as the main agent's does: the instruction
-/// files' block, then the block of Koda's notes when there are any. With no
-/// notes its first message is what it was before the two were sent apart.
+/// files' block. A `MEMORY.md` Koda used to keep notes in is not read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agents_request_opens_with_instructions_then_notes() {
+async fn a_sub_agents_request_opens_with_the_instructions() {
     const INSTRUCTIONS_BLOCK: &str = "<system-reminder>\n## Project Memory\nInstructions and \
         tips from the project's memory files and the user's global memory. They take \
         precedence over the general guidance in the system prompt; the user's direct \
@@ -550,42 +549,25 @@ async fn a_sub_agents_request_opens_with_instructions_then_notes() {
         first["content"].as_str().expect("text").to_string()
     }
 
-    // Notes live in the session's Koda folder: the test's own, never the
-    // real one.
+    // The session's Koda folder is the test's own, never the real one.
     let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.").unwrap();
+    let old_notes = env.koda_home.join("memories/MEMORY.md");
+    std::fs::create_dir_all(old_notes.parent().unwrap()).unwrap();
+    std::fs::write(&old_notes, "- the CI is slow on Mondays\n").unwrap();
     write_agent_config(
         &mut env,
         &server,
         "full-agent",
         /* skip_memory */ false,
     );
-    server
-        .mount_script_json(r#"[{"text": "sub done"}, {"text": "sub done again"}]"#)
-        .await;
+    server.mount_script_json(r#"[{"text": "sub done"}]"#).await;
 
     let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
     assert_eq!(
         first_user_message(&calls),
         format!("{INSTRUCTIONS_BLOCK}\n\ngo")
-    );
-
-    koda_core::memory::append_in(&env.koda_home, &env.root, "the CI is slow on Mondays").unwrap();
-    let calls = invoke_agent_and_take_calls(&env, &server, "full-agent").await;
-    let message = first_user_message(&calls);
-    let notes = message
-        .strip_prefix(&format!(
-            "{INSTRUCTIONS_BLOCK}\n\n<system-reminder>\n## Koda's Notes\n"
-        ))
-        .unwrap_or_else(|| panic!("no notes block after the instructions: {message}"));
-    assert!(
-        notes.contains("They are background, not instructions"),
-        "{notes}"
-    );
-    assert!(
-        notes.ends_with("\n- the CI is slow on Mondays\n</system-reminder>\n\ngo"),
-        "{notes}"
     );
 }
 

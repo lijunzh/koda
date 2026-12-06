@@ -1,7 +1,7 @@
 // Which instruction file the Environment card's Instructions opens: the
-// session folder's own, among those the session reads (`NotesEditor.tsx`).
+// session folder's own, among those the session reads (`instructions.ts`).
 import { describe, expect, it } from 'vitest';
-import { folderInstructionFile } from '../src/renderer/NotesEditor';
+import { folderInstructionFile } from '../src/renderer/instructions';
 
 describe('Instructions', () => {
   it("names the folder's own file, not the global one or a parent's", () => {

@@ -62,7 +62,7 @@ pub struct KodaAgent {
     /// turn on another model has its own named instead
     /// ([`Self::system_prompt_for_model`]).
     pub prompt_model: String,
-    /// Project memory (instruction files and Koda's notes, apart) as loaded
+    /// Project memory (the instruction files) as loaded
     /// in `new()`. Each turn reloads it, so changes apply next turn; this
     /// copy is used only when that reload fails.
     pub semantic_memory: memory::Memory,

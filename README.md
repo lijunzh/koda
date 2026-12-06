@@ -124,7 +124,7 @@ their APIs aren't stable before 1.0.
 | [koda-command](https://crates.io/crates/koda-command) | Shell command classification: what a command does and the paths it touches |
 | [koda-mcp](https://crates.io/crates/koda-mcp) | The MCP client, over stdio and HTTP |
 | [koda-skills](https://crates.io/crates/koda-skills) | Skills: `SKILL.md` files from the project, your config folder and the built-in set |
-| [koda-memory](https://crates.io/crates/koda-memory) | Instruction files (`AGENTS.md`, `CLAUDE.md`), the notes Koda keeps, and the text handling for memory from past sessions |
+| [koda-memory](https://crates.io/crates/koda-memory) | Instruction files (`AGENTS.md`, `CLAUDE.md`) and the text handling for memory from past sessions |
 
 ## License
 

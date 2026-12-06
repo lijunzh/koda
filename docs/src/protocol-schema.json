@@ -1207,7 +1207,7 @@
           "type": "array"
         },
         "memoryFiles": {
-          "description": "The instruction and notes files the request carries, in its order.",
+          "description": "The instruction files the request carries, in its order.",
           "items": {
             "$ref": "#/$defs/ContextItem"
           },
@@ -1263,7 +1263,7 @@
           "type": "integer"
         },
         "memoryFiles": {
-          "description": "The instruction files and Koda's notes, as the request carries them.",
+          "description": "The instruction files, as the request carries them.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3336,46 +3336,6 @@
       ],
       "type": "object"
     },
-    "MemoryNote": {
-      "description": "One notes file.",
-      "properties": {
-        "path": {
-          "description": "Where the host keeps them.",
-          "type": "string"
-        },
-        "scope": {
-          "$ref": "#/$defs/MemoryScope",
-          "description": "Whose notes."
-        },
-        "text": {
-          "description": "What they say; absent until something is saved there.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "scope",
-        "path"
-      ],
-      "type": "object"
-    },
-    "MemoryScope": {
-      "description": "Which of Koda's notes: the session's project's or everyone's.",
-      "oneOf": [
-        {
-          "const": "project",
-          "description": "The session's project's notes.",
-          "type": "string"
-        },
-        {
-          "const": "global",
-          "description": "The notes every project reads.",
-          "type": "string"
-        }
-      ]
-    },
     "MergeStrategy": {
       "description": "How an edit's value merges with what's there.",
       "oneOf": [
@@ -5021,110 +4981,6 @@
       },
       "required": [
         "data"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryAddParams": {
-      "additionalProperties": false,
-      "description": "`session/memory/add`: save `text` to the notes. Text that starts with a\n`## Heading` replaces the section with that heading, if there is one,\nas `MemoryWrite` does. The session's next turn reads it.",
-      "properties": {
-        "scope": {
-          "$ref": "#/$defs/MemoryScope",
-          "description": "Whose notes."
-        },
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        },
-        "text": {
-          "description": "What to save; not blank.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "scope",
-        "text"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryAddResponse": {
-      "description": "The answer to `session/memory/add`.",
-      "properties": {
-        "path": {
-          "description": "The file it went to.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "path"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryReadParams": {
-      "additionalProperties": false,
-      "description": "`session/memory/read`.",
-      "properties": {
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryReadResponse": {
-      "description": "The answer to `session/memory/read`: the project's notes, then the\nglobal ones, each as the model reads it.",
-      "properties": {
-        "notes": {
-          "description": "The project's notes, then the global ones.",
-          "items": {
-            "$ref": "#/$defs/MemoryNote"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "notes"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryWriteParams": {
-      "additionalProperties": false,
-      "description": "`session/memory/write`: the notes' whole text, as a person edited it,\nas Claude Code's desktop app lets one edit its auto memory. Written\nthrough the same locked writer as `session/memory/add` and\n`MemoryWrite`; empty text leaves the notes empty. Codex has no such\nmethod: its memories come only from its pipeline.",
-      "properties": {
-        "scope": {
-          "$ref": "#/$defs/MemoryScope",
-          "description": "Whose notes."
-        },
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        },
-        "text": {
-          "description": "Their whole text.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "scope",
-        "text"
-      ],
-      "type": "object"
-    },
-    "SessionMemoryWriteResponse": {
-      "description": "The answer to `session/memory/write`.",
-      "properties": {
-        "path": {
-          "description": "The file written.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "path"
       ],
       "type": "object"
     },
@@ -8003,30 +7859,6 @@
       },
       "result": {
         "$ref": "#/$defs/SessionListResponse"
-      }
-    },
-    "session/memory/add": {
-      "params": {
-        "$ref": "#/$defs/SessionMemoryAddParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionMemoryAddResponse"
-      }
-    },
-    "session/memory/read": {
-      "params": {
-        "$ref": "#/$defs/SessionMemoryReadParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionMemoryReadResponse"
-      }
-    },
-    "session/memory/write": {
-      "params": {
-        "$ref": "#/$defs/SessionMemoryWriteParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionMemoryWriteResponse"
       }
     },
     "session/name/set": {

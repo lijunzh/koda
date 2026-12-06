@@ -86,7 +86,7 @@
   },
   {
     "name": "memory",
-    "description": "View or save project and global memory",
+    "description": "Show the instruction files the session reads",
     "app": "yes"
   },
   {

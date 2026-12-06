@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **No host is allowed out of the box: a sandboxed command asks the first time it reaches any host, package registries and GitHub's file downloads included, as Codex's proxy has no default domains and Claude Code's allowed domains start empty.** The proxy let `*.githubusercontent.com`, npm, PyPI, crates.io and Docker Hub through without asking. A download host carries data out too: `camo.githubusercontent.com`, GitHub's image proxy, fetches URLs an attacker signed in advance, so an injected command in Auto could spell a secret into the attacker's logs one request per character, and a registry takes a publish with credentials the injection supplies. Answer "always" once for the hosts you use, or allow them in `[sandbox.network.domains]`; a run with nobody to ask (`koda exec`) needs them there. `koda_sandbox::DEFAULT_DEV_ALLOWLIST` is gone.
 
+### Removed
+
+- **Koda no longer keeps notes of its own, as Codex has no memory tool: neither the model nor you can save notes for Koda to read back.** The `MemoryRead` and `MemoryWrite` tools are gone, and with them `/memory add` and `/memory global`, the client protocol's `session/memory/read`, `session/memory/add` and `session/memory/write`, the desktop app's notes editor (the Environment card's **Memory**), and the built-in `remember` skill. Requests no longer carry a block of Koda's notes, and instructions cut at their limit tell the model to `Read` the rest. Notes already saved in `~/.config/koda/memories/` (`MEMORY.md` and `<project>/MEMORY.md`) are left on disk and no longer read: move what is worth keeping into an `AGENTS.md`. Instruction files are unchanged: `AGENTS.md`, `AGENTS.override.md` and `CLAUDE.md` are read as before, `/memory` lists them, and in the desktop app `/memory` opens the session folder's file in Files. Memory from past sessions (`[memories]`, experimental and off by default) stays. See [Memory](docs/src/memory.md).
+
 ## [0.9.0] - 2026-12-06
 
 ### Added

@@ -91,8 +91,8 @@ the history as it was.
 
 Shows what fills the context window, by category, as Claude Code's
 `/context` does: messages, Koda's own tools (System tools), MCP tools,
-the system prompt, skills, memory files (your instruction files and Koda's
-notes) and MCP server instructions, then the autocompact buffer and the
+the system prompt, skills, memory files (your instruction files) and MCP
+server instructions, then the autocompact buffer and the
 free space, each with its tokens and its share of the window.
 
 - MCP tools a Claude model finds through tool search are counted on a row
@@ -319,15 +319,15 @@ Koda then asks whether to implement it, which switches to Auto, or to keep
 planning. Nothing changes in Plan. `Shift+Tab` leaves it. See
 [Planning before changing anything](./approval.md#planning-before-changing-anything).
 
-## `/memory [add|global <text>]`
+## `/memory`
 
 ```text
-/memory                 ← show the instruction files the session reads, and where Koda's notes are
-/memory add <text>      ← add to Koda's notes for this project
-/memory global <text>   ← add to Koda's global notes
+/memory                 ← show the instruction files the session reads
 ```
 
-See [Memory](./memory.md) for the full memory system.
+As Claude Code's `/memory` shows its memory files. Koda keeps no notes of
+its own; what it should remember goes in an instruction file. See
+[Memory](./memory.md).
 
 ## `/skills [<query>]`
 

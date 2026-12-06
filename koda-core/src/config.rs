@@ -336,8 +336,8 @@ pub struct KodaConfig {
     /// extracted from in the background, and within what limits. Off by
     /// default.
     pub memories: koda_config::MemoriesConfig,
-    /// Koda's folder, where the user's instruction file, Koda's notes, the
-    /// user's skills and agents, and Koda's worktrees are: the server's own
+    /// Koda's folder, where the user's instruction file, the user's
+    /// skills and agents, and Koda's worktrees are: the server's own
     /// (the folder its config file and database are in), as Codex reads
     /// all of those from its config's `codex_home`. Read from the
     /// environment when the server didn't set it, so a server given a

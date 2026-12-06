@@ -47,7 +47,7 @@ pub enum ToolEffect {
     ReadOnly,
     /// Side-effects on remote services only: GitHub API, WebFetch POST.
     RemoteAction,
-    /// Mutates local filesystem or state: Write, Edit, MemoryWrite.
+    /// Mutates local filesystem or state: Write, Edit.
     LocalMutation,
     /// Irreversible or high-blast-radius: rm -rf, git push --force, DROP TABLE.
     Destructive,

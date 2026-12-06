@@ -14,7 +14,6 @@ use koda_client::protocol::background::{
 use koda_client::protocol::context::{ContextBreakdown, SessionContextReadParams};
 use koda_client::protocol::initialize::ClientInfo;
 use koda_client::protocol::item::{CompactionStatus, CompactionTrigger, Item, TurnItem};
-use koda_client::protocol::memory::{MemoryScope, SessionMemoryAddParams, SessionMemoryReadParams};
 use koda_client::protocol::model::{ModelListParams, ModelProviderListParams};
 use koda_client::protocol::rpc::{ErrorObject, RequestId, codes};
 use koda_client::protocol::session::{
@@ -182,30 +181,6 @@ impl Koda {
             })
             .await
             .map(|r| r.turn_id)
-    }
-
-    async fn read_memory(
-        &self,
-    ) -> Result<koda_client::protocol::memory::SessionMemoryReadResponse, RequestError> {
-        self.client
-            .request::<methods::SessionMemoryRead>(SessionMemoryReadParams {
-                session_id: self.session.clone(),
-            })
-            .await
-    }
-
-    async fn add_memory(
-        &self,
-        scope: MemoryScope,
-        text: &str,
-    ) -> Result<koda_client::protocol::memory::SessionMemoryAddResponse, RequestError> {
-        self.client
-            .request::<methods::SessionMemoryAdd>(SessionMemoryAddParams {
-                session_id: self.session.clone(),
-                scope,
-                text: text.to_string(),
-            })
-            .await
     }
 
     /// Every message up to and including the first named `method`.
@@ -3262,8 +3237,8 @@ async fn servers_are_config_in_codexs_shape() {
 }
 
 /// Koda's folder for a client [`client`] starts in `dir`: the host's home,
-/// which the instruction file, notes, skills, agents and worktrees come
-/// from, never the environment's.
+/// which the instruction file, skills, agents and worktrees come from,
+/// never the environment's.
 fn koda_home(dir: &tempfile::TempDir) -> std::path::PathBuf {
     dir.path().join("config")
 }
@@ -3378,17 +3353,17 @@ async fn context_read_breaks_the_window_down() {
 // ── Memory ──────────────────────────────────────────────────────────────
 
 /// A session says which instruction files its prompt carries
-/// (`instructionSources`, as Codex's `thread/start` does), and
-/// `session/memory/read` and `session/memory/add` read and save Koda's
-/// notes, which the next turn's prompt carries.
+/// (`instructionSources`, as Codex's `thread/start` does), and the turn's
+/// prompt carries them. A `MEMORY.md` Koda used to keep notes in is not read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn memory_requests_read_and_save_the_notes_the_model_reads() {
+async fn a_session_names_the_instruction_files_its_prompt_carries() {
     let dir = tempfile::tempdir().unwrap();
-    // Koda's notes and global instructions live in the host's folder, which
-    // here is the test's own, never the real one.
+    // Global instructions live in the host's folder, which here is the
+    // test's own, never the real one.
     let home = koda_home(&dir);
-    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(home.join("memories")).unwrap();
     std::fs::write(home.join("AGENTS.md"), "Global rule.").unwrap();
+    std::fs::write(home.join("memories/MEMORY.md"), "- an old note\n").unwrap();
     std::fs::create_dir_all(dir.path().join("project")).unwrap();
     std::fs::write(dir.path().join("project/AGENTS.md"), "Project rule.").unwrap();
     let server = model(vec![text("Noted.")]).await;
@@ -3400,89 +3375,13 @@ async fn memory_requests_read_and_save_the_notes_the_model_reads() {
     assert!(sources[0].ends_with("config/AGENTS.md"), "{sources:?}");
     assert!(sources[1].ends_with("project/AGENTS.md"), "{sources:?}");
 
-    let notes = koda.read_memory().await.unwrap().notes;
-    assert_eq!(notes.len(), 2);
-    assert_eq!(notes[0].scope, MemoryScope::Project);
-    assert_eq!(notes[1].scope, MemoryScope::Global);
-    assert!(notes.iter().all(|n| n.text.is_none()), "{notes:?}");
-    assert!(
-        notes[1].path.ends_with("config/memories/MEMORY.md"),
-        "{notes:?}"
-    );
-
-    let saved = koda
-        .add_memory(MemoryScope::Project, "## Build\nuse make")
-        .await
-        .unwrap();
-    assert_eq!(saved.path, notes[0].path);
-    // The same heading replaces its section.
-    koda.add_memory(MemoryScope::Project, "## Build\nuse nextest")
-        .await
-        .unwrap();
-    koda.add_memory(MemoryScope::Global, "prefer short replies")
-        .await
-        .unwrap();
-    let notes = koda.read_memory().await.unwrap().notes;
-    let project = notes[0].text.as_deref().unwrap();
-    assert!(
-        project.contains("use nextest") && !project.contains("use make"),
-        "{project}"
-    );
-    assert!(
-        notes[1]
-            .text
-            .as_deref()
-            .unwrap()
-            .contains("prefer short replies")
-    );
-
-    // A person's edit replaces the notes whole (`session/memory/write`),
-    // and the model's next save merges into what they wrote.
-    let edited = koda
-        .client
-        .request::<methods::SessionMemoryWrite>(
-            koda_client::protocol::memory::SessionMemoryWriteParams {
-                session_id: koda.session.clone(),
-                scope: MemoryScope::Project,
-                text: "## Build\nuse nextest\n\n## Style\nshort functions\n".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(edited.path, notes[0].path);
-    let project = koda.read_memory().await.unwrap().notes[0]
-        .text
-        .clone()
-        .unwrap();
-    assert_eq!(
-        project,
-        "## Build\nuse nextest\n\n## Style\nshort functions\n"
-    );
-
-    // Blank text and a session that isn't open are refused.
-    let blank = server_error(koda.add_memory(MemoryScope::Global, "  ").await);
-    assert!(blank.message.contains("blank"), "{blank:?}");
-    let unknown = server_error(
-        koda.client
-            .request::<methods::SessionMemoryRead>(SessionMemoryReadParams {
-                session_id: "nope".to_string(),
-            })
-            .await,
-    );
-    assert!(unknown.message.contains("no open session"), "{unknown:?}");
-
-    // The next turn's prompt carries both sources and both notes.
     koda.turn("hi").await;
     koda.until("turn/completed").await;
     let prompt = chat_requests(&server).await[0]["messages"].to_string();
-    for text in [
-        "Global rule.",
-        "Project rule.",
-        "use nextest",
-        "prefer short replies",
-    ] {
+    for text in ["Global rule.", "Project rule."] {
         assert!(prompt.contains(text), "{text} isn't in {prompt}");
     }
+    assert!(!prompt.contains("an old note"), "{prompt}");
     koda.client.shutdown().await;
 }
 

@@ -60,7 +60,6 @@ koda/
 │   │       ├── fuzzy.rs    # Fuzzy old_str matching for Edit
 │   │       ├── glob_tool.rs# Glob file search
 │   │       ├── grep.rs     # Ripgrep-based text search
-│   │       ├── memory.rs   # MemoryRead, MemoryWrite
 │   │       ├── recall.rs   # RecallContext (session history)
 │   │       ├── shell.rs    # Bash command execution
 │   │       ├── skill_tools.rs # ListSkills, ActivateSkill
@@ -164,10 +163,9 @@ koda/
 ├── koda-mcp/               # MCP client: config, manager, tool bridge
 ├── koda-skills/            # Skill discovery and activation
 │   └── skills/             # Built-in skills (SKILL.md files)
-├── koda-memory/            # Instruction files (AGENTS.md, CLAUDE.md) and Koda's notes → first user message
+├── koda-memory/            # Instruction files (AGENTS.md, CLAUDE.md) → first user message
 │   └── src/
-│       ├── lib.rs          # Loading instruction files and notes
-│       ├── update.rs       # The notes files' one locked, atomic writer
+│       ├── lib.rs          # Loading instruction files
 │       ├── extraction.rs   # Memory from past sessions: choosing a session's rows, the prompt, the answer
 │       └── redact.rs       # Secrets taken out of what the memory pipeline sends and keeps
 ├── koda-state/             # Stored state, apart from the engine
