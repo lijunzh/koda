@@ -267,10 +267,10 @@ export class BrowserViews {
   async open(id: unknown, sent: unknown): Promise<void> {
     if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) throw new Error('refused: a browser id');
     const who = owner(sent);
-    if (this.pages.has(id)) return;
+    if (this.held(id, who)) return;
     if (!this.window()) throw new Error('refused: no window');
     const stored = await this.stored;
-    if (this.pages.has(id)) return;
+    if (this.held(id, who)) return;
     const page = { owner: who, partition: partitionFor(stored.keepCookies, who), file: null, rect: null, viewport: 'responsive' } as Page;
     page.view = this.view(id, page);
     this.pages.set(id, page);
@@ -280,6 +280,21 @@ export class BrowserViews {
       await this.save({ ...stored, sessions: next.sessions });
       for (const gone of next.dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
     }
+  }
+
+  /**
+   * Whether page `id` is open already for `who`. One open for another session
+   * is refused, not handed over with its address and cookies: the page counts
+   * its ids from 1 again when it loads again, so an id alone doesn't say whose
+   * pane asks.
+   */
+  private held(id: string, who: Owner): boolean {
+    const page = this.pages.get(id);
+    if (!page) return false;
+    if (page.owner.sessionId !== who.sessionId || page.owner.folder !== who.folder) {
+      throw new Error('refused: that browser belongs to another session');
+    }
+    return true;
   }
 
   /** Where the pane is in the window, or null while it isn't shown. */
@@ -630,6 +645,11 @@ export class BrowserViews {
     this.pages.delete(id as string);
     this.window()?.contentView.removeChildView(page.view);
     page.view.webContents.close();
+  }
+
+  /** Close every page: the app's page that opened them is gone (`page-reset.ts`). */
+  closeAll(): void {
+    for (const id of [...this.pages.keys()]) this.close(id);
   }
 }
 

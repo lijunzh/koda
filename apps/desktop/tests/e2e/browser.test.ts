@@ -95,6 +95,60 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(async () => (await views())[0]?.visible).toBe(true);
   });
 
+  it('closes its pages when the app’s page loads again, whose menu has no Reload', async () => {
+    site = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<title>Page one</title>');
+    });
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+    const base = `127.0.0.1:${(site.address() as AddressInfo).port}`;
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New session' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    // No Reload or Force Reload anywhere in the menu bar; Edit's Paste is there.
+    const roles = await app.evaluate(({ Menu }) => {
+      const all: string[] = [];
+      const walk = (items: Electron.MenuItem[]) => {
+        for (const item of items) {
+          if (item.role) all.push(item.role.toLowerCase());
+          if (item.submenu) walk(item.submenu.items);
+        }
+      };
+      walk(Menu.getApplicationMenu()?.items ?? []);
+      return all;
+    });
+    expect(roles).not.toContain('reload');
+    expect(roles).not.toContain('forcereload');
+    expect(roles).toContain('paste');
+
+    const views = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length);
+    await page.keyboard.press('Meta+Shift+b');
+    const address = page.getByTestId('browser-pane').getByRole('textbox', { name: 'Address' });
+    await address.fill(base);
+    await address.press('Enter');
+    await expect.poll(views, { timeout: 15_000 }).toBe(1);
+
+    // Loaded again (DevTools can still reload it): the old page's view goes with it.
+    await page.reload();
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await expect.poll(views, { timeout: 15_000 }).toBe(0);
+  });
+
   it('keeps a session’s cookies across a restart, and deletes them for Until quit', async () => {
     site = http.createServer((req, res) => {
       const headers: Record<string, string> = { 'content-type': 'text/html' };
