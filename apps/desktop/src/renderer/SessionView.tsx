@@ -22,6 +22,7 @@ import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
+import { leavePanel, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
@@ -128,14 +129,34 @@ export function SessionView({
       const prompt = promptOf(turn);
       if (prompt) setRefill({ text: prompt, at: Date.now() });
     });
-  // The side panel: whether it shows, and the panes open in it.
-  const [sideShown, setSideShown] = useState(false);
-  // The side panel with the session's width, the conversation set aside (Expand).
-  const [expanded, setExpanded] = useState(false);
+  // The side panel: whether it shows, whether it has the session's width
+  // (Expand), and the panes open in it. The session's, kept while another
+  // is on screen and back when it is (`sidePanels.ts`), as Claude Code's
+  // panes are each session's own.
+  const [panel, updatePanel] = usePanel(selected.id);
+  const { side, shown: sideShown, expanded, agent: agentTask } = panel;
+  const { setSideState, setSideShown, setExpanded } = useMemo(
+    () => ({
+      setSideState: (next: SideState | ((state: SideState) => SideState)) =>
+        updatePanel((p) => {
+          const after = typeof next === 'function' ? next(p.side) : next;
+          return after === p.side ? p : { ...p, side: after };
+        }),
+      setSideShown: (next: boolean | ((shown: boolean) => boolean)) =>
+        updatePanel((p) => {
+          const after = typeof next === 'function' ? next(p.shown) : next;
+          return after === p.shown ? p : { ...p, shown: after };
+        }),
+      setExpanded: (expanded: boolean) => updatePanel((p) => (p.expanded === expanded ? p : { ...p, expanded })),
+    }),
+    [updatePanel],
+  );
+  // Left (another session shown here, the pane closed), what only this
+  // view draws goes; the shell, the page and the tabs stay.
+  useEffect(() => () => leavePanel(selected.id), [selected.id]);
   // What a pane puts at the tab row's right (the Terminal's "⋯").
   const [paneActions, setPaneActions] = useState<Partial<Record<PaneKind, ReactNode>>>({});
   const terminalActions = useCallback((actions: ReactNode) => setPaneActions((a) => ({ ...a, terminal: actions })), []);
-  const [side, setSideState] = useState<SideState>({ tabs: [], active: null });
   // Closing the side chat's tab ends it, as in Claude Code: its fork is deleted.
   const setSide = (next: SideState | ((state: SideState) => SideState)) =>
     setSideState((state) => {
@@ -247,13 +268,7 @@ export function SessionView({
     );
   }, [selected.id, transcript]);
   // The sub-agent open in its pane, from Background tasks.
-  const [agentTask, setAgentTask] = useState<Task | null>(null);
-  useEffect(() => setAgentTask(null), [selected.id]);
-  const openAgent = (task: Task) => {
-    setAgentTask(task);
-    setSideState((state) => withPane(state, 'agent'));
-    setSideShown(true);
-  };
+  const openAgent = (task: Task) => updatePanel((p) => ({ ...p, agent: task, side: withPane(p.side, 'agent'), shown: true }));
   const running = transcript ? runningTurn(transcript) : undefined;
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
@@ -261,13 +276,11 @@ export function SessionView({
   // Plan mode's proposed plan, for the Plan pane, which opens once for each
   // new one, as the TUI asks Implement this plan? once it is proposed.
   const plan = transcript && !archived && !running ? proposedPlan(transcript.turns) : null;
-  const shownPlan = useRef<string | null>(null);
+  // Once for each, not each time the session is shown again: the panel keeps which.
   useEffect(() => {
-    if (!plan || shownPlan.current === plan.turnId) return;
-    shownPlan.current = plan.turnId;
-    setSideState((state) => withPane(state, 'plan'));
-    setSideShown(true);
-  }, [plan]);
+    if (!plan) return;
+    updatePanel((p) => (p.plan === plan.turnId ? p : { ...p, plan: plan.turnId, side: withPane(p.side, 'plan'), shown: true }));
+  }, [plan, updatePanel]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
   // The folder's instruction file, as Claude Code's Instructions shows its
@@ -780,15 +793,9 @@ export function SessionView({
             sessionId={selected.id}
             title={name}
             state={side}
-            onState={(next) => {
-              // Expand on a minimized pane brings the hidden panel back with it.
-              // So does Dock on a popped-out pane, or closing its window.
-              const back =
-                (side.minimized && !next.minimized && next.tabs.includes(side.minimized.kind)) ||
-                (side.popped ?? []).some((kind) => !next.popped?.includes(kind) && next.tabs.includes(kind));
-              if (back && !sideShown) setSideShown(true);
-              setSide(next);
-            }}
+            // Expand on a minimized pane, Dock on a popped-out one or closing
+            // its window brings the hidden panel back with it (`sidePanels.ts`).
+            onState={setSide}
             onOpen={openPane}
             expanded={expanded}
             onExpand={setExpanded}

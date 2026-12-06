@@ -77,6 +77,18 @@ export class SideChats {
     await deps.request('session/delete', { sessionId: id });
   }
 
+  /**
+   * Delete the side chats of session `parent`: it was archived or deleted.
+   * A side chat is its session's, kept while another session is shown, so
+   * only its session going (or its tab closing, the page going, quitting)
+   * ends it.
+   */
+  async closeSession(deps: SideChatDeps, parent: string): Promise<void> {
+    const ids = [...this.open].filter(([, of]) => of === parent).map(([id]) => id);
+    for (const id of ids) this.open.delete(id);
+    await Promise.allSettled(ids.map((id) => deps.request('session/delete', { sessionId: id })));
+  }
+
   /** Delete every one still open, as the app quits. */
   async closeAll(deps: SideChatDeps): Promise<void> {
     const ids = [...this.open.keys()];

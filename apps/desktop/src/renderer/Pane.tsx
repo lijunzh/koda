@@ -46,8 +46,8 @@ interface Props {
 }
 
 export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onClose }: Props) {
-  // The session's side chat (Cmd+;), while it is open.
-  const side = useSideChat(id, subscribe);
+  // The session's side chat (Cmd+;), kept while another session is shown (`sideChat.ts`).
+  const side = useSideChat(id);
   const [selected, setSelected] = useState<Selected>({ id });
   const [transcript, setTranscript] = useState<TranscriptState | null>(null);
   const [controls, setControls] = useState<ControlsState | null>(null);

@@ -1,5 +1,8 @@
 // The Browser pane's pages: Electron views over the window, one per pane
-// that opened one (`browser.ts` has the rules they follow).
+// that opened one (`browser.ts` has the rules they follow). A page is its
+// session's: it stays, hidden, while its pane isn't drawn (another session
+// on screen), and closes when its tab does, when its session is archived or
+// deleted, or with the window's page.
 import { type BrowserWindow, clipboard, dialog, type Session, session, shell, systemPreferences, WebContentsView } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -251,26 +254,40 @@ export class BrowserViews {
     return page;
   }
 
-  private state(id: string, page: Page) {
+  private snapshot(id: string, page: Page): BrowserState {
     const c = page.view.webContents;
-    this.tell({
+    return {
       id,
       url: c.getURL(),
       title: c.getTitle(),
       canGoBack: c.navigationHistory.canGoBack(),
       canGoForward: c.navigationHistory.canGoForward(),
       loading: c.isLoading(),
-    });
+    };
   }
 
-  /** A page for pane `id` of a session, empty until something is opened. */
-  async open(id: unknown, sent: unknown): Promise<void> {
+  private state(id: string, page: Page) {
+    this.tell(this.snapshot(id, page));
+  }
+
+  /**
+   * A page for pane `id` of a session, empty until something is opened; or
+   * the one it has, as it was left, for a pane drawn again.
+   */
+  async open(id: unknown, sent: unknown): Promise<(BrowserState & { viewport: Viewport }) | null> {
     if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) throw new Error('refused: a browser id');
     const who = owner(sent);
-    if (this.held(id, who)) return;
+    const kept = () => {
+      if (!this.held(id, who)) return null;
+      const page = this.pages.get(id)!;
+      return { ...this.snapshot(id, page), viewport: page.viewport };
+    };
+    const was = kept();
+    if (was) return was;
     if (!this.window()) throw new Error('refused: no window');
     const stored = await this.stored;
-    if (this.held(id, who)) return;
+    const since = kept();
+    if (since) return since;
     const page = { owner: who, partition: partitionFor(stored.keepCookies, who), file: null, rect: null, viewport: 'responsive' } as Page;
     page.view = this.view(id, page);
     this.pages.set(id, page);
@@ -280,6 +297,7 @@ export class BrowserViews {
       await this.save({ ...stored, sessions: next.sessions });
       for (const gone of next.dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
     }
+    return null;
   }
 
   /**
@@ -650,6 +668,11 @@ export class BrowserViews {
   /** Close every page: the app's page that opened them is gone (`page-reset.ts`). */
   closeAll(): void {
     for (const id of [...this.pages.keys()]) this.close(id);
+  }
+
+  /** Close session `sessionId`'s pages: it was archived or deleted. */
+  closeSession(sessionId: string): void {
+    for (const [id, page] of [...this.pages]) if (page.owner.sessionId === sessionId) this.close(id);
   }
 }
 

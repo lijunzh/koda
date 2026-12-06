@@ -74,7 +74,8 @@ sessions fit side by side.
 session away without deleting it. It leaves the session list, here and in
 the TUI, and its pane closes. Archiving doesn't wait: a turn running in the
 session stops, saved as interrupted. The sessions of its sub-agents go with
-it.
+it, and so do its Terminal shell and Browser page, whether or not it is on
+screen; deleting a session closes them too.
 
 A session with a worktree of its own loses it when archived, as in Claude
 Code's app: one with nothing to lose is removed at once (files git ignores

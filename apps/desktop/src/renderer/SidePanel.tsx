@@ -8,8 +8,9 @@
 // be opened. Every open pane stays drawn, the ones behind hidden, so a
 // shell or a side chat goes on while another tab is in front. Koda's
 // panes, in Claude's order: Changes, Browser, Files, Terminal; Side chat,
-// Background tasks, Plan.
-import { type PointerEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+// Background tasks, Plan. What the panel holds is its session's, kept while
+// another session is on screen (`sidePanels.ts`).
+import { type PointerEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChangesIcon,
@@ -30,6 +31,7 @@ import {
 } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { openPaneWindow, type PaneWindow, paneWindowName } from './paneWindow';
+import { KEPT_POPPED, keepPoppedWindow, poppedWindow, poppedWindowClosed } from './sidePanels';
 
 export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'plan' | 'agent';
 
@@ -264,19 +266,16 @@ function placed(m: Minimized, box: Box) {
 
 export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, sessionId, title, render, actions, shown }: Props) {
   const panel = useRef<HTMLElement>(null);
-  // The popped-out panes' windows, and the state as it is now, for a window
-  // the user closes (it docks its pane back).
-  const windows = useRef(new Map<PaneKind, PaneWindow>());
-  const latest = useRef({ state, onState });
-  latest.current = { state, onState };
+  // A popped-out pane's window is the session's, kept with its panel
+  // (`sidePanels.ts`): the user closing it docks the pane back.
+  const session = sessionId ?? 'session';
   const popOut = (kind: PaneKind) => {
     const label = paneOf(kind).label;
-    const opened = openPaneWindow(paneWindowName(sessionId ?? 'session', kind), title ? `${label} — ${title}` : label, () => {
-      windows.current.delete(kind);
-      latest.current.onState(dockedPane(latest.current.state, kind));
-    });
+    const opened = openPaneWindow(paneWindowName(session, kind), title ? `${label} — ${title}` : label, () =>
+      poppedWindowClosed(session, kind),
+    );
     if (!opened) return;
-    windows.current.set(kind, opened);
+    keepPoppedWindow(session, kind, opened);
     onState(poppedPane(state, kind));
   };
   const dock = (kind: PaneKind) => onState(dockedPane(state, kind));
@@ -474,15 +473,17 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
           </button>
         </div>
       </div>
-      {/* Every open pane stays drawn, the minimized one in its corner. */}
+      {/* Every open pane stays drawn, the minimized one in its corner. A
+          popped-out Terminal or Files is drawn by the app (`PoppedPanes`),
+          so its window stays open while another session is on screen. */}
       {state.tabs.map((kind) => {
-        const popped = state.popped?.includes(kind) ? windows.current.get(kind) : undefined;
-        if (popped) {
-          return (
+        if (state.popped?.includes(kind)) {
+          const popped = KEPT_POPPED.includes(kind) ? undefined : poppedWindow(session, kind);
+          return popped ? (
             <PoppedOut key={kind} kind={kind} window={popped} onDock={() => dock(kind)} actions={actions?.(kind)}>
               {render(kind)}
             </PoppedOut>
-          );
+          ) : null;
         }
         if (kind === minimized?.kind) {
           const pane = paneOf(kind);
@@ -542,9 +543,10 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
 /**
  * A pane in its own window: its header names it, with the pane's own
  * buttons and Dock, which puts it back in the side panel. The window closes
- * when the pane leaves it.
+ * when its session's panel no longer has the pane popped out
+ * (`sidePanels.ts`).
  */
-function PoppedOut({
+export function PoppedOut({
   kind,
   window: popped,
   onDock,
@@ -557,7 +559,6 @@ function PoppedOut({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  useEffect(() => () => popped.close(), [popped]);
   const pane = paneOf(kind);
   return createPortal(
     <div className="pane-window-pane" data-testid="popped-out-pane" data-pane={kind}>

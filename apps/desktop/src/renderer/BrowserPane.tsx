@@ -8,14 +8,26 @@
 // (`main/browser-storage.ts`). The page is the main process's
 // (`browser-views.ts`), laid over this pane's place; it steps aside while
 // a menu or a dialog of the app's is open, since it is drawn above them.
+// It is the session's, as Claude Code's Browser is: kept, hidden, while
+// another session is on screen, and shown again with its pane; it closes
+// with its tab or its session (`sidePanels.ts`).
 import { useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, GlobeIcon, MoreIcon, ReloadIcon } from './Icons';
 import { ImportCookies, ManageImported } from './ImportCookies';
 import { type Entry, MenuButton } from './Menu';
+import { browserIdOf, dropBrowserId, onPaneEnd } from './sidePanels';
 
-let next = 1;
+onPaneEnd('browser', {
+  // The Browser's tab closed: its page does.
+  closed: (sessionId) => {
+    const id = dropBrowserId(sessionId);
+    if (id) void window.koda.browserClose(id).catch(() => {});
+  },
+  // The session went: the main process closes its page as it hears so.
+  forgotten: (sessionId) => void dropBrowserId(sessionId),
+});
 
 /** Whether something of the app's is open over the panes: a menu, a dialog. */
 function covered(): boolean {
@@ -55,7 +67,8 @@ interface Props {
 }
 
 export function BrowserPane({ sessionId, folder }: Props) {
-  const [id] = useState(() => `browser-${next++}`);
+  // The session's page, the same one each time the pane is drawn.
+  const [id] = useState(() => browserIdOf(sessionId));
   const [ready, setReady] = useState(false);
   const [keep, setKeep] = useKeepCookies();
   const [state, setState] = useState<BrowserState | null>(null);
@@ -68,15 +81,28 @@ export function BrowserPane({ sessionId, folder }: Props) {
   const shown = Boolean(state?.url);
 
   useEffect(() => {
-    void window.koda.browserOpen(id, { sessionId, folder }).then(() => setReady(true), () => {});
-    const stop = window.koda.onBrowserState((s) => {
-      if (s.id !== id) return;
+    let live = true;
+    const show = (s: BrowserState) => {
       setState(s);
       setTyped(s.url);
+    };
+    // A page the session had already comes back as it was left.
+    void window.koda.browserOpen(id, { sessionId, folder }).then((was) => {
+      if (!live) return;
+      if (was) {
+        show(was);
+        setViewport(was.viewport);
+      }
+      setReady(true);
+    }, () => {});
+    const stop = window.koda.onBrowserState((s) => {
+      if (s.id === id) show(s);
     });
+    // Drawn no more (its session left, the panel's view made again), the
+    // page stays, hidden by the placement below; its tab's close closes it.
     return () => {
+      live = false;
       stop();
-      void window.koda.browserClose(id).catch(() => {});
     };
     // A pane belongs to one session: the side panel keys it by session.
     // eslint-disable-next-line react-hooks/exhaustive-deps

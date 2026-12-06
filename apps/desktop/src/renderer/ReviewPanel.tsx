@@ -14,8 +14,12 @@
 // green, the one in view marked; under it, what the pane can show (all
 // changes, or a turn's own edits), where Claude's lists commits. A code
 // review's Walk through in changes, as Claude's: each finding at its line,
-// one at a time, with Fix this one and Dismiss.
+// one at a time, with Fix this one and Dismiss. Comments not yet sent, and
+// the one being typed, are the session's: kept while another session is on
+// screen (`kept.ts`), gone when the tab closes.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { keptBySession } from './kept';
+import { onPaneEnd } from './sidePanels';
 import { call } from './bridge';
 import type { Finding } from './codeReview';
 import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessage, type TurnDiffs, turnDiff } from './diffs';
@@ -73,6 +77,18 @@ type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
+const NO_COMMENTS: LineComment[] = [];
+const keptComments = keptBySession<LineComment[]>(NO_COMMENTS);
+const keptDraft = keptBySession<Draft | null>(null);
+onPaneEnd('changes', {
+  // Closing the tab lets its comments go; a session that goes takes them (`kept.ts`).
+  closed: (id) => {
+    keptComments.drop(id);
+    keptDraft.drop(id);
+  },
+  forgotten: () => {},
+});
+
 export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus, walk }: Props) {
   // The turns that changed something, the latest first.
   const changed = useMemo(
@@ -90,8 +106,8 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
     picked?.kind === 'turn' ? (changed.find((t) => t.turn.id === picked.id) ?? changed[0]) : tree ? undefined : changed[0];
   const turnFiles = useMemo(() => (turn ? parseDiff(turn.diff) : []), [turn]);
   const files = turn ? turnFiles : (tree?.files ?? []);
-  const [comments, setComments] = useState<LineComment[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [comments, setComments] = keptComments.use(sessionId);
+  const [draft, setDraft] = keptDraft.use(sessionId);
   const [error, setError] = useState<string | null>(null);
   // The files folded, by path; the file list; the search and its place.
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
@@ -231,14 +247,14 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
       if (running) {
         try {
           await call('turn/steer', { sessionId, expectedTurnId: running.id, input });
-          setComments([]);
+          setComments(NO_COMMENTS);
           return;
         } catch {
           // The turn ended meanwhile: the comments start the next one.
         }
       }
       await call('turn/start', { sessionId, input });
-      setComments([]);
+      setComments(NO_COMMENTS);
       setError(null);
     } catch (e) {
       setError((e as Error).message);
@@ -505,7 +521,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
             Send {comments.length} comment{comments.length === 1 ? '' : 's'}
             <span className="key-hint"> ⌘↵</span>
           </button>
-          <button onClick={() => setComments([])}>Discard</button>
+          <button onClick={() => setComments(NO_COMMENTS)}>Discard</button>
           {error && <span className="problem">{error}</span>}
         </footer>
       )}
