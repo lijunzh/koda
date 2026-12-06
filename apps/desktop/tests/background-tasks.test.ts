@@ -1,8 +1,19 @@
 // Background tasks as Claude Code's pane groups them: what left the list
 // finished, ending as the server or this window said, newest first; a
 // non-zero exit or a signal reads "Failed".
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// The store is kept by the server's notifications: nothing here asks.
+const calls = vi.hoisted(() => [] as string[]);
+vi.mock('../src/renderer/bridge', () => ({
+  call: (method: string) => {
+    calls.push(method);
+    return new Promise(() => {});
+  },
+}));
+
 import {
+  applyMessages,
   clearFinished,
   endLabel,
   failed,
@@ -89,6 +100,46 @@ describe('background tasks', () => {
     expect(failed({ ...base, ending: { kind: 'stopped' } })).toBe(false);
     expect(endLabel({ ...base, ending: { kind: 'stopped' } })).toBe('Stopped');
     expect(endLabel({ ...base, ending: { kind: 'done' } })).toBe('10s');
+  });
+
+  it("follows the server's notifications, asking nothing", () => {
+    const s = 'session-notified';
+    const changed = (agents: object[], data: object[] = []) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/changed',
+      params: { sessionId: s, data, waiting: agents.length > 0, agents },
+    });
+    const agent = (id: string) => ({ agentId: id, agentName: 'task', prompt: id, startedAt: 1000, mode: 'auto' });
+    const command = { processId: '7', command: 'npm test', cwd: '/p', osPid: 7, startedAt: 1000 };
+    applyMessages(s, [changed([agent('a-ok'), agent('a-bad'), agent('a-stop')], [command])], 2000);
+    expect(tasksOf(s).running.map((t) => t.id)).toEqual(['7', 'a-ok', 'a-bad', 'a-stop']);
+    // Another session's say nothing of this one's.
+    applyMessages(s, [{ ...changed([]), params: { sessionId: 'other', data: [], waiting: false } }], 3000);
+    expect(tasksOf(s).running).toHaveLength(4);
+    const ended = (agentId: string, status: string) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/agentEnded',
+      params: { sessionId: s, agentId, agentName: 'task', status },
+    });
+    applyMessages(
+      s,
+      [
+        ended('a-ok', 'completed'),
+        ended('a-bad', 'failed'),
+        ended('a-stop', 'stopped'),
+        { jsonrpc: '2.0', method: 'session/backgroundTerminals/exited', params: { sessionId: s, turnId: 't', data: [{ processId: '7', command: 'npm test', exitCode: 1 }] } },
+        changed([]),
+      ],
+      11_000,
+    );
+    expect(tasksOf(s).running).toEqual([]);
+    expect(Object.fromEntries(tasksOf(s).finished.map((t) => [t.id, endLabel(t)]))).toEqual({
+      '7': 'Failed',
+      'a-ok': '10s',
+      'a-bad': 'Failed',
+      'a-stop': 'Stopped',
+    });
+    expect(calls).toEqual([]);
   });
 
   it("reads commands and agents from the server's list", () => {

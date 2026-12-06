@@ -100,7 +100,7 @@ pub(crate) async fn ask_for_agent(
     };
     let set_waiting = |on: bool| {
         if let Some(flag) = &agent.waiting {
-            flag.store(on, std::sync::atomic::Ordering::Relaxed);
+            flag.set(on);
         }
     };
     set_waiting(true);

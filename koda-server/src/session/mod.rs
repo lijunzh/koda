@@ -159,6 +159,13 @@ pub(crate) enum SessionCommand {
     FlushHistory {
         done: oneshot::Sender<Option<crate::live_turn::LiveTurn>>,
     },
+    /// Store what the sub-agent run going on in session `child` has sent so
+    /// far, then answer on `done` with its turn as it stands; `None` when
+    /// no run of it goes on here. For a read of the sub-agent's session.
+    ChildTurn {
+        child: String,
+        done: oneshot::Sender<Option<crate::live_turn::LiveTurn>>,
+    },
     /// Fail as a bug in the session would, for testing how that ends.
     #[cfg(test)]
     Panic,
@@ -201,6 +208,7 @@ impl SessionCommand {
             | Self::AutoCompactLimit { .. }
             | Self::Shutdown { .. }
             | Self::FlushHistory { .. }
+            | Self::ChildTurn { .. }
             | Self::Named { .. } => {}
             #[cfg(test)]
             Self::Panic => {}
@@ -635,6 +643,7 @@ pub(crate) async fn open(
             settings: None,
             last_plan: None,
             last_diff: None,
+            last_background: None,
             turn_running: false,
             status: koda_protocol::session::SessionStatus::Idle,
             cut: false,
@@ -668,6 +677,9 @@ pub(crate) async fn open(
     session.keeps_suggestion_request = suggests_prompts(&origin, &stored);
     sink.set_settings(settings);
     let background = StopBackground(Arc::clone(&session.agent));
+    // Its clients hear of its background work as it changes, rather than
+    // asking for the list again.
+    let watch_background = crate::background::watch(&session.agent, Arc::clone(&sink));
     Ok(OpenSession {
         session: described,
         commands: commands_tx,
@@ -701,6 +713,7 @@ pub(crate) async fn open(
             closing: Vec::new(),
             carry_over: false,
             _background: background,
+            _watch_background: watch_background,
             _writer: writer,
         },
         restored_usage,
@@ -763,6 +776,9 @@ pub(crate) struct SessionTask {
     /// Stops the session's background agents and commands however the
     /// task ends.
     _background: StopBackground,
+    /// Tells the session's clients when its background work changes
+    /// ([`crate::background::watch`]), until the task ends.
+    _watch_background: tokio_util::task::AbortOnDropHandle<()>,
     /// This process's hold on the session, released once the task has
     /// ended and its turns are stored.
     _writer: koda_state::writer_lock::WriterLockGuard,
@@ -928,6 +944,10 @@ impl SessionTask {
                 SessionCommand::FlushHistory { done } => {
                     self.sink.flush_history().await;
                     let _ = done.send(self.sink.live_turn());
+                    Next::Idle
+                }
+                SessionCommand::ChildTurn { child, done } => {
+                    let _ = done.send(self.sink.child_turn(&child).await);
                     Next::Idle
                 }
                 #[cfg(test)]
@@ -1112,6 +1132,9 @@ impl SessionTask {
                 session_settings: settings,
             },
         ));
+        // A new mode reaches the background agents, whose listed mode
+        // follows a stricter one.
+        self.background().changes().notify();
     }
 
     /// Compact the session as a turn of its own, answering `reply` first.
@@ -1621,6 +1644,11 @@ impl SessionTask {
                                             Some(SessionCommand::FlushHistory { done }) => {
                                                 sink.flush_history().await;
                                                 let _ = done.send(sink.live_turn());
+                                            }
+                                            // As briefly: only the sub-agent's own
+                                            // writer is waited for.
+                                            Some(SessionCommand::ChildTurn { child, done }) => {
+                                                let _ = done.send(sink.child_turn(&child).await);
                                             }
                                             #[cfg(test)]
                                             Some(SessionCommand::Panic) => panic!("a test's panic"),

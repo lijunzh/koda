@@ -51,6 +51,12 @@
 "session/goal/judged" = "Koda's goal: the judge's verdict on a turn"
 "session/promptSuggestion" = "Claude Code's prompt suggestions: the next prompt the user may type, after their turn; Codex has none"
 "session/backgroundTerminals/exited" = "Koda tells clients when a background command exits"
+# Codex's clients list its background terminals and learn of a sub-agent
+# from its thread's items; Koda sends the list whole as it changes, and
+# each background agent's end, as Claude Code's background_tasks_changed
+# and task_notification do.
+"session/backgroundTerminals/changed" = "Koda sends the background list whole each time it changes, as Claude Code's background_tasks_changed; Codex has no notification for background terminals"
+"session/backgroundTerminals/agentEnded" = "Koda says how a background agent ended as it ends, as Claude Code's task_notification; Codex adds a subAgentActivity item to the parent thread"
 "turn/loopGuard" = "Koda's loop guard: the model repeated itself"
 "turn/loopCap/requestDecision" = "Koda's loop cap: whether to go on past the tool-call limit"
 "exec/summary" = "koda exec's last line: the run as a whole"

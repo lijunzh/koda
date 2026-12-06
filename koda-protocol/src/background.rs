@@ -5,6 +5,12 @@
 //! stops them with these, and Koda stops any left when it exits. When one
 //! exits by itself, Koda tells the model, as Claude Code does, and reports
 //! it with `session/backgroundTerminals/exited`.
+//!
+//! Clients needn't ask again to stay current: `changed` carries the whole
+//! list each time it changes, as Claude Code's `background_tasks_changed`
+//! carries its full live set, and `agentEnded` says how a background agent
+//! ended, as its `task_notification` does. Codex has neither: its clients
+//! list, and learn of a sub-agent from its thread's items.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -146,4 +152,59 @@ pub struct BackgroundTerminalExit {
     /// Its exit code; absent when a signal ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+}
+
+/// `session/backgroundTerminals/changed`: what `list` would answer now, sent
+/// whenever that changes: a process or agent starts or ends, an agent's
+/// session, mode or wait for an approval changes, or `waiting` flips. A
+/// burst of changes sends one. Also sent to a client right after it joins
+/// an open session, so it learns what runs without waiting for the next
+/// change. The whole set each time, to replace what the client had, as
+/// Claude Code's `background_tasks_changed` does; Codex has no
+/// notification for its background terminals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTerminalsChangedNotification {
+    /// The session.
+    pub session_id: String,
+    /// The list as `session/backgroundTerminals/list` answers it.
+    #[serde(flatten)]
+    pub list: BackgroundTerminalsListResponse,
+}
+
+/// How a background agent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundAgentStatus {
+    /// It finished with an answer.
+    Completed,
+    /// It ended with an error.
+    Failed,
+    /// The model, a client or Koda stopped it.
+    Stopped,
+}
+
+/// `session/backgroundTerminals/agentEnded`: a background agent's run ended,
+/// sent as it ends, before the `changed` that drops it from the list, as
+/// Claude Code's `task_notification` (completed, failed or stopped) comes
+/// before its `background_tasks_changed`. The model is told of a finish at
+/// its next step, or in a turn Koda starts for it; a stopped agent isn't
+/// told. Not `exited`, which says the model is being told of a process and
+/// names the turn telling it. Codex's nearest is a `subAgentActivity` item
+/// in the parent thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundAgentEndedNotification {
+    /// The session that started it.
+    pub session_id: String,
+    /// Its id, as `list` gave it.
+    pub agent_id: String,
+    /// Which agent it is (`explore`, `task`, ...).
+    pub agent_name: String,
+    /// Its own session, where the run's turn is; absent if it ended before
+    /// it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+    /// How it ended.
+    pub status: BackgroundAgentStatus,
 }

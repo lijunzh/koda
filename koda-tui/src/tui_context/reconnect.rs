@@ -111,6 +111,9 @@ impl TuiContext {
                 self.session_search
                     .reconnected(self.client.request_handle());
                 self.mcp_stale = true;
+                // What runs in the background may have changed unheard
+                // (a new server has its own): listed again once.
+                self.child_activity.forget_listing();
                 if let Some(left) = left_side {
                     self.back_in_main_after_reconnect(left).await;
                 }

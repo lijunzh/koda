@@ -52,8 +52,105 @@ fn channel() -> (Inbox, Mailbox) {
 /// continue it.
 pub type SessionSlot = Arc<Mutex<Option<String>>>;
 
-/// Set while a run waits for the person to approve one of its calls.
-pub type Waiting = Arc<std::sync::atomic::AtomicBool>;
+/// Set while a run waits for the person to approve one of its calls; the
+/// background list shows it, so setting it is a change ([`BgChanges`]).
+#[derive(Debug, Clone, Default)]
+pub struct Waiting {
+    flag: Arc<std::sync::atomic::AtomicBool>,
+    changes: Option<BgChanges>,
+}
+
+impl Waiting {
+    fn new(changes: &BgChanges) -> Self {
+        Self {
+            flag: Arc::default(),
+            changes: Some(changes.clone()),
+        }
+    }
+
+    /// Whether the run waits for an approval now.
+    pub fn get(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The run starts or stops waiting for an approval.
+    pub fn set(&self, on: bool) {
+        let was = self.flag.swap(on, std::sync::atomic::Ordering::Relaxed);
+        if was != on
+            && let Some(changes) = &self.changes
+        {
+            changes.notify();
+        }
+    }
+}
+
+/// A background agent's run that ended, for a session's clients: told as
+/// it ends, as Claude Code sends `task_notification`, not at the main
+/// agent's next step as the model is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEnding {
+    /// The agent's id.
+    pub id: String,
+    /// Which agent it is.
+    pub agent_name: String,
+    /// Its own session, if its run had one.
+    pub session_id: Option<String>,
+    /// [`AgentState::Completed`], [`AgentState::Failed`] or
+    /// [`AgentState::Stopped`].
+    pub state: AgentState,
+}
+
+/// The most endings a session's watcher can fall behind by before it misses
+/// some; it reads them as they come, so only a stalled one would.
+const ENDINGS_KEPT: usize = 64;
+
+/// What tells whoever watches a session's background work (the server's
+/// session, for its clients) that it changed: a process or agent started or
+/// ended, an agent's session, mode or wait for an approval changed, or a
+/// notice was handed to the model. Every change bumps one counter, so a
+/// watcher that was busy sees a burst as one; endings come on their own
+/// channel, each once. A process that exits by itself is seen only when the
+/// registry looks ([`super::bg_process::BgRegistry::reap`]), so a watcher
+/// also looks in while something runs.
+#[derive(Debug, Clone)]
+pub struct BgChanges {
+    changed: Arc<tokio::sync::watch::Sender<u64>>,
+    endings: tokio::sync::broadcast::Sender<AgentEnding>,
+}
+
+impl Default for BgChanges {
+    fn default() -> Self {
+        Self {
+            changed: Arc::new(tokio::sync::watch::Sender::new(0)),
+            endings: tokio::sync::broadcast::Sender::new(ENDINGS_KEPT),
+        }
+    }
+}
+
+impl BgChanges {
+    /// Something a client lists changed.
+    pub fn notify(&self) {
+        // Never fails, with or without anyone watching.
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Hear of changes from now on.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// Hear of the agents that end from now on.
+    pub fn subscribe_endings(&self) -> tokio::sync::broadcast::Receiver<AgentEnding> {
+        self.endings.subscribe()
+    }
+
+    /// An agent's run ended.
+    fn ended(&self, ending: AgentEnding) {
+        // Nobody listening (a sub-agent's own table, a test) is fine.
+        let _ = self.endings.send(ending);
+        self.notify();
+    }
+}
 
 /// How a background agent stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +252,9 @@ pub struct Run {
     pub unread: Unread,
     /// The mode its calls run in, which follows a stricter session mode.
     pub mode: crate::trust::FollowedMode,
+    /// Told when the run records its session or sets its mode, which the
+    /// background list shows.
+    pub changes: BgChanges,
 }
 
 /// A run that ended with messages it hadn't read: the agent takes them up
@@ -224,6 +324,8 @@ pub struct BgAgents {
     /// The session's mode as it changes, which its background agents follow
     /// to a stricter one ([`crate::trust::FollowedMode`]).
     session_mode: std::sync::OnceLock<crate::trust::SharedTrustMode>,
+    /// Told of every change a client would list.
+    changes: BgChanges,
 }
 
 /// How a message to a sub-agent's session went
@@ -272,6 +374,11 @@ impl BgAgents {
         let _ = self.session_mode.set(mode);
     }
 
+    /// What tells a watcher the session's background work changed.
+    pub fn changes(&self) -> &BgChanges {
+        &self.changes
+    }
+
     /// Whether `id` looks like an agent's id rather than a process's.
     pub fn is_agent_id(id: &str) -> bool {
         id.starts_with('a') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_hexdigit())
@@ -310,13 +417,14 @@ impl BgAgents {
             cancel: CancellationToken::new(),
             mailbox,
             session: SessionSlot::default(),
-            waiting: Waiting::default(),
+            waiting: Waiting::new(&self.changes),
             unread: Unread::default(),
             // Plan until its run sets its own, before it does anything.
             mode: crate::trust::FollowedMode::new(
                 crate::trust::TrustMode::Plan,
                 self.session_mode.get().cloned(),
             ),
+            changes: self.changes.clone(),
         };
         inner.insert(
             id,
@@ -327,7 +435,7 @@ impl BgAgents {
                 started: SystemTime::now(),
                 session: Arc::clone(&run.session),
                 inbox,
-                waiting: Arc::clone(&run.waiting),
+                waiting: run.waiting.clone(),
                 cancel: run.cancel.clone(),
                 mode: run.mode.clone(),
                 generation: 0,
@@ -335,6 +443,8 @@ impl BgAgents {
                 notice: None,
             },
         );
+        drop(inner);
+        self.changes.notify();
         Some(run)
     }
 
@@ -366,7 +476,7 @@ impl BgAgents {
             cancel: CancellationToken::new(),
             mailbox,
             session: Arc::new(Mutex::new(Some(session.to_string()))),
-            waiting: Waiting::default(),
+            waiting: Waiting::new(&self.changes),
             unread: Unread::default(),
             // As a new agent's: Plan until its run sets its own, and under
             // the session's mode from then on, as any background agent.
@@ -374,6 +484,7 @@ impl BgAgents {
                 crate::trust::TrustMode::Plan,
                 self.session_mode.get().cloned(),
             ),
+            changes: self.changes.clone(),
         };
         inner.insert(
             id.to_string(),
@@ -384,7 +495,7 @@ impl BgAgents {
                 started: SystemTime::now(),
                 session: Arc::clone(&run.session),
                 inbox,
-                waiting: Arc::clone(&run.waiting),
+                waiting: run.waiting.clone(),
                 cancel: run.cancel.clone(),
                 mode: run.mode.clone(),
                 generation: 0,
@@ -392,6 +503,8 @@ impl BgAgents {
                 notice: None,
             },
         );
+        drop(inner);
+        self.changes.notify();
         Some(run)
     }
 
@@ -439,6 +552,9 @@ impl BgAgents {
                 }),
             },
         );
+        drop(inner);
+        // Its notice is due: the session waits on it.
+        self.changes.notify();
     }
 
     /// Keep the task doing `run`, so it stops when the table goes.
@@ -478,7 +594,9 @@ impl BgAgents {
             if !unread.is_empty() && entry.session.lock().is_some() {
                 let message = unread.join("\n\n");
                 // The task goes on with the new run, so its handle stays.
-                let run = resume(entry, id, &message);
+                let run = resume(entry, id, &message, &self.changes);
+                // Still running, on a new prompt.
+                self.changes.notify();
                 return Some(Continue {
                     agent_name: entry.agent_name.clone(),
                     run,
@@ -492,7 +610,11 @@ impl BgAgents {
             return None;
         }
         if entry.cancel.is_cancelled() {
+            // Stopped where it stood, without `stop` (the table dropping).
             entry.state = AgentState::Stopped;
+            let ending = ending(entry, id);
+            drop(inner);
+            self.changes.ended(ending);
             return None;
         }
         let (state, text) = match result {
@@ -506,6 +628,9 @@ impl BgAgents {
             state,
             result: text,
         });
+        let ending = ending(entry, id);
+        drop(inner);
+        self.changes.ended(ending);
         None
     }
 
@@ -546,9 +671,12 @@ impl BgAgents {
         if running >= MAX_RUNNING {
             return Delivery::Full;
         }
-        let run = resume(entry, id, message);
+        let run = resume(entry, id, message, &self.changes);
+        let agent_name = entry.agent_name.clone();
+        drop(inner);
+        self.changes.notify();
         Delivery::Resume {
-            agent_name: entry.agent_name.clone(),
+            agent_name,
             session,
             run,
         }
@@ -569,6 +697,9 @@ impl BgAgents {
         entry.cancel.cancel();
         entry.state = AgentState::Stopped;
         entry.notice = None;
+        let ending = ending(entry, id);
+        drop(inner);
+        self.changes.ended(ending);
         Stop::Stopped
     }
 
@@ -708,6 +839,10 @@ impl BgAgents {
             .filter_map(|e| e.notice.take())
             .collect();
         notices.sort_by(|a, b| a.id.cmp(&b.id));
+        if !notices.is_empty() {
+            // The session no longer waits on them.
+            self.changes.notify();
+        }
         notices
     }
 
@@ -728,8 +863,7 @@ impl BgAgents {
                 prompt: e.prompt.clone(),
                 state: e.state,
                 started: e.started,
-                waiting: e.state == AgentState::Running
-                    && e.waiting.load(std::sync::atomic::Ordering::Relaxed),
+                waiting: e.state == AgentState::Running && e.waiting.get(),
                 session_id: e.session.lock().clone(),
                 mode: e.mode.now(),
             })
@@ -835,7 +969,7 @@ impl crate::tools::Tool for SendMessageTool {
 /// Start a new run of `entry`'s agent on its session, with `message` as
 /// its task: what `SendMessage` to a finished agent does, and what a run
 /// that ended with messages unread goes on with.
-fn resume(entry: &mut Entry, id: &str, message: &str) -> Run {
+fn resume(entry: &mut Entry, id: &str, message: &str, changes: &BgChanges) -> Run {
     entry.generation += 1;
     let (inbox, mailbox) = channel();
     let run = Run {
@@ -844,19 +978,30 @@ fn resume(entry: &mut Entry, id: &str, message: &str) -> Run {
         cancel: CancellationToken::new(),
         mailbox,
         session: Arc::clone(&entry.session),
-        waiting: Waiting::default(),
+        waiting: Waiting::new(changes),
         unread: Unread::default(),
         mode: entry.mode.clone(),
+        changes: changes.clone(),
     };
     entry.state = AgentState::Running;
     entry.prompt = message.to_string();
     entry.started = SystemTime::now();
     entry.inbox = inbox;
-    entry.waiting = Arc::clone(&run.waiting);
+    entry.waiting = run.waiting.clone();
     entry.cancel = run.cancel.clone();
     // A notice not yet read is superseded by the new run's.
     entry.notice = None;
     run
+}
+
+/// How `entry`, agent `id`, ended, for the session's clients.
+fn ending(entry: &Entry, id: &str) -> AgentEnding {
+    AgentEnding {
+        id: id.to_string(),
+        agent_name: entry.agent_name.clone(),
+        session_id: entry.session.lock().clone(),
+        state: entry.state,
+    }
 }
 
 #[cfg(test)]
@@ -1101,13 +1246,55 @@ mod tests {
         assert!(run.cancel.is_cancelled());
     }
 
+    /// What a client lists changing is told to whoever watches, and each
+    /// run's end comes once with how it ended: completed, failed, or
+    /// stopped (a stopped run's own end afterwards says nothing more).
+    #[test]
+    fn changes_and_endings_are_told_as_they_happen() {
+        let table = BgAgents::new();
+        let mut changed = table.changes().subscribe();
+        let mut endings = table.changes().subscribe_endings();
+        let mut told = || {
+            let was = changed.has_changed().unwrap();
+            changed.mark_unchanged();
+            was
+        };
+        let done = table.start("task", "a").unwrap();
+        assert!(told(), "a start is a change");
+        done.waiting.set(true);
+        assert!(told(), "waiting on an approval is a change");
+        done.waiting.set(true);
+        assert!(!told(), "the same wait again changes nothing");
+        let failing = table.start("task", "b").unwrap();
+        let stopped = table.start("task", "c").unwrap();
+        told();
+        table.finish(&done, Ok("report".into()));
+        table.finish(&failing, Err(anyhow::anyhow!("no model")));
+        table.stop(&stopped.id);
+        table.finish(&stopped, Ok("late".into()));
+        assert!(told(), "an end is a change");
+        let mut ended = Vec::new();
+        while let Ok(ending) = endings.try_recv() {
+            ended.push((ending.id, ending.state));
+        }
+        assert_eq!(
+            ended,
+            vec![
+                (done.id.clone(), AgentState::Completed),
+                (failing.id.clone(), AgentState::Failed),
+                (stopped.id.clone(), AgentState::Stopped),
+            ]
+        );
+        table.take_notices();
+        assert!(told(), "the model told of them is a change: nothing waits");
+    }
+
     #[test]
     fn the_list_says_when_an_agent_waits_for_an_approval() {
-        use std::sync::atomic::Ordering;
         let table = BgAgents::new();
         let run = table.start("task", "write").unwrap();
         assert!(!table.snapshot()[0].waiting);
-        run.waiting.store(true, Ordering::Relaxed);
+        run.waiting.set(true);
         assert!(table.snapshot()[0].waiting);
         table.finish(&run, Ok("done".into()));
         assert!(

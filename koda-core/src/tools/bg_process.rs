@@ -87,6 +87,9 @@ pub struct BgProcessSnapshot {
     /// so successive snapshots of the same process report different
     /// ages.
     pub age: Duration,
+    /// When it started, by the clock: the same in every snapshot, so a
+    /// client's list changes only when the processes do.
+    pub started: std::time::SystemTime,
     /// Latest known status (set by [`BgRegistry::reap`] / `kill`).
     pub status: BgProcessStatus,
     /// Sub-agent invocation id of the spawner, or `None` for the
@@ -110,6 +113,8 @@ struct BgEntry {
     leader_code: Option<i32>,
     /// When the entry was inserted. Drives `age` in snapshots.
     started_at: Instant,
+    /// The same, by the clock, for clients.
+    started_wall: std::time::SystemTime,
     /// Current status. Only [`BgRegistry::reap`] and the kill-paths
     /// transition this away from `Running`.
     status: BgProcessStatus,
@@ -248,6 +253,12 @@ impl BgRegistry {
         &self.agents
     }
 
+    /// What tells a watcher that something here changed, the agents
+    /// included ([`crate::tools::bg_agents::BgChanges`]).
+    pub fn changes(&self) -> &crate::tools::bg_agents::BgChanges {
+        self.agents.changes()
+    }
+
     /// Register a spawned child. `spawner` is the sub-agent invocation
     /// id (`None` for top-level). Returns the PID.
     pub fn insert(&self, pid: u32, command: String, child: Child, spawner: Option<u32>) -> u32 {
@@ -258,6 +269,7 @@ impl BgRegistry {
                 child: Some(child),
                 leader_code: None,
                 started_at: Instant::now(),
+                started_wall: std::time::SystemTime::now(),
                 status: BgProcessStatus::Running,
                 spawner,
                 members: Vec::new(),
@@ -272,6 +284,7 @@ impl BgRegistry {
                 adopted: false,
             },
         );
+        self.agents.changes().notify();
         pid
     }
 
@@ -291,6 +304,7 @@ impl BgRegistry {
                 child: None,
                 leader_code: None,
                 started_at: Instant::now(),
+                started_wall: std::time::SystemTime::now(),
                 status: BgProcessStatus::Running,
                 spawner,
                 members: Vec::new(),
@@ -305,6 +319,7 @@ impl BgRegistry {
                 adopted: true,
             },
         );
+        self.agents.changes().notify();
         group
     }
 
@@ -352,6 +367,7 @@ impl BgRegistry {
                 pid: *pid,
                 command: e.command.clone(),
                 age: now.saturating_duration_since(e.started_at),
+                started: e.started_wall,
                 status: e.status,
                 spawner: e.spawner,
                 members: e.members.clone(),
@@ -390,6 +406,7 @@ impl BgRegistry {
     /// `snapshot()` (the TUI does so via the slash command path).
     pub fn reap(&self) {
         let mut guard = self.inner.lock().unwrap();
+        let mut changed = false;
         for (group, entry) in guard.iter_mut() {
             if entry.status != BgProcessStatus::Running {
                 continue;
@@ -403,6 +420,7 @@ impl BgRegistry {
                 }
                 entry.status = BgProcessStatus::Killed;
                 entry.timed_out = true;
+                changed = true;
                 continue;
             }
             if let Some(child) = entry.child.as_mut()
@@ -423,7 +441,12 @@ impl BgRegistry {
                 let code = entry.leader_code.filter(|c| *c >= 0);
                 entry.status = BgProcessStatus::Exited { code };
                 entry.exited_at = Some(Instant::now());
+                changed = true;
             }
+        }
+        drop(guard);
+        if changed {
+            self.agents.changes().notify();
         }
     }
 
@@ -445,6 +468,8 @@ impl BgRegistry {
                 tracing::warn!("BgRegistry::kill: failed to SIGTERM PID {pid}: {e}");
             }
             entry.status = BgProcessStatus::Killed;
+            drop(guard);
+            self.agents.changes().notify();
         }
         true
     }
@@ -464,6 +489,8 @@ impl BgRegistry {
                 tracing::warn!("BgRegistry::kill_as_caller: SIGTERM PID {pid}: {e}");
             }
             entry.status = BgProcessStatus::Killed;
+            drop(guard);
+            self.agents.changes().notify();
         }
         CancelOutcome::Cancelled
     }
@@ -489,6 +516,10 @@ impl BgRegistry {
             entry.status = BgProcessStatus::Killed;
             count += 1;
         }
+        drop(guard);
+        if count > 0 {
+            self.agents.changes().notify();
+        }
         count
     }
 
@@ -509,6 +540,10 @@ impl BgRegistry {
                 entry.status = BgProcessStatus::Killed;
                 count += 1;
             }
+        }
+        drop(guard);
+        if count > 0 {
+            self.agents.changes().notify();
         }
         count
     }
@@ -603,6 +638,11 @@ impl BgRegistry {
             })
             .collect();
         exits.sort_by_key(|exit| exit.pid);
+        drop(guard);
+        if !exits.is_empty() {
+            // The session no longer waits on them.
+            self.agents.changes().notify();
+        }
         exits
     }
 
@@ -692,6 +732,10 @@ impl BgRegistry {
             .filter_map(|(pid, entry)| entry.monitor.as_mut()?.take_notice(*pid))
             .collect();
         notices.sort_by_key(|notice| notice.id);
+        drop(guard);
+        if !notices.is_empty() {
+            self.agents.changes().notify();
+        }
         notices
     }
 

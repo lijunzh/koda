@@ -840,6 +840,299 @@ async fn a_background_agent_s_approval_waits_past_the_unload_delay() {
     koda.stop().await;
 }
 
+// ── Background work told as it changes ────────────────────────────────
+
+/// Whether `line` is session `session`'s `session/backgroundTerminals/changed`.
+fn background_changed(line: &Value, session: &str) -> bool {
+    line["method"] == "session/backgroundTerminals/changed" && session_of(line) == Some(session)
+}
+
+/// The agents a `changed` lists (absent when none).
+fn listed_agents(line: &Value) -> Vec<Value> {
+    line["params"]["agents"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A client hears a background agent start while the turn that started it
+/// still runs, and hears it end, `agentEnded` first, then the `changed`
+/// without it, as Claude Code sends `task_notification` before the
+/// `background_tasks_changed` that drops the task; nobody asks for the
+/// list. Before, a client had to list again after its own events, and an
+/// agent's end reached it only as text at the parent's next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_hears_its_background_agent_start_and_end() {
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Audit done.")],
+    )
+    .await;
+    // Holds the turn's second call (its arguments name the task) and the
+    // agent's own, until the test has seen the agent listed.
+    let gate = server.gate("Audit the code.").await;
+    let koda = Server::start(config_at(gate.url()), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+        )
+        .await
+        .unwrap();
+    let started = client
+        .until(|l| background_changed(l, &session) && !listed_agents(l).is_empty())
+        .await;
+    assert!(
+        started.iter().all(|l| l["method"] != "turn/completed"),
+        "the agent was told only after the turn: {started:?}"
+    );
+    let agent = listed_agents(started.last().unwrap()).remove(0);
+    assert_eq!(agent["agentName"], "task");
+    assert_eq!(agent["prompt"], "Audit the code.");
+    assert!(agent["mode"].is_string(), "no mode: {agent}");
+    assert_eq!(started.last().unwrap()["params"]["waiting"], true);
+
+    gate.release();
+    let ended = client
+        .until(|l| background_changed(l, &session) && listed_agents(l).is_empty())
+        .await;
+    let ending = ended
+        .iter()
+        .find(|l| l["method"] == "session/backgroundTerminals/agentEnded")
+        .unwrap_or_else(|| panic!("no agentEnded before the agent left the list: {ended:?}"));
+    assert_eq!(ending["params"]["sessionId"], session);
+    assert_eq!(ending["params"]["agentId"], agent["agentId"]);
+    assert_eq!(ending["params"]["agentName"], "task");
+    assert_eq!(ending["params"]["status"], "completed");
+    assert_eq!(ending["params"]["agentSessionId"], agent["sessionId"]);
+    koda.stop().await;
+}
+
+/// An agent whose run ends with an error ends `failed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_agent_that_fails_ends_failed() {
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![
+            ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "the agent's request is malformed"}})),
+        ],
+    )
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+        )
+        .await
+        .unwrap();
+    let seen = client
+        .until(|l| {
+            l["method"] == "session/backgroundTerminals/agentEnded"
+                && session_of(l) == Some(session.as_str())
+        })
+        .await;
+    assert_eq!(seen.last().unwrap()["params"]["status"], "failed");
+    koda.stop().await;
+}
+
+/// A second client that joins the session while its agent runs is sent
+/// the list right after its answer, as Claude Code sends its live set to a
+/// host that initializes again: it learns what runs without waiting for
+/// the next change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_joins_is_sent_what_runs() {
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Audit done.")],
+    )
+    .await;
+    let gate = server.gate("Audit the code.").await;
+    let koda = Server::start(config_at(gate.url()), Duration::from_secs(60)).await;
+    let mut first = Client::ready(&koda).await;
+    let session = first.start_session().await;
+    first
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+        )
+        .await
+        .unwrap();
+    let listed = first
+        .until(|l| background_changed(l, &session) && !listed_agents(l).is_empty())
+        .await;
+    let agent = listed_agents(listed.last().unwrap()).remove(0);
+
+    let mut second = Client::ready(&koda).await;
+    let joined = second
+        .send_request("session/resume", json!({"sessionId": session}))
+        .await;
+    second.response(joined).await.unwrap();
+    let snapshot = second.until(|l| background_changed(l, &session)).await;
+    assert_eq!(
+        listed_agents(snapshot.last().unwrap())[0]["agentId"],
+        agent["agentId"],
+        "the joiner wasn't told what runs"
+    );
+    gate.release();
+    koda.stop().await;
+}
+
+/// A client that leaves while a sub-agent works and comes back is sent
+/// what runs; reading the sub-agent's session gives its turn so far, the
+/// call still waiting on an approval included, as reading an open session
+/// does; and the rest comes live, nothing twice. Codex's TUI backfills a
+/// child thread the same way, with `thread/read`. Before, the read had
+/// only what the store had, without the open call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
+    let server = model_with_agent(
+        vec![background_agent("Write the report."), text("Started.")],
+        vec![write_file("w1", "report.txt"), text("Written.")],
+    )
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut first = Client::ready(&koda).await;
+    let session = first.start_session().await;
+    first
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+        )
+        .await
+        .unwrap();
+    // Its clients have heard it waits on the approval.
+    first
+        .until(|l| {
+            background_changed(l, &session)
+                && listed_agents(l)
+                    .first()
+                    .is_some_and(|a| a["waitingForApproval"] == true)
+        })
+        .await;
+    drop(first);
+
+    let mut second = Client::ready(&koda).await;
+    second
+        .request("session/resume", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    let snapshot = second.until(|l| background_changed(l, &session)).await;
+    let agent = listed_agents(snapshot.last().unwrap()).remove(0);
+    let child = agent["sessionId"]
+        .as_str()
+        .expect("the agent has a session")
+        .to_string();
+    assert_eq!(agent["waitingForApproval"], true);
+    let asked = second.until_method("item/toolCall/requestApproval").await;
+    let request_id = asked.last().unwrap()["id"].clone();
+
+    let read = second
+        .request(
+            "session/read",
+            json!({"sessionId": child, "includeTurns": true}),
+        )
+        .await
+        .unwrap();
+    let turn = read["session"]["turns"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(turn["status"], "inProgress", "{turn}");
+    let items = turn["items"].as_array().unwrap();
+    let kinds: Vec<&str> = items.iter().filter_map(|i| i["type"].as_str()).collect();
+    assert_eq!(items[0]["type"], "userMessage", "{kinds:?}");
+    let call = items
+        .iter()
+        .find(|i| i["id"] == "w1")
+        .unwrap_or_else(|| panic!("the open call isn't in the read: {kinds:?}"));
+    let read_ids: Vec<Value> = items.iter().map(|i| i["id"].clone()).collect();
+
+    second
+        .answer(&request_id, json!({"decision": "accept"}))
+        .await;
+    let rest = second
+        .until(|l| background_changed(l, &session) && listed_agents(l).is_empty())
+        .await;
+    let of_child = |method: &str| -> Vec<Value> {
+        rest.iter()
+            .filter(|l| l["method"] == method && session_of(l) == Some(child.as_str()))
+            .map(|l| l["params"]["item"].clone())
+            .collect()
+    };
+    let started = of_child("item/started");
+    let completed = of_child("item/completed");
+    assert!(
+        started.iter().all(|item| !read_ids.contains(&item["id"])),
+        "an item the read had started again: {started:?}"
+    );
+    let finished: Vec<&Value> = completed.iter().filter(|i| i["id"] == call["id"]).collect();
+    assert_eq!(
+        finished.len(),
+        1,
+        "the call completed {} times",
+        finished.len()
+    );
+    let replies: Vec<&Value> = completed
+        .iter()
+        .filter(|i| i["type"] == "agentMessage")
+        .collect();
+    assert_eq!(replies.len(), 1, "{completed:?}");
+    assert_eq!(replies[0]["text"], "Written.");
+    koda.stop().await;
+}
+
+/// `session/resume` of a sub-agent's session while the session that runs
+/// it is open is refused: it would open a second engine on the same
+/// history, and its messages would go to the parent's clients.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resuming_a_sub_agent_s_session_its_parent_runs_is_refused() {
+    let server = model_with_agent(
+        vec![background_agent("Write the report."), text("Started.")],
+        vec![write_file("w1", "report.txt"), text("Written.")],
+    )
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+        )
+        .await
+        .unwrap();
+    let listed = client
+        .until(|l| {
+            background_changed(l, &session)
+                && listed_agents(l)
+                    .first()
+                    .is_some_and(|a| a["sessionId"].is_string())
+        })
+        .await;
+    let child = listed_agents(listed.last().unwrap())[0]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let refused = client
+        .request("session/resume", json!({"sessionId": child}))
+        .await
+        .expect_err("a running sub-agent's session opened as a session of its own");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("sub-agent") && message.contains(&session),
+        "{message}"
+    );
+    koda.stop().await;
+}
+
 /// Each connection sends `initialize` first, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_initializes_once_before_anything_else() {

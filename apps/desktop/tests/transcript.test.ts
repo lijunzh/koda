@@ -11,6 +11,7 @@ import {
   lookupLabel,
   loopGuardText,
   nextStep,
+  overRead,
   plain,
   promptOf,
   proposedPlan,
@@ -210,6 +211,24 @@ describe('events', () => {
     expect(state.turns[0].status).toBe('completed');
     expect(state.turns[0].items[1]).toMatchObject({ startedAtMs: 20, completedAtMs: 90 });
     expect(state.turns[0].items).toHaveLength(2);
+  });
+
+  it("lays what came during a running sub-agent's read over it, its text so far said once", () => {
+    // The read: its turn so far, a reply still being written.
+    const read = fromSession({
+      id: S,
+      turns: [{ id: 't1', status: 'inProgress', items: [{ type: 'agentMessage', id: 'm1', text: 'Hello' }] }],
+    } as unknown as Session);
+    const state = overRead(read, [
+      // Came while the read was on its way: possibly in its text already.
+      ev('item/agentMessage/delta', { turnId: 't1', itemId: 'm1', delta: 'lo' }),
+      // An item the read hadn't seen yet streams as usual.
+      ev('item/started', { turnId: 't1', item: { type: 'agentMessage', id: 'm2', text: '' }, startedAtMs: 10 }),
+      ev('item/agentMessage/delta', { turnId: 't1', itemId: 'm2', delta: 'Next' }),
+    ]);
+    expect(state.turns[0].items.map((i) => ('text' in i ? i.text : ''))).toEqual(['Hello', 'Next']);
+    const done = withEvents(state, [ev('item/completed', { turnId: 't1', item: { type: 'agentMessage', id: 'm1', text: 'Hello there' }, completedAtMs: 20 })]);
+    expect(done.turns[0].items[0]).toMatchObject({ text: 'Hello there' });
   });
 
   it("ignores other sessions' events, and keeps a turn joined in the middle", () => {

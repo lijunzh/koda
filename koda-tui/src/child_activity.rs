@@ -10,9 +10,12 @@
 //!   its completion removes the row. Sub-agents run inside the turn, so the
 //!   turn's end clears any left. Claude Code's panel below the prompt
 //!   works the same way.
-//! - **Background processes** from `session/backgroundTerminals/list`,
-//!   which the TUI asks for about once a second while a turn runs or a
-//!   process is listed. They outlive the turn; `/stop` stops them.
+//! - **Background processes and agents** from what the host says of them:
+//!   `session/backgroundTerminals/changed`, the whole list each time it
+//!   changes, as Claude Code's `background_tasks_changed` carries its live
+//!   set, after one `session/backgroundTerminals/list` when the TUI comes
+//!   to a session (opening it, switching, reconnecting). Nothing is asked
+//!   again on a timer. They outlive the turn; `/stop` stops them.
 //!
 //! The hint row says what stops what: Esc interrupts the turn and its
 //! sub-agents, `/stop` the background processes. Codex's TUI draws the
@@ -82,8 +85,9 @@ pub struct ChildActivityTracker {
     /// The model's background agents, as the host last listed them, oldest
     /// first.
     background_agents: Vec<BackgroundAgent>,
-    /// When the host last listed them.
-    listed_at: Option<Instant>,
+    /// The session they are listed for: another needs one list, then its
+    /// `changed` notifications keep it current.
+    listed_for: Option<String>,
     /// The row the panel's focus is on, in [`Self::targets`]' order.
     focus: Option<usize>,
 }
@@ -96,9 +100,6 @@ fn mode_name(mode: koda_client::protocol::state::TrustMode) -> &'static str {
         TrustMode::Auto => "Auto",
     }
 }
-
-/// How often the TUI asks the host for its background processes.
-const LIST_EVERY: Duration = Duration::from_secs(1);
 
 impl ChildActivityTracker {
     /// An `InvokeAgent` call started: its sub-agent gets a row.
@@ -263,25 +264,37 @@ impl ChildActivityTracker {
     /// The background processes the host now lists.
     pub fn set_processes(&mut self, processes: Vec<BackgroundTerminal>) {
         self.processes = processes;
-        self.listed_at = Some(Instant::now());
     }
 
-    /// The background processes and background agents the host now lists.
+    /// The background processes and background agents the host now lists
+    /// for `session`, answering `list` or in a `changed` notification.
     pub fn set_background(
         &mut self,
+        session: &str,
         processes: Vec<BackgroundTerminal>,
         agents: Vec<BackgroundAgent>,
     ) {
         self.background_agents = agents;
         self.set_processes(processes);
+        self.listed_for = Some(session.to_string());
     }
 
-    /// Whether to ask the host for the background processes again: about
-    /// once a second while a turn runs, which may start one, or while one
-    /// is listed, which may exit.
-    pub fn list_due(&self, turn_running: bool) -> bool {
-        (turn_running || self.has_processes())
-            && self.listed_at.is_none_or(|at| at.elapsed() >= LIST_EVERY)
+    /// Whether to ask the host for `session`'s background work: once, when
+    /// the TUI comes to it. From then on the host says when it changes.
+    pub fn list_due(&self, session: &str) -> bool {
+        self.listed_for.as_deref() != Some(session)
+    }
+
+    /// Asked for `session`'s list, whatever the answer: a session the host
+    /// can't list (a sub-agent's, viewed) isn't asked again and again.
+    pub fn listed(&mut self, session: &str) {
+        self.listed_for = Some(session.to_string());
+    }
+
+    /// The connection to the host went: what it said before may be stale,
+    /// so the next session the TUI shows is listed again.
+    pub fn forget_listing(&mut self) {
+        self.listed_for = None;
     }
 
     /// Whether any background process is listed.
@@ -490,6 +503,7 @@ mod tests {
         let mut t = ChildActivityTracker::default();
         t.agent_started("call-1", "explore");
         t.set_background(
+            "s",
             vec![process(42, "cargo build", 8)],
             vec![BackgroundAgent {
                 agent_id: "a1b2".into(),
@@ -507,6 +521,7 @@ mod tests {
         assert_eq!(rows[1].activity.as_deref(), Some("write the tests"));
         assert!(rows[2].label.starts_with("process:"));
         t.set_background(
+            "s",
             Vec::new(),
             vec![BackgroundAgent {
                 agent_id: "a1b2".into(),
@@ -532,7 +547,7 @@ mod tests {
             t.has_processes(),
             "a background agent keeps the list polling"
         );
-        t.set_background(Vec::new(), Vec::new());
+        t.set_background("s", Vec::new(), Vec::new());
         assert!(!t.has_processes());
     }
 
@@ -568,18 +583,22 @@ mod tests {
         assert_eq!(total, 7);
     }
 
+    /// A session is listed once, when the TUI comes to it; its `changed`
+    /// notifications keep it current from then on, however long a process
+    /// runs. Another session, or a reconnect, is listed again.
     #[test]
-    fn processes_are_listed_again_each_second_while_a_turn_runs_or_one_is_listed() {
+    fn a_session_is_listed_once_and_then_kept_by_its_notifications() {
         let mut t = ChildActivityTracker::default();
-        assert!(!t.list_due(false));
-        assert!(t.list_due(true));
-        t.set_processes(vec![process(42, "sleep 30", 1)]);
-        assert!(!t.list_due(false) && !t.list_due(true));
-        t.listed_at = Some(Instant::now() - LIST_EVERY);
-        assert!(t.list_due(false));
-        t.set_processes(Vec::new());
-        t.listed_at = Some(Instant::now() - LIST_EVERY);
-        assert!(!t.list_due(false));
+        assert!(t.list_due("s1"));
+        t.set_background("s1", vec![process(42, "sleep 30", 1)], Vec::new());
+        assert!(!t.list_due("s1"), "listed again while a process runs");
+        t.set_background("s1", Vec::new(), Vec::new());
+        assert!(!t.list_due("s1"));
+        assert!(t.list_due("s2"), "another session needs its own list");
+        t.listed("s2");
+        assert!(!t.list_due("s2"));
+        t.forget_listing();
+        assert!(t.list_due("s2"), "a reconnect lists again");
     }
 
     #[test]
@@ -671,6 +690,7 @@ mod tests {
         assert!(!t.focus_panel(), "nothing to focus");
         t.agent_started("call-1", "explore");
         t.set_background(
+            "s",
             vec![process(42, "cargo build", 8)],
             vec![BackgroundAgent {
                 agent_id: "a1b2".into(),

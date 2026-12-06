@@ -468,8 +468,9 @@ npm start                 # build into out/ and open the app
   12,000-token baseline left out of the percentage) with Compact session;
   Changes (the files of the latest turn that changed something, opening
   the Changes pane); the goal (`session/goal/*`); what runs in the
-  background (`session/backgroundTerminals/list`, read again as items and
-  turns end) with Stop for each; and MCP servers
+  background (`session/backgroundTerminals/list` once as the session opens
+  or the connection comes back, then kept by its `changed`, `exited` and
+  `agentEnded` notifications) with Stop for each; and MCP servers
   (`mcpServerStatus/list`). A container query leaves the panel out of a
   pane under 820px. The title's menu (`SessionView.tsx`) has Rename, Fork
   (`session/fork` with the id alone: same folder and settings), the

@@ -478,10 +478,9 @@ impl TuiContext {
                         let ctx = self.context_left;
                         let mcp_info = self.mcp.status_bar();
                         // #1210: the overlay above the status bar shows what
-                        // the sub-agents and background processes do now. The
-                        // turn may start a process: the host is asked about
-                        // once a second.
-                        self.refresh_background(true).await;
+                        // the sub-agents and background processes do now:
+                        // the host says when the processes and agents change
+                        // (`session/backgroundTerminals/changed`).
                         let (child_activity_rows, child_activity_total) =
                             self.child_activity.build_rows();
                         let child_activity_hint = self.child_activity.hint();
@@ -634,15 +633,8 @@ impl TuiContext {
         // A thought not drawn yet goes in; the lookup row closes.
         self.renderer.end_turn(&mut self.scroll_buffer);
         // Its sub-agents ended with it; what it left running in the
-        // background stays listed.
+        // background stays listed, as the host's last `changed` has it.
         self.child_activity.clear_agents();
-        let requests = self.client.request_handle();
-        crate::tui_context::background::list_background(
-            &requests,
-            &self.session.id,
-            &mut self.child_activity,
-        )
-        .await;
         // The shared server can be reached again: the idle loop reconnects,
         // and says so. A host in this process is gone for good.
         let host_gone = host_stopped && self.backend == crate::backend::Backend::InProcess;

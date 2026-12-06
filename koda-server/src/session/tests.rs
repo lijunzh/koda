@@ -30,6 +30,7 @@ fn sink(
             settings: None,
             last_plan: None,
             last_diff: None,
+            last_background: None,
             turn_running: false,
             status: koda_protocol::session::SessionStatus::Idle,
             cut: false,

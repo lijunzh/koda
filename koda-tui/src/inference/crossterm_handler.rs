@@ -434,7 +434,7 @@ async fn handle_inference_key_inline(
                 }
                 if matches!(text.trim(), "/stop" | "/clean") {
                     textarea.set_text_clearing_elements("");
-                    stop.stop_background(scroll_buffer, child_activity).await;
+                    stop.stop_background(scroll_buffer).await;
                     return false;
                 }
                 // `/goal` runs mid-turn: an interrupt stops the turn, not

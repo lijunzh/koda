@@ -580,3 +580,42 @@ async fn x_on_a_sub_agents_row_stops_it_and_the_turn_goes_on() {
     })
     .await;
 }
+
+/// A background agent's row below the prompt comes and goes as the host
+/// says (`session/backgroundTerminals/changed`): the TUI lists the session
+/// once when it opens it and never asks again, as Claude Code's panel
+/// follows its `background_tasks_changed`. It asked every second before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_background_agents_row_comes_and_goes_as_the_host_says() {
+    let args = json!({"agent_name": "task", "prompt": "wait for go", "run_in_background": true});
+    let server = model_with_a_sub_agent(
+        vec![delegate(args)],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let tui = TestTui::start_on(server).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        // The hint row is there only while a background row is.
+        driver
+            .wait_for_screen_that(
+                |screen| {
+                    screen.contains("All done.")
+                        && !screen.contains(BUSY_PROMPT)
+                        && screen.contains("/stop to stop")
+                },
+                "list the agent once its turn has ended",
+            )
+            .await;
+        go(&driver);
+        driver
+            .wait_for_screen_that(
+                |screen| !screen.contains("/stop to stop") && !screen.contains(BUSY_PROMPT),
+                "drop the agent's row once it has finished",
+            )
+            .await;
+        driver
+    })
+    .await;
+}

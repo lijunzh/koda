@@ -149,7 +149,6 @@ pub async fn handle_slash_command(
                 &client.request_handle(),
                 &session.id,
                 buffer,
-                child_activity,
             )
             .await;
             SlashAction::Continue
