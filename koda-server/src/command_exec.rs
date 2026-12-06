@@ -716,6 +716,10 @@ mod tests {
         );
         let mut p = params(&["python3", "-c", &script]);
         p.sandbox_policy = None;
+        // A folder of its own: the shared temp folder is no project, and bwrap
+        // won't start where the paths it protects (`.git`) can't be bound.
+        let cwd = tempfile::tempdir().unwrap();
+        p.cwd = Some(cwd.path().display().to_string());
         let answer = execs.exec(p, send).await.unwrap();
         assert!(!answer.stdout.contains("connected"), "{answer:?}");
         // macOS refuses the connection; on Linux the command's network is
@@ -763,6 +767,7 @@ print('connected')";
             let (send, _) = collect();
             let mut p = params(&["python3", "-c", script]);
             p.sandbox_policy = None;
+            p.cwd = Some(home.path().display().to_string());
             let answer = execs.exec(p, send).await.unwrap();
             assert_eq!(
                 answer.stdout.contains("connected"),
