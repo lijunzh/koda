@@ -371,6 +371,13 @@ then fails with what it's missing.
 orb -m ubuntu bash -lc 'mkdir -p ~/.ssh ~/.aws ~/.config/koda/db && KODA_REQUIRE_SANDBOX=1 CARGO_TARGET_DIR=$HOME/koda-target cargo nextest run --workspace'
 ```
 
+With a sandbox, `Write` and `Edit` write through `koda-fs-worker` inside it.
+`koda` runs the worker itself; a test binary of another crate than
+`koda-sandbox` uses the `koda-fs-worker` Cargo built in the same profile
+folder, which `--workspace` builds. Running only `-p koda-core` or
+`-p koda-server`, build it first, so their writes don't fail or run an old
+one: `cargo build -p koda-sandbox --bins`.
+
 ## The desktop app
 
 `apps/desktop` is Koda's desktop app: a thin Electron shell around a React

@@ -158,9 +158,9 @@ pub struct ToolExecCtx<'a> {
     /// what `file_tools::read_file` and `file_tools::edit_file` do.
     pub read_cache: &'a crate::tools::FileReadCache,
 
-    /// Filesystem trait object — `LocalFileSystem` in production,
-    /// a fake in tests. Lives behind `Arc<dyn FileSystem>` on the
-    /// registry; tools only ever need a `&dyn` reference.
+    /// Filesystem trait object: the call's view, which reads in Koda's
+    /// process and writes through the kernel sandbox when there is one
+    /// (`tools::write_sandbox`); a fake in tests.
     pub fs: &'a dyn koda_sandbox::fs::FileSystem,
 
     /// Output caps — token-budget-derived limits for tool output

@@ -47,7 +47,7 @@ mod unix {
     #[tokio::test]
     async fn client_cleans_up_socket_on_drop() {
         let client = WorkerClient::spawn().await.expect("spawn");
-        let path = client.socket_path().to_path_buf();
+        let path = client.socket_path().expect("a socket worker").to_path_buf();
         assert!(path.exists());
         // `WorkerClient::Drop` is fully synchronous: it issues
         // `start_kill()` (a non-blocking syscall) and

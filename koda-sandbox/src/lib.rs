@@ -351,24 +351,54 @@ static HELPER_EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock
 /// `koda-sandbox-stage2` binary, which an install may not have: the
 /// release archives and `cargo install koda-cli` carry only `koda`.
 /// Without stage 2 a sandboxed command falls back to proxy variables only.
+///
+/// A first argument of [`worker::FS_WORKER_ARG1`] runs the filesystem
+/// worker the file tools write through inside the sandbox, and never
+/// returns either.
 pub fn dispatch_helpers() {
-    #[cfg(target_os = "linux")]
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_default();
+    let first = args.next();
+    #[cfg(unix)]
+    if first
+        .as_ref()
+        .is_some_and(|arg| arg == worker::FS_WORKER_ARG1)
     {
-        let mut args = std::env::args_os();
-        let program = args.next().unwrap_or_default();
-        if args.next().is_some_and(|arg| arg == stage2::STAGE2_ARG1) {
-            stage2::main(std::iter::once(program).chain(args).collect());
-        }
+        worker::main_stdio();
     }
+    #[cfg(target_os = "linux")]
+    if first.as_ref().is_some_and(|arg| arg == stage2::STAGE2_ARG1) {
+        stage2::main(std::iter::once(program).chain(args).collect());
+    }
+    let _ = (program, first);
     if let Ok(exe) = std::env::current_exe() {
         let _ = HELPER_EXE.set(exe);
     }
 }
 
 /// The executable recorded by [`dispatch_helpers`], if `main` called it.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn helper_exe() -> Option<&'static std::path::Path> {
     HELPER_EXE.get().map(std::path::PathBuf::as_path)
+}
+
+/// The Cargo profile directory (`target/debug/`) a test binary at `exe`
+/// was built under, where Cargo also builds the workspace's binaries.
+/// Cargo up to 1.99 runs test binaries from `target/debug/deps/`; Cargo
+/// 1.100 from `target/debug/build/<package>/<hash>/out/`. `None` for any
+/// other place, such as an installed `koda`, so the lookup never looks
+/// beyond those two layouts.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn cargo_profile_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = exe.parent()?;
+    let named = |dir: &std::path::Path, name: &str| dir.file_name().is_some_and(|n| n == name);
+    if named(parent, "deps") {
+        return parent.parent().map(std::path::Path::to_path_buf);
+    }
+    let build = parent.ancestors().nth(3)?;
+    (named(parent, "out") && named(build, "build"))
+        .then(|| build.parent().map(std::path::Path::to_path_buf))
+        .flatten()
 }
 
 /// Try to build a kernel-enforced (Phase 3c.1) bwrap command.
@@ -535,6 +565,27 @@ pub fn skip_test(why: impl std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test binary finds the profile directory under both of Cargo's
+    /// layouts; an installed binary finds none, so the lookup stays next
+    /// to it.
+    #[test]
+    fn cargo_profile_dir_knows_both_test_layouts_and_nothing_else() {
+        use std::path::{Path, PathBuf};
+        let dir = |exe: &str| cargo_profile_dir(Path::new(exe));
+        assert_eq!(
+            dir("/r/target/debug/deps/all-0a1b"),
+            Some(PathBuf::from("/r/target/debug"))
+        );
+        assert_eq!(
+            dir("/r/target/debug/build/koda-core/0a1b/out/all-0a1b"),
+            Some(PathBuf::from("/r/target/debug"))
+        );
+        assert_eq!(dir("/opt/homebrew/bin/koda"), None);
+        assert_eq!(dir("/usr/local/bin/koda"), None);
+        assert_eq!(dir("/r/target/debug/koda"), None);
+        assert_eq!(dir("/x/out/koda"), None);
+    }
 
     #[test]
     fn unsandboxed_runtime_produces_sh_command() {

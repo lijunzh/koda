@@ -1765,6 +1765,29 @@ user-facing mental-model doc).
   wait loop (`for i in $(seq 1 20); do …; sleep 1; done`) asked, and a
   headless run refused it. An eval task that polls a dev server failed 3 of
   3 that way.
+- **Write and Edit write inside the sandbox, as Codex's `apply_patch`
+  does (2026-12).** They checked the path in Koda's process
+  (`resolve_write_path`, `verify_mutation_safe`) and then wrote by name from
+  it, so a folder on the way swapped for a link after the check (a
+  background command can do that) took the write outside the project, to
+  `~/Library/LaunchAgents` say. The write now goes to a worker running
+  under the sandbox a command in the same mode gets, offline: `koda` itself
+  with `--koda-run-as-fs-worker`, as Codex runs its own binary as its
+  filesystem helper (`fs_helper.rs`, `fs_sandbox.rs`), so the kernel checks
+  every path the write touches when it touches it. The checks stay: the
+  symlink rule is what the user sees, and with no sandbox it is all there
+  is, as Codex writes directly when its sandbox is bypassed. A write the
+  person approved where the sandbox keeps commands out runs in a sandbox
+  widened with the file's folder, as Codex grants a patch the parents of
+  paths outside its writable roots, and where that still refuses (`.git`),
+  again outside the sandbox without asking again, as Codex retries an
+  approved call (`escalate_on_failure`). Two departures, both for cost and
+  neither visible to the user: one worker serves a session's writes under
+  one policy, where Codex starts a helper per request; and a sandboxed
+  write refused without that approval fails, where Codex would ask to retry
+  outside the sandbox. In Koda the approval comes before the call, from
+  where it writes, so a refusal there means the path changed under the
+  tool, which a retry outside would let through.
 - **Sandboxed shell env scrub** (#1228) — every `bash -c` tool call runs
   with a fixed env allowlist (locale, identity, `PATH`, tmpdir, proxy
   URLs + per-tool extras like `CARGO_HOME` for `cargo`). Secrets like

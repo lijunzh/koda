@@ -92,19 +92,44 @@ command can't rewrite history or the repository's config. `git status`,
 to run them outside it (see
 [When a command needs to leave the sandbox](#when-a-command-needs-to-leave-the-sandbox)).
 
-The in-process file tools (`Write`, `Edit`) enforce the
-same perimeter, plus the notes vault for a call you approved, via
+The file tools (`Write`, `Edit`) check the path first, against the
+same perimeter plus the notes vault for a call you approved, via
 `safe_resolve_path` (logical check) and
 `koda_sandbox::fs::verify_mutation_safe` (canonicalizing
 symlink-aware check). The two layer: the first rejects literal
 `../etc/passwd` style escapes, the second rejects symlink escapes
 (the final path component being a symlink to outside, or any
-parent directory being one).
+parent directory being one). In-project symlinks (e.g.
+`examples/latest -> v3/`) keep working; only links whose canonical target
+escapes every allowed root are rejected.
 
-The symlink check runs in-process, so it holds even when the
-kernel sandbox is unavailable. In-project symlinks (e.g. `examples/latest -> v3/`) keep working;
-only links whose canonical target escapes every allowed root are
-rejected.
+Then they write **inside the sandbox**, as Codex's `apply_patch` writes
+through its sandboxed filesystem helper. A check made in Koda's own process
+can't hold until the write: a background command could replace a folder on
+the way with a link to `~/Library/LaunchAgents` once the check had passed,
+and the write would follow it. So the write goes to a worker, `koda` itself
+started as `koda --koda-run-as-fs-worker`, that runs under the sandbox a
+command in the same mode gets (with the notes vault once you allowed it for
+the session), without network. The kernel checks each path the write
+touches as it touches it: the folders it creates, its temp file and the
+rename. One worker serves a session's writes under one policy, so a write
+costs a round trip to it, not a process start.
+
+- **A write you approved** where the sandbox keeps commands out (the notes
+  vault before an `s` answer, `.git`, `.koda/agents`, `.koda/skills`) runs
+  in a sandbox widened with the file's folder, its `.git` kept read-only,
+  as Codex grants an approved patch the folder of each file outside its
+  writable roots. Where that sandbox still refuses, as it does in `.git`,
+  the write runs again outside the sandbox without asking again, as Codex
+  retries a call you approved without its sandbox.
+- **A write nobody approved that the sandbox refuses** fails, saying the
+  sandbox refused it: a path that the checks let through but a command
+  can't write either, such as `/var/tmp`, or a folder on the way replaced
+  by a link.
+- **With no sandbox** (Linux without bwrap) the write runs in Koda's
+  process as before, as Codex writes directly when its sandbox is
+  bypassed; the symlink check above still holds, and every edit asks
+  first.
 
 ### Terminals
 

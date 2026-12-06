@@ -43,6 +43,7 @@ koda-cli's version, and its Rust API makes no semver promise of its own.
 | **Runaway / DoS commands** (`yes \| head -c 1G`, fork bombs) | Wall-time ceiling + output cap in shell tool | Per-trust resource limits in policy |
 | **Sub-agent privilege escalation** | `SandboxPolicy::compose` — child can only narrow parent | Anti-escalation tests pinned per field |
 | **Worker process compromise** | Crash-isolated `koda-fs-worker` per slot | Compromised worker can't take down the koda host |
+| **A write redirected after its check** (a folder on the way swapped for a link out of the project) | Koda's `Write`/`Edit` write through `koda-fs-worker` running inside the kernel sandbox (`WorkerClient::spawn_sandboxed`), as Codex's filesystem helper | The kernel checks every path the write touches when it touches it |
 
 ### What we explicitly do **not** defend against (out of scope)
 

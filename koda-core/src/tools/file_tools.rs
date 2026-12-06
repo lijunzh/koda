@@ -18,7 +18,9 @@
 //!
 //! All file paths resolve relative to the project root for relative inputs, or
 //! as-is for absolute inputs.  Read / List accept any reachable path;
-//! Write / Edit are restricted to the project root (see sandbox.md).
+//! Write / Edit are restricted to the project root (see sandbox.md), and
+//! write through the `fs` they are given, which the registry routes into
+//! the kernel sandbox (`super::write_sandbox`).
 
 use sha2::{Digest, Sha256};
 

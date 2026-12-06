@@ -466,7 +466,7 @@ pub fn stage2_binary_from(env_override: Option<&std::path::Path>) -> Result<Path
         return Ok(sibling);
     }
 
-    if let Some(profile) = cargo_profile_dir(&exe) {
+    if let Some(profile) = crate::cargo_profile_dir(&exe) {
         let cargo_built = profile.join("koda-sandbox-stage2");
         if cargo_built.exists() {
             return Ok(cargo_built);
@@ -477,24 +477,6 @@ pub fn stage2_binary_from(env_override: Option<&std::path::Path>) -> Result<Path
         "koda-sandbox-stage2 not found next to {}; set {STAGE2_BIN_ENV_KEY} to override",
         sibling.display()
     )
-}
-
-/// The Cargo profile directory (`target/debug/`) a test binary at `exe`
-/// was built under, where Cargo also builds the workspace's binaries.
-/// Cargo up to 1.99 runs test binaries from `target/debug/deps/`; Cargo
-/// 1.100 from `target/debug/build/<package>/<hash>/out/`. `None` for any
-/// other place, such as an installed `koda`, so the lookup never looks
-/// beyond those two layouts.
-fn cargo_profile_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    let parent = exe.parent()?;
-    let named = |dir: &std::path::Path, name: &str| dir.file_name().is_some_and(|n| n == name);
-    if named(parent, "deps") {
-        return parent.parent().map(std::path::Path::to_path_buf);
-    }
-    let build = parent.ancestors().nth(3)?;
-    (named(parent, "out") && named(build, "build"))
-        .then(|| build.parent().map(std::path::Path::to_path_buf))
-        .flatten()
 }
 
 /// Probe whether the bwrap backend is functional. Cached.
@@ -976,27 +958,6 @@ mod tests {
             stage2_command_from(Some(fake), None).unwrap(),
             Stage2Command::binary(fake.to_path_buf())
         );
-    }
-
-    /// A test binary finds the profile directory under both of Cargo's
-    /// layouts; an installed binary finds none, so the lookup stays next
-    /// to it.
-    #[test]
-    fn cargo_profile_dir_knows_both_test_layouts_and_nothing_else() {
-        use std::path::{Path, PathBuf};
-        let dir = |exe: &str| cargo_profile_dir(Path::new(exe));
-        assert_eq!(
-            dir("/r/target/debug/deps/all-0a1b"),
-            Some(PathBuf::from("/r/target/debug"))
-        );
-        assert_eq!(
-            dir("/r/target/debug/build/koda-core/0a1b/out/all-0a1b"),
-            Some(PathBuf::from("/r/target/debug"))
-        );
-        assert_eq!(dir("/opt/homebrew/bin/koda"), None);
-        assert_eq!(dir("/usr/local/bin/koda"), None);
-        assert_eq!(dir("/r/target/debug/koda"), None);
-        assert_eq!(dir("/x/out/koda"), None);
     }
 
     // ── Gap 1 of #1072: apply_git_config_deny ──────────────

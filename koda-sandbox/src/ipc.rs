@@ -45,13 +45,15 @@ use std::io;
 use std::path::PathBuf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Maximum size of a single IPC payload (1 MiB).
+/// Maximum size of a single IPC payload (32 MiB).
 ///
 /// Above this we fail the request rather than allocate unbounded —
 /// a hostile or buggy peer must not be able to OOM us by sending a
-/// length prefix of `u32::MAX`. File reads larger than this should be
-/// chunked at a higher layer (the file tools already cap output).
-pub const MAX_PAYLOAD_BYTES: usize = 1 << 20;
+/// length prefix of `u32::MAX`. Every Write and Edit goes through the
+/// worker when the sandbox is on, so a whole file has to fit: file
+/// contents travel as base64, which leaves room for files of about
+/// 24 MiB. It was 1 MiB while nothing wrote through the worker.
+pub const MAX_PAYLOAD_BYTES: usize = 32 << 20;
 
 /// Host → worker message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +82,10 @@ pub enum Request {
     Write {
         /// Absolute path to write.
         path: PathBuf,
-        /// Bytes to write (overwrites existing file).
+        /// Bytes to write (overwrites existing file). Base64 on the wire,
+        /// as Codex's filesystem helper sends file data: a JSON array of
+        /// numbers would take four times the bytes.
+        #[serde(with = "base64_bytes")]
         content: Vec<u8>,
     },
 
@@ -144,7 +149,9 @@ pub enum Response {
 
     /// Reply to [`Request::Read`].
     Read {
-        /// File contents (possibly truncated to `max_bytes`).
+        /// File contents (possibly truncated to `max_bytes`). Base64 on the
+        /// wire, as [`Request::Write`]'s.
+        #[serde(with = "base64_bytes")]
         content: Vec<u8>,
     },
 
@@ -209,8 +216,13 @@ pub enum ErrorCode {
     Unimplemented,
     /// Sandbox policy refused the operation.
     PolicyDenied,
-    /// `std::io::Error` flavor (file not found, permission denied, …).
+    /// `std::io::Error` flavor (file not found, …).
     Io,
+    /// The operating system refused the operation: permission denied, or a
+    /// read-only file system. In a worker that runs inside the kernel
+    /// sandbox, that is the sandbox refusing a path outside its writable
+    /// roots, which the host tells apart from other IO errors.
+    PermissionDenied,
     /// Payload exceeded [`MAX_PAYLOAD_BYTES`] or otherwise malformed.
     Protocol,
     /// Internal worker bug / panic guard. Should never appear in prod.
@@ -226,6 +238,22 @@ pub struct GrepMatch {
     pub line: usize,
     /// The full matching line, with no trailing newline.
     pub text: String,
+}
+
+/// Serde for file contents as a base64 string.
+mod base64_bytes {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        STANDARD.decode(text).map_err(serde::de::Error::custom)
+    }
 }
 
 // ── Framing ──────────────────────────────────────────────────────────────

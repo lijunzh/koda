@@ -1,0 +1,134 @@
+//! The worker inside the kernel sandbox ([`SandboxedFileSystem::spawn_in_sandbox`]),
+//! which Koda's `Write` and `Edit` write through: the kernel checks each
+//! path when the write touches it, so a folder swapped for a link out of the
+//! writable roots after Koda checked the path can't redirect the write.
+//!
+//! Folders outside the sandbox's writable roots live in Cargo's target
+//! folder (`CARGO_TARGET_TMPDIR`): the temp folders are writable roots.
+
+#![cfg(unix)]
+
+use koda_sandbox::fs::{FileSystem, SandboxedFileSystem, is_refused};
+use koda_sandbox::{PathPattern, SandboxPolicy};
+use std::path::Path;
+
+/// A sandbox here, and the worker binary Cargo built for these tests.
+fn ready() -> bool {
+    koda_sandbox::worker_client::set_worker_binary_for_tests(
+        env!("CARGO_BIN_EXE_koda-fs-worker").into(),
+    );
+    let report = koda_sandbox::current_runtime().check_dependencies();
+    if !report.available {
+        koda_sandbox::skip_test(format_args!("no sandbox backend ({})", report.backend));
+    }
+    report.available
+}
+
+/// The policy a project at `root` gets: write the project, nothing else
+/// besides the temp folders.
+fn project_policy(root: &Path) -> SandboxPolicy {
+    let mut policy = SandboxPolicy::strict_default();
+    policy.fs.allow_write = vec![PathPattern::from(root.canonicalize().unwrap())];
+    policy
+}
+
+/// A folder the sandbox can't write.
+fn outside() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+/// In the project the worker writes as Koda's process did: missing folders
+/// made, the content whole.
+#[tokio::test]
+async fn the_worker_writes_in_the_project() {
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &project_policy(project.path()))
+        .await
+        .unwrap();
+    let path = project.path().join("src/new/lib.rs");
+    assert_eq!(fs.write(&path, b"fn main() {}\n").await.unwrap(), 13);
+    assert_eq!(std::fs::read(&path).unwrap(), b"fn main() {}\n");
+    // One worker, many writes.
+    fs.write(&path, b"two\n").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+}
+
+/// A project folder that became a link out of the sandbox, as a background
+/// command can make one after Koda checked the path: the kernel refuses the
+/// write, and nothing lands at the link's target, not even the temp file.
+#[tokio::test]
+async fn a_folder_swapped_for_a_link_out_is_refused() {
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let outside = outside();
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &project_policy(project.path()))
+        .await
+        .unwrap();
+    // The folder was real when the worker started.
+    let folder = project.path().join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    fs.write(&folder.join("a.md"), b"before").await.unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &folder).unwrap();
+
+    let err = fs
+        .write(&folder.join("evil.plist"), b"<plist/>")
+        .await
+        .expect_err("a write through the link must be refused");
+    assert!(
+        is_refused(&err),
+        "refused by the sandbox, not another error: {err}"
+    );
+    let left: Vec<_> = std::fs::read_dir(outside.path()).unwrap().collect();
+    assert!(left.is_empty(), "nothing may land outside: {left:?}");
+}
+
+/// A policy widened with a folder, as for a write the person approved there,
+/// lets the worker write it; the project's own policy doesn't.
+#[tokio::test]
+async fn a_widened_policy_writes_its_folder() {
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let outside = outside();
+    let target = outside.path().join("note.md");
+
+    let narrow = project_policy(project.path());
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &narrow)
+        .await
+        .unwrap();
+    let err = fs.write(&target, b"x").await.unwrap_err();
+    assert!(is_refused(&err), "{err}");
+
+    let mut wide = narrow.clone();
+    wide.fs
+        .allow_write
+        .push(outside.path().canonicalize().unwrap().into());
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &wide)
+        .await
+        .unwrap();
+    fs.write(&target, b"approved").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved");
+}
+
+/// A file bigger than the old 1 MiB frame still makes it through.
+#[tokio::test]
+async fn a_large_file_fits() {
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &project_policy(project.path()))
+        .await
+        .unwrap();
+    let content = vec![b'x'; 8 << 20];
+    let path = project.path().join("big.txt");
+    fs.write(&path, &content).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 << 20);
+}
