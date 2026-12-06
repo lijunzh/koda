@@ -126,7 +126,8 @@ struct BgEntry {
     /// later commands can reach its servers (bwrap only).
     loopback_socket: Option<std::path::PathBuf>,
     /// The command's terminal, when it was started with `tty`: what
-    /// `WriteStdin` types into.
+    /// `WriteStdin` types into. Such a command leads its session, which a
+    /// stop kills whole ([`kill_command`]).
     terminal: Option<Arc<Terminal>>,
     /// What it printed, kept in memory as Codex keeps it: what `WriteStdin`
     /// reads and the exit notice quotes. `None` for a group taken over from
@@ -262,6 +263,32 @@ impl BgRegistry {
     /// Register a spawned child. `spawner` is the sub-agent invocation
     /// id (`None` for top-level). Returns the PID.
     pub fn insert(&self, pid: u32, command: String, child: Child, spawner: Option<u32>) -> u32 {
+        self.insert_entry(pid, command, child, spawner, None)
+    }
+
+    /// Register a child started with a terminal, which leads its session
+    /// ([`koda_sandbox::pty::attach`]), with that terminal: what `WriteStdin`
+    /// types into. The terminal comes in with the entry, so no stop finds
+    /// the entry without it and kills only the leader's group.
+    pub fn insert_with_terminal(
+        &self,
+        pid: u32,
+        command: String,
+        child: Child,
+        spawner: Option<u32>,
+        terminal: Arc<Terminal>,
+    ) -> u32 {
+        self.insert_entry(pid, command, child, spawner, Some(terminal))
+    }
+
+    fn insert_entry(
+        &self,
+        pid: u32,
+        command: String,
+        child: Child,
+        spawner: Option<u32>,
+        terminal: Option<Arc<Terminal>>,
+    ) -> u32 {
         self.inner.lock().unwrap().insert(
             pid,
             BgEntry {
@@ -274,7 +301,7 @@ impl BgRegistry {
                 spawner,
                 members: Vec::new(),
                 loopback_socket: None,
-                terminal: None,
+                terminal,
                 output: None,
                 exited_at: None,
                 reported: false,
@@ -415,7 +442,8 @@ impl BgRegistry {
                 .limit
                 .is_some_and(|limit| entry.started_at.elapsed() >= limit)
             {
-                if let Err(e) = kill_command(*group, entry.child.as_mut()) {
+                if let Err(e) = kill_command(*group, entry.child.as_mut(), entry.terminal.is_some())
+                {
                     tracing::warn!("BgRegistry: stopping PID {group} at its time limit: {e}");
                 }
                 entry.status = BgProcessStatus::Killed;
@@ -464,7 +492,7 @@ impl BgRegistry {
             return false;
         };
         if entry.status == BgProcessStatus::Running {
-            if let Err(e) = kill_command(pid, entry.child.as_mut()) {
+            if let Err(e) = kill_command(pid, entry.child.as_mut(), entry.terminal.is_some()) {
                 tracing::warn!("BgRegistry::kill: failed to SIGTERM PID {pid}: {e}");
             }
             entry.status = BgProcessStatus::Killed;
@@ -485,7 +513,7 @@ impl BgRegistry {
             return CancelOutcome::Forbidden;
         }
         if entry.status == BgProcessStatus::Running {
-            if let Err(e) = kill_command(pid, entry.child.as_mut()) {
+            if let Err(e) = kill_command(pid, entry.child.as_mut(), entry.terminal.is_some()) {
                 tracing::warn!("BgRegistry::kill_as_caller: SIGTERM PID {pid}: {e}");
             }
             entry.status = BgProcessStatus::Killed;
@@ -510,7 +538,7 @@ impl BgRegistry {
             if entry.status != BgProcessStatus::Running {
                 continue;
             }
-            if let Err(e) = kill_command(*group, entry.child.as_mut()) {
+            if let Err(e) = kill_command(*group, entry.child.as_mut(), entry.terminal.is_some()) {
                 tracing::warn!("BgRegistry::kill_all: failed to kill PID {group}: {e}");
             }
             entry.status = BgProcessStatus::Killed;
@@ -534,7 +562,8 @@ impl BgRegistry {
                 continue;
             }
             if entry.status == BgProcessStatus::Running {
-                if let Err(e) = kill_command(*group, entry.child.as_mut()) {
+                if let Err(e) = kill_command(*group, entry.child.as_mut(), entry.terminal.is_some())
+                {
                     tracing::warn!("BgRegistry::kill_for_spawner: SIGTERM PID {group}: {e}");
                 }
                 entry.status = BgProcessStatus::Killed;
@@ -553,8 +582,22 @@ impl BgRegistry {
 /// makes each command a process-group leader, so its group holds the
 /// command's children too (`npm run dev` and the server it runs). A child
 /// that doesn't lead a group has no group of that id, and only it dies.
-fn kill_command(group: u32, child: Option<&mut Child>) -> std::io::Result<()> {
-    koda_sandbox::process_group::kill_group(group);
+///
+/// A command with a terminal (`in_terminal`) leads a session of its own
+/// ([`koda_sandbox::pty::attach`]), and its group isn't all it started: a
+/// shell with job control (`bash -i`, `set -m`) moves itself and each job
+/// into a group of its own, so killing the leader's group left `sleep 600 &`
+/// running, for good, once Koda had stopped the command. Its whole session
+/// is killed instead, as closing a terminal hangs up its whole session and
+/// as the app's Terminal is closed (`command/exec`). Codex kills only the
+/// process group of a terminal command it stops (`RawPidTerminator` in its
+/// `utils/pty`), so its exec sessions leave such jobs running.
+fn kill_command(group: u32, child: Option<&mut Child>, in_terminal: bool) -> std::io::Result<()> {
+    if in_terminal {
+        koda_sandbox::process_group::kill_session(group);
+    } else {
+        koda_sandbox::process_group::kill_group(group);
+    }
     match child {
         // Already exited is fine: the group was the point.
         Some(child) => child.start_kill().or_else(|e| {
@@ -704,7 +747,9 @@ impl BgRegistry {
                         watch.over_cap().then_some(MonitorEnd::TooManyEvents)
                     };
                     if let Some(end) = end {
-                        if let Err(e) = kill_command(*pid, entry.child.as_mut()) {
+                        if let Err(e) =
+                            kill_command(*pid, entry.child.as_mut(), entry.terminal.is_some())
+                        {
                             tracing::warn!("BgRegistry: stopping monitor {pid}: {e}");
                         }
                         entry.status = BgProcessStatus::Killed;
@@ -791,13 +836,6 @@ impl BgRegistry {
         self.inner.lock().unwrap().values().any(|entry| {
             entry.spawner.is_none() && !entry.adopted && entry.status == BgProcessStatus::Running
         })
-    }
-
-    /// Record `pid`'s terminal, for `WriteStdin`.
-    pub fn set_terminal(&self, pid: u32, terminal: Arc<Terminal>) {
-        if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
-            entry.terminal = Some(terminal);
-        }
     }
 
     /// The output of background process `pid`, and its terminal if it was

@@ -254,3 +254,105 @@ async fn the_sandbox_opens_the_command_s_own_terminal() {
         .await;
     assert!(reply.output.contains("got s3"), "{}", reply.output);
 }
+
+/// Start, in a terminal, an interactive shell with a job: job control gives
+/// the job a process group of its own, out of the group of the command Koda
+/// started, as it does a server the model starts with `&` in `bash -i`. The
+/// command's PID and the job's, once the job runs in a group that isn't the
+/// command's, so a test can't pass by the job staying in it.
+async fn start_a_shell_with_a_job(registry: &koda_core::tools::ToolRegistry) -> (u32, u32) {
+    let start = registry
+        .execute(
+            "Bash",
+            &json!({"command": "bash --norc --noprofile -i -c \
+                                'sleep 600 & echo JOB=$!=BOJ; sleep 600'",
+                    "tty": true})
+            .to_string(),
+            None,
+            None,
+        )
+        .await;
+    assert!(start.success, "{}", start.output);
+    let pid = pid_of(&start.output);
+    let shown = shown_with(registry, &start.output, pid, "=BOJ").await;
+    let job: u32 = shown
+        .split("JOB=")
+        .nth(1)
+        .and_then(|rest| rest.split("=BOJ").next())
+        .and_then(|job| job.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no job PID in {shown}"));
+    let pid = u32::try_from(pid).unwrap();
+    let group = koda_sandbox::process_group::group_of(job);
+    assert!(
+        group.is_some() && group != Some(pid),
+        "the job should run in a group of its own, not {pid}'s: {group:?}"
+    );
+    (pid, job)
+}
+
+/// Wait up to 5 s for the session `pid` leads to be gone, the job's with it;
+/// what is left is killed before the test fails, so nothing outlives it.
+async fn assert_session_gone(pid: u32, job: u32) {
+    use koda_sandbox::process_group::{kill_session, process_alive, session_alive};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while session_alive(pid) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let left = session_alive(pid);
+    let job_left = process_alive(job);
+    kill_session(pid);
+    assert!(
+        !left,
+        "processes of {pid}'s session outlived its stop (its job {job} still there: {job_left})"
+    );
+}
+
+/// `TaskStop` of a command in a terminal stops its shell's jobs with it,
+/// though job control has put them in groups of their own: its whole
+/// session goes, as a terminal's close hangs up its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_stop_stops_a_terminal_commands_jobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = registry(tmp.path());
+    let (pid, job) = start_a_shell_with_a_job(&registry).await;
+    let stopped = registry
+        .execute(
+            "TaskStop",
+            &json!({"task_id": pid.to_string()}).to_string(),
+            None,
+            None,
+        )
+        .await;
+    assert!(stopped.success, "{}", stopped.output);
+    assert_session_gone(pid, job).await;
+}
+
+/// A session that closes stops its terminal commands' jobs too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_the_session_stops_a_terminal_commands_jobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = registry(tmp.path());
+    let (pid, job) = start_a_shell_with_a_job(&registry).await;
+    assert_eq!(registry.bg_registry.kill_all(), 1);
+    assert_session_gone(pid, job).await;
+}
+
+/// So does the time limit of a session nobody attends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_limit_stops_a_terminal_commands_jobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let registry = registry(tmp.path());
+    // Long enough for the shell to start its job on a busy runner.
+    registry
+        .bg_registry
+        .set_time_limit(Some(std::time::Duration::from_secs(5)));
+    let (pid, job) = start_a_shell_with_a_job(&registry).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while registry.bg_registry.status(pid)
+        == Some(koda_core::tools::bg_process::BgProcessStatus::Running)
+    {
+        assert!(std::time::Instant::now() < deadline, "never stopped");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_session_gone(pid, job).await;
+}

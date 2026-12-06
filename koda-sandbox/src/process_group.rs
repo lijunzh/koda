@@ -13,7 +13,9 @@
 //! the command a stdin that isn't one.
 //!
 //! A command that leaves the group on purpose (`setsid`, `set -m`) isn't
-//! reached.
+//! reached, except in a terminal: a command there leads a session of its
+//! own ([`crate::pty::attach`]), and [`kill_session`] kills every group in
+//! it. Only `setsid` leaves that.
 //!
 //! ## A group outlives its leader
 //!
@@ -316,6 +318,19 @@ pub fn kill_session(leader: u32) -> bool {
 #[cfg(not(unix))]
 pub fn kill_session(_leader: u32) -> bool {
     true
+}
+
+/// Whether any process of the session `leader` led hasn't died, as
+/// [`group_alive`] asks of a group: every group in it counts, and a process
+/// that died and isn't reaped yet doesn't.
+#[cfg(unix)]
+pub fn session_alive(leader: u32) -> bool {
+    leader != 0 && !session_members(leader).is_empty()
+}
+
+#[cfg(not(unix))]
+pub fn session_alive(_leader: u32) -> bool {
+    false
 }
 
 /// The processes of the session `leader` leads that haven't died, each with

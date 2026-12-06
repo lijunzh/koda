@@ -753,8 +753,10 @@ fn spawn_background(
         Egress::Unsandboxed => None,
     };
     // With a terminal, the command reads and writes it, and Koda reads its
-    // end; it also leads its own group, as `isolate` makes it. The sandbox
-    // opens that one terminal to it.
+    // end; it also leads its own session, and so its own group, as `isolate`
+    // makes it: the process spawned here (the sandbox's wrapper, whose
+    // command stays in its session) calls `setsid`. The sandbox opens that
+    // one terminal to it.
     let pty = if tty {
         let opened = koda_sandbox::pty::open()
             .and_then(|pty| koda_sandbox::pty::device_path(&pty.terminal).map(|path| (pty, path)))
@@ -803,7 +805,25 @@ fn spawn_background(
         .id()
         .ok_or_else(|| anyhow::anyhow!("Spawned process has no PID (already exited)"))?;
 
-    bg.insert(pid, command.to_string(), child, caller_spawner);
+    // A command with a terminal is registered with it, so that every stop
+    // kills its whole session from the start ([`BgRegistry::insert_with_terminal`]).
+    let terminal = match controller {
+        Some(controller) => match Terminal::start(controller, &output) {
+            Ok(terminal) => Some(Arc::new(terminal)),
+            Err(e) => {
+                koda_sandbox::process_group::kill_session(pid);
+                anyhow::bail!("Failed to read the terminal: {e}");
+            }
+        },
+        None => None,
+    };
+    let in_terminal = terminal.is_some();
+    match terminal {
+        Some(terminal) => {
+            bg.insert_with_terminal(pid, command.to_string(), child, caller_spawner, terminal)
+        }
+        None => bg.insert(pid, command.to_string(), child, caller_spawner),
+    };
     bg.set_output(pid, Arc::clone(&output));
     if let Some(socket) = serve {
         bg.set_loopback_socket(pid, socket);
@@ -821,12 +841,7 @@ fn spawn_background(
     } else {
         ""
     };
-    if let Some(controller) = controller {
-        let terminal = Arc::new(
-            Terminal::start(controller, &output)
-                .map_err(|e| anyhow::anyhow!("Failed to read the terminal: {e}"))?,
-        );
-        bg.set_terminal(pid, terminal);
+    if in_terminal {
         return Ok((
             format!(
                 "Background process started with a terminal.\n  PID:     {pid}\n  \
