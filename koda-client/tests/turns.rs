@@ -3573,6 +3573,222 @@ async fn background_processes_are_listed_and_stopped_through_the_client() {
     koda.client.shutdown().await;
 }
 
+/// A model for a session that starts a background command and then a
+/// background agent given `task`: the main agent's calls take `main` in
+/// order, and each of the agent's calls (its prompt holds `task`) gets
+/// what `agent` makes.
+async fn model_with_agent(
+    main: Vec<ResponseTemplate>,
+    task: &'static str,
+    agent: impl Fn() -> ResponseTemplate + Send + Sync + 'static,
+) -> FakeLlmServer {
+    use std::sync::Mutex;
+    let server = FakeLlmServer::spawn().await;
+    let queue = Mutex::new(std::collections::VecDeque::from(main));
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let the_agent_s = body["messages"].as_array().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .any(|m| m["role"] == "user" && m["content"].to_string().contains(task))
+            });
+            if the_agent_s {
+                return agent();
+            }
+            queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    server
+}
+
+impl Koda {
+    /// The session's background commands and agents, once its agent's
+    /// first run has its own session.
+    async fn background_with_agent_session(
+        &self,
+    ) -> koda_client::protocol::background::BackgroundTerminalsListResponse {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let listed = self
+                .client
+                .request::<methods::SessionBackgroundTerminalsList>(BackgroundTerminalsListParams {
+                    session_id: self.session.clone(),
+                })
+                .await
+                .unwrap();
+            if listed.agents.iter().all(|a| a.session_id.is_some()) && !listed.agents.is_empty() {
+                return listed;
+            }
+            assert!(Instant::now() < deadline, "no agent session: {listed:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// Whether process `pid` is still running (a zombie, killed and not yet
+/// reaped, isn't).
+fn process_running(pid: u32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+/// Closing a session stops its background agents and commands, as Codex's
+/// thread shutdown closes its spawned agents and terminates its background
+/// terminals. Up to 0.8.9 an agent's run went on unseen after its session
+/// closed, its model call answered and its edits made, since the run held
+/// the agents' table and the session's sink.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_session_stops_its_background_agents_and_commands() {
+    use koda_client::protocol::session::SessionReadParams;
+    const TASK: &str = "Take your time over the audit.";
+    const AGENT_THINKS: Duration = Duration::from_secs(2);
+    let answered = std::sync::atomic::AtomicBool::new(false);
+    let server = model_with_agent(
+        vec![
+            tool_call(
+                "call_1",
+                "Bash",
+                json!({"command": "sleep 300", "background": true}),
+            ),
+            tool_call(
+                "call_2",
+                "InvokeAgent",
+                json!({"agent_name": "task", "prompt": TASK, "run_in_background": true}),
+            ),
+            text("Started."),
+        ],
+        TASK,
+        // Its model is still thinking when the session closes; once it
+        // answers, the agent writes a file, unless it has been stopped.
+        move || {
+            if answered.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return text("Done.");
+            }
+            tool_call(
+                "call_a",
+                "Bash",
+                json!({"command": "printf late > late.txt"}),
+            )
+            .set_delay(AGENT_THINKS)
+        },
+    )
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.turn("Start a command and an agent in the background")
+        .await;
+    let messages = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&messages).status, TurnStatus::Completed);
+    let listed = koda.background_with_agent_session().await;
+    assert_eq!(listed.data.len(), 1, "{listed:?}");
+    let pid = listed.data[0].os_pid;
+    assert!(process_running(pid));
+    let agent_session = listed.agents[0].session_id.clone().unwrap();
+
+    let closed_at = Instant::now();
+    assert_eq!(
+        koda.unsubscribe().await,
+        SessionUnsubscribeStatus::Unsubscribed
+    );
+    // The agent's run ends at once, its turn stored as stopped, rather
+    // than when its model answers.
+    let read = || {
+        koda.client
+            .request::<methods::SessionRead>(SessionReadParams {
+                session_id: agent_session.clone(),
+                include_turns: true,
+            })
+    };
+    let agent_turn = loop {
+        let turn = read().await.unwrap().session.turns.pop();
+        if let Some(turn) = turn.filter(|turn| turn.status != TurnStatus::InProgress) {
+            break turn;
+        }
+        assert!(
+            closed_at.elapsed() < Duration::from_secs(5),
+            "the agent's run went on after its session closed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(agent_turn.status, TurnStatus::Interrupted);
+    assert!(
+        closed_at.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        closed_at.elapsed()
+    );
+    // Its command is killed too.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_running(pid) {
+        assert!(Instant::now() < deadline, "sleep {pid} still runs");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // And the agent never gets to act on its model's late answer.
+    tokio::time::sleep_until((closed_at + AGENT_THINKS * 2).into()).await;
+    assert!(
+        !koda.project.join("late.txt").exists(),
+        "the agent went on after its session closed"
+    );
+    koda.client.shutdown().await;
+}
+
+/// An approval a background agent is waiting on when its session closes is
+/// withdrawn (`serverRequest/resolved`), not left for an answer that can't
+/// reach anyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_session_withdraws_its_background_agent_s_approval() {
+    const TASK: &str = "Write the report file.";
+    let server = model_with_agent(
+        vec![
+            tool_call(
+                "call_1",
+                "InvokeAgent",
+                json!({"agent_name": "task", "prompt": TASK, "run_in_background": true}),
+            ),
+            text("Started."),
+        ],
+        TASK,
+        || asked_write("call_a", "report.txt"),
+    )
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.turn("Start an agent in the background").await;
+    let asked = loop {
+        let message = tokio::time::timeout(WAIT, koda.client.next_event())
+            .await
+            .expect("no approval")
+            .expect("the host stopped");
+        if let ServerEvent::Request(ServerRequest::ToolCallApproval { id, .. }) = message {
+            break id;
+        }
+    };
+
+    koda.unsubscribe().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let message = tokio::time::timeout_at(deadline.into(), koda.client.next_event())
+            .await
+            .expect("the agent's approval wasn't withdrawn")
+            .expect("the host stopped");
+        if let ServerEvent::Notification(ServerNotification::ServerRequestResolved(resolved)) =
+            &message
+            && resolved.request_id == asked
+        {
+            break;
+        }
+    }
+    assert!(!koda.project.join("report.txt").exists());
+    koda.client.shutdown().await;
+}
+
 /// `agent/list` names the sub-agents the model can call: Koda's own, the
 /// user's and the project's, a project's `.koda/agents/` winning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5105,6 +5321,56 @@ async fn a_session_resumed_by_id_alone_opens_in_its_own_folder() {
             })
             .await,
     );
+    assert!(
+        error.message.contains("no longer exists"),
+        "{}",
+        error.message
+    );
+    client.shutdown().await;
+}
+
+/// A fork made by id alone opens in the source's folder, as Codex's
+/// `thread/fork` takes the source thread's cwd, not in the host's: the
+/// desktop app forks and opens side chats (an ephemeral fork) by id, on a
+/// server started in the user's home. A source whose folder is gone is
+/// refused, as resume refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_by_id_alone_opens_in_the_source_s_folder() {
+    use koda_client::protocol::session::SessionForkParams;
+    let server = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = client(config(&server), &dir).await;
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = elsewhere.canonicalize().unwrap();
+    let started = client
+        .request::<methods::SessionStart>(SessionStartParams {
+            cwd: Some(elsewhere.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session;
+    let fork = |ephemeral: bool| {
+        client.request::<methods::SessionFork>(SessionForkParams {
+            session_id: started.id.clone(),
+            ephemeral,
+            ..Default::default()
+        })
+    };
+
+    for ephemeral in [false, true] {
+        let forked = fork(ephemeral).await.unwrap().session;
+        assert_eq!(
+            forked.cwd.as_deref(),
+            Some(elsewhere.to_str().unwrap()),
+            "ephemeral {ephemeral}: the fork opened outside the source's folder"
+        );
+        assert_eq!(forked.ephemeral, ephemeral);
+    }
+
+    std::fs::remove_dir(&elsewhere).unwrap();
+    let error = server_error(fork(false).await);
     assert!(
         error.message.contains("no longer exists"),
         "{}",

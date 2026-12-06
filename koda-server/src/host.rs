@@ -1662,7 +1662,7 @@ impl Host {
     /// of" its name, then open the copy as `session/resume` opens one, as
     /// Codex's `thread/fork` does. An open source first stores what it has
     /// sent, so the copy has everything its client has been told. The copy
-    /// belongs to this host's project, where it opens.
+    /// belongs to the folder it opens in: `cwd`, or the source's.
     async fn fork_session(
         &self,
         params: koda_protocol::session::SessionForkParams,
@@ -1678,10 +1678,20 @@ impl Host {
             .ok_or_else(|| invalid(format!("no session {:?}", params.session_id)))?;
         self.settle(&source.id).await;
         // The copy belongs to the folder it opens in: the one asked for, or
-        // the host's.
-        let root = match params.cwd.as_deref() {
-            Some(cwd) => session_folder(cwd)?,
-            None => self.context.project_root.clone(),
+        // else the source's own, as Codex's `thread/fork` takes the source
+        // thread's cwd and `session/resume` the session's. The desktop app
+        // forks and opens side chats by id alone, on a server started in
+        // the user's home, so the host's folder would put the copy there,
+        // with another folder's instructions and file tools. A worktree
+        // session's copy works in the same worktree, its recorded folder. A
+        // source too old to record a folder opens in the host's, as resume
+        // does.
+        let root = match params.cwd {
+            Some(cwd) => session_folder(&cwd)?,
+            None => match recorded_folder(&source.id, source.project_root.clone())? {
+                Some(folder) => session_folder(&folder)?,
+                None => self.context.project_root.clone(),
+            },
         };
         let name = fork_name(source.title.as_deref().or(source.preview.as_deref()));
         let id = self
@@ -2221,15 +2231,7 @@ impl Host {
             self.context.db.get_session(id).await.map_err(|e| {
                 ErrorObject::new(codes::INTERNAL_ERROR, format!("session {id}: {e:#}"))
             })?;
-        let Some(folder) = stored.and_then(|stored| stored.project_root) else {
-            return Ok(None);
-        };
-        if !Path::new(&folder).is_dir() {
-            return Err(invalid(format!(
-                "session {id}'s folder {folder} no longer exists; give a cwd to open it elsewhere"
-            )));
-        }
-        Ok(Some(folder))
+        recorded_folder(id, stored.and_then(|stored| stored.project_root))
     }
 
     /// Open a session: a new one, or the stored session `resume` names
@@ -2451,8 +2453,21 @@ impl Host {
     }
 }
 
-/// A fork's name: "Fork of" what the source is called, within a name's
-/// length, or "Fork" for a source with neither name nor prompt.
+/// Session `id`'s recorded `folder`, if it still exists: `None` when none
+/// was recorded, and a refusal when it is gone, rather than the server's
+/// folder in its place.
+fn recorded_folder(id: &str, folder: Option<String>) -> Result<Option<String>, ErrorObject> {
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    if !Path::new(&folder).is_dir() {
+        return Err(invalid(format!(
+            "session {id}'s folder {folder} no longer exists; give a cwd to open it elsewhere"
+        )));
+    }
+    Ok(Some(folder))
+}
+
 /// A session's folder as a client names it: absolute, an existing folder,
 /// without symlinks, as the host's own is.
 fn session_folder(cwd: &str) -> Result<PathBuf, ErrorObject> {
@@ -2518,6 +2533,8 @@ fn listed_folder(cwd: &str, host_folder: &Path, home: Option<&Path>) -> PathBuf 
     folder
 }
 
+/// A fork's name: "Fork of" what the source is called, within a name's
+/// length, or "Fork" for a source with neither name nor prompt.
 fn fork_name(source: Option<&str>) -> String {
     let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) else {
         return "Fork".to_string();

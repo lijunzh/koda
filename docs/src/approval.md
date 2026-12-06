@@ -108,8 +108,9 @@ rules. What would ask for the main agent asks for a sub-agent too, blocking or
 - **"Allow for session"** covers the whole session: a yes given to a sub-agent
   covers the main agent's same call, and the reverse.
 - A background agent can ask after the turn that started it has ended; the
-  request waits at the prompt. Several requests at once are shown one after
-  another.
+  request waits at the prompt, until the session closes, which stops the
+  agent and withdraws the request. Several requests at once are shown one
+  after another.
 - With nobody to ask (`koda exec`), Koda answers as it does for the main
   agent: what the sandbox holds goes ahead, destructive actions and leaving
   the sandbox are refused.

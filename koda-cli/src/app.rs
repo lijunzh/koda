@@ -1048,7 +1048,12 @@ pub(crate) async fn run() -> Result<()> {
         // An unknown id stops the run before its turn (`session_id`). A new
         // session is the host's to create.
         let on_session = worktree.as_ref().map(WorktreeSession::binder);
-        let exit_code = headless::run_headless(project_root, resume, fork, run, on_session).await?;
+        // A fork opens in its source's folder unless the run names one: its
+        // new checkout (`--worktree`), or `--project-root`.
+        let fork_cwd =
+            (fork && (worktree.is_some() || project_root_given)).then(|| project_root.clone());
+        let exit_code =
+            headless::run_headless(project_root, resume, fork, fork_cwd, run, on_session).await?;
         if let Some(worktree) = &worktree {
             worktree.kept_notice();
         }

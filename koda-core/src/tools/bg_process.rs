@@ -468,6 +468,30 @@ impl BgRegistry {
         CancelOutcome::Cancelled
     }
 
+    /// Kill every process still running, and whatever each started; how
+    /// many there were. For a session that is closing, as Codex terminates
+    /// a thread's background terminals when it shuts down: the registry's
+    /// drop does the same, but something still holding the session's agent
+    /// would keep it, and them, going.
+    pub fn kill_all(&self) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut count = 0;
+        for (group, entry) in guard.iter_mut() {
+            if entry.status != BgProcessStatus::Running {
+                continue;
+            }
+            if let Err(e) = kill_command(*group, entry.child.as_mut()) {
+                tracing::warn!("BgRegistry::kill_all: failed to kill PID {group}: {e}");
+            }
+            entry.status = BgProcessStatus::Killed;
+            count += 1;
+        }
+        count
+    }
+
     /// SIGTERM every still-running child whose `spawner` matches.
     /// Cleanup-on-exit hook for sub-agent exit (Model E). Returns
     /// the count of processes signalled. Idempotent.
@@ -907,20 +931,10 @@ impl Default for BgRegistry {
 }
 
 impl Drop for BgRegistry {
-    /// Best-effort SIGTERM all still-running tracked processes when
+    /// Best-effort kill of every still-running tracked process when
     /// the session ends.
     fn drop(&mut self) {
-        let mut guard = self.inner.lock().unwrap();
-        for (pid, entry) in guard.iter_mut() {
-            if entry.status != BgProcessStatus::Running {
-                continue;
-            }
-            if let Err(e) = kill_command(*pid, entry.child.as_mut()) {
-                tracing::warn!("BgRegistry drop: failed to kill PID {pid}: {e}");
-            } else {
-                tracing::debug!("BgRegistry drop: sent SIGTERM to PID {pid}");
-            }
-        }
+        self.kill_all();
     }
 }
 

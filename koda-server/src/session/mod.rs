@@ -657,6 +657,7 @@ pub(crate) async fn open(
     // Only where a suggestion is asked for does a turn keep its request.
     session.keeps_suggestion_request = suggests_prompts(&origin, &stored);
     sink.set_settings(settings);
+    let background = StopBackground(Arc::clone(&session.agent));
     Ok(OpenSession {
         session: described,
         commands: commands_tx,
@@ -687,6 +688,8 @@ pub(crate) async fn open(
             starts_memory_pass: starts_memory_pass(&origin, &stored),
             suggests_prompts: suggests_prompts(&origin, &stored),
             suggesting: None,
+            closing: Vec::new(),
+            _background: background,
             _writer: writer,
         },
         restored_usage,
@@ -739,24 +742,67 @@ pub(crate) struct SessionTask {
     /// The suggestion being asked for after the last turn: cancelled when
     /// the next one starts.
     suggesting: Option<tokio_util::sync::CancellationToken>,
+    /// Told once the session has closed: dropped when its background
+    /// agents have stopped, so a session deleted or archived after it
+    /// closes has nothing still writing to it.
+    closing: Vec<oneshot::Sender<()>>,
+    /// Stops the session's background agents and commands however the
+    /// task ends.
+    _background: StopBackground,
     /// This process's hold on the session, released once the task has
     /// ended and its turns are stored.
     _writer: koda_state::writer_lock::WriterLockGuard,
 }
 
+/// How long a closing session waits for its background agents' runs to
+/// end once told to stop, before stopping them where they stand: within
+/// the host's wait for the session to close.
+const AGENT_STOP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Stops a session's background agents and kills its background commands
+/// when dropped: the session task drops it as it ends, and also when the
+/// host cuts the task off or it fails, which skip the task's own wait for
+/// them ([`SessionTask::run`]). Neither the agents' table nor the agent's
+/// processes can be left to their own drop: a background run holds the
+/// table, and its events the session's sink, while it goes on.
+struct StopBackground(Arc<koda_core::agent::KodaAgent>);
+
+impl Drop for StopBackground {
+    fn drop(&mut self) {
+        let background = &self.0.tools.bg_registry;
+        background.agents().shut_down_now();
+        background.kill_all();
+    }
+}
+
 impl SessionTask {
-    /// Read commands until told to stop or the host is gone, then stop the
-    /// session's MCP servers.
     /// The session's sink, for ending its turn if its task fails.
     pub(crate) fn sink(&self) -> Arc<HostSink> {
         Arc::clone(&self.sink)
     }
 
+    /// Read commands until told to stop or the host is gone, then stop the
+    /// session's background agents and commands and its MCP servers.
     pub(crate) async fn run(mut self) {
         // Every line logged for this session, by the host or the engine,
         // carries its id: the log database files it under the session.
         let span = tracing::info_span!("session", session_id = %self.session.id);
         tracing::Instrument::instrument(self.serve(), span).await;
+        // Its background agents and commands end with it, as Codex's
+        // thread shutdown closes its spawned agents and terminates its
+        // background terminals: an agent left running would go on editing
+        // the folder unseen, and an approval it asked would wait forever.
+        // Its runs get a moment to stop, so each one's turn ends and is
+        // stored as interrupted.
+        let background = &self.session.agent.tools.bg_registry;
+        let stopped = background.agents().shut_down(AGENT_STOP).await;
+        let killed = background.kill_all();
+        if stopped + killed > 0 {
+            tracing::info!(
+                "session closed: stopped {stopped} background agent(s), {killed} command(s)"
+            );
+        }
+        self.closing.clear();
         if let Some(mcp) = &self.mcp {
             mcp.write().await.shutdown().await;
         }
@@ -893,7 +939,10 @@ impl SessionTask {
                     self.goal_request(request, reply).await;
                     Next::Idle
                 }
-                SessionCommand::Shutdown { .. } => return,
+                SessionCommand::Shutdown { done } => {
+                    self.closing.extend(done);
+                    return;
+                }
             };
             // A command answered between a goal's turns, such as a client
             // asking for the goal or the turn list, goes first; then the
@@ -1343,7 +1392,7 @@ impl SessionTask {
         // compaction runs once it has.
         let mut compact_next: Option<oneshot::Sender<Answer>> = None;
         let mut interrupts = Vec::new();
-        // Told when the turn has stopped: dropped as this returns.
+        // Told when the session has closed ([`SessionTask::run`]).
         let mut closing: Vec<oneshot::Sender<()>> = Vec::new();
         let mut keep_running = true;
         let Self {
@@ -1363,6 +1412,7 @@ impl SessionTask {
             turns,
             suggests_prompts,
             suggesting,
+            closing: closed,
             ..
         } = self;
         // For `session/name/set` during the turn, which holds the session.
@@ -1680,6 +1730,8 @@ impl SessionTask {
             config.max_context_tokens = tokens;
             config.model_settings.max_context_tokens = tokens;
         }
+        // Told once the session's background agents have stopped too.
+        closed.extend(closing);
         match compact_next {
             _ if !keep_running => Next::Stop,
             Some(reply) => Next::Compact(reply),
