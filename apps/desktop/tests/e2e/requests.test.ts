@@ -1,7 +1,7 @@
 // What Koda waits on you for, answered in the window, against a real
 // `koda serve` and a scripted model: an approval (yes, and no with what to
 // do instead) and the model's question.
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -83,6 +83,23 @@ describe.skipIf(!koda)('requests', () => {
     await card.getByRole('button', { name: 'Yes', exact: true }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(false);
+  });
+
+  it("saves a network host for good with Yes, and don't ask again", async () => {
+    // `.example` never resolves: the proxy asks, and once allowed the
+    // connection fails without leaving the machine.
+    const { page, notes } = await turn(
+      [{ tool: 'Bash', args: { command: 'curl -sS https://saved.example/ || true' } }, { text: 'Fetched.' }],
+      'Fetch it',
+    );
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    expect(await card.textContent()).toContain('saved.example');
+    await card.getByRole('button', { name: "Yes, and don't ask again for saved.example" }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Fetched.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('request').count()).toBe(0);
+    const config = path.join(path.dirname(path.dirname(notes)), 'koda', 'config.toml');
+    expect(readFileSync(config, 'utf8')).toMatch(/"saved\.example" = "allow"/);
   });
 
   it('refuses with what to do instead, which reaches the model', async () => {

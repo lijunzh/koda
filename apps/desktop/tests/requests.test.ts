@@ -118,6 +118,30 @@ describe('answers', () => {
     expect(answerRefusal(undefined, { decision: 'accept' })).toMatch(/no such request/);
   });
 
+  it("lets a network host's rule be saved for good only as the request proposed it", () => {
+    const network = {
+      method: 'item/toolCall/requestApproval',
+      params: {
+        allowForSession: true,
+        networkApprovalContext: { host: 'github.com', protocol: 'https' },
+        proposedNetworkPolicyAmendments: [
+          { host: 'github.com', action: 'allow' },
+          { host: 'github.com', action: 'deny' },
+        ],
+      },
+    };
+    const rule = (host: string, action: string) => ({
+      decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: { host, action } } },
+    });
+    expect(answerRefusal(network, rule('github.com', 'allow'))).toBeNull();
+    expect(answerRefusal(network, rule('GitHub.com', 'deny'))).toBeNull();
+    expect(answerRefusal(network, rule('evil.example', 'allow'))).toMatch(/doesn't offer/);
+    expect(answerRefusal(network, rule('github.com', 'block'))).toMatch(/doesn't offer/);
+    expect(answerRefusal(network, { decision: { applyNetworkPolicyAmendment: {} } })).toMatch(/not a network rule/);
+    // A request that proposes nothing, such as a command's approval.
+    expect(answerRefusal(approval(true), rule('github.com', 'allow'))).toMatch(/doesn't offer/);
+  });
+
   it('checks questions, the loop cap and MCP requests too', () => {
     expect(answerRefusal({ method: 'item/tool/requestUserInput', params: {} }, { answer: 'yes' })).toBeNull();
     expect(answerRefusal({ method: 'item/tool/requestUserInput', params: {} }, { answer: 3 })).not.toBeNull();
