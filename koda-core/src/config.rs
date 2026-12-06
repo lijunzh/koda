@@ -289,6 +289,16 @@ pub struct KodaConfig {
     /// folder: the session's instructions point at it, and a Write or Edit
     /// there asks first ([`crate::trust`]). `None` when unset.
     pub notes_vault: Option<PathBuf>,
+    /// `[sandbox] allow_local_binding`: this session's commands may use
+    /// every local port, both ways. Off by default, as Codex's and Claude
+    /// Code's. The session's own, as each Codex thread's sandbox comes from
+    /// its own config: one session opened with it doesn't turn it on, or
+    /// off, for another in the same server.
+    pub allow_local_binding: bool,
+    /// `[sandbox.network.domains]`: the hosts set to `"allow"` and to
+    /// `"deny"`, which the session's proxy adds to its list. The
+    /// session's own, as [`Self::allow_local_binding`].
+    pub network_domains: (Vec<String>, Vec<String>),
     /// Tokens one turn may spend (`turn_token_budget`); `None` for no
     /// limit. See [`crate::budget`].
     pub turn_token_budget: Option<u64>,
@@ -490,6 +500,8 @@ impl KodaConfig {
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
             notes_vault: None,
+            allow_local_binding: false,
+            network_domains: (Vec::new(), Vec::new()),
             turn_token_budget: None,
             max_web_searches_per_session:
                 crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,
@@ -927,6 +939,8 @@ impl KodaConfig {
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
             notes_vault: None,
+            allow_local_binding: false,
+            network_domains: (Vec::new(), Vec::new()),
             turn_token_budget: None,
             max_web_searches_per_session:
                 crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,

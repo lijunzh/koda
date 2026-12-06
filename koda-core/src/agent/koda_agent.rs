@@ -149,6 +149,7 @@ impl KodaAgent {
             config.max_context_tokens,
             config.trust,
         );
+        tools.set_local_binding(config.allow_local_binding);
         tools.max_goal_token_budget = config.max_goal_token_budget;
         // The session's `WebSearch` budget, as Claude Code's: it refills in
         // a session a person attends and not in one nobody does.

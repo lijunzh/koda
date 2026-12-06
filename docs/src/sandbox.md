@@ -337,7 +337,9 @@ as Codex keeps `allow_local_binding` in its config:
 allow_local_binding = true
 ```
 
-`-c sandbox.allow_local_binding=true` does the same for one run.
+`-c sandbox.allow_local_binding=true` does the same for one run. Each
+session keeps the value it opened with, as each Codex thread keeps its
+own config: changing the file reaches the sessions opened after.
 
 A command can then reach any server listening on your machine, such as a
 database or LM Studio, and accept connections on any port, from other

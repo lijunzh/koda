@@ -134,13 +134,6 @@ pub async fn launch(
             }),
     };
     let config_warnings = config_file::warnings(&args.config_file, &loaded);
-    // Commands any session starts may use local ports if the file says
-    // so; each new session takes the file again.
-    koda_core::sandbox::set_local_binding_configured(
-        loaded.config.sandbox.allow_local_binding.unwrap_or(false),
-    );
-    let (allowed, denied) = loaded.config.sandbox.network.split();
-    koda_core::sandbox::set_network_domains(allowed, denied);
     // Stored API keys reach the sessions through the environment; one
     // already set there wins.
     if let Err(e) = koda_core::keystore::inject_into_env(&db).await {
