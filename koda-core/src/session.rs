@@ -422,7 +422,10 @@ impl KodaSession {
                 base
             }
         }
-        .with_asker(agent.tools.network_approvals());
+        .with_asker(agent.tools.network_approvals())
+        // `[sandbox] allow_local_binding` lets the proxy reach loopback and
+        // private addresses too, as Codex's lets its proxy.
+        .with_local_binding(config.allow_local_binding);
         let proxy = match BuiltInProxy::new(filter.clone()).spawn().await {
             Ok(handle) => {
                 agent.tools.set_proxy_port(Some(handle.port));

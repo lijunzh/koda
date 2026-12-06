@@ -17,6 +17,10 @@
 //! - [`connect_upstream`] dispatches: `Direct` → raw `TcpStream`;
 //!   `HttpProxy` → dial the proxy and send our own CONNECT (no auth,
 //!   no MITM — we're acting as a transparent HTTP-tunnel intermediary).
+//!   A direct dial checks every address the name resolves to
+//!   ([`super::Filter::dial_allows`]), as Codex's
+//!   `TargetCheckedTcpConnector` does; the chained proxy resolves for
+//!   itself, as in Codex.
 //! - [`bypasses_proxy`] applies the NO_PROXY suffix rules so requests
 //!   to e.g. `pypi.ci.artifacts.walmart.com` skip the chained proxy
 //!   when NO_PROXY matches.
@@ -34,6 +38,7 @@
 //!   HTTP on a dedicated port. The `https://` scheme in HTTPS_PROXY is
 //!   accepted but treated identically to `http://`.
 
+use super::Filter;
 use anyhow::{Context, Result, anyhow};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -170,16 +175,35 @@ pub fn bypasses_proxy(target_host: &str, no_proxy: &[String]) -> bool {
 /// in roughly the same window as an unreachable target.
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A direct dial refused because every address `target` resolved to is
+/// loopback or private and the session may not reach it: Codex's
+/// `ResolvedTargetsDenied`. The proxies answer it as a refusal (`403`,
+/// SOCKS5 `0x02`), not as a failed connection.
+#[derive(Debug)]
+pub struct ResolvedTargetsDenied;
+
+impl std::fmt::Display for ResolvedTargetsDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("all resolved addresses were blocked by network policy")
+    }
+}
+
+impl std::error::Error for ResolvedTargetsDenied {}
+
 /// Dispatch a connection to `target` (`host:port` form, per RFC 9110
-/// §9.3.6) according to `cfg`.
+/// §9.3.6) according to `cfg`, after `filter` let it through.
 ///
 /// Returns a `TcpStream` wired straight to `target`'s server endpoint
 /// — callers can copy bytes through it without further protocol on
 /// either side. In `HttpProxy` mode the stream is the post-CONNECT
 /// tunnel; in `Direct` mode it's the raw socket to `target`.
-pub async fn connect_upstream(target: &str, cfg: &UpstreamConfig) -> Result<TcpStream> {
+pub async fn connect_upstream(
+    target: &str,
+    cfg: &UpstreamConfig,
+    filter: &Filter,
+) -> Result<TcpStream> {
     match cfg {
-        UpstreamConfig::Direct => connect_direct(target).await,
+        UpstreamConfig::Direct => connect_direct(target, filter).await,
         UpstreamConfig::HttpProxy {
             host,
             port,
@@ -187,19 +211,43 @@ pub async fn connect_upstream(target: &str, cfg: &UpstreamConfig) -> Result<TcpS
         } => {
             let target_host = target.rsplit_once(':').map(|(h, _)| h).unwrap_or(target);
             if bypasses_proxy(target_host, no_proxy) {
-                return connect_direct(target).await;
+                return connect_direct(target, filter).await;
             }
             connect_via_http_proxy(target, host, *port).await
         }
     }
 }
 
-async fn connect_direct(target: &str) -> Result<TcpStream> {
-    let stream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(target))
+/// Resolve `target` and connect to the first address that `filter` lets
+/// the proxy dial and that answers. Every address refused is
+/// [`ResolvedTargetsDenied`]; otherwise the last connection error.
+async fn connect_direct(target: &str, filter: &Filter) -> Result<TcpStream> {
+    let dial = async {
+        let addrs = tokio::net::lookup_host(target)
+            .await
+            .with_context(|| format!("resolve {target}"))?;
+        let mut refused = false;
+        let mut last_error = None;
+        for addr in addrs {
+            if !filter.dial_allows(target, addr.ip()) {
+                refused = true;
+                continue;
+            }
+            match TcpStream::connect(addr).await {
+                Ok(stream) => return Ok(stream),
+                Err(e) => last_error = Some(e),
+            }
+        }
+        match last_error {
+            Some(e) => Err(anyhow::Error::new(e)),
+            None if refused => Err(anyhow::Error::new(ResolvedTargetsDenied)),
+            None => Err(anyhow!("{target} resolved to no address")),
+        }
+    };
+    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, dial)
         .await
         .with_context(|| format!("upstream connect to {target} timed out"))?
-        .with_context(|| format!("upstream connect to {target} failed"))?;
-    Ok(stream)
+        .with_context(|| format!("upstream connect to {target} failed"))
 }
 
 /// Dial the corp proxy and send `CONNECT target HTTP/1.1\r\n\r\n`,
@@ -307,6 +355,56 @@ async fn read_proxy_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── connect_direct: the addresses a name resolves to ────────────────
+
+    /// A name allowed by a pattern that resolves to loopback is refused at
+    /// the dial, as Codex's `TargetCheckedTcpConnector` refuses it, as
+    /// after DNS rebinding; `allow_local_binding`, or the list naming the
+    /// name exactly, lets it connect.
+    #[tokio::test]
+    async fn a_name_resolving_to_loopback_is_refused_at_the_dial() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("localhost:{}", listener.local_addr().unwrap().port());
+        let pattern = Filter::new(["*.example.com"]).unwrap();
+
+        let err = connect_upstream(&target, &UpstreamConfig::Direct, &pattern)
+            .await
+            .expect_err("loopback refused");
+        assert!(err.is::<ResolvedTargetsDenied>(), "{err:#}");
+
+        for filter in [
+            pattern.clone().with_local_binding(true),
+            Filter::new(["localhost"]).unwrap(),
+        ] {
+            connect_upstream(&target, &UpstreamConfig::Direct, &filter)
+                .await
+                .unwrap_or_else(|e| panic!("{filter:?}: {e:#}"));
+        }
+    }
+
+    /// The decision at the dial: a public address always; a private one
+    /// only when it is the target itself and named, or with local binding.
+    #[test]
+    fn dial_allows_public_addresses_and_named_local_ones() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let list = Filter::new(["*.example.com", "10.0.0.5", "localhost"]).unwrap();
+        assert!(list.dial_allows("a.example.com:443", ip("93.184.216.34")));
+        assert!(!list.dial_allows("a.example.com:443", ip("127.0.0.1")));
+        assert!(!list.dial_allows("a.example.com:443", ip("192.168.1.10")));
+        assert!(!list.dial_allows("a.example.com:443", ip("::ffff:10.0.0.5")));
+        assert!(list.dial_allows("10.0.0.5:22", ip("10.0.0.5")));
+        assert!(!list.dial_allows("10.0.0.6:22", ip("10.0.0.6")));
+        assert!(list.dial_allows("localhost:8080", ip("::1")));
+        assert!(!list.dial_allows("localhost:8080", ip("10.0.0.5")));
+        assert!(
+            list.clone()
+                .with_local_binding(true)
+                .dial_allows("a.example.com:443", ip("127.0.0.1"))
+        );
+        let denied = list.with_domains::<&str>(&[], &["localhost"]).unwrap();
+        assert!(!denied.dial_allows("localhost:8080", ip("127.0.0.1")));
+    }
 
     // ── parse_proxy_url ─────────────────────────────────────────────────
 
