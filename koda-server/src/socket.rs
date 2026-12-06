@@ -13,9 +13,11 @@
 //!   session sends before its connection has the answer is held for it.
 //! - **A session outlives its client:** a connection that ends, or sends
 //!   `session/unsubscribe`, leaves the session open, and a running turn goes
-//!   on. Once a session has had no subscriber and no running turn for a
-//!   minute (`session_unload_delay_secs`, Codex's `thread_unload_delay_secs`),
-//!   Koda closes it, and its background work stops with it.
+//!   on, and so do its background agents and commands. Once a session has
+//!   had no subscriber and nothing going on (no running turn, no request
+//!   waiting, no background agent or command running) for a minute
+//!   (`session_unload_delay_secs`, Codex's `thread_unload_delay_secs`), Koda
+//!   closes it.
 //! - **Answers:** each request is answered on the connection that sent it;
 //!   a client's answer to a server request (an approval, a question) is taken
 //!   from any connection, and the first wins.
@@ -573,6 +575,10 @@ struct RouterState {
     /// clients hear its turns, as Codex subscribes a parent's connections
     /// to a new child thread.
     parents: HashMap<String, String>,
+    /// Sessions with no client that the host last said have background
+    /// agents or commands running ([`Router::unload_if_idle`]), which
+    /// stopping the server would cut short.
+    background: HashSet<String>,
 }
 
 /// What changes the list of sessions, which goes to every client, as Codex
@@ -604,6 +610,17 @@ impl RouterState {
         }
         self.live.remove(session);
         self.parents.retain(|_, parent| parent != session);
+        self.background.remove(session);
+    }
+
+    /// Whether `session` has nobody and nothing going on that the router
+    /// sees: no subscriber, no running turn and no request waiting for an
+    /// answer, as Codex counts a thread with a pending approval or question
+    /// as active. Its background work is the host's to say.
+    fn idle(&self, session: &str) -> bool {
+        self.subscribers.get(session).is_none_or(HashSet::is_empty)
+            && !self.running.contains(session)
+            && self.pending.get(session).is_none_or(Vec::is_empty)
     }
 }
 
@@ -723,6 +740,8 @@ impl Router {
                 .entry(session.clone())
                 .or_default()
                 .push((value["id"].clone(), line.clone()));
+            // Waiting on an answer keeps the session open, as a turn does.
+            *state.activity.entry(session.clone()).or_default() += 1;
             self.answer_no_after_wait(&mut state, &session, value["id"].clone());
         }
         if method == "serverRequest/resolved" {
@@ -806,7 +825,9 @@ impl Router {
         } else if value.get("id").is_some() {
             tracing::info!("koda serve: {method} waits for a client of session {session}");
         }
-        if method == "turn/completed" {
+        // The turn has ended, or the request been answered: once nothing
+        // else goes on, the unload delay starts from now.
+        if method == "turn/completed" || method == "serverRequest/resolved" {
             drop(state);
             self.unload_if_idle(&session);
         }
@@ -845,19 +866,15 @@ impl Router {
     }
 
     /// Why stopping now would lose something, if it would: a session with a
-    /// client, a running turn or a request waiting, or a client other than
-    /// `asking`. An open session with none of those is stored and opens
+    /// client, a running turn, a request waiting or background work the
+    /// host has said is running, or a client other than `asking`. An open session with none of those is stored and opens
     /// again as it was, as Claude Code's supervisor moves idle sessions over.
     fn busy_reason(&self, asking: Option<u64>) -> Option<String> {
         let state = self.lock();
-        let working = state.open.iter().find(|session| {
-            state.running.contains(*session)
-                || state
-                    .subscribers
-                    .get(*session)
-                    .is_some_and(|ids| !ids.is_empty())
-                || state.pending.get(*session).is_some_and(|p| !p.is_empty())
-        });
+        let working = state
+            .open
+            .iter()
+            .find(|session| !state.idle(session) || state.background.contains(*session));
         if let Some(session) = working {
             return Some(format!("session {session} is in use"));
         }
@@ -1017,31 +1034,67 @@ impl Router {
         }
     }
 
-    /// Close `session` after the unload delay if it still has no subscriber
-    /// and no running turn by then, as Codex unloads an idle thread.
+    /// Close `session` once it has been idle for the unload delay, as Codex
+    /// unloads a thread: no subscriber, no running turn, no request waiting
+    /// ([`RouterState::idle`]), and, asked of the host when the delay is up,
+    /// no background agent or command running and none with news for the
+    /// model. Each call starts the wait again, so the delay counts from
+    /// the last of these to end, as Codex's counts from the later of a
+    /// thread losing its last subscriber and becoming inactive. Background
+    /// work found running is Codex's `Busy` eviction: the session stays,
+    /// and is looked at again after another delay; its end usually starts a
+    /// turn that tells the model, whose end starts the wait sooner.
     fn unload_if_idle(self: &Arc<Self>, session: &str) {
-        fn idle(state: &RouterState, session: &str) -> bool {
-            state.subscribers.get(session).is_none_or(HashSet::is_empty)
-                && !state.running.contains(session)
-        }
         let seen = {
-            let state = self.lock();
-            if !idle(&state, session) {
+            let mut state = self.lock();
+            if !state.idle(session) {
                 return;
             }
-            state.activity.get(session).copied().unwrap_or_default()
+            let activity = state.activity.entry(session.to_string()).or_default();
+            *activity += 1;
+            *activity
         };
         let router = Arc::clone(self);
         let session = session.to_string();
         tokio::spawn(async move {
             tokio::time::sleep(router.unload_delay).await;
+            let current = |state: &RouterState| {
+                state.activity.get(&session).copied().unwrap_or_default() == seen
+                    && state.idle(&session)
+            };
+            if !current(&router.lock()) {
+                return;
+            }
+            // A background agent the user left running, or a command, goes
+            // on unseen: closing the session would stop it mid-run.
+            let (reply, busy) = oneshot::channel();
+            if router
+                .handle
+                .commands
+                .send(HostCommand::BackgroundWork {
+                    session_id: session.clone(),
+                    reply,
+                })
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let busy = busy.await.unwrap_or(false);
             {
                 let mut state = router.lock();
-                let unchanged = state.activity.get(&session).copied().unwrap_or_default() == seen;
-                if !unchanged || !idle(&state, &session) {
+                if !current(&state) {
                     return;
                 }
-                state.forget(&session);
+                if busy {
+                    state.background.insert(session.clone());
+                } else {
+                    state.forget(&session);
+                }
+            }
+            if busy {
+                router.unload_if_idle(&session);
+                return;
             }
             tracing::info!("koda serve: closing idle session {session}");
             if let Err(e) = router
@@ -1622,6 +1675,11 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                             let _ = done.send(());
                             break;
                         }
+                        // Only the server's own router asks this, of its host.
+                        Some(HostCommand::BackgroundWork { reply, .. }) => {
+                            let _ = reply.send(false);
+                            continue;
+                        }
                         // Only the server's own router joins a session.
                         Some(HostCommand::Join { reply, .. }) => {
                             let _ = reply.send(Err(ErrorObject::new(
@@ -1872,19 +1930,77 @@ mod tests {
     }
 
     fn router() -> Arc<Router> {
-        let (commands, _host) = tokio::sync::mpsc::channel(1);
-        Arc::new(Router {
+        router_unloading_after(Duration::from_secs(60)).0
+    }
+
+    /// A router that unloads after `unload_delay`, and what it asks its
+    /// host.
+    fn router_unloading_after(
+        unload_delay: Duration,
+    ) -> (Arc<Router>, tokio::sync::mpsc::Receiver<HostCommand>) {
+        let (commands, host) = tokio::sync::mpsc::channel(8);
+        let router = Arc::new(Router {
             state: Mutex::default(),
             handle: RequestHandle {
                 commands,
                 next_id: Arc::default(),
             },
-            unload_delay: Duration::from_secs(60),
+            unload_delay,
             approval_wait: Duration::from_secs(60),
             stopping: tokio::sync::watch::Sender::new(false),
             stop_requested: tokio::sync::Notify::new(),
             at_the_lock: std::sync::atomic::AtomicUsize::new(0),
-        })
+        });
+        (router, host)
+    }
+
+    /// A session with no client stays open while a request of its waits
+    /// for an answer, as Codex counts a thread waiting on an approval or a
+    /// question as active; once it is answered, the unload delay starts
+    /// and the host is asked about background work before it closes. A
+    /// session the host says has background work running stays, and is
+    /// asked about again after another delay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_waiting_request_or_background_work_keeps_a_session_open() {
+        let (router, mut host) = router_unloading_after(Duration::from_millis(50));
+        router.lock().open.insert("s".to_string());
+        router.deliver(
+            serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "item/toolCall/requestApproval",
+                "params": {"sessionId": "s"}})
+            .to_string(),
+        );
+        router.unload_if_idle("s");
+        let quiet = tokio::time::timeout(Duration::from_millis(300), host.recv()).await;
+        assert!(quiet.is_err(), "unloaded with a request waiting");
+        assert!(router.lock().open.contains("s"));
+
+        router.deliver(
+            serde_json::json!({"jsonrpc": "2.0", "method": "serverRequest/resolved",
+                "params": {"sessionId": "s", "requestId": 7}})
+            .to_string(),
+        );
+        async fn asked(
+            host: &mut tokio::sync::mpsc::Receiver<HostCommand>,
+        ) -> oneshot::Sender<bool> {
+            match tokio::time::timeout(Duration::from_secs(10), host.recv()).await {
+                Ok(Some(HostCommand::BackgroundWork { session_id, reply })) => {
+                    assert_eq!(session_id, "s");
+                    reply
+                }
+                _ => panic!("the host wasn't asked about background work"),
+            }
+        }
+        // Busy: it stays, and is asked about again.
+        asked(&mut host).await.send(true).unwrap();
+        asked(&mut host).await.send(false).unwrap();
+        // Idle: closed.
+        match tokio::time::timeout(Duration::from_secs(10), host.recv()).await {
+            Ok(Some(HostCommand::Request { request, .. })) => {
+                assert_eq!(request.method, "session/unsubscribe");
+            }
+            _ => panic!("the session wasn't closed"),
+        }
+        assert!(!router.lock().open.contains("s"));
     }
 
     /// A connection is counted among the server's clients before its

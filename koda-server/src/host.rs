@@ -227,6 +227,16 @@ pub(crate) enum HostCommand {
         token: u64,
         reply: oneshot::Sender<Result<(), ErrorObject>>,
     },
+    /// Whether open session `session_id` has background work going on: a
+    /// background agent or command running, or one's end not yet told to
+    /// the model, which starts a turn. `false` on `reply` for a session not
+    /// open here. The socket's router asks before it closes a session
+    /// nobody is using, as Codex's eviction of a running agent's thread
+    /// answers `Busy`.
+    BackgroundWork {
+        session_id: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// Stop every session and the host; say so on `done`.
     Shutdown { done: oneshot::Sender<()> },
 }
@@ -373,6 +383,13 @@ async fn run(
                                 .send(Err(invalid(format!("session {session_id} isn't open"))));
                         }
                     }
+                }
+                Some(HostCommand::BackgroundWork { session_id, reply }) => {
+                    let busy = host.agent(&session_id).is_ok_and(|agent| {
+                        let background = &agent.tools.bg_registry;
+                        background.any_working() || background.has_notices()
+                    });
+                    let _ = reply.send(busy);
                 }
                 Some(HostCommand::Shutdown { done }) => {
                     running.shutdown().await;

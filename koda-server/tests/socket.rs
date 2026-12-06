@@ -666,6 +666,178 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
     koda.stop().await;
 }
 
+/// A model whose main agent's calls take `main` in order and whose
+/// sub-agents' calls take `agent` in order, each then "(no more replies)".
+async fn model_with_agent(
+    main: Vec<ResponseTemplate>,
+    agent: Vec<ResponseTemplate>,
+) -> FakeLlmServer {
+    use koda_test_utils::network::Request;
+    use koda_test_utils::openai::is_sub_agent_request;
+    use std::sync::Mutex;
+    let server = FakeLlmServer::spawn().await;
+    let main = Mutex::new(VecDeque::from(main));
+    let agent = Mutex::new(VecDeque::from(agent));
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let queue = if is_sub_agent_request(&body) {
+                &agent
+            } else {
+                &main
+            };
+            queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    server
+}
+
+/// The model's call that starts a background agent given `prompt`.
+fn background_agent(prompt: &str) -> ResponseTemplate {
+    tool_call(
+        "call_agent",
+        "InvokeAgent",
+        json!({"agent_name": "task", "prompt": prompt, "run_in_background": true}),
+    )
+}
+
+/// What `session/list` says session `id` is doing.
+async fn status_of(client: &mut Client, id: &str) -> Value {
+    let listed = client.request("session/list", json!({})).await.unwrap();
+    listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .map(|s| s["status"].clone())
+        .unwrap_or_else(|| panic!("{id} isn't listed: {listed}"))
+}
+
+/// A session whose client has gone stays open while a background agent
+/// it started runs, as Codex keeps a thread whose agent is running (its
+/// eviction answers `Busy`), and closes once the agent is done and the
+/// unload delay has passed after that. Up to 0.8.9's #2035 the session
+/// closed after the delay, which since #2035 stops its background agents:
+/// switching sessions in the app stopped an agent the user had left
+/// running, its finish never told to the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_open_while_its_background_agent_runs() {
+    const AGENT_THINKS: Duration = Duration::from_secs(3);
+    const UNLOAD: Duration = Duration::from_millis(300);
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Audit done.").set_delay(AGENT_THINKS)],
+    )
+    .await;
+    let koda = Server::start(config(&server), UNLOAD).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+        )
+        .await
+        .unwrap();
+    client
+        .until(|l| l["method"] == "turn/completed" && session_of(l) == Some(session.as_str()))
+        .await;
+    let left = client
+        .request("session/unsubscribe", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    assert_eq!(left["status"], "unsubscribed");
+    let left_at = Instant::now();
+
+    // Well past the unload delay, the agent's model still thinking: open.
+    tokio::time::sleep(UNLOAD * 4).await;
+    let status = status_of(&mut client, &session).await;
+    assert_ne!(status["type"], "notLoaded", "closed under its agent");
+
+    // Once the agent is done, its finish is told to the model in a turn of
+    // the session's own, and then the session closes.
+    client
+        .until(|l| {
+            l["method"] == "session/status/changed"
+                && session_of(l) == Some(session.as_str())
+                && l["params"]["status"]["type"] == "notLoaded"
+        })
+        .await;
+    assert!(
+        left_at.elapsed() >= AGENT_THINKS - UNLOAD * 4,
+        "closed after {:?}",
+        left_at.elapsed()
+    );
+    let told = chat_requests(&server).await.iter().any(|body| {
+        !koda_test_utils::openai::is_sub_agent_request(body)
+            && body.to_string().contains("Audit done.")
+    });
+    assert!(told, "the agent's finish never reached the model");
+    koda.stop().await;
+}
+
+/// An approval a background agent asks while its session has no client
+/// waits for one, as Codex keeps a thread waiting on an approval loaded: a
+/// client that comes back after the unload delay is sent it and answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_agent_s_approval_waits_past_the_unload_delay() {
+    const UNLOAD: Duration = Duration::from_millis(300);
+    let server = model_with_agent(
+        vec![background_agent("Write the report."), text("Started.")],
+        vec![write_file("w1", "report.txt"), text("Written.")],
+    )
+    .await;
+    let koda = Server::start(config(&server), UNLOAD).await;
+    let mut first = Client::ready(&koda).await;
+    let session = first.start_session().await;
+    first
+        .request(
+            "turn/start",
+            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+        )
+        .await
+        .unwrap();
+    let asked = first.until_method("item/toolCall/requestApproval").await;
+    let request_id = asked.last().unwrap()["id"].clone();
+    drop(first);
+
+    tokio::time::sleep(UNLOAD * 4).await;
+    let mut second = Client::ready(&koda).await;
+    second
+        .request("session/resume", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    let resent = second.until_method("item/toolCall/requestApproval").await;
+    assert_eq!(resent.last().unwrap()["id"], request_id);
+    assert!(
+        resent.iter().all(|l| l["method"] != "session/started"),
+        "the session closed and was started again"
+    );
+    second
+        .answer(&request_id, json!({"decision": "accept"}))
+        .await;
+    let project = koda
+        .socket
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("project");
+    let deadline = Instant::now() + WAIT;
+    while !project.join("report.txt").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the agent never wrote its report"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    koda.stop().await;
+}
+
 /// Each connection sends `initialize` first, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_initializes_once_before_anything_else() {

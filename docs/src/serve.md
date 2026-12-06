@@ -647,12 +647,19 @@ and `nc -U ~/.config/koda/serve/koda.sock` is enough to try it.)
   its subscribers, and a message that belongs to no session goes to every
   connection.
 - **A session outlives its client.** A connection that closes, or sends
-  `session/unsubscribe`, leaves its sessions open, and a running turn goes on.
-  A session with no client and no running turn for a minute is closed, as
-  Codex unloads an idle thread, and its background commands and agents and
-  its goal stop with it. `session_unload_delay_secs` in the config file sets
-  how long, as Codex's `thread_unload_delay_secs` does; a server started by
-  the TUI still stops after ten minutes with no client and no work.
+  `session/unsubscribe`, leaves its sessions open, and a running turn goes on,
+  as do its background agents and commands. A session with no client and
+  nothing going on for a minute is closed, as Codex unloads an idle thread:
+  nothing going on is no running turn, no request waiting for an answer
+  (Codex's thread is active while it waits on an approval), and no
+  background agent or command running or with an end not yet told to the
+  model (Codex's eviction of a running agent's thread answers `Busy`). The
+  minute counts from when the last of these ended, and a session found with
+  background work running is looked at again a minute later. Its goal stops
+  when it closes. `session_unload_delay_secs` in the config file sets how
+  long, as Codex's `thread_unload_delay_secs` does; a server started by the
+  TUI still stops after ten minutes with no client and no work, background
+  work counted once the session's minute has passed.
 - **Attaching.** `session/resume` with the id of a session that's open
   attaches the client to it, as Codex's `thread/resume` subscribes to a loaded
   thread: the answer is the session as it runs, with its turns, and nothing
