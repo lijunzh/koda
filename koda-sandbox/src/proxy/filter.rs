@@ -127,6 +127,12 @@ pub struct Filter {
     denied: Vec<Pattern>,
     /// Who decides about a host off the list; `None` refuses it.
     asker: Option<std::sync::Arc<dyn HostAsker>>,
+    /// `[sandbox] allow_local_binding`: the proxy may reach loopback and
+    /// private addresses, as Codex's `allow_local_binding` lets its proxy.
+    /// Off, a name that resolves to one is refused at the dial
+    /// ([`Self::dial_allows`]), and `localhost` or a private IP goes through
+    /// only when the user's list names it exactly.
+    allow_local_binding: bool,
 }
 
 impl std::fmt::Debug for Filter {
@@ -135,6 +141,7 @@ impl std::fmt::Debug for Filter {
             .field("patterns", &self.patterns)
             .field("denied", &self.denied)
             .field("asks", &self.asker.is_some())
+            .field("allow_local_binding", &self.allow_local_binding)
             .finish()
     }
 }
@@ -157,6 +164,7 @@ impl Filter {
             patterns: out,
             denied: Vec::new(),
             asker: None,
+            allow_local_binding: false,
         })
     }
 
@@ -180,6 +188,12 @@ impl Filter {
         self
     }
 
+    /// The same list, with `[sandbox] allow_local_binding` set to `allow`.
+    pub fn with_local_binding(mut self, allow: bool) -> Self {
+        self.allow_local_binding = allow;
+        self
+    }
+
     /// Whether a connection to `host` (which may end in `:port`) on `port`
     /// goes through: on the list, or allowed by the asker. May wait for a
     /// person's answer, so call it outside any handshake timeout.
@@ -189,9 +203,18 @@ impl Filter {
     /// what `Host::parse` doesn't take before any rule or question: asked
     /// about, its "don't ask again" would be saved and read back as a
     /// pattern.
+    ///
+    /// `localhost` or a loopback or private IP, without
+    /// `allow_local_binding`, goes through only when the user's list names
+    /// it exactly, and is never asked about, as Codex's
+    /// `host_blocked_with_local_binding` decides.
     pub async fn decide(&self, host: &str, port: u16, protocol: NetworkProtocol) -> bool {
         if !is_valid_host(strip_port(host)) || self.denies(host) {
             return false;
+        }
+        let bare = host_only(host);
+        if !self.allow_local_binding && is_local_literal(&bare) {
+            return self.names_exactly(&bare);
         }
         if self.allows(host) {
             return true;
@@ -216,6 +239,35 @@ impl Filter {
     /// `true` iff the user's config denies `host`.
     pub fn denies(&self, host: &str) -> bool {
         matches_any(&self.denied, host)
+    }
+
+    /// Whether the proxy may dial `ip` for a connection to `host` (which may
+    /// end in `:port`) that [`Self::decide`] let through, as Codex's
+    /// `TargetCheckedStreamConnector` checks each address a name resolves
+    /// to. A public address always; a loopback or private one only with
+    /// `allow_local_binding`, or when `host` is that address itself (or
+    /// `localhost`, for a loopback one) and the list names it exactly. So
+    /// an allowed name that resolves to `127.0.0.1` or a LAN address, as
+    /// after DNS rebinding, reaches nothing local.
+    pub fn dial_allows(&self, host: &str, ip: std::net::IpAddr) -> bool {
+        if self.allow_local_binding || !crate::url_guard::is_non_public_ip(ip) {
+            return true;
+        }
+        let bare = host_only(host);
+        let is_target = match bare.parse::<std::net::IpAddr>() {
+            Ok(literal) => literal.to_canonical() == ip.to_canonical(),
+            Err(_) => bare == "localhost" && ip.is_loopback(),
+        };
+        is_target && self.names_exactly(&bare)
+    }
+
+    /// Whether an exact pattern on the list (not a wildcard) is `bare`.
+    fn names_exactly(&self, bare: &str) -> bool {
+        !self.denies(bare)
+            && self
+                .patterns
+                .iter()
+                .any(|p| matches!(p, Pattern::Exact(want) if want == bare))
     }
 
     /// Number of patterns. Useful for `tracing` and tests.
@@ -265,6 +317,29 @@ pub fn is_valid_host(host: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         })
+}
+
+/// `host` without its port, brackets or a trailing dot, lowercased:
+/// `[::1]:443` is `::1`, `Example.com.:443` is `example.com`.
+fn host_only(host: &str) -> String {
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map_or(rest, |(h, _)| h)
+    } else if host.parse::<std::net::IpAddr>().is_ok() {
+        host
+    } else {
+        strip_port(host)
+    };
+    bare.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// `localhost` or a loopback or private IP literal: Codex's
+/// `is_local_literal`. A name that only resolves to one is caught at the
+/// dial ([`Filter::dial_allows`]).
+fn is_local_literal(bare: &str) -> bool {
+    bare == "localhost"
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(crate::url_guard::is_non_public_ip)
 }
 
 /// Strip a `:port` suffix if present. Loopback IPv6 (`[::1]:443`) is

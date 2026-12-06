@@ -181,10 +181,18 @@ async fn handle_one(
     // the dispatch, including NO_PROXY bypass for hosts that the
     // user's environment marks as direct-routable.
     let upstream_addr = format!("{}:{}", target.host, target.port);
-    let dial = crate::proxy::upstream::connect_upstream(&upstream_addr, upstream).await;
+    let dial = crate::proxy::upstream::connect_upstream(&upstream_addr, upstream, filter).await;
 
     let upstream_sock = match dial {
         Ok(s) => s,
+        Err(e) if e.is::<crate::proxy::upstream::ResolvedTargetsDenied>() => {
+            debug!(
+                "socks5: blocked CONNECT {} (resolves to a local address)",
+                target.host
+            );
+            send_reply(&mut client, REP_NOT_ALLOWED, 0x03).await?;
+            return Ok(());
+        }
         Err(e) => {
             // The upstream layer wraps anyhow::Error around a root
             // cause that may be an `io::Error` (direct dial) or a

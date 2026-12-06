@@ -182,14 +182,20 @@ async fn handle_one(
     }
 
     // Allowed. Connect upstream and bridge.
-    let upstream_sock = match crate::proxy::upstream::connect_upstream(&target, upstream).await {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("proxy: upstream connect to {target} failed: {e:#}");
-            write_status(&mut client, 502, "Bad Gateway").await?;
-            return Ok(());
-        }
-    };
+    let upstream_sock =
+        match crate::proxy::upstream::connect_upstream(&target, upstream, filter).await {
+            Ok(s) => s,
+            Err(e) if e.is::<crate::proxy::upstream::ResolvedTargetsDenied>() => {
+                debug!("proxy: blocked CONNECT {target} (resolves to a local address)");
+                write_status(&mut client, 403, "Forbidden").await?;
+                return Ok(());
+            }
+            Err(e) => {
+                warn!("proxy: upstream connect to {target} failed: {e:#}");
+                write_status(&mut client, 502, "Bad Gateway").await?;
+                return Ok(());
+            }
+        };
 
     write_status(&mut client, 200, "Connection Established").await?;
 
@@ -414,7 +420,8 @@ mod tests {
 
     /// A host off the list is put to the asker, as Codex's managed proxy
     /// asks: a yes tunnels it, a no is a 403. A listed host isn't asked
-    /// about.
+    /// about. (With `allow_local_binding`, so the asker hears of the local
+    /// test server at all.)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unlisted_host_goes_to_the_asker() {
         let payload = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
@@ -426,7 +433,8 @@ mod tests {
             });
             let filter = Filter::new(["github.com"])
                 .unwrap()
-                .with_asker(asker.clone());
+                .with_asker(asker.clone())
+                .with_local_binding(true);
             let server = Server::bind(None, filter)
                 .await
                 .unwrap()
@@ -445,6 +453,40 @@ mod tests {
                     crate::proxy::NetworkProtocol::Https
                 )]
             );
+        }
+    }
+
+    /// A local address isn't asked about and is refused unless the list
+    /// names it exactly, as Codex's proxy without `allow_local_binding`:
+    /// `127.0.0.1` with a yes-saying asker is a 403 nobody was asked about;
+    /// `localhost`, named, tunnels.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_address_goes_through_only_when_named() {
+        let payload = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        for (listed, target, expected) in [
+            ("github.com", "127.0.0.1", "HTTP/1.1 403"),
+            ("github.com", "localhost", "HTTP/1.1 403"),
+            ("localhost", "localhost", "HTTP/1.1 200"),
+        ] {
+            let (up_port, _) = fake_upstream(payload).await;
+            let asker = std::sync::Arc::new(Asker {
+                yes: true,
+                asked: std::sync::Mutex::new(Vec::new()),
+            });
+            let filter = Filter::new([listed]).unwrap().with_asker(asker.clone());
+            let server = Server::bind(None, filter)
+                .await
+                .unwrap()
+                .with_upstream(crate::proxy::upstream::UpstreamConfig::Direct);
+            let proxy_port = server.port();
+            tokio::spawn(server.serve());
+
+            let (status, _) = do_connect(proxy_port, &format!("{target}:{up_port}")).await;
+            assert!(
+                status.starts_with(expected),
+                "{listed} {target}: {status:?}"
+            );
+            assert!(asker.asked.lock().unwrap().is_empty(), "{listed} {target}");
         }
     }
 

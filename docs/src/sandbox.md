@@ -366,6 +366,15 @@ can reach `github.com:22`. `~/.ssh` is readable (see "Credential
 protection"), though `SSH_AUTH_SOCK` is removed, so an agent's keys aren't
 offered. Plain `ssh` and `git` over SSH, which don't use the proxy, fail.
 
+The proxy never reaches your own machine or your network for a command,
+as Codex's proxy doesn't. It checks every address a host name resolves to
+when it connects, so an allowed name that points at `127.0.0.1` or a LAN
+address, such as one an attacker re-points after it was allowed, is
+refused (`403`). `localhost` or a private IP address goes through the
+proxy only when your config's `[sandbox.network.domains]` names it
+exactly (`"localhost" = "allow"`), and Koda never asks about one.
+`allow_local_binding`, below, lifts both rules.
+
 One exception: a command can connect to a `localhost` port that a server
 Koda started with `background: true` is listening on, so "start the dev
 server, then curl it" works without leaving the sandbox. Every other local
@@ -390,8 +399,9 @@ value each time a shell starts.
 
 A command can then reach any server listening on your machine, such as a
 database or LM Studio, and accept connections on any port, from other
-machines too if it listens on more than loopback. Connections beyond your
-machine still go only through Koda's proxy. It is off by default, as
+machines too if it listens on more than loopback, and the proxy connects
+to loopback and private addresses too. Connections beyond your machine
+still go only through Koda's proxy. It is off by default, as
 Codex's and Claude Code's `allow_local_binding` are, and only your own config
 file or `-c` can turn it on: Koda reads no project settings. On Linux each
 command has a loopback of its own that it can always use, so the setting
