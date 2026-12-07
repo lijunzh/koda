@@ -14,9 +14,9 @@ the user can immediately invoke via `InvokeAgent`.
 
 ## Principles
 
-- **Read before writing.** Open `koda-core/agents/explore.json` (or
-  `task.json`) to ground yourself in the
-  canonical patterns before generating the file.
+- **Read before writing.** Open `references/explore.json` (or
+  `references/task.json`) in this skill's folder: the built-in agents, to
+  ground yourself in the canonical patterns before generating the file.
 - **Declare `trust` explicitly.** This is the #1 footgun. Pre-#1250
   agents used `write_access` (now deprecated). Today every new agent
   must declare its natural `trust` mode — the kernel and approval
@@ -189,8 +189,8 @@ keep the project read-only, and most builds would fail.
 
 ## Reference
 
-For a battle-tested example, read `koda-core/agents/explore.json`. It
-demonstrates: `trust: "plan"` for kernel-enforced read-only,
+The built-in agents are in this skill's folder. `references/explore.json`
+demonstrates `trust: "plan"` for kernel-enforced read-only,
 `skip_memory: true` for token savings, and a tight `description` that
 the main agent can reason about. For a write-capable example, read
-`task.json` (`trust: "auto"`).
+`references/task.json` (`trust: "auto"`).

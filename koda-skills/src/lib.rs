@@ -26,8 +26,11 @@
 //!
 //! ## Built-in skills
 //!
-//! - **code-review** — structured code review with security focus
-//! - **security-audit** — OWASP-aligned security analysis
+//! `code-review`, `security-audit`, `simplify`, `debug`, `create-agent`,
+//! `create-skill` and `koda-docs`, embedded in the binary. As Codex writes its
+//! system skills to `$CODEX_HOME/skills/.system`, Koda writes their files to
+//! `<config>/skills/.system/` ([`install_builtin_skills`]), so each has a path
+//! and the files beside its `SKILL.md` can be read.
 //!
 //! ## Custom skills
 //!
@@ -42,7 +45,115 @@
 //! 3. Project-local skills (`.koda/skills/`)
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The built-in skills' files, by path under the skills folder: every
+/// `<name>/SKILL.md` and the files beside it.
+const BUILTIN_FILES: &[(&str, &str)] = &[
+    (
+        "code-review/SKILL.md",
+        include_str!("../skills/code-review/SKILL.md"),
+    ),
+    (
+        "security-audit/SKILL.md",
+        include_str!("../skills/security-audit/SKILL.md"),
+    ),
+    (
+        "simplify/SKILL.md",
+        include_str!("../skills/simplify/SKILL.md"),
+    ),
+    ("debug/SKILL.md", include_str!("../skills/debug/SKILL.md")),
+    (
+        "create-agent/SKILL.md",
+        include_str!("../skills/create-agent/SKILL.md"),
+    ),
+    (
+        "create-agent/references/explore.json",
+        include_str!("../skills/create-agent/references/explore.json"),
+    ),
+    (
+        "create-agent/references/task.json",
+        include_str!("../skills/create-agent/references/task.json"),
+    ),
+    (
+        "create-skill/SKILL.md",
+        include_str!("../skills/create-skill/SKILL.md"),
+    ),
+    (
+        "koda-docs/SKILL.md",
+        include_str!("../skills/koda-docs/SKILL.md"),
+    ),
+];
+
+/// The folder under `<config>/skills/` the built-in skills are written to,
+/// Codex's name for its own.
+const SYSTEM_SKILLS_DIR: &str = ".system";
+/// Names the files written there, so they're written again only when they
+/// change, as Codex's `.codex-system-skills.marker` does.
+const SYSTEM_SKILLS_MARKER: &str = ".koda-system-skills.marker";
+
+/// Write the built-in skills' files to `<koda_home>/skills/.system/` and
+/// return that folder, as Codex's `install_system_skills` writes its own to
+/// `$CODEX_HOME/skills/.system`. Nothing is written when the folder already
+/// holds this build's files. The files go to a folder of their own first and
+/// are renamed into place, so another Koda starting at the same time never
+/// reads half of them.
+pub fn install_builtin_skills(koda_home: &Path) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STAGING: AtomicU64 = AtomicU64::new(0);
+
+    let skills = koda_home.join("skills");
+    let dest = skills.join(SYSTEM_SKILLS_DIR);
+    let fingerprint = builtin_fingerprint();
+    let installed = |dest: &Path| {
+        std::fs::read_to_string(dest.join(SYSTEM_SKILLS_MARKER))
+            .is_ok_and(|marker| marker.trim() == fingerprint)
+    };
+    if installed(&dest) {
+        return Ok(dest);
+    }
+    let staging = skills.join(format!(
+        "{SYSTEM_SKILLS_DIR}.{}-{}.tmp",
+        std::process::id(),
+        STAGING.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        for (relative, contents) in BUILTIN_FILES {
+            let path = staging.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, contents)?;
+        }
+        std::fs::write(
+            staging.join(SYSTEM_SKILLS_MARKER),
+            format!("{fingerprint}\n"),
+        )?;
+        match std::fs::remove_dir_all(&dest) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        std::fs::rename(&staging, &dest)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&staging);
+        // Another Koda may have put the same files there first.
+        if installed(&dest) {
+            return Ok(dest);
+        }
+        return Err(e);
+    }
+    Ok(dest)
+}
+
+/// A hash of the built-in skills' paths and contents.
+fn builtin_fingerprint() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    "v1".hash(&mut hasher);
+    BUILTIN_FILES.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
 
 /// Metadata from a SKILL.md frontmatter.
 ///
@@ -83,7 +194,8 @@ pub struct SkillMeta {
     pub argument_hint: Option<String>,
     /// Where this skill was discovered.
     pub source: SkillSource,
-    /// Its `SKILL.md`; `None` for a built-in skill, which has no file.
+    /// Its `SKILL.md`; `None` for a built-in skill whose files couldn't be
+    /// written to `<config>/skills/.system/`, or were given no config folder.
     pub path: Option<std::path::PathBuf>,
 }
 
@@ -137,10 +249,25 @@ impl SkillRegistry {
     pub fn discover_in(project_root: &Path, koda_home: Option<&Path>) -> Self {
         let mut registry = Self::default();
 
-        // 1. Built-in skills (embedded at compile time)
+        // 1. Built-in skills (embedded at compile time), with their files
+        //    written out so each has a path, as Codex's system skills do.
         registry.load_builtin();
+        if let Some(config_dir) = koda_home {
+            match install_builtin_skills(config_dir) {
+                Ok(dir) => {
+                    for skill in registry.skills.values_mut() {
+                        skill.meta.path = Some(dir.join(&skill.meta.name).join("SKILL.md"));
+                    }
+                }
+                Err(e) => tracing::warn!(
+                    "couldn't write the built-in skills to {}: {e}",
+                    config_dir.join("skills").join(SYSTEM_SKILLS_DIR).display()
+                ),
+            }
+        }
 
-        // 2. User-global skills
+        // 2. User-global skills. `.system` holds no `SKILL.md` of its own, so
+        //    it isn't read as one.
         if let Some(config_dir) = koda_home {
             let user_dir = config_dir.join("skills");
             registry.load_directory(&user_dir, SkillSource::User);
@@ -153,30 +280,13 @@ impl SkillRegistry {
         registry
     }
 
-    /// Load built-in skills embedded at compile time.
+    /// Load built-in skills embedded at compile time, each under its
+    /// folder's name.
     fn load_builtin(&mut self) {
-        let builtins: &[(&str, &str)] = &[
-            (
-                "code-review",
-                include_str!("../skills/code-review/SKILL.md"),
-            ),
-            (
-                "security-audit",
-                include_str!("../skills/security-audit/SKILL.md"),
-            ),
-            ("simplify", include_str!("../skills/simplify/SKILL.md")),
-            ("debug", include_str!("../skills/debug/SKILL.md")),
-            (
-                "create-agent",
-                include_str!("../skills/create-agent/SKILL.md"),
-            ),
-            (
-                "create-skill",
-                include_str!("../skills/create-skill/SKILL.md"),
-            ),
-        ];
-
-        for (name, content) in builtins {
+        for (relative, content) in BUILTIN_FILES {
+            let Some(name) = relative.strip_suffix("/SKILL.md") else {
+                continue;
+            };
             if let Ok(skill) = parse_skill_md(content, SkillSource::BuiltIn) {
                 self.skills.insert(name.to_string(), skill);
             }
@@ -644,6 +754,129 @@ Do the review.
         assert!(registry.activate("debug").is_some());
         assert!(registry.activate("create-agent").is_some());
         assert!(registry.activate("create-skill").is_some());
+        assert!(registry.activate("koda-docs").is_some());
+    }
+
+    #[test]
+    fn each_built_in_skill_is_named_as_its_folder() {
+        let mut registry = SkillRegistry::default();
+        registry.load_builtin();
+        let folders: Vec<&str> = BUILTIN_FILES
+            .iter()
+            .filter_map(|(path, _)| path.strip_suffix("/SKILL.md"))
+            .collect();
+        assert_eq!(registry.len(), folders.len(), "every SKILL.md parses");
+        for folder in folders {
+            assert_eq!(registry.get(folder).unwrap().meta.name, folder);
+        }
+    }
+
+    #[test]
+    fn built_in_skills_are_written_to_disk_once_and_given_their_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = SkillRegistry::discover_in(project.path(), Some(home.path()));
+
+        let system = home.path().join("skills/.system");
+        for (relative, contents) in BUILTIN_FILES {
+            assert_eq!(
+                &std::fs::read_to_string(system.join(relative)).unwrap(),
+                contents
+            );
+        }
+        let review = registry.get("create-agent").unwrap();
+        assert_eq!(
+            review.meta.path.as_deref(),
+            Some(system.join("create-agent/SKILL.md").as_path())
+        );
+        assert!(mention_block(review).contains(".system/create-agent/SKILL.md</path>"));
+        assert!(
+            registry.errors().is_empty(),
+            "`.system` isn't read as a user skill"
+        );
+        assert_eq!(
+            registry.list().len(),
+            BUILTIN_FILES
+                .iter()
+                .filter(|(p, _)| p.ends_with("/SKILL.md"))
+                .count()
+        );
+
+        // The same build leaves them alone...
+        std::fs::write(system.join("left-alone"), "").unwrap();
+        install_builtin_skills(home.path()).unwrap();
+        assert!(system.join("left-alone").exists());
+        // ...and another build's are replaced whole.
+        std::fs::write(system.join(SYSTEM_SKILLS_MARKER), "another build\n").unwrap();
+        install_builtin_skills(home.path()).unwrap();
+        assert!(!system.join("left-alone").exists());
+        assert!(system.join("debug/SKILL.md").is_file());
+        let leftovers: Vec<_> = std::fs::read_dir(home.path().join("skills"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, [std::ffi::OsString::from(".system")]);
+    }
+
+    #[test]
+    fn built_in_skills_keep_working_when_they_cant_be_written() {
+        let home = tempfile::tempdir().unwrap();
+        // A file where the skills folder should be.
+        std::fs::write(home.path().join("skills"), "").unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let registry = SkillRegistry::discover_in(project.path(), Some(home.path()));
+        let debug = registry.get("debug").unwrap();
+        assert_eq!(debug.meta.path, None);
+        assert!(mention_block(debug).contains("<path>built-in</path>"));
+    }
+
+    /// The source tree's file, or `None` in a packaged crate, which has no
+    /// `docs/` or `koda-core/`.
+    fn repo_file(relative: &str) -> Option<String> {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(relative),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn create_agent_ships_the_built_in_agents_as_they_are() {
+        for name in ["explore", "task"] {
+            let Some(agent) = repo_file(&format!("koda-core/agents/{name}.json")) else {
+                return;
+            };
+            let shipped = BUILTIN_FILES
+                .iter()
+                .find(|(p, _)| *p == format!("create-agent/references/{name}.json"))
+                .unwrap()
+                .1;
+            assert_eq!(shipped, agent, "copy koda-core/agents/{name}.json again");
+        }
+    }
+
+    #[test]
+    fn koda_docs_lists_every_page_of_the_manual() {
+        let Some(summary) = repo_file("docs/src/SUMMARY.md") else {
+            return;
+        };
+        let pages =
+            |text: &str, prefix: &str, suffix: &str| -> std::collections::BTreeSet<String> {
+                text.split(prefix)
+                    .skip(1)
+                    .filter_map(|rest| rest.split_once(suffix).map(|(page, _)| page.to_string()))
+                    .collect()
+            };
+        let manual = pages(&summary, "](./", ".md)");
+        let mut registry = SkillRegistry::default();
+        registry.load_builtin();
+        let skill = &registry.get("koda-docs").unwrap().content;
+        let listed = pages(skill, "https://lijunzh.github.io/koda/", ".html");
+        assert_eq!(
+            listed, manual,
+            "koda-docs' pages and docs/src/SUMMARY.md differ"
+        );
     }
 
     /// Pin the create-agent + create-skill bundled skills so they don't get
@@ -689,9 +922,10 @@ Do the review.
             agent_body.contains("~/.config/koda/agents/"),
             "create-agent must document personal-scope path (~/.config/koda/, NOT ~/.koda/)"
         );
-        // Reference to a canonical example so the model can crib.
+        // Reference to a canonical example so the model can crib, one that
+        // ships beside the skill.
         assert!(
-            agent_body.contains("koda-core/agents/explore.json"),
+            agent_body.contains("references/explore.json"),
             "create-agent must point at a reference example"
         );
 
@@ -726,12 +960,15 @@ Do the review.
             skill_body.contains("~/.config/koda/skills/"),
             "create-skill must document personal-scope path"
         );
-        // Reference to a canonical example so the model can crib.
+        // Reference to a canonical example so the model can crib: a built-in
+        // skill beside it, never a path in Koda's source tree.
         assert!(
-            skill_body.contains("koda-skills/skills/code-review/SKILL.md")
-                || skill_body.contains("koda-skills/skills/debug/SKILL.md"),
+            skill_body.contains("../security-audit/SKILL.md"),
             "create-skill must point at a reference example"
         );
+        for body in [&agent_body, &skill_body] {
+            assert!(!body.contains("koda-skills/") && !body.contains("koda-core/"));
+        }
     }
 
     #[test]
@@ -796,15 +1033,18 @@ Do the review.
 
         let list = registry.list();
         let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
-        // Sorted alphabetically: code-review, create-agent, create-skill,
-        // debug, security-audit, simplify
-        assert!(list.len() >= 6);
-        assert_eq!(names[0], "code-review");
-        assert_eq!(names[1], "create-agent");
-        assert_eq!(names[2], "create-skill");
-        assert_eq!(names[3], "debug");
-        assert_eq!(names[4], "security-audit");
-        assert_eq!(names[5], "simplify");
+        assert_eq!(
+            names,
+            [
+                "code-review",
+                "create-agent",
+                "create-skill",
+                "debug",
+                "koda-docs",
+                "security-audit",
+                "simplify"
+            ]
+        );
     }
 
     #[test]

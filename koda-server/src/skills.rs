@@ -28,8 +28,7 @@ pub(crate) fn list(
     let data = cwds
         .into_iter()
         .map(|cwd| {
-            let mut registry = SkillRegistry::discover_in(&cwd, koda_home);
-            crate::builtin_skills::add_builtin_skills(&mut registry);
+            let registry = SkillRegistry::discover_in(&cwd, koda_home);
             entry(&cwd, &registry)
         })
         .collect();

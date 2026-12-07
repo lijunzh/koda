@@ -123,10 +123,16 @@ pub fn activate_skill(registry: &SkillRegistry, args: &serde_json::Value) -> Str
 
     match registry.get(name) {
         Some(skill) => {
-            let mut result = format!(
-                "Skill '{name}' activated. Follow these instructions:\n\n{}",
-                skill.content
-            );
+            let mut result = format!("Skill '{name}' activated.");
+            // As Codex's model reads a skill from its path, so the files the
+            // skill names can be found beside it.
+            if let Some(path) = &skill.meta.path {
+                result.push_str(&format!(
+                    " Its file is {}; read any file it names from that folder.",
+                    path.display()
+                ));
+            }
+            result.push_str(&format!(" Follow these instructions:\n\n{}", skill.content));
             if !skill.meta.allowed_tools.is_empty() {
                 result.push_str(&format!(
                     "\n\n[Skill scope: only use these tools: {}]",

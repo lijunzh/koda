@@ -108,6 +108,23 @@ Scope transitions are logged as info events (`🔒 scope activated` /
 2. `~/.config/koda/skills/` (global)
 3. Built-in skills bundled with the binary
 
+## Built-in skills
+
+| Skill | What it does |
+|---|---|
+| `code-review` | Reviews a change (uncommitted, a branch, a commit or a pull request) for bugs it introduces, ranked P0 to P3, as Codex's `review-agent` does. `/review` runs a review as a separate reviewer instead |
+| `security-audit` | Looks through the whole project for vulnerabilities and exposed secrets |
+| `simplify` | Reviews your changes for reuse, quality and efficiency, then fixes what it finds, as Claude Code's `/simplify` does |
+| `debug` | Diagnoses Koda itself: provider, model, keys, logs |
+| `create-agent`, `create-skill` | Write a new sub-agent or skill |
+| `koda-docs` | Answers questions about Koda from this manual |
+
+As Codex writes its own to `$CODEX_HOME/skills/.system`, Koda writes the
+built-in skills' files to `~/.config/koda/skills/.system/` when it starts,
+again only when a new version changes them, so each skill has a path and the
+files beside it (such as `create-agent`'s example agents) can be read.
+Editing a `SKILL.md` there doesn't change the skill: Koda sends its own copy.
+
 Project-local skills shadow global ones with the same name. Skills are found
 when Koda starts; restart it to pick up a new one. Clients list them with
 `skills/list`, as Codex's do.

@@ -4009,6 +4009,15 @@ async fn skills_list_names_each_skill_its_scope_and_the_files_that_failed() {
     let project = dir.path().join("project");
     let other = dir.path().join("other");
     let user_skills = koda_home(&dir).join("skills");
+    // Where the built-in skills are written, as Codex writes its system skills.
+    let system_skill = |name: &str| {
+        user_skills
+            .join(".system")
+            .join(name)
+            .join("SKILL.md")
+            .display()
+            .to_string()
+    };
     let project_skills = project.join(".koda/skills");
     skill(
         &user_skills,
@@ -4039,8 +4048,15 @@ async fn skills_list_names_each_skill_its_scope_and_the_files_that_failed() {
     let here = &listed[0];
     let find = |name: &str| here.skills.iter().find(|s| s.name == name).unwrap();
     assert_eq!(find("code-review").scope, SkillScope::System);
-    assert_eq!(find("code-review").path, None);
+    assert_eq!(
+        find("code-review").path.as_deref(),
+        Some(system_skill("code-review").as_str())
+    );
     assert_eq!(find("koda-docs").scope, SkillScope::System);
+    assert_eq!(
+        find("koda-docs").path.as_deref(),
+        Some(system_skill("koda-docs").as_str())
+    );
     assert_eq!(find("mine").scope, SkillScope::User);
     let ours_listed = find("ours");
     assert_eq!(ours_listed.scope, SkillScope::Repo);
