@@ -34,7 +34,7 @@ import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
 import { AgentsDialog } from './AgentsDialog';
 import { McpDialog } from './McpDialog';
-import { folderInstructionFile, NotesEditor } from './NotesEditor';
+import { folderInstructionFile } from './instructions';
 import { RewindPicker } from './Rewind';
 import {
   lastGoalCheck,
@@ -119,8 +119,6 @@ export function SessionView({
   // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
   const [mcpOpen, setMcpOpen] = useState<'list' | 'verbose' | null>(null);
   const [agentsOpen, setAgentsOpen] = useState(false);
-  // Koda's notes, open to edit (the Environment card's Memory, `/memory`).
-  const [notesOpen, setNotesOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
   const [filesOpen, setFilesOpen] = useState<{ path: string; at: number } | null>(null);
   /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
@@ -423,7 +421,6 @@ export function SessionView({
         instructionFile={instructionFile}
         onInstructions={openInFiles}
         onDraftInstructions={() => void draftInstructions()}
-        onMemory={() => setNotesOpen(true)}
       />
     );
 
@@ -485,21 +482,13 @@ export function SessionView({
         shown(rewind(target));
         return null;
       }
-      case 'memory': {
-        // `/memory add <text>` saves a note to the project's notes, `/memory
-        // global <text>` to yours, as the TUI's; alone, the notes to view
-        // and edit, as Claude Code's Memory.
-        const [word, ...rest] = args.split(/\s+/);
-        if (word === 'add' || word === 'global') {
-          const text = rest.join(' ').trim();
-          if (!text) return `Give /memory ${word} the note to save.`;
-          shown(call('session/memory/add', { sessionId: id, scope: word === 'add' ? 'project' : 'global', text }));
-          return null;
-        }
-        if (args) return 'Use /memory, /memory add <note> or /memory global <note>.';
-        setNotesOpen(true);
+      case 'memory':
+        // The folder's instruction file, opened in Files to edit, as Claude
+        // Code's /memory opens its memory file; with none, how to get one.
+        if (args) return '/memory takes no arguments.';
+        if (!instructionFile) return 'This folder has no instruction file: /init drafts one.';
+        openInFiles(instructionFile);
         return null;
-      }
       case 'agents':
         // The sub-agents the model can call, as Claude Code's /agents.
         setAgentsOpen(true);
@@ -640,7 +629,6 @@ export function SessionView({
 
   return (
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
-      {notesOpen && <NotesEditor sessionId={selected.id} onClose={() => setNotesOpen(false)} />}
       {agentsOpen && <AgentsDialog sessionId={selected.id} onClose={() => setAgentsOpen(false)} />}
       {mcpOpen && (
         <McpDialog sessionId={selected.id} startup={transcript?.mcp} verbose={mcpOpen === 'verbose'} onClose={() => setMcpOpen(null)} />

@@ -44,8 +44,6 @@
 # app heads its Changes pane), diffs against the fork point rather than the
 # remote branch's tip, and falls back to HEAD without a remote.
 "gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef added"
-"session/memory/add" = "Koda's memory notes, written by the user"
-"session/memory/write" = "Koda's memory notes edited whole by the user, as Claude Code's desktop app edits its auto memory; through the host's one locked notes writer. Codex's memories come only from its pipeline"
 "session/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
 "session/goal/held" = "Koda's goal: held after turns without progress"
 "session/goal/judged" = "Koda's goal: the judge's verdict on a turn"
@@ -151,12 +149,11 @@
 "UserInputParams.question" = "One question; Codex's requestUserInput takes questions (later)"
 "UserInputParams.options" = "One question's options"
 "UserInputResponse.answer" = "One answer"
-# Background terminals and memory: Koda's are broader than Codex's.
+# Background terminals: Koda's are broader than Codex's.
 "BackgroundTerminal.startedAt" = "When it started"
 "BackgroundTerminalsListResponse.agents" = "Background agents are listed beside background commands, as in Claude Code"
 "BackgroundTerminalsListResponse.waiting" = "Background agents waiting on an approval"
 "BackgroundTerminalsCleanResponse.terminated" = "How many were stopped; Codex's answer is empty"
-"SessionMemoryReadResponse.notes" = "Koda's memory is notes; Codex's thread/memory/read gives a summary"
 "SkillMetadata.userInvocable" = "Whether the user may invoke the skill, as Claude Code's user-invocable"
 
 [variants]

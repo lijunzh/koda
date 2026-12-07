@@ -191,13 +191,6 @@ fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
             Run,
             Run,
         ),
-        (
-            "memory write",
-            "MemoryWrite",
-            json!({"content": "remember this"}),
-            Contained,
-            Block,
-        ),
         // A fetch asks in Plan, as Claude Code asks; a preapproved
         // documentation site is read-only.
         (

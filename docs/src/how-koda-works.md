@@ -34,7 +34,7 @@ The model works through [tools](./tools.md):
 | Run commands | `Bash`, and `Cargo` for Rust projects |
 | The web | `WebFetch`, `WebSearch` |
 | Delegate | `InvokeAgent` (a [sub-agent](./agents.md) with its own context), `ListAgents` |
-| Remember | `MemoryRead`, `MemoryWrite`, `RecallContext` |
+| Look back | `RecallContext`, and `SearchSessions` and `ReadSession` for your other sessions |
 | Organise | `TodoWrite`, `AskUser`, and [skills](./skills.md) (`ListSkills`, `ActivateSkill`) |
 
 [MCP servers](./mcp.md) add their own tools beside these.
@@ -76,9 +76,6 @@ context and returns only its findings.
 - **Your project's instructions:** `AGENTS.md` (or `CLAUDE.md` if there is
   none) from the git root down to the folder you're in, after your own in
   `~/.config/koda/`. Keep them short; see [Memory](./memory.md).
-- **Koda's notes,** which the model writes with `MemoryWrite` when you ask it
-  to remember something. They are sent apart from the instructions, as
-  background that may be out of date.
 - **The skills available,** by name and description; the model loads one
   when it needs it.
 
@@ -107,6 +104,6 @@ every `koda` window joins, so a session goes on when its window closes.
 |---|---|
 | Settings | `~/.config/koda/config.toml` ([Configuration](./configuration.md)) |
 | Sessions, API keys, logs | `~/.config/koda/db/` |
-| Your instructions and Koda's notes | `~/.config/koda/AGENTS.md`, `~/.config/koda/memories/` |
+| Your instructions | `~/.config/koda/AGENTS.md` |
 | Your agents and skills | `~/.config/koda/agents/`, `~/.config/koda/skills/` |
 | A project's agents and skills | `.koda/agents/`, `.koda/skills/` |

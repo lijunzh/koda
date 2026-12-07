@@ -1113,9 +1113,8 @@ pub struct InferenceContext<'a> {
     pub session_id: &'a str,
     /// System prompt for this session.
     pub system_prompt: &'a str,
-    /// What opens the first user message: the instruction files' block and
-    /// the block of Koda's notes, as [`crate::prompt::memory_context`] made
-    /// them. `None` when there is neither.
+    /// What opens the first user message: the instruction files' block, as
+    /// [`crate::prompt::memory_context`] made it. `None` when there are none.
     pub memory_context: Option<&'a str>,
     /// Git context taken once per session, so the prompt prefix stays stable.
     pub git_snapshot: &'a crate::git::GitSnapshot,

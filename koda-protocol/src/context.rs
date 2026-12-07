@@ -45,7 +45,7 @@ pub struct ContextBreakdown {
     pub categories: ContextCategories,
     /// The MCP tools the request offers, loaded or deferred, largest first.
     pub mcp_tools: Vec<ContextItem>,
-    /// The instruction and notes files the request carries, in its order.
+    /// The instruction files the request carries, in its order.
     pub memory_files: Vec<ContextItem>,
     /// The input tokens the provider counted on the session's latest model
     /// call whose request was measured, if there is one: what the
@@ -70,7 +70,7 @@ pub struct ContextCategories {
     pub system_prompt: u64,
     /// The system prompt's list of skills.
     pub skills: u64,
-    /// The instruction files and Koda's notes, as the request carries them.
+    /// The instruction files, as the request carries them.
     pub memory_files: u64,
     /// What connected MCP servers ask the model to know.
     pub mcp_server_instructions: u64,

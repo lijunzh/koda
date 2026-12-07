@@ -166,7 +166,6 @@ impl SkillRegistry {
             ),
             ("simplify", include_str!("../skills/simplify/SKILL.md")),
             ("debug", include_str!("../skills/debug/SKILL.md")),
-            ("remember", include_str!("../skills/remember/SKILL.md")),
             (
                 "create-agent",
                 include_str!("../skills/create-agent/SKILL.md"),
@@ -640,7 +639,6 @@ Do the review.
         assert!(registry.activate("security-audit").is_some());
         assert!(registry.activate("simplify").is_some());
         assert!(registry.activate("debug").is_some());
-        assert!(registry.activate("remember").is_some());
         assert!(registry.activate("create-agent").is_some());
         assert!(registry.activate("create-skill").is_some());
     }
@@ -739,7 +737,7 @@ Do the review.
         registry.load_builtin();
 
         let results = registry.search("review");
-        // code-review, simplify, and remember all contain "review" in their metadata
+        // code-review and simplify both contain "review" in their metadata
         assert!(!results.is_empty());
         assert!(results.iter().any(|s| s.name == "code-review"));
 
@@ -796,15 +794,14 @@ Do the review.
         let list = registry.list();
         let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
         // Sorted alphabetically: code-review, create-agent, create-skill,
-        // debug, remember, security-audit, simplify
-        assert!(list.len() >= 7);
+        // debug, security-audit, simplify
+        assert!(list.len() >= 6);
         assert_eq!(names[0], "code-review");
         assert_eq!(names[1], "create-agent");
         assert_eq!(names[2], "create-skill");
         assert_eq!(names[3], "debug");
-        assert_eq!(names[4], "remember");
-        assert_eq!(names[5], "security-audit");
-        assert_eq!(names[6], "simplify");
+        assert_eq!(names[4], "security-audit");
+        assert_eq!(names[5], "simplify");
     }
 
     #[test]

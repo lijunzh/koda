@@ -770,34 +770,6 @@ impl Host {
                 )));
                 return;
             }
-            ClientRequest::SessionMemoryRead { params, .. } => {
-                let notes = self
-                    .project_root(&params.session_id)
-                    .and_then(|root| crate::memory::read(self.koda_home(), &root));
-                let _ = reply.send(notes.and_then(to_json));
-                return;
-            }
-            ClientRequest::SessionMemoryAdd { params, .. } => {
-                let added = match self.project_root(&params.session_id) {
-                    Ok(root) => {
-                        crate::memory::add(self.koda_home(), root, params.scope, params.text).await
-                    }
-                    Err(e) => Err(e),
-                };
-                let _ = reply.send(added.and_then(to_json));
-                return;
-            }
-            ClientRequest::SessionMemoryWrite { params, .. } => {
-                let written = match self.project_root(&params.session_id) {
-                    Ok(root) => {
-                        crate::memory::write(self.koda_home(), root, params.scope, params.text)
-                            .await
-                    }
-                    Err(e) => Err(e),
-                };
-                let _ = reply.send(written.and_then(to_json));
-                return;
-            }
             ClientRequest::SessionBackgroundTerminalsList { params, .. } => {
                 let listed = self
                     .agent(&params.session_id)
@@ -1080,15 +1052,8 @@ impl Host {
         }
     }
 
-    /// `mcpServerStatus/list`: a session's servers, or without one the
-    /// configured servers, none started.
-    /// The project an open session works in.
-    fn project_root(&self, id: &str) -> Result<PathBuf, ErrorObject> {
-        self.open_handles(id).map(|handles| handles.project_root)
-    }
-
     /// The host's folder ([`koda_core::config::KodaConfig::koda_home`]):
-    /// where its config file and database are, and so the notes, skills and
+    /// where its config file and database are, and so the skills and
     /// worktrees its sessions use.
     fn koda_home(&self) -> Option<&Path> {
         self.context.config.koda_home.as_deref()

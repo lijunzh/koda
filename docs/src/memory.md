@@ -1,8 +1,9 @@
 # Memory
 
-Koda sends two kinds of memory with every request for a project, each in a
-block of its own: the instruction files you write, which it follows, and the
-notes Koda keeps for itself, which it treats as background.
+Koda sends the instruction files you write with every request for a
+project, and the model follows them. Koda keeps no notes of its own: as in
+Codex, the model has no tool to save them. What should be remembered goes in
+an instruction file.
 
 **Instruction files.** `AGENTS.md`, the file Codex, Qwen Code and most
 other agents read. Koda reads one per folder, from the git root down to the
@@ -14,61 +15,39 @@ project, root first:
 
 A folder with both `AGENTS.md` and `CLAUDE.md` gives Koda only `AGENTS.md`.
 Your own instructions for every project go in `~/.config/koda/AGENTS.md`
-(`$XDG_CONFIG_HOME/koda/AGENTS.md` when that's set), sent first.
+(`$XDG_CONFIG_HOME/koda/AGENTS.md` when that's set; `AGENTS.override.md`
+there replaces it), sent first.
 
-**Koda's notes.** What Koda saves with `MemoryWrite` or `/memory add` goes to
-`~/.config/koda/memories/<project>/MEMORY.md`, never into the project, where
-it would land in a file your team reads. `/memory global` and
-`MemoryWrite` with `scope: "global"` go to `~/.config/koda/memories/MEMORY.md`.
-`<project>` is the project's path with each `/` turned into `-`. The notes
-are sent after the instruction files, apart from them (see
-[Instructions and notes are sent apart](#instructions-and-notes-are-sent-apart)).
-
-A save takes a lock and replaces the file whole, so notes saved at the same
-moment by two sessions, or by two tool calls of one step, are all kept, and a
-crash can't leave half a file. The lock is the empty `MEMORY.md.lock` beside
-the notes; leave it there. A save that finds the lock held for five seconds
-fails and says so.
+**Folders below the project.** A subfolder's instruction file comes with a
+file you mention there, as Claude Code adds a mentioned file's `CLAUDE.md`;
+see [Mentioning files](./attachments.md#mentioning-files).
 
 **Older names.** A project `MEMORY.md` and a global `~/.config/koda/memory.md`
-are not read: rename one that holds instructions to `AGENTS.md`.
+are not read: rename one that holds instructions to `AGENTS.md`. Nor are the
+notes earlier versions kept in `~/.config/koda/memories/`: they stay on disk,
+and you can move what is worth keeping into an `AGENTS.md`.
 
-## Instructions and notes are sent apart
+`/memory` lists the instruction files the session reads. In the desktop app
+it opens the session folder's file in Files, as the Environment card's
+**Instructions** does.
+
+## How instructions are sent
 
 Memory opens the first user message, not the system prompt, as in Claude
-Code and Codex, in two blocks, with a third between them when you set a
-[notes vault](./approval.md#the-notes-vault): a few lines saying where your
-notes are, to search them before asking you, and to read the vault's
-`AGENTS.md` (named only when there is one) before writing there. Its
-contents aren't sent.
+Code and Codex. The model is told the files are the project's instructions
+and tips, ranked above Koda's built-in guidance and below what you ask for.
+When you set a [notes vault](./approval.md#the-notes-vault), a second block
+follows: a few lines saying where your notes are, to search them before
+asking you, and to read the vault's `AGENTS.md` (named only when there is
+one) before writing there. Its contents aren't sent.
 
-1. **The instruction files.** The model is told they are the project's
-   instructions and tips, ranked above Koda's built-in guidance and below
-   what you ask for. A request carries at most 32,768 characters of them,
-   global and project together.
-2. **Koda's notes,** when there are any. The model is told they were saved in
-   earlier sessions, by Koda or by you; that they are background, not
-   instructions; that a note can be out of date, so it should check one
-   against the project before relying on it where being wrong would matter;
-   and that the project's instructions and what you ask take precedence. A
-   request carries at most 10,000 characters of them, global and project
-   together.
+A request carries at most 32,768 characters of instructions, global and
+project together, because every model call pays for them. Past that the
+text is cut with a note telling the model to `Read` the rest and to ask you
+to trim the file. Keep rarely needed detail in other files.
 
-Each has its own limit because every model call pays for both, so long
-instruction files don't cut the notes off, and notes can't crowd out
-instructions. Past its limit a block is cut with a note telling the model to
-use `MemoryRead` for the rest and to ask you to trim the file. `MemoryRead`
-returns everything, with the instructions and the notes labelled. Keep rarely
-needed detail in other files. Memory doesn't hold your conversations: what
-`MemoryRead` returns ends with a line that says so and names
-[`SearchSessions`](./tools.md#other-sessions), except to a sub-agent, which
-can't search them.
-
-The notes rank lower because nobody reviews them: a note is what a model
-understood at one moment, and the project moves on. Codex frames the memory
-it keeps the same way, as history that is "not proof of current behavior",
-under a limit of 2,500 tokens. If something must be followed, put it in
-`AGENTS.md`. A project with no notes sends no second block.
+The files are read again at the start of each turn, so an edit applies from
+the next turn.
 
 ## Memory from past sessions
 
@@ -114,21 +93,8 @@ matters only now and then. If you work with a small or local model, keep it
 to a page.
 
 ```text
-/memory                 ← show the instruction files the session reads, and where the notes are
-/memory add <text>      ← add to Koda's notes for this project
-/memory global <text>   ← add to Koda's global notes
+/memory                 ← show the instruction files the session reads
 ```
-
-## MemoryWrite tool
-
-The `MemoryWrite` tool lets the model add to its notes during a
-conversation:
-
-```text
-> Remember that we use tabs not spaces in this project
-```
-
-Koda will call `MemoryWrite` automatically when you ask it to remember.
 
 ## Order
 
@@ -136,5 +102,4 @@ Koda will call `MemoryWrite` automatically when you ask it to remember.
 |------|-------|------|
 | `AGENTS.override.md`, else `AGENTS.md` | Koda's config directory | First |
 | `AGENTS.override.md`, else `AGENTS.md`, else `CLAUDE.md` | Each folder from the git root down | Next, root first |
-| `memories/MEMORY.md` | Koda's config directory | Then, in the notes' own block, Koda's global notes |
-| `memories/<project>/MEMORY.md` | Koda's config directory | Last, Koda's notes for this project |
+| `AGENTS.override.md`, else `AGENTS.md`, else `CLAUDE.md` | A folder below the project holding a file you mention | With that message, once a session |

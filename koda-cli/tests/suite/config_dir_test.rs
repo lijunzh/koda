@@ -2,10 +2,9 @@
 //!
 //! The eval harness isolates each run by pointing `XDG_CONFIG_HOME` at a
 //! fresh directory. Global memory and user agents used to be built from
-//! `$HOME/.config/koda`, so a run could read the user's real files and a
-//! global `MemoryWrite` landed in the user's real memory. Here `HOME` and
-//! `XDG_CONFIG_HOME` are different temp directories, and nothing may touch
-//! the one under `HOME`.
+//! `$HOME/.config/koda`, so a run could read the user's real files. Here
+//! `HOME` and `XDG_CONFIG_HOME` are different temp directories, and nothing
+//! may come from the one under `HOME`.
 
 use koda_test_utils::network::ScriptedServer;
 use std::path::Path;
@@ -18,13 +17,18 @@ fn koda_bin() -> String {
 /// Run headless koda against a scripted server, with separate HOME and
 /// config dirs.
 fn run(home: &Path, xdg: &Path, project: &Path, responses: &str) -> (String, bool) {
+    run_against(home, xdg, project, &ScriptedServer::start(responses))
+}
+
+/// [`run`] against a server the caller keeps, to read what was sent.
+fn run_against(home: &Path, xdg: &Path, project: &Path, server: &ScriptedServer) -> (String, bool) {
     let output = Command::new(koda_bin())
         .args(["exec", "go", "--mode", "auto"])
         .arg("--project-root")
         .arg(project)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", xdg)
-        .args(ScriptedServer::start(responses).koda_args())
+        .args(server.koda_args())
         .output()
         .expect("failed to run koda");
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -32,22 +36,26 @@ fn run(home: &Path, xdg: &Path, project: &Path, responses: &str) -> (String, boo
 }
 
 #[test]
-fn global_memory_is_written_under_xdg_config_home() {
+fn global_instructions_are_read_from_xdg_config_home_only() {
     let (home, xdg, project) = (tempdir(), tempdir(), tempdir());
-    let responses = serde_json::json!([
-        {"tool": "MemoryWrite", "args": {"content": "prefers tabs", "scope": "global"}},
-        {"text": "saved"}
-    ])
-    .to_string();
-    let (stderr, ok) = run(home.path(), xdg.path(), project.path(), &responses);
+    for (folder, rule) in [
+        (xdg.path().join("koda"), "xdg-rule"),
+        (home.path().join(".config/koda"), "home-rule"),
+    ] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("AGENTS.md"), rule).unwrap();
+    }
+    let server = ScriptedServer::start(&serde_json::json!([{"text": "done"}]).to_string());
+    let (stderr, ok) = run_against(home.path(), xdg.path(), project.path(), &server);
     assert!(ok, "koda failed:\n{stderr}");
-
-    let written = std::fs::read_to_string(xdg.path().join("koda/memories/MEMORY.md"))
-        .unwrap_or_else(|e| panic!("no global memory under XDG_CONFIG_HOME: {e}\n{stderr}"));
-    assert!(written.contains("prefers tabs"), "{written}");
+    let sent = serde_json::to_string(&server.chat_messages()).unwrap();
     assert!(
-        !home.path().join(".config/koda").exists(),
-        "global memory was written under HOME"
+        sent.contains("xdg-rule"),
+        "global AGENTS.md missing: {sent}"
+    );
+    assert!(
+        !sent.contains("home-rule"),
+        "AGENTS.md under HOME was read: {sent}"
     );
 }
 

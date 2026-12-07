@@ -147,7 +147,7 @@ pub struct ToolExecCtx<'a> {
     /// `Edit` land in the notes vault.
     pub vault_approved: bool,
 
-    /// Koda's folder, which Koda's notes and the user's agents are in
+    /// Koda's folder, which the user's agents are in
     /// ([`crate::config::KodaConfig::koda_home`]); `None` for none.
     pub koda_home: Option<&'a std::path::Path>,
 

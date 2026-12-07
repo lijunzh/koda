@@ -1,6 +1,6 @@
 # koda-memory
 
-Memory for [Koda](https://github.com/lijunzh/koda), the AI coding agent: the instruction files people write (AGENTS.md, CLAUDE.md), the notes Koda keeps, and the text handling of the pipeline that builds memory from past sessions (what of a session a model is given, the prompt, and secret redaction).
+Memory for [Koda](https://github.com/lijunzh/koda), the AI coding agent: the instruction files people write (AGENTS.md, CLAUDE.md), and the text handling of the pipeline that builds memory from past sessions (what of a session a model is given, the prompt, and secret redaction).
 
 See the manual's [memory](https://lijunzh.github.io/koda/memory.html) chapter.
 

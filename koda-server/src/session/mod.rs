@@ -684,7 +684,6 @@ pub(crate) async fn open(
         session: described,
         commands: commands_tx,
         handles: SessionHandles {
-            project_root: session.agent.project_root.clone(),
             agent: Arc::clone(&session.agent),
             mcp: mcp.clone(),
         },
@@ -1845,13 +1844,10 @@ enum Next {
     Stop,
 }
 
-/// An open session's parts the host's requests reach: its notes, its
-/// background processes and agents, its MCP servers.
+/// An open session's parts the host's requests reach: its background
+/// processes and agents, its MCP servers.
 #[derive(Clone)]
 pub(crate) struct SessionHandles {
-    /// The project the session works in, whose notes `session/memory/*`
-    /// read and write.
-    pub project_root: PathBuf,
     /// The agent the session runs: its background processes for
     /// `session/backgroundTerminals/*` and its sub-agents for `agent/list`.
     pub agent: Arc<koda_core::agent::KodaAgent>,

@@ -35,10 +35,9 @@ interface Props {
   floating?: boolean;
   /** The session folder's instruction file (`AGENTS.md`, say), if it has one. */
   instructionFile?: string | null;
-  /** Open the instruction file, ask the model to draft one, or open Koda's notes. */
+  /** Open the instruction file, or ask the model to draft one. */
   onInstructions?(file: string): void;
   onDraftInstructions?(): void;
-  onMemory?(): void;
 }
 
 export function SessionDetails({
@@ -55,7 +54,6 @@ export function SessionDetails({
   instructionFile,
   onInstructions,
   onDraftInstructions,
-  onMemory,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
 
@@ -102,8 +100,8 @@ export function SessionDetails({
   return (
     <aside className={floating ? 'details floating' : 'details'} data-testid="details" aria-label="Activity panel">
       <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo}>
-        {!archived && onMemory && (
-          <div className="env-links" data-testid="env-memory">
+        {!archived && onInstructions && (
+          <div className="env-links" data-testid="env-instructions">
             {instructionFile ? (
               <button className="env-row" title={`Open ${instructionFile} in Files`} onClick={() => onInstructions?.(instructionFile)}>
                 Instructions <span className="meta">· {instructionFile}</span>
@@ -116,9 +114,6 @@ export function SessionDetails({
                 </button>
               </p>
             )}
-            <button className="env-row" title="View and edit Koda's notes" onClick={onMemory}>
-              Memory <span className="meta">· Koda's notes</span>
-            </button>
           </div>
         )}
       </EnvironmentCard>

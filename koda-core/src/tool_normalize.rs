@@ -38,8 +38,6 @@ const CANONICAL: &[&str] = &[
     "ListMcpResourceTemplates",
     "ListMcpResources",
     "ListSkills",
-    "MemoryRead",
-    "MemoryWrite",
     "Read",
     "ReadMcpResource",
     "ReadSession",
@@ -134,10 +132,6 @@ static ALIASES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     m.insert("curl".into(), "WebFetch");
     m.insert("web_search".into(), "WebSearch");
     m.insert("search_web".into(), "WebSearch");
-
-    // Memory
-    m.insert("memory_read".into(), "MemoryRead");
-    m.insert("memory_write".into(), "MemoryWrite");
 
     // Agent tools
     m.insert("list_agents".into(), "ListAgents");
@@ -249,8 +243,6 @@ mod tests {
         assert_eq!(normalize_tool_name("invoke_agent"), "InvokeAgent");
         assert_eq!(normalize_tool_name("list_skills"), "ListSkills");
         assert_eq!(normalize_tool_name("activate_skill"), "ActivateSkill");
-        assert_eq!(normalize_tool_name("memory_read"), "MemoryRead");
-        assert_eq!(normalize_tool_name("memory_write"), "MemoryWrite");
         assert_eq!(normalize_tool_name("recall_context"), "RecallContext");
     }
 

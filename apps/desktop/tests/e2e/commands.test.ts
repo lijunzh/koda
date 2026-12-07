@@ -91,7 +91,7 @@ describe.skipIf(!koda)('commands', () => {
     await expect.poll(() => skills.first().locator('.command-name').textContent(), { timeout: 30_000 }).toBe('release-notes');
   });
 
-  it("runs the commands it had left to the TUI: /agents, /memory add, /resume, /diff commit", async () => {
+  it("runs the commands it had left to the TUI: /agents, /memory, /resume, /diff commit", async () => {
     const { page, box } = await session([{ text: 'feat: a commit message.' }]);
     const run = async (command: string) => {
       await box.fill(command);
@@ -106,13 +106,11 @@ describe.skipIf(!koda)('commands', () => {
     await expect.poll(() => agents.getByTestId('agent-row').allTextContents()).toContainEqual(expect.stringMatching(/^explore /));
     await agents.getByRole('button', { name: 'Close' }).click();
 
-    // `/memory add <note>`: saved to the project's notes, which `/memory` shows.
-    await run('/memory add Use tabs, not spaces.');
-    await expect.poll(() => box.inputValue()).toBe('');
+    // `/memory` in a folder with no instruction file says how to get one.
     await run('/memory');
-    const notes = page.getByTestId('notes-editor');
-    await expect.poll(() => notes.locator('.cm-line').allTextContents(), { timeout: 15_000 }).toContainEqual(expect.stringContaining('Use tabs, not spaces.'));
-    await page.keyboard.press('Escape');
+    await expect.poll(() => page.locator('.problem').allTextContents(), { timeout: 15_000 }).toContainEqual(
+      'This folder has no instruction file: /init drafts one.',
+    );
 
     // `/resume <id>` of no session says so.
     await run('/resume nope');

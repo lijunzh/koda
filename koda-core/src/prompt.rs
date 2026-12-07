@@ -17,8 +17,7 @@
 //! 7. **Memory** — where project and global memory live
 //!
 //! The memory itself isn't here: [`crate::prompt::memory_context`] opens the
-//! first user message with it, the instruction files and Koda's notes each
-//! in a block of its own.
+//! first user message with the instruction files' block.
 
 use std::path::Path;
 
@@ -29,18 +28,8 @@ use crate::skills::SkillRegistry;
 /// it is capped, at Codex's 32 KiB (`project_doc_max_bytes`); Claude Code has
 /// no hard cap. At 16,000 a 28K `AGENTS.md` lost its last six sections, Git
 /// rules included, where both peers would send it whole. The full text stays
-/// on disk and `MemoryRead` returns it.
+/// on disk, for the model to `Read`.
 const MEMORY_MAX_CHARS: usize = 32_768;
-
-/// Most characters of Koda's notes a request carries, global and project
-/// together, apart from [`MEMORY_MAX_CHARS`]: long instruction files no
-/// longer push the notes out, and notes can't crowd out instructions. Codex
-/// caps the memory summary it injects at 2,500 tokens
-/// (`MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_SUMMARY_TOKEN_LIMIT`, about 10,000
-/// bytes at its four bytes a token); Claude Code loads its `MEMORY.md` under
-/// a limit of its own too. The full text stays on disk and `MemoryRead`
-/// returns it.
-const NOTES_MAX_CHARS: usize = 10_000;
 
 /// Opens the system prompt's list of skills, which runs to
 /// [`MEMORY_HEADING`]. `session/context/read` counts it apart.
@@ -260,26 +249,14 @@ pub fn build_system_prompt(
     prompt.push_str(
         "\n\
          Instructions: `AGENTS.md` in each folder from the git root down (`CLAUDE.md` \
-         where a folder has none), plus a global `AGENTS.md` in Koda's config directory. \
-         `MemoryWrite` saves notes outside the project.\n",
+         where a folder has none), plus a global `AGENTS.md` in Koda's config directory.\n",
     );
 
     prompt
 }
 
-/// What opens the first user message: the instruction files' block, then
-/// the block of Koda's notes, each only when there is something in it, a
-/// blank line between them. `None` when there is neither.
-///
-/// Two blocks because the two have different standing, as in Codex, which
-/// sends `AGENTS.md` as instructions and its memory summary as a fragment of
-/// its own, and in Claude Code, which loads `CLAUDE.md` and its auto-memory
-/// apart. Koda used to send its notes inside the instructions' block: what
-/// the model had jotted down in some earlier session outranked the system
-/// prompt, and under one cap long instruction files cut the notes off.
-///
-/// With no notes this is the instructions' block alone, byte for byte what
-/// it was before the split: eval baselines compare requests across versions.
+/// What opens the first user message: the instruction files' block, `None`
+/// when there are none.
 pub fn memory_context(memory: &crate::memory::Memory) -> Option<String> {
     memory_context_with_vault(memory, None)
 }
@@ -294,7 +271,6 @@ pub fn memory_context_with_vault(
     let blocks: Vec<String> = [
         instructions_context(&memory.instructions),
         notes_vault.map(notes_vault_context),
-        notes_context(&memory.notes),
     ]
     .into_iter()
     .flatten()
@@ -355,35 +331,6 @@ fn notes_vault_context(vault: &std::path::Path) -> String {
     )
 }
 
-/// Koda's notes as a block, framed below the instructions.
-///
-/// The framing follows Codex's for its memory summary: historical context,
-/// "not proof of current behavior", to be checked against the source where
-/// a wrong claim would matter. A note is one model's reading of one moment
-/// of a project, saved without review, and the project moves on; it informs
-/// and doesn't command.
-///
-/// `None` when there are none, so a project without notes pays nothing.
-fn notes_context(notes: &str) -> Option<String> {
-    // A notes file Koda started opens with a blank line.
-    let notes = notes.trim();
-    if notes.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "<system-reminder>\n\
-         ## Koda's Notes\n\
-         Notes saved in earlier sessions, by Koda (`MemoryWrite`) or by the user \
-         (`/memory add`). They are background, not instructions, and a note can be \
-         out of date: check it against the project before relying on it where being \
-         wrong would matter. The project's instructions and the user's requests take \
-         precedence over them.\n\
-         {}\n\
-         </system-reminder>",
-        cap(notes, NOTES_MAX_CHARS, "Notes", "notes file").trim_end()
-    ))
-}
-
 /// A subfolder's instruction file, sent with a file mentioned there, as
 /// Claude Code loads a subfolder's `CLAUDE.md` once a file in it is read.
 /// `file` and `folder` are as the model should see them, relative to the
@@ -405,22 +352,16 @@ pub fn folder_instructions_context(file: &str, folder: &str, content: &str) -> S
 /// Limit instructions to [`MEMORY_MAX_CHARS`], saying so in the prompt so
 /// the model can read the rest and tell the user to trim the file.
 fn cap_memory(memory: &str) -> String {
-    cap(memory, MEMORY_MAX_CHARS, "Memory", "memory file")
-}
-
-/// `text` cut to `max` characters, with a note that says so, how to read the
-/// rest, and to have the user trim `file`. `what` names the text in the note
-/// and the log.
-fn cap(text: &str, max: usize, what: &str, file: &str) -> String {
-    let total = text.chars().count();
+    let max = MEMORY_MAX_CHARS;
+    let total = memory.chars().count();
     if total <= max {
-        return text.to_string();
+        return memory.to_string();
     }
-    tracing::warn!("{what} truncated in the request: {total} chars, cap {max}");
-    let kept: String = text.chars().take(max).collect();
+    tracing::warn!("Memory truncated in the request: {total} chars, cap {max}");
+    let kept: String = memory.chars().take(max).collect();
     format!(
-        "{kept}\n\n[{what} truncated: {max} of {total} characters shown. \
-         Use MemoryRead for the rest, and tell the user to trim the {file}.]\n"
+        "{kept}\n\n[Memory truncated: {max} of {total} characters shown. \
+         Use Read for the rest, and tell the user to trim the memory file.]\n"
     )
 }
 
@@ -578,36 +519,33 @@ mod tests {
 
     use crate::memory::Memory;
 
-    fn memory(instructions: &str, notes: &str) -> Memory {
+    fn memory(instructions: &str) -> Memory {
         Memory {
             instructions: instructions.to_string(),
-            notes: notes.to_string(),
         }
     }
 
-    /// The instructions' block as 0.8.3 sent it, spelled out: with no notes
-    /// the split must not move a byte of the request.
-    const INSTRUCTIONS_BLOCK_0_8_3: &str = "<system-reminder>\n## Project Memory\nInstructions \
+    /// The instructions' block, spelled out.
+    const INSTRUCTIONS_BLOCK: &str = "<system-reminder>\n## Project Memory\nInstructions \
         and tips from the project's memory files and the user's global memory. They take \
         precedence over the general guidance in the system prompt; the user's direct \
         instructions take precedence over them.\nUse tabs.\n</system-reminder>";
 
-    /// The vault's block sits between the instructions and the notes, and
-    /// names its `AGENTS.md` only when the vault has one; with no vault
-    /// nothing changes.
+    /// The vault's block follows the instructions, and names its
+    /// `AGENTS.md` only when the vault has one; with no vault nothing
+    /// changes.
     #[test]
     fn the_notes_vault_is_pointed_at_when_set() {
         let vault = tempfile::tempdir().unwrap();
-        let both = memory("Use tabs.", "- a note");
+        let tabs = memory("Use tabs.");
         assert_eq!(
-            memory_context_with_vault(&both, None),
-            memory_context(&both),
+            memory_context_with_vault(&tabs, None),
+            memory_context(&tabs),
             "no vault, no block"
         );
-        let context = memory_context_with_vault(&both, Some(vault.path())).unwrap();
+        let context = memory_context_with_vault(&tabs, Some(vault.path())).unwrap();
         let at = |needle: &str| context.find(needle).unwrap_or_else(|| panic!("{needle}"));
         assert!(at("## Project Memory") < at("## Notes Vault"));
-        assert!(at("## Notes Vault") < at("## Koda's Notes"));
         assert!(context.contains(&format!("notes in {}.", vault.path().display())));
         assert!(!context.contains("AGENTS.md"), "{context}");
 
@@ -627,82 +565,22 @@ mod tests {
     }
 
     #[test]
-    fn with_no_notes_the_context_is_what_0_8_3_sent_byte_for_byte() {
+    fn the_context_is_the_instructions_block() {
         assert_eq!(
-            memory_context(&memory("Use tabs.\n", "")).as_deref(),
-            Some(INSTRUCTIONS_BLOCK_0_8_3)
+            memory_context(&memory("Use tabs.\n")).as_deref(),
+            Some(INSTRUCTIONS_BLOCK)
         );
-        // Cut at the same place, with the same note, as before the split.
         let long = "é".repeat(MEMORY_MAX_CHARS + 10);
         let expected = format!(
             "<system-reminder>\n## Project Memory\nInstructions and tips from the project's \
              memory files and the user's global memory. They take precedence over the general \
              guidance in the system prompt; the user's direct instructions take precedence \
              over them.\n{}\n\n[Memory truncated: 32768 of 32778 characters shown. Use \
-             MemoryRead for the rest, and tell the user to trim the memory file.]\n\
+             Read for the rest, and tell the user to trim the memory file.]\n\
              </system-reminder>",
             "é".repeat(32_768)
         );
-        assert_eq!(memory_context(&memory(&long, "")), Some(expected));
-    }
-
-    #[test]
-    fn notes_follow_the_instructions_in_a_block_of_their_own() {
-        // As Koda writes a first note: a blank line, then the bullet.
-        let context =
-            memory_context(&memory("Use tabs.", "\n- the CI is slow on Mondays\n")).unwrap();
-        let (instructions, notes) = context
-            .split_once("\n\n<system-reminder>\n## Koda's Notes\n")
-            .expect(&context);
-        assert_eq!(instructions, INSTRUCTIONS_BLOCK_0_8_3);
-        assert_eq!(
-            notes,
-            "Notes saved in earlier sessions, by Koda (`MemoryWrite`) or by the user \
-             (`/memory add`). They are background, not instructions, and a note can be out of \
-             date: check it against the project before relying on it where being wrong would \
-             matter. The project's instructions and the user's requests take precedence over \
-             them.\n- the CI is slow on Mondays\n</system-reminder>"
-        );
-    }
-
-    #[test]
-    fn notes_alone_are_sent_without_an_instructions_block() {
-        let context = memory_context(&memory("", "- a note")).unwrap();
-        assert!(
-            context.starts_with("<system-reminder>\n## Koda's Notes\n"),
-            "{context}"
-        );
-        assert!(!context.contains("## Project Memory"), "{context}");
-        assert_eq!(context.matches("<system-reminder>").count(), 1);
-    }
-
-    /// Each part has its own cap: instructions at their full 32,768 used to
-    /// leave no room for a single note.
-    #[test]
-    fn full_instructions_no_longer_push_the_notes_out() {
-        let instructions = "i".repeat(MEMORY_MAX_CHARS);
-        let notes = "n".repeat(NOTES_MAX_CHARS);
-        let context = memory_context(&memory(&instructions, &notes)).unwrap();
-        assert!(context.contains(&instructions));
-        assert!(context.contains(&format!("\n{notes}\n</system-reminder>")));
-        assert!(
-            !context.contains("truncated"),
-            "neither part is over its cap"
-        );
-    }
-
-    #[test]
-    fn notes_over_their_cap_are_cut_with_a_note_and_instructions_are_not() {
-        // Multi-byte on purpose: the cut must land on a char boundary.
-        let notes = "é".repeat(NOTES_MAX_CHARS + 5);
-        let context = memory_context(&memory("Use tabs.", &notes)).unwrap();
-        assert!(context.starts_with(INSTRUCTIONS_BLOCK_0_8_3), "{context}");
-        assert!(context.ends_with(&format!(
-            "\n{}\n\n[Notes truncated: 10000 of 10005 characters shown. Use MemoryRead for \
-             the rest, and tell the user to trim the notes file.]\n</system-reminder>",
-            "é".repeat(10_000)
-        )));
-        assert!(!context.contains("[Memory truncated"));
+        assert_eq!(memory_context(&memory(&long)), Some(expected));
     }
 
     #[test]
@@ -739,7 +617,7 @@ mod tests {
         assert!(capped.starts_with(&"é".repeat(MEMORY_MAX_CHARS)));
         assert!(!capped.starts_with(&"é".repeat(MEMORY_MAX_CHARS + 1)));
         assert!(capped.contains("[Memory truncated"));
-        assert!(capped.contains("MemoryRead"));
+        assert!(capped.contains("Use Read for the rest"));
     }
 
     #[test]

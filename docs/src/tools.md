@@ -28,8 +28,6 @@ is in `config.toml`. See [Searching through the shell](#searching-through-the-sh
 | `Glob` | Read-only | *With `shell_search = false`.* List files matching a glob pattern |
 | `WebFetch` | Asks, except documentation sites | Fetch a page and answer a question about it, as Claude Code's ([Fetching pages](#fetching-pages)) |
 | `WebSearch` | Read-only | Search the web and return the top five results (title, URL, snippet, date when known), marked as external content. Claude Code's shape: a `query`, plus `allowed_domains` or `blocked_domains` (not both). On a Claude model it searches as Claude Code's `WebSearch` does: a separate request to the same model with Anthropic's web search tool, which returns the model's summary and the links (billed to your Anthropic account: Anthropic's per-search price plus the tokens). On other models, with `BRAVE_API_KEY` set (or a key saved with `/key`), results come from the [Brave Search API](https://brave.com/search/api/); without it, from DuckDuckGo, which often answers with a bot check: the search then fails with that reason and suggests a Brave key. A session may make 200 calls, as in Claude Code (see [Web search budget](#web-search-budget)) |
-| `MemoryRead` | Read-only | Read the instruction files and Koda's notes, whole, each labelled. In a session that can search your other sessions, the result ends by saying that earlier conversations are searched with `SearchSessions` |
-| `MemoryWrite` | Mutating | Save a fact to Koda's notes, outside the project |
 | `TodoWrite` | Read-only | Update the session task list (Koda-owned state, no FS impact) |
 | `GetGoal` | Read-only | Read the session's goal: its objective, status, budget and use ([`/goal`](./commands.md#goal)) |
 | `CreateGoal` | Read-only | Set the session's goal, only when the user asks for one; fails while an unfinished goal exists |
@@ -343,7 +341,7 @@ prompts and the sandbox ([Approval](approval.md), [Sandbox](sandbox.md)).
 | Read-only | Read, Grep, Glob, List, ListAgents, WebSearch, RecallContext, SearchSessions, ReadSession, TodoWrite, WrapUp, GetGoal, CreateGoal, UpdateGoal, WebFetch on a documentation site | ✅ Auto | ✅ Auto |
 | Fetching a page | WebFetch on any other site ("this session" covers the site) | ⏸ Prompt | ⏸ Prompt |
 | Internal | ActivateSkill | ✅ Auto | ✅ Auto |
-| Mutations | Write, Edit, MemoryWrite, Cargo | ❌ Deny | ✅ Auto |
+| Mutations | Write, Edit, Cargo | ❌ Deny | ✅ Auto |
 | Agent calls | InvokeAgent, SpawnAgent | ✅ Auto | ✅ Auto |
 | User interaction | AskUser | ⏸ Prompt | ⏸ Prompt |
 | Shell, inside the sandbox | `git status`, `cargo test`, `echo > file`, `gh issue create` | ✅ Auto (read-only sandbox) | ✅ Auto |

@@ -1126,7 +1126,7 @@ impl TuiRenderer {
             }
             return;
         }
-        if changes_shown && matches!(tool, "Write" | "Edit" | "MemoryWrite") {
+        if changes_shown && matches!(tool, "Write" | "Edit") {
             // The diff is above the dialog: just how long the result is.
             let line_count = output.lines().count();
             self.show(

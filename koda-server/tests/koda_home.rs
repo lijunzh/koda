@@ -1,6 +1,6 @@
 //! A server reads Koda's folder from its own home, never the environment's.
 //!
-//! The instruction file, Koda's notes, the user's skills and agents all
+//! The instruction file, the user's skills and agents all
 //! live in Koda's folder. A server keeps its config file and database in the
 //! home it is started with, and reads these from there too, as Codex reads
 //! `AGENTS.md`, skills and agents from its config's `codex_home`. Before it
@@ -24,19 +24,16 @@ const WAIT: Duration = Duration::from_secs(30);
 
 /// What the environment's Koda folder holds; none of it may reach the model.
 const ENV_INSTRUCTIONS: &str = "ENVIRONMENT-INSTRUCTIONS-MARKER";
-const ENV_NOTE: &str = "ENVIRONMENT-NOTE-MARKER";
 const ENV_SKILL: &str = "environment-skill-marker";
 const ENV_AGENT: &str = "environment-agent-marker";
 /// What the server's own home holds; it reaches the model.
 const HOME_INSTRUCTIONS: &str = "HOME-INSTRUCTIONS-MARKER";
-const HOME_NOTE: &str = "HOME-NOTE-MARKER";
 
-/// A Koda folder at `dir` with an instruction file, a global note, a skill
-/// and an agent, each carrying its own marker.
-fn koda_folder(dir: &Path, instructions: &str, note: &str, skill: &str, agent: &str) {
-    std::fs::create_dir_all(dir.join("memories")).unwrap();
+/// A Koda folder at `dir` with an instruction file, a skill and an agent,
+/// each carrying its own marker.
+fn koda_folder(dir: &Path, instructions: &str, skill: &str, agent: &str) {
+    std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("AGENTS.md"), format!("{instructions}\n")).unwrap();
-    std::fs::write(dir.join("memories/MEMORY.md"), format!("- {note}\n")).unwrap();
     let skill_dir = dir.join("skills").join(skill);
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(
@@ -96,20 +93,13 @@ async fn a_server_reads_koda_s_folder_from_its_home_not_the_environment() {
     koda_folder(
         &environment.join("koda"),
         ENV_INSTRUCTIONS,
-        ENV_NOTE,
         ENV_SKILL,
         ENV_AGENT,
     );
     koda_core::runtime_env::set("XDG_CONFIG_HOME", environment.display().to_string());
     // The server's home, with its own files.
     let home = dir.path().join("home");
-    koda_folder(
-        &home,
-        HOME_INSTRUCTIONS,
-        HOME_NOTE,
-        "home-skill",
-        "home-agent",
-    );
+    koda_folder(&home, HOME_INSTRUCTIONS, "home-skill", "home-agent");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
 
@@ -187,10 +177,10 @@ async fn a_server_reads_koda_s_folder_from_its_home_not_the_environment() {
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 1, "one model call");
     let sent = requests[0].to_string();
-    for marker in [HOME_INSTRUCTIONS, HOME_NOTE, "home-skill", "home-agent"] {
+    for marker in [HOME_INSTRUCTIONS, "home-skill", "home-agent"] {
         assert!(sent.contains(marker), "{marker} didn't reach the model");
     }
-    for marker in [ENV_INSTRUCTIONS, ENV_NOTE, ENV_SKILL, ENV_AGENT] {
+    for marker in [ENV_INSTRUCTIONS, ENV_SKILL, ENV_AGENT] {
         assert!(
             !sent.contains(marker),
             "{marker}, from the environment's Koda folder, reached the model"

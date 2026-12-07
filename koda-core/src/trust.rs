@@ -1034,7 +1034,6 @@ mod tests {
         "List",
         "Grep",
         "Glob",
-        "MemoryRead",
         "ListAgents",
         "InvokeAgent",
         "WebSearch",
@@ -1062,7 +1061,7 @@ mod tests {
 
     #[test]
     fn test_plan_blocks_all_writes() {
-        for tool in ["Write", "Edit", "MemoryWrite"] {
+        for tool in ["Write", "Edit"] {
             assert_eq!(
                 check_tool(tool, &serde_json::json!({}), TrustMode::Plan, None),
                 ToolApproval::Blocked,

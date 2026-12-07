@@ -92,7 +92,7 @@ these itself:
 | `/plan` `[prompt]` | Switches to Plan, and sends the prompt if there is one |
 | `/compact` | Compacts the conversation |
 | `/rename` `[name]` | Renames the session, or starts editing its title |
-| `/memory` | Opens Koda's notes to view and edit, as the Environment card's **Memory** does |
+| `/memory` | Opens the folder's instruction file (`AGENTS.md`, say) in Files, as the Environment card's **Instructions** does; with none, says `/init` drafts one |
 | `/init` | Has the model write an `AGENTS.md` for the folder, as the TUI's `/init` (and **Draft for me**) does; with an instruction file there already, it leaves it alone |
 | `/rewind` `[n]` | Takes the last turn (or the last n) out of the conversation; alone, lists the session's prompts to pick the one to go back before. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
 | `/fork`, `/archive` | Forks or archives the session |
@@ -395,7 +395,7 @@ side panel opens or closes. Widening the window doesn't bring it back:
 
 | Card | What it shows |
 |---|---|
-| Environment | Where the session works, as Claude Code's Environment card shows it: its folder, the git branch (or the commit, when `HEAD` is detached, as in a worktree Koda made) and your [notes vault](./approval.md#the-notes-vault) when one is set. Click a row for **Show in Finder**, **Copy path** (**Copy branch name** for the branch) and **Open in terminal**. The branch is the one checked out when the session opened. The model shows under the prompt box. Under these rows, as Claude Code's card has **Instructions** and **Memory**: **Instructions** opens the folder's `AGENTS.md` (or `CLAUDE.md`) in Files to edit, or offers **Draft for me** when there is none; **Memory** opens Koda's notes (this project's, or all projects') to edit and save; the next turn reads them |
+| Environment | Where the session works, as Claude Code's Environment card shows it: its folder, the git branch (or the commit, when `HEAD` is detached, as in a worktree Koda made) and your [notes vault](./approval.md#the-notes-vault) when one is set. Click a row for **Show in Finder**, **Copy path** (**Copy branch name** for the branch) and **Open in terminal**. The branch is the one checked out when the session opened. The model shows under the prompt box. Under these rows, as Claude Code's card has **Instructions**: it opens the folder's `AGENTS.md` (or `CLAUDE.md`) in Files to edit, or offers **Draft for me** when there is none |
 | Context | How much of the model's context window is used, and by what: messages, Koda's tools, MCP tools, the system prompt, skills, memory files and MCP server instructions, with the autocompact buffer and the free space, as Claude Code's Context card shows them. **MCP tools** and **Memory files** open to list each tool and file. The numbers are estimates scaled to the provider's count and refresh after each model call; **Compact session** summarizes the conversation so far to free the window |
 | Changes | The files the last changes touched; click one to [review it](./desktop-changes.md) |
 | Background | Commands running in the background, each with Stop |

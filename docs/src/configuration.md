@@ -182,7 +182,6 @@ Everything lives in `~/.config/koda/`:
 | `agents/` | Global custom agent JSON definitions |
 | `skills/` | Global custom skill markdown files |
 | `AGENTS.md` | Your instructions for every project (sent with every request) |
-| `memories/` | Koda's notes: `MEMORY.md` for all projects, `<project>/MEMORY.md` for each |
 
 Project-level overrides live in `.koda/` at your project root and take
 priority over global config:

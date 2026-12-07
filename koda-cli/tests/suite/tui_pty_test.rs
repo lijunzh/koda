@@ -1170,7 +1170,7 @@ fn highlight(tui: &mut Tui, text: &str) {
 /// reads typed keys late, in one batch. The typed `/me` opens the slash popup;
 /// the open popup used to take Enter while the rest was still held as a
 /// paste, complete `/memory `, and the held text then landed after it:
-/// `/memory mory add …`.
+/// `/memory mory`.
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_during_a_held_paste_does_not_reach_the_slash_popup() {
     let server = scripted_model(vec![]).await;
@@ -1180,9 +1180,10 @@ async fn enter_during_a_held_paste_does_not_reach_the_slash_popup() {
         tui.type_text(ch);
     }
     tui.wait_for_screen("/memory");
-    tui.type_text("mory add the code word is zebrafish\r");
-    tui.wait_for_screen("Saved to Koda's notes for this project");
-    tui.wait_for_screen("/memory add the code word is zebrafish");
+    tui.type_text("mory\r");
+    tui.wait_for_screen("Instructions:");
+    let screen = tui.screen();
+    assert!(!screen.contains("memory mory"), "{screen}");
 }
 
 /// Picking a model in `/model` changes it on the host, for the same
@@ -1392,33 +1393,16 @@ async fn a_stored_server_starts_with_the_tui() {
     tui.wait_for_screen("\u{26a1}1/1");
 }
 
-/// `/memory add` saves a note for this project through the host
-/// (`session/memory/add`), and the next request carries it, with no
-/// restart. Memory used to load once, when the agent started, so the note
-/// arrived only after a restart. `/memory` lists the session's instruction
-/// files and where the notes are, from the host.
+/// `/memory` lists the instruction files the session reads, from the host
+/// (`instructionSources`).
 #[tokio::test(flavor = "multi_thread")]
-async fn memory_add_reaches_the_next_request() {
+async fn memory_lists_the_instruction_files() {
     let server = scripted_model(vec![]).await;
     let home = home();
     std::fs::write(home.path().join("AGENTS.md"), "Project rule.").unwrap();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
-    run_command(&mut tui, "/memory add the code word is zebrafish");
-    tui.wait_for_screen("Saved to Koda's notes for this project");
     run_command(&mut tui, "/memory");
     tui.wait_for_screen("Instructions: AGENTS.md");
-    tui.wait_for_screen("Global notes:");
-    let notes = std::fs::read_dir(home.path().join(".config/koda/memories"))
-        .unwrap()
-        .count();
-    assert_eq!(notes, 1, "one project's notes folder");
-
-    tui.submit("what is the code word");
-    let sent = wait_for_model_call(&server, 1).await;
-    assert!(
-        sent.contains("zebrafish"),
-        "the note didn't reach the model: {sent}"
-    );
 }
 
 /// `/compact` summarizes the earlier turns with the model, and the next

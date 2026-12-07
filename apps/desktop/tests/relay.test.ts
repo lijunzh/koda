@@ -22,8 +22,6 @@ describe('relay', () => {
     // Discarding a worktree's changes is the main process's to confirm.
     expect(refusal('session/archive', { sessionId: 's', discardWorktreeChanges: true })).not.toBeNull();
     expect(refusal('session/unarchive', { sessionId: 's' })).toBeNull();
-    // Koda's notes, edited in the Memory window: the server picks the file.
-    expect(refusal('session/memory/write', { sessionId: 's', scope: 'project', text: '## Build' })).toBeNull();
     // The `/mcp` dialog's Reconnect and Sign out.
     expect(refusal('config/mcpServer/reload', {})).toBeNull();
     expect(refusal('mcpServer/oauth/logout', { name: 'linear' })).toBeNull();

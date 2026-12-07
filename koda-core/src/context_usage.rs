@@ -26,7 +26,7 @@ pub struct PromptParts {
     pub mcp_instructions: String,
     /// The system prompt's note on MCP tools found through tool search.
     pub deferred_note: String,
-    /// The instruction and notes files, with their lengths in characters.
+    /// The instruction files, with their lengths in characters.
     pub memory_files: Vec<(String, usize)>,
 }
 

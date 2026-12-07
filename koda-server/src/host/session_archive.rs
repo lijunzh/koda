@@ -1247,24 +1247,6 @@ pub(super) mod tests {
         }
     }
 
-    /// In a session that can search the others, a read of memory ends by
-    /// naming the tool that does.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_read_of_memory_points_at_the_session_search() {
-        let bench = Bench::new().await;
-        // This test's process only: the tool finds Koda's folder itself.
-        koda_config::runtime_env::set("XDG_CONFIG_HOME", bench.root.to_string_lossy());
-        let read = bench.call("MemoryRead", json!({})).await;
-        assert!(read.success, "{}", read.output);
-        assert!(
-            read.output.ends_with(
-                "\n\nEarlier conversations aren't in memory: SearchSessions searches them."
-            ),
-            "{}",
-            read.output
-        );
-    }
-
     /// A fork holds a copy of its source's turns. What was said before the
     /// fork is found in the source alone; the fork is found by what it
     /// said itself.

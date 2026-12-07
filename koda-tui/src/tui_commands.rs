@@ -27,8 +27,8 @@ pub enum SlashAction {
     ChangeModel(String),
     /// Compact the session on the host, as a turn the TUI follows.
     Compact,
-    /// `/memory`, with what follows it: the host reads and saves the notes.
-    Memory(Option<String>),
+    /// `/memory`: the instruction files the session reads.
+    Memory,
     /// `/context`, with what follows it: the host breaks the window down.
     Context(Option<String>),
 }
@@ -175,7 +175,7 @@ pub async fn handle_slash_command(
             SlashAction::Continue
         }
 
-        "/memory" => SlashAction::Memory(arg.map(str::to_string)),
+        "/memory" => SlashAction::Memory,
 
         "/context" => SlashAction::Context(arg.map(str::to_string)),
 

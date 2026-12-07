@@ -20,8 +20,6 @@
 //! | **InvokeAgent** | `agent` | LocalMutation | Delegate task to a sub-agent |
 //! | **ListAgents** | `agent` | ReadOnly | List available sub-agents |
 //! | **SpawnAgent** | `spawn_agent` | LocalMutation | Codex-compatible peer-spawn (synonym for InvokeAgent) |
-//! | **MemoryRead** | `memory` | ReadOnly | Read project/global memory |
-//! | **MemoryWrite** | `memory` | LocalMutation | Save facts to memory |
 //! | **TodoWrite** | `todo` | ReadOnly | Update session task list (no FS impact) |
 //! | **AskUser** | `ask_user` | ReadOnly | Ask the user a question |
 //! | **WrapUp** | `wrap_up` | ReadOnly | The next-step box at the end of a turn |
@@ -80,8 +78,6 @@ pub mod goal;
 pub mod grep;
 /// Images sent from files: scaled and recompressed to the model's limits.
 pub mod media;
-/// Project memory read/write tools (`MemoryRead`, `MemoryWrite`).
-pub mod memory;
 /// `@` mentions, read under the Read tool's rules.
 pub mod mention;
 /// `Monitor` and `TaskStop`, as in Claude Code.
@@ -253,8 +249,8 @@ pub const READ_IMAGES_NOTE: &str = " An image file (PNG, JPEG, GIF, WebP) comes 
 /// The tool registry: maps tool names to their definitions and handlers.
 pub struct ToolRegistry {
     project_root: PathBuf,
-    /// Koda's folder, which the user's skills and agents and Koda's notes
-    /// come from ([`crate::config::KodaConfig::koda_home`]).
+    /// Koda's folder, which the user's skills and agents come from
+    /// ([`crate::config::KodaConfig::koda_home`]).
     koda_home: Option<PathBuf>,
     /// Read-only tool metadata — built-in definitions and the MCP
     /// manager slot. Extracted into [`ToolCatalog`] in #1265 item 5
@@ -1494,14 +1490,6 @@ fn looks_like_tool_search(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn describe_action_long_non_ascii_memory_fact_does_not_panic() {
-        for padding in ["", "x", "xx"] {
-            let fact = format!("{padding}{}", "界".repeat(30));
-            let action = describe_action("MemoryWrite", &serde_json::json!({ "fact": fact }));
-            assert!(action.ends_with('…'), "{action}");
-        }
-    }
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -2717,15 +2705,6 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
                 .map(|a| a.len())
                 .unwrap_or(0);
             format!("Update todo list ({n} tasks)")
-        }
-        "MemoryWrite" => {
-            let fact = args.get("fact").and_then(|v| v.as_str()).unwrap_or("?");
-            let preview = if fact.len() > 60 {
-                format!("{}…", &fact[..fact.floor_char_boundary(57)])
-            } else {
-                fact.to_string()
-            };
-            format!("Save to memory: {preview}")
         }
         _ => format!("Execute: {tool_name}"),
     }

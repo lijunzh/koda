@@ -16,7 +16,7 @@
 //! | [`trust`] | Safety gates and approval modes |
 //! | [`engine`] | Event/command protocol (client–engine boundary) |
 //! | [`compact`] | Context compaction (summarize old messages) |
-//! | [`memory`] | Instruction files (`AGENTS.md`, `CLAUDE.md`) and Koda's notes |
+//! | [`memory`] | Instruction files (`AGENTS.md`, `CLAUDE.md`) |
 //! | [`skills`] | Expertise modules (prompt injection, zero LLM cost) |
 //!
 //! Sessions are stored by `koda-state` (`koda_state::db`, behind the
