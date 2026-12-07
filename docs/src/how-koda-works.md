@@ -106,4 +106,5 @@ every `koda` window joins, so a session goes on when its window closes.
 | Sessions, API keys, logs | `~/.config/koda/db/` |
 | Your instructions | `~/.config/koda/AGENTS.md` |
 | Your agents and skills | `~/.config/koda/agents/`, `~/.config/koda/skills/` |
+| The built-in skills' files | `~/.config/koda/skills/.system/`, written by Koda |
 | A project's agents and skills | `.koda/agents/`, `.koda/skills/` |

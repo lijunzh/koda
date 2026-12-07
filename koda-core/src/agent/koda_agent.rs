@@ -201,8 +201,8 @@ impl KodaAgent {
 
     /// Rebuild the system prompt from the agent's current skill registry.
     ///
-    /// Call this after injecting additional skills (e.g. `inject_builtin_skills`)
-    /// so the rebuilt prompt includes all available skills in the `## Skills` section.
+    /// Call this after adding skills to the registry so the rebuilt prompt
+    /// includes all available skills in the `## Skills` section.
     ///
     /// Note: MCP server instructions are not in this prompt: each turn adds
     /// them as the servers stand then ([`crate::tools::catalog::mcp_request`]),

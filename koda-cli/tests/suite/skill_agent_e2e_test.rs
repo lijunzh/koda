@@ -5,7 +5,7 @@
 //!
 //! ## What's tested
 //!
-//! **koda-docs skill** (injected by koda-cli from compiled docs):
+//! **koda-docs skill** (one of the built-in skills):
 //! - `koda-docs` appears in `ListSkills` output.
 //! - `ActivateSkill { skill_name: "koda-docs" }` returns manual content.
 //!
@@ -68,7 +68,7 @@ fn strip_ansi(s: &str) -> String {
 
 // ── koda-docs skill ──────────────────────────────────────────────────────────
 
-/// ListSkills must include `koda-docs` — injected by koda-cli at startup.
+/// ListSkills must include `koda-docs`, a built-in skill.
 #[test]
 fn koda_docs_skill_appears_in_list_skills() {
     let responses = r#"[

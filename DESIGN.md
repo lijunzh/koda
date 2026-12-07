@@ -1413,9 +1413,10 @@ notes instead.
 
 The user manual is an mdBook in `docs/src/`, published to GitHub Pages
 (`https://lijunzh.github.io/koda/`) by `.github/workflows/docs.yml` on each
-push to `main`. The built-in `koda-docs` skill (`koda-server/src/builtin_skills.rs`)
-points the agent at it, and the agent reads a page with `WebFetch` to answer
-"how do I use Koda?", as Claude Code's agent reads `code.claude.com/docs`.
+push to `main`. The built-in `koda-docs` skill (`koda-skills/skills/koda-docs/`)
+lists its pages, and the agent reads a page with `WebFetch` to answer
+"how do I use Koda?", as Codex's `openai-docs` skill and Claude Code's guide
+agent read their docs. A test keeps the list equal to `docs/src/SUMMARY.md`.
 The manual replaced the earlier plan of using docs.rs as the site, with a
 guide agent reading rustdoc: user docs need screens, examples and settings
 tables that module docs don't hold.

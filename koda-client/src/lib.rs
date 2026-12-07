@@ -42,7 +42,7 @@ pub use koda_protocol as protocol;
 pub use koda_server::in_process::{RequestError, RequestHandle};
 #[cfg(unix)]
 pub use koda_server::socket;
-pub use koda_server::{builtin_skills, earlier_input_history, feedback, stdio, tool_summary};
+pub use koda_server::{earlier_input_history, feedback, stdio, tool_summary};
 
 /// Making sure the shared server is up at this client's version.
 pub mod ensure;

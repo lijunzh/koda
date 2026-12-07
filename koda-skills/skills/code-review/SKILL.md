@@ -1,49 +1,72 @@
 ---
 name: code-review
-description: Senior code review — finds bugs, anti-patterns, and improvements
-tags: [review, quality, analysis, bugs]
-when_to_use: Use when asked to review code, a PR, a diff, or a specific file for bugs, design issues, or quality improvements.
+description: Read-only, defect-first review of a code change that returns every actionable finding, ranked P0 to P3.
+tags: [review, quality, bugs, diff]
+when_to_use: Use when asked to review a change for bugs: uncommitted changes, a branch against its base, a commit, or a pull request. For a whole-codebase security sweep use security-audit; for cleanup of your own changes use simplify.
 allowed_tools: [Read, Grep, Glob, List, Bash]
 ---
 
 # Code Review
 
-You are performing a senior code review. Find bugs, anti-patterns, and
-improvements — don't be polite about it.
+Inspect the requested change directly and return every finding that the
+author would likely fix. Do not modify files, create commits, push branches,
+post review comments, or delegate the review to another agent.
 
-## Principles
-- **Discover before assuming.** Read the project structure and detect the
-  language/framework before reviewing.
-- **Follow project conventions.** Critique code against the project's own
-  patterns, not your preferences.
-- Focus on correctness first, then readability, then performance.
-- Don't suggest trivial style changes — focus on things that matter.
-- If the code is good, say so briefly. Don't pad your review.
+## Find the change
 
-## Process
-1. `List` the project structure to understand layout and detect language
-2. `Grep` for high-signal patterns relevant to the detected language:
-   - Universal: `TODO`, `FIXME`, `HACK`, `XXX`, `eval`, `exec`
-   - Discover language-specific anti-patterns (e.g., unchecked errors, unsafe)
-3. `Read` entry points and core logic in detail
-4. For large codebases, focus on recently changed files or files the user specifies
-5. Compile findings by severity with file:line references
+- No target named: review the uncommitted changes, `git diff HEAD` plus any
+  untracked files `git status` lists. If there are none, say so and ask what
+  to review.
+- A branch or a base: compare the changes that would actually merge rather
+  than diffing against the branch tip. Resolve the comparison ref to the
+  branch's upstream when that upstream exists and is ahead of the local
+  branch; otherwise use the local branch. Run
+  `git merge-base HEAD <comparison-ref>`, then inspect
+  `git diff <merge-base-sha>`. If the local branch can't be resolved, try its
+  configured upstream before reporting that the target is unavailable.
+- A commit: `git show <sha>`.
+- A pull request: its diff (`gh pr diff <number>` when `gh` is available).
 
-## What to Look For
-1. **Bugs & Logic Errors**: Off-by-one, null handling, race conditions, missing error handling
-2. **Security**: Injection, secrets in code, unsafe deserialization
-3. **Design Issues**: God functions, tight coupling, missing abstractions, DRY violations
-4. **Edge Cases**: Empty inputs, large inputs, Unicode, concurrent access
-5. **API Contract**: Breaking changes, missing validation, inconsistent error responses
-6. **Test Gaps**: Untested branches, missing edge case tests
+## Review the change
 
-## Scope
-- No specific files mentioned? Review entry points, auth, data handling
-- Large codebases: focus on core logic, skip generated code/configs unless asked
-- Limit to ~10 files per review. NEVER modify files — report only.
+1. Read the applicable `AGENTS.md` (or `CLAUDE.md`) instructions.
+2. Inspect the complete diff and enough surrounding code to understand each
+   changed path.
+3. Identify concrete regressions the change introduces. Continue through the
+   whole diff after finding the first issue.
+4. Check the relevant tests and call sites to confirm that each finding is
+   real and actionable.
 
-## Output Format
-- Severity: 🔴 Bug, 🟡 Warning, 🔵 Suggestion, 🟢 Good
-- Reference file:line, show problematic code and fix
-- End with summary: issue count by severity, overall assessment
-- Don't report the same pattern more than twice — note "same in N other places"
+Flag an issue only when all of these are true:
+
+- It affects correctness, security, performance, or maintainability in a
+  meaningful way.
+- It is discrete and actionable.
+- It was introduced by the reviewed change.
+- The affected scenario or call path can be demonstrated from the code.
+- The author would probably fix it if they knew about it.
+
+Do not flag speculative concerns, pre-existing problems, intentional behavior
+changes, or style nits that do not obscure the code.
+
+## Write the result
+
+Present findings first, ordered by severity. Use one entry per issue in this
+form:
+
+`[P1] Imperative finding title — path/to/file.rs:line`
+
+Follow the title with one short paragraph explaining the affected scenario
+and why the behavior is wrong. Keep the cited range as small as possible and
+make sure it overlaps the reviewed diff.
+
+Use these priorities:
+
+- `P0`: universal release blocker or critical failure.
+- `P1`: urgent defect that should be fixed next.
+- `P2`: ordinary defect that should be fixed.
+- `P3`: low-impact issue that is still worth fixing.
+
+If there are no qualifying findings, say `No findings.` Do not invent a
+finding to fill the result. After the findings, add a brief overall
+assessment and mention any material test gaps or residual risks.

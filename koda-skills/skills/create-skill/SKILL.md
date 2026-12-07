@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: Scaffold a new bundled skill (.koda/skills/<name>/SKILL.md) with correct frontmatter, tool scoping, and a clear when_to_use trigger.
+description: Scaffold a new skill (.koda/skills/<name>/SKILL.md) with correct frontmatter, tool scoping, and a clear when_to_use trigger.
 tags: [skill, scaffold, create, meta]
 when_to_use: Use when the user asks to create a new skill, capture a workflow as a skill, or extend koda with reusable expert instructions.
 allowed_tools: [Read, Write, Glob, List, AskUser]
@@ -10,13 +10,15 @@ allowed_tools: [Read, Write, Glob, List, AskUser]
 
 You are scaffolding a new koda skill. The goal: produce a working
 `.koda/skills/<name>/SKILL.md` (or `~/.config/koda/skills/<name>/SKILL.md`)
-that the user can immediately invoke via `ActivateSkill` or `/<name>`.
+that the user can immediately load with `$<name>` in a message, and the model
+with `ActivateSkill`.
 
 ## Principles
 
-- **Read before writing.** Open `koda-skills/skills/code-review/SKILL.md`
-  or `koda-skills/skills/debug/SKILL.md` first to ground yourself in the
-  canonical structure before generating the file.
+- **Read before writing.** The built-in skills sit in folders beside this
+  one: read `../security-audit/SKILL.md` (read-only, scoped tools) or
+  `../debug/SKILL.md` (takes the user's issue) first, relative to this
+  skill's folder, to ground yourself in the structure.
 - **Concise is key.** The skill body is loaded into context every time
   the skill is activated. Don't pad. Skip explanations koda already knows
   (it's a code agent, you don't need to explain what `Grep` is).
@@ -35,8 +37,8 @@ like "create a skill that runs the tests." Things worth asking when unclear:
 
 - **Project or personal scope?** Project = `.koda/skills/<name>/`,
   personal/cross-project = `~/.config/koda/skills/<name>/`
-- **What triggers it?** Slash command (`/<name>`)? Auto-activated when
-  the model sees a matching task? Both?
+- **What triggers it?** The user naming it (`$<name>`)? The model
+  activating it when it sees a matching task? Both?
 - **What tools does it need?** Read-only analysis (`Read`, `Grep`,
   `Glob`), or also write (`Write`, `Edit`)?
 
@@ -49,8 +51,9 @@ like "create a skill that runs the tests." Things worth asking when unclear:
 
 **Note:** Personal path is `~/.config/koda/`, **not** `~/.koda/`.
 
-The `<name>` is both the directory name and the slash-command name (e.g.
-`code-review` becomes `/code-review`). Use kebab-case.
+Give the directory and the frontmatter `name` the same kebab-case name: the
+user loads the skill as `$<name>` (`$release-notes`), and the model activates
+it by that name.
 
 ### 3. Write the SKILL.md
 
@@ -84,8 +87,8 @@ You are <role>. <One-sentence statement of the goal>.
 
 **Required frontmatter:**
 
-- `name` — skill identifier; matches the directory name and the
-  slash-command name (`/<name>`)
+- `name` — skill identifier, the same as the directory name; the user
+  loads it as `$<name>`
 - `description` — one-line purpose shown in the skill listing in the
   system prompt. **Keep it ≤200 chars** — the listing is for discovery
   only, the model loads full content on activation.
@@ -96,8 +99,9 @@ You are <role>. <One-sentence statement of the goal>.
   with "Use when…" and include 1-2 example trigger phrases. **This drives
   auto-activation accuracy.**
 - `tags` — searchable tags; helps users find the skill via `/skills`
-- `allowed_tools` — security/scoping. Empty = all tools (rare). Most
-  skills should explicitly list only what they need.
+- `allowed_tools` — when the model activates the skill, only these tools
+  (plus `ActivateSkill`, `InvokeAgent`, `AskUser` and the like) are sent
+  to it. Empty = all tools. List only what the skill needs.
 
 **Optional:**
 
@@ -118,7 +122,9 @@ Mirror the structure of bundled skills:
 
 Optionally add:
 
-- **Reference example** — point at a real file the model can `Read`
+- **Reference files** — put longer material (an example, a template, a
+  checklist) in files beside `SKILL.md`, such as `references/example.md`,
+  and name them in the body; the model reads one only when it needs it
 - **Output format** — if the skill produces structured output
 
 ### 6. Write and confirm
@@ -128,7 +134,8 @@ Optionally add:
    create parent directories if needed.
 2. Tell the user:
    - Where the file was saved
-   - How to invoke it: `/<name>` or via `ActivateSkill("<name>")`
+   - How to use it: `$<name>` in a message; the model can also activate
+     it on its own when `when_to_use` matches
    - That they can edit the SKILL.md directly to refine it
 
 ## Anti-patterns to avoid
@@ -149,6 +156,7 @@ Optionally add:
 
 ## Reference
 
-For a battle-tested example, read `koda-skills/skills/code-review/SKILL.md`
-or `koda-skills/skills/debug/SKILL.md`. They demonstrate: tight `when_to_use`
-phrasing, scoped `allowed_tools`, and concise process sections.
+For tested examples, read the built-in skills beside this one:
+`../security-audit/SKILL.md` and `../debug/SKILL.md`, relative to this
+skill's folder. They show tight `when_to_use` phrasing, scoped
+`allowed_tools`, and concise process sections.
