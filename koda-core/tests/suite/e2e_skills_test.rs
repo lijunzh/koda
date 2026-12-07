@@ -87,7 +87,7 @@ async fn test_activate_skill_injects_content() {
         .unwrap();
     assert!(output.contains("Skill 'code-review' activated"));
     assert!(output.contains("# Code Review"));
-    assert!(output.contains("Principles"));
+    assert!(output.contains("No findings."));
 }
 
 #[tokio::test]
