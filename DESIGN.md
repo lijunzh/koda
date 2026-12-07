@@ -916,8 +916,9 @@ calls to potentially different providers.
 > Koda's own and an empty result reads as "found nothing". Its calls count
 > toward the turn's `turn_token_budget` and stop when it is spent, but the
 > countdown and the wrap-up are the main loop's, as Codex charges a child's
-> tokens to the root's goal and steers only the root's thread. `SubAgentSink` keeps the
-> child's context gauge from the parent's client. Background sub-agents
+> tokens to the root's goal and steers only the root's thread.
+> `SubAgentSink` keeps the child's context gauge from the parent's client.
+> Background sub-agents
 > returned in 0.7.11 (`run_in_background`, `SendMessage`, `TaskStop`, in
 > Claude Code's shape); a running one's `SendMessage` arrives as steering
 > text through its loop's command channel. The status notes below record
