@@ -191,12 +191,15 @@ impl SkillRegistry {
         };
 
         for entry in entries.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            // A link to a folder is followed, as Codex follows them in user
+            // and repo skill roots, so skills kept in one place can be linked in.
+            if !entry.path().is_dir() {
                 continue;
             }
-            // A folder without a SKILL.md isn't a skill.
+            // A folder without a SKILL.md isn't a skill. A SKILL.md that is
+            // itself a link is skipped, as Codex skips one.
             let skill_file = entry.path().join("SKILL.md");
-            if !skill_file.is_file() {
+            if !std::fs::symlink_metadata(&skill_file).is_ok_and(|m| m.is_file()) {
                 continue;
             }
             let loaded = std::fs::read_to_string(&skill_file)
@@ -819,6 +822,46 @@ Do the review.
         registry.load_directory(tmp.path(), SkillSource::Project);
         assert_eq!(registry.len(), 1);
         assert!(registry.activate("my-skill").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_skill_folder_is_followed_but_a_linked_skill_file_is_not() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let write = |dir: &Path, name: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: test\n---\n# {name}"),
+            )
+            .unwrap();
+        };
+        write(&elsewhere.path().join("shared"), "shared");
+        write(&elsewhere.path().join("file-only"), "file-only");
+        std::os::unix::fs::symlink(elsewhere.path().join("shared"), root.path().join("shared"))
+            .unwrap();
+        let linked_file = root.path().join("linked-file");
+        std::fs::create_dir_all(&linked_file).unwrap();
+        std::os::unix::fs::symlink(
+            elsewhere.path().join("file-only/SKILL.md"),
+            linked_file.join("SKILL.md"),
+        )
+        .unwrap();
+        // A link to itself doesn't stop discovery.
+        std::os::unix::fs::symlink(root.path(), root.path().join("loop")).unwrap();
+
+        let mut registry = SkillRegistry::default();
+        registry.load_directory(root.path(), SkillSource::User);
+
+        let shared = registry.get("shared").expect("the linked folder's skill");
+        assert_eq!(
+            shared.meta.path.as_deref(),
+            Some(root.path().join("shared/SKILL.md").as_path())
+        );
+        assert!(registry.get("file-only").is_none());
+        assert_eq!(registry.len(), 1);
+        assert!(registry.errors().is_empty());
     }
 
     #[test]
