@@ -5,7 +5,7 @@
 // deleted, or with the window's page.
 import { type BrowserWindow, clipboard, dialog, type Session, session, shell, systemPreferences, WebContentsView } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type BrowserState, mayVisit, placed, type Rect, urlFor, type Viewport } from './browser';
@@ -31,6 +31,7 @@ import {
 } from './browser-import';
 import {
   expired,
+  type Imported,
   type KeepCookies,
   keepCookies,
   MEMORY_PARTITION,
@@ -109,6 +110,8 @@ export class BrowserViews {
   private readonly pages = new Map<string, Page>();
   private readonly configured = new WeakSet<Session>();
   private stored: Promise<Stored>;
+  /** The last write of `browser-storage.json`: the next waits for it. */
+  private writing: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly window: () => BrowserWindow | null,
@@ -122,8 +125,12 @@ export class BrowserViews {
     void this.stored
       .then(async (s) => {
         await this.sweep(s.keepCookies);
-        const { [MEMORY_PARTITION]: _gone, ...kept } = (await this.stored).imported;
-        if (_gone) await this.save({ ...(await this.stored), imported: kept });
+        if ((await this.stored).imported[MEMORY_PARTITION]) {
+          await this.save((now) => {
+            const { [MEMORY_PARTITION]: _gone, ...kept } = now.imported;
+            return { ...now, imported: kept };
+          });
+        }
         await this.expire();
       })
       .catch(() => {});
@@ -142,9 +149,31 @@ export class BrowserViews {
     return s;
   }
 
-  private async save(next: Stored) {
-    this.stored = Promise.resolve(next);
-    await writeFile(this.paths.stored, JSON.stringify(next, null, 2));
+  /**
+   * Change what `browser-storage.json` keeps and write it. Changes apply in
+   * turn to the latest, so two at once both count, and writes go one at a
+   * time, each to a file of its own renamed over the old, as Codex writes its
+   * config (`write_atomically`): the file is whole whenever it is read, a quit
+   * mid-write included. A file that can't be read is the default setting,
+   * which would delete every saved browser at the next start.
+   */
+  private save(change: (now: Stored) => Stored): Promise<void> {
+    const before = this.stored;
+    const next = before.then(change);
+    this.stored = next.catch(() => before);
+    const write = this.writing.then(async () => {
+      const file = this.paths.stored;
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temporary, JSON.stringify(await next, null, 2));
+        await rename(temporary, file);
+      } catch (e) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw e;
+      }
+    });
+    this.writing = write.catch(() => {});
+    return write;
   }
 
   /** Delete a saved partition: its data, then its folder. */
@@ -160,27 +189,33 @@ export class BrowserViews {
 
   /** Drop the record of what was imported into `partition`. */
   private async forget(partition: string) {
-    const now = await this.stored;
-    if (!now.imported[partition]) return;
-    const { [partition]: _gone, ...imported } = now.imported;
-    await this.save({ ...now, imported });
+    if (!(await this.stored).imported[partition]) return;
+    await this.save((now) => {
+      const { [partition]: _gone, ...imported } = now.imported;
+      return { ...now, imported };
+    });
   }
 
   /** Imports older than 30 days lose their local storage and their record; their cookies have expired. */
   private async expire() {
-    const now = await this.stored;
     const date = new Date();
-    let imported = now.imported;
-    for (const [partition, list] of Object.entries(now.imported)) {
+    let any = false;
+    for (const [partition, list] of Object.entries((await this.stored).imported)) {
       const old = list.filter((i) => expired(i, date));
       if (old.length === 0) continue;
+      any = true;
       const origins = old.flatMap((i) => i.origins);
       if (origins.length > 0) await this.session(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
-      const left = list.filter((i) => !expired(i, date));
-      const { [partition]: _list, ...rest } = imported;
-      imported = left.length > 0 ? { ...rest, [partition]: left } : rest;
     }
-    if (imported !== now.imported) await this.save({ ...now, imported });
+    if (!any) return;
+    await this.save((now) => {
+      const imported: Stored['imported'] = {};
+      for (const [partition, list] of Object.entries(now.imported)) {
+        const left = list.filter((i) => !expired(i, date));
+        if (left.length > 0) imported[partition] = left;
+      }
+      return { ...now, imported };
+    });
   }
 
   /** Delete the saved partitions `keep` doesn't use. */
@@ -200,9 +235,8 @@ export class BrowserViews {
    */
   async setKeepCookies(sent: unknown): Promise<void> {
     const keep = keepCookies(sent);
-    const now = await this.stored;
-    if (now.keepCookies === keep) return;
-    await this.save({ ...now, keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] });
+    if ((await this.stored).keepCookies === keep) return;
+    await this.save((now) => ({ ...now, keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] }));
     for (const [id, page] of this.pages) await this.move(id, page, partitionFor(keep, page.owner));
     await this.sweep(keep);
     this.changed(keep);
@@ -293,9 +327,13 @@ export class BrowserViews {
     this.pages.set(id, page);
     if (stored.keepCookies === 'session') {
       // Claude keeps 32 sessions' browsers; the least recently used go.
-      const next = used(stored.sessions, who.sessionId);
-      await this.save({ ...stored, sessions: next.sessions });
-      for (const gone of next.dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
+      let dropped: string[] = [];
+      await this.save((now) => {
+        const next = used(now.sessions, who.sessionId);
+        dropped = next.dropped;
+        return { ...now, sessions: next.sessions };
+      });
+      for (const gone of dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
     }
     return null;
   }
@@ -582,9 +620,12 @@ export class BrowserViews {
         await s.cookies.flushStore().catch(() => {});
         s.flushStorageData();
       }
-      const stored = await this.stored;
       const record = done.map((site) => ({ site, origins: seeded.filter((o) => under(new URL(o).hostname, site)) }));
-      await this.save({ ...stored, imported: { ...stored.imported, [page.partition]: recorded(stored.imported[page.partition] ?? [], record, new Date()) } });
+      const partition = page.partition;
+      await this.save((now) => ({
+        ...now,
+        imported: { ...now.imported, [partition]: recorded(now.imported[partition] ?? [], record, new Date()) },
+      }));
       // The page reloads when its own site came in, so it opens signed in.
       const here = hostOf(page.view.webContents.getURL());
       if (here && done.some((site) => under(here, site))) page.view.webContents.reload();
@@ -633,9 +674,13 @@ export class BrowserViews {
     }
     if (entry.origins.length > 0) await s.clearData({ dataTypes: ['localStorage'], origins: entry.origins }).catch(() => {});
     if (s.isPersistent()) await s.cookies.flushStore().catch(() => {});
-    const left = list.filter((i) => i !== entry);
-    const { [page.partition]: _list, ...rest } = stored.imported;
-    await this.save({ ...stored, imported: left.length > 0 ? { ...rest, [page.partition]: left } : rest });
+    const partition = page.partition;
+    let left: Imported[] = [];
+    await this.save((now) => {
+      left = (now.imported[partition] ?? []).filter((i) => i.site !== entry.site);
+      const { [partition]: _list, ...rest } = now.imported;
+      return { ...now, imported: left.length > 0 ? { ...rest, [partition]: left } : rest };
+    });
     const here = hostOf(page.view.webContents.getURL());
     if (here && under(here, entry.site)) page.view.webContents.reload();
     return left.map(({ site: x, at }) => ({ site: x, at }));

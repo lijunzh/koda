@@ -78,6 +78,24 @@ describe('files in the session folder', () => {
       { path: path.join(folder, 'src', 'new.ts'), data: 'x' },
     ]);
   });
+
+  it('saves edits only over the text they were made against, unless told to save over it', async () => {
+    const { deps, folder, written } = setup();
+    // On disk as the edits began: saved.
+    expect(await writeFileIn(deps, { sessionId: 's', path: 'a.txt', text: 'mine\n', base: 'hello\n' })).toBe(true);
+    expect(written).toHaveLength(1);
+    // The model changed it meanwhile: not written, and the answer says so.
+    writeFileSync(path.join(folder, 'a.txt'), "the model's\n");
+    expect(await writeFileIn(deps, { sessionId: 's', path: 'a.txt', text: 'mine\n', base: 'hello\n' })).toBe(false);
+    expect(written).toHaveLength(1);
+    // Gone from disk counts as changed too.
+    expect(await writeFileIn(deps, { sessionId: 's', path: 'gone.txt', text: 'mine\n', base: 'hello\n' })).toBe(false);
+    expect(written).toHaveLength(1);
+    // The warning's Save: over what is there.
+    expect(await writeFileIn(deps, { sessionId: 's', path: 'a.txt', text: 'mine\n' })).toBe(true);
+    expect(written.at(-1)).toEqual({ path: path.join(folder, 'a.txt'), data: 'mine\n' });
+    await expect(writeFileIn(deps, { sessionId: 's', path: 'a.txt', text: 'x', base: 1 })).rejects.toThrow(/refused/);
+  });
 });
 
 describe('watching files in the session folder', () => {

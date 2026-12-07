@@ -43,8 +43,8 @@ At the right of the pane's header, as in Claude Code's:
   again.
 
 To comment, hover a line and click the **+** beside its number. Enter adds
-the comment. Cmd+Enter, or **Send**, sends all your comments to Koda as one
-message, each with its file, line number and the line itself. If a turn is
+the comment. Cmd+Enter in the Changes pane, or **Send**, sends all your
+comments to Koda as one message, each with its file, line number and the line itself. If a turn is
 running, they're added to it; otherwise they start the next turn.
 
 ## Code review

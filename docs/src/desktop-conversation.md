@@ -254,7 +254,8 @@ delete the session, or quit the app.
 
 **Files** (Shift+Cmd+F) shows the session's folder as a tree at the right,
 as in Claude Code's desktop app; pick a file to open it beside the tree.
-What you type is saved as you go (**Auto save**); with it off, Cmd+S saves.
+What you type is saved as you go (**Auto save**), and before another file
+opens; with it off, Cmd+S saves.
 **Filter, or ? to search** narrows the tree by name, and `?` followed by text
 searches the whole folder. The **⋯** menu has **Go to file or search**
 (Cmd+P), **Show file tree** (Shift+Cmd+Y), **Collapse all folders**, **Word
@@ -269,8 +270,10 @@ inside it.
 The tree and the open file follow the disk: a file Koda or a command makes or
 changes shows at once, in the folders you have open, and the open file
 reloads. If it changes while you have edits not saved, your edits stay and
-the pane says **Changed on disk**, with **Reload**; saving keeps your
-version.
+the pane says **Changed on disk**, as Claude Code's does: **Save** writes
+your edits over that version, **Discard** drops them for it. Nothing is
+saved over it until you choose, auto save and Cmd+S included, and the file
+stays open until you do.
 
 ## Terminal
 
