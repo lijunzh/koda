@@ -65,7 +65,8 @@ interface KodaBridge {
     sessionId: string;
     path: string;
   }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
-  fileWrite(target: { sessionId: string; path: string; text: string }): Promise<void>;
+  /** Save a file; with `base`, only while the file on disk still has it: false, nothing written, if not. */
+  fileWrite(target: { sessionId: string; path: string; text: string; base?: string }): Promise<boolean>;
   /** Watch a folder ('' is the session's) or a file in the session's folder; `fs/changed` comes with the id. */
   filesWatch(target: { sessionId: string; path: string }): Promise<string>;
   filesUnwatch(watchId: string): Promise<void>;

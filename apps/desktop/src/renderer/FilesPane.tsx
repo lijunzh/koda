@@ -11,7 +11,11 @@
 // server (`fs/writeFile`, as Codex's). The folders shown and the file open
 // are watched (`fs/watch`, as Codex's), so what the model or a command
 // changes shows at once: a folder lists again, and the open file reloads
-// unless it has edits not saved, when the pane says it changed on disk.
+// unless it has edits not saved. Then, as Claude's, the pane warns that it
+// changed on disk and the user chooses to save the edits over that version
+// or discard them; nothing saves over it before that, auto save included
+// (a save goes only while the file is what the edits were made against).
+// Opening another file saves what auto save holds first.
 //
 // The open file, its edits and the folders open are the session's, kept
 // while another session is on screen (`kept.ts`), as Claude Code's panes
@@ -124,32 +128,78 @@ export interface FilesView {
 const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, expanded: new Set() };
 export const keptFiles = keptBySession<FilesView>(NO_VIEW);
 /** Each session's auto save, waiting: one per session, so a pane drawn again doesn't save twice. */
-const saving = new Map<string, ReturnType<typeof setTimeout>>();
+const saving = new Map<string, { timer: ReturnType<typeof setTimeout>; path: string; text: string }>();
+/** Each session's save being written. */
+const writing = new Map<string, Promise<boolean>>();
 
 function cancelSave(sessionId: string) {
-  const timer = saving.get(sessionId);
-  if (timer) clearTimeout(timer);
+  const held = saving.get(sessionId);
+  if (held) clearTimeout(held.timer);
   saving.delete(sessionId);
+}
+
+/** Auto save: `text` goes to `path` once typing rests, unless more comes first. */
+export function saveLater(sessionId: string, path: string, text: string): void {
+  cancelSave(sessionId);
+  const timer = setTimeout(() => {
+    saving.delete(sessionId);
+    void saveFile(sessionId, path, text);
+  }, SAVE_AFTER_MS);
+  saving.set(sessionId, { timer, path, text });
+}
+
+/**
+ * Before the pane opens another file: with auto save on, the open file's
+ * edits are written now, not when typing would have rested, after a save
+ * under way. False when they can't be (the disk changed under them, or the
+ * write failed): the file stays open, with the warning or the error. With
+ * auto save off, edits not saved go as before (Cmd+S saves them).
+ */
+export async function flushSave(sessionId: string, autoSave: boolean): Promise<boolean> {
+  cancelSave(sessionId);
+  await writing.get(sessionId);
+  const v = keptFiles.get(sessionId);
+  if (!autoSave || !v.file || v.file.readOnly || v.saved === 'saved') return true;
+  if (v.stale) return false;
+  return saveFile(sessionId, v.file.path, v.file.text);
 }
 
 const unquoted = (e: Error) => e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '');
 
 /**
- * Save `text` to `path` in session `sessionId`'s folder. What the session's
- * pane shows says so if the file is still the one open there; edits made
- * while it saved stay unsaved, for the save after.
+ * Save `text` to `path` in session `sessionId`'s folder, if the file there is
+ * still the text the edits were made against: else the pane warns that it
+ * changed on disk, and no save goes until the user chooses. `over` is the
+ * warning's Save, over what is there. What the session's pane shows says so
+ * if the file is still the one open there; edits made while it saved stay
+ * unsaved, for the save after. Whether it was written.
  */
-export async function saveFile(sessionId: string, path: string, text: string): Promise<void> {
-  const mine = (change: (v: FilesView) => FilesView) =>
-    keptFiles.set(sessionId, (v) => (v.file?.path === path ? change(v) : v));
-  mine((v) => ({ ...v, saved: 'saving' }));
-  try {
-    await window.koda.fileWrite({ sessionId, path, text });
-    // What's on disk is now these edits.
-    mine((v) => ({ ...v, base: text, stale: false, saved: v.file!.text === text ? 'saved' : 'unsaved' }));
-  } catch (e) {
-    mine((v) => ({ ...v, saved: `Not saved: ${unquoted(e as Error)}` }));
-  }
+export function saveFile(sessionId: string, path: string, text: string, { over = false } = {}): Promise<boolean> {
+  const write = (async () => {
+    const mine = (change: (v: FilesView) => FilesView) =>
+      keptFiles.set(sessionId, (v) => (v.file?.path === path ? change(v) : v));
+    const shown = keptFiles.get(sessionId);
+    const open = shown.file?.path === path;
+    if (open && shown.stale && !over) return false;
+    // A tab closed with a save waiting: it goes, as before.
+    const base = open && !over && shown.base !== null ? { base: shown.base } : {};
+    mine((v) => ({ ...v, saved: 'saving' }));
+    try {
+      if (!(await window.koda.fileWrite({ sessionId, path, text, ...base }))) {
+        mine((v) => ({ ...v, stale: true, saved: 'unsaved' }));
+        return false;
+      }
+      // What's on disk is now these edits.
+      mine((v) => ({ ...v, base: text, stale: false, saved: v.file!.text === text ? 'saved' : 'unsaved' }));
+      return true;
+    } catch (e) {
+      mine((v) => ({ ...v, saved: `Not saved: ${unquoted(e as Error)}` }));
+      return false;
+    }
+  })();
+  writing.set(sessionId, write);
+  void write.finally(() => writing.get(sessionId) === write && writing.delete(sessionId));
+  return write;
 }
 
 onPaneEnd('files', {
@@ -251,42 +301,45 @@ export function FilesPane({ sessionId, openPath }: Props) {
     };
   }, [filter, sessionId]);
 
-  const save = useCallback((path: string, text: string) => saveFile(sessionId, path, text), [sessionId]);
+  const save = useCallback(
+    (path: string, text: string, over = false) => saveFile(sessionId, path, text, { over }),
+    [sessionId],
+  );
 
   // Asked from elsewhere, as the Environment card's Instructions.
   useEffect(() => {
-    if (openPath) open(openPath.path);
-    // `open` reads only the session and the path.
+    if (openPath) void open(openPath.path);
+    // `open` reads only the session, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPath]);
 
-  const open = (path: string) => {
-    cancelSave(sessionId);
+  // Open `path`. What auto save holds for the file open is written first;
+  // if it can't be, that file stays open with the warning or the error.
+  // `discard` is the warning's Discard: the edits go, the disk's text comes.
+  const open = async (path: string, { discard = false } = {}) => {
     setError(null);
-    setView((v) => ({ ...v, stale: false }));
-    void window.koda.fileRead({ sessionId, path }).then(
+    if (discard) cancelSave(sessionId);
+    else if (!(await flushSave(sessionId, prefs.autoSave))) return;
+    await window.koda.fileRead({ sessionId, path }).then(
       (opened) => setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false })),
       (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
     );
   };
 
-  // The open file changed on disk: read it again, unless it has edits not
-  // saved (they stay, and the pane says so). Its own save comes back as a
-  // change too, with the text it already shows, which leaves it alone.
+  // The open file changed on disk: read it again. Without edits it shows
+  // what is there now; with edits they stay, and the pane warns if the disk
+  // no longer has the text they were made against. Its own save comes back
+  // as a change too, with that text, which leaves it alone.
   const fileChanged = () => {
     if (!file) return;
-    if (saved !== 'saved') {
-      setView((v) => ({ ...v, stale: true }));
-      return;
-    }
     const path = file.path;
     void window.koda.fileRead({ sessionId, path }).then(
       (opened) => {
-        setView((v) =>
-          v.file?.path !== path || (v.file.text === opened.text && v.file.readOnly === opened.readOnly)
-            ? v
-            : { ...v, file: opened, base: opened.text },
-        );
+        setView((v) => {
+          if (v.file?.path !== path) return v;
+          if (v.saved !== 'saved') return opened.text === v.base || v.stale ? v : { ...v, stale: true };
+          return v.file.text === opened.text && v.file.readOnly === opened.readOnly ? v : { ...v, file: opened, base: opened.text };
+        });
         setError(null);
       },
       (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
@@ -297,16 +350,9 @@ export function FilesPane({ sessionId, openPath }: Props) {
     if (!file) return;
     const path = file.path;
     setView((v) => (v.file?.path === path ? { ...v, file: { ...v.file, text }, saved: 'unsaved' } : v));
-    cancelSave(sessionId);
-    if (prefs.autoSave) {
-      saving.set(
-        sessionId,
-        setTimeout(() => {
-          saving.delete(sessionId);
-          void save(path, text);
-        }, SAVE_AFTER_MS),
-      );
-    }
+    // While the pane warns, the edits wait for the user's choice.
+    if (prefs.autoSave && !stale) saveLater(sessionId, path, text);
+    else cancelSave(sessionId);
   };
 
   const toggle = (dir: string) => {
@@ -393,7 +439,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
             style={{ paddingLeft: 6 + depth * 12 }}
             title={item.path}
             aria-expanded={item.kind === 'dir' ? isOpen : undefined}
-            onClick={() => (item.kind === 'dir' ? toggle(item.path) : open(item.path))}
+            onClick={() => (item.kind === 'dir' ? toggle(item.path) : void open(item.path))}
           >
             {/* As Claude's tree: a folder is its chevron alone, a file its
                 icon in the chevron's place. */}
@@ -428,10 +474,14 @@ export function FilesPane({ sessionId, openPath }: Props) {
               {file.path}
             </span>
             {stale && (
+              // Claude's choice: save the edits over that version, or discard them.
               <span className="meta" data-testid="file-stale">
                 Changed on disk.{' '}
-                <button className="link" onClick={() => open(file.path)}>
-                  Reload
+                <button className="link" onClick={() => void save(file.path, file.text, true)}>
+                  Save
+                </button>{' '}
+                <button className="link" onClick={() => void open(file.path, { discard: true })}>
+                  Discard
                 </button>
               </span>
             )}
@@ -443,9 +493,11 @@ export function FilesPane({ sessionId, openPath }: Props) {
                     : saved === 'saved'
                       ? 'Saved'
                       : saved === 'unsaved'
-                        ? prefs.autoSave
-                          ? 'Saving soon…'
-                          : 'Unsaved (⌘S)'
+                        ? stale
+                          ? 'Unsaved'
+                          : prefs.autoSave
+                            ? 'Saving soon…'
+                            : 'Unsaved (⌘S)'
                         : saved === 'saving'
                           ? 'Saving…'
                           : saved}
@@ -513,7 +565,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
           </label>
           {found
             ? found.map((f) => (
-                <button key={f.relative} className="tree-row" title={f.relative} onClick={() => open(f.relative)}>
+                <button key={f.relative} className="tree-row" title={f.relative} onClick={() => void open(f.relative)}>
                   <span className="chevron" aria-hidden>
                     <FileIcon size={18} />
                   </span>

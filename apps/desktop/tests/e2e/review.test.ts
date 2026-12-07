@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
-import { type Model, scriptedModel, useModel } from './model';
+import { gate, type Model, scriptedModel, useModel } from './model';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -28,10 +28,13 @@ describe.skipIf(!koda)('reviewing changes', () => {
     mkdirSync(project);
     const file = path.join(realpathSync(project), 'greeting.txt');
     writeFileSync(file, 'one\nhello\nthree\n');
+    const held = gate();
     model = await scriptedModel([
       { tool: 'Read', args: { file_path: file } },
       { tool: 'Edit', args: { file_path: file, old_str: 'hello', new_str: 'hello, world' } },
       { text: 'Changed the greeting.' },
+      { text: 'Answered.', after: held },
+      { text: 'Then answered.' },
       { text: 'Kept it short.' },
     ]);
     useModel(home, model);
@@ -85,7 +88,21 @@ describe.skipIf(!koda)('reviewing changes', () => {
     await comment.press('Enter');
     expect(await review.getByTestId('review-comment').textContent()).toContain('Drop the comma');
     await review.getByRole('button', { name: /Send 1 comment/ }).waitFor();
-    // Cmd+Enter sends every comment.
+    // Cmd+Enter outside the pane isn't the comments': in the prompt box,
+    // while a turn runs, it queues the prompt alone, and the comment waits.
+    await prompt.fill('One question first');
+    await prompt.press('Enter');
+    await page.getByRole('button', { name: 'Stop' }).waitFor({ timeout: 30_000 });
+    await prompt.fill('Then this');
+    await prompt.press('Meta+Enter');
+    await expect.poll(() => page.getByTestId('queued').locator('.queued-text').allTextContents()).toEqual(['Then this']);
+    held.open();
+    await page.getByTestId('agent-message').filter({ hasText: 'Then answered.' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    expect(await review.getByTestId('review-comment').count()).toBe(1);
+    expect(model.bodies().some((body) => body.includes('Drop the comma'))).toBe(false);
+    // In the pane, Cmd+Enter sends every comment.
+    await review.getByTestId('review-comment').locator('.comment-text').click();
     await page.keyboard.press('Meta+Enter');
 
     await page.getByTestId('agent-message').filter({ hasText: 'Kept it short.' }).waitFor({ timeout: 30_000 });

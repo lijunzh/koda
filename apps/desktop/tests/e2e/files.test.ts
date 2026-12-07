@@ -97,9 +97,14 @@ describe.skipIf(!koda)('the files pane', () => {
     await expect.poll(() => pane.getByTestId('file-status').textContent(), { timeout: 10_000 }).toBe('Saved');
     expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('first line\nsecond line\n');
 
-    // A folder opens to its files; "?" searches the whole folder.
+    // Another file opened before auto save's wait is up: the edits are saved first.
+    await page.keyboard.type('third line\n');
     await tree.getByRole('button', { name: 'src' }).click();
-    await tree.getByRole('button', { name: 'deep.ts' }).waitFor();
+    await tree.getByRole('button', { name: 'deep.ts' }).click();
+    await expect.poll(() => editorText(editor)).toBe('export const x = 1;\n');
+    expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('first line\nsecond line\nthird line\n');
+
+    // A folder opens to its files; "?" searches the whole folder.
     const filter = tree.getByRole('textbox', { name: 'Filter files' });
     await filter.fill('?deep');
     await tree.getByRole('button', { name: 'src/deep.ts' }).waitFor({ timeout: 10_000 });
@@ -126,7 +131,7 @@ describe.skipIf(!koda)('the files pane', () => {
     expect(await page.evaluate(() => getComputedStyle(document.body).color)).not.toBe(await colour('export'));
   });
 
-  it('shows what changes on disk: the tree lists again, and the open file reloads unless edited', async () => {
+  it('shows what changes on disk: the tree lists again, and the open file reloads unless edited, else asks', async () => {
     const home = scratch();
     homes.push(home);
     const project = path.join(home, 'project');
@@ -170,17 +175,38 @@ describe.skipIf(!koda)('the files pane', () => {
     // Read again, not typed: nothing to save.
     expect(await pane.getByTestId('file-status').textContent()).toBe('Saved');
 
-    // With edits not saved, they stay, and the pane says it changed.
-    await page.getByRole('button', { name: 'Files settings' }).click();
-    await page.getByRole('menuitemcheckbox', { name: 'Auto save' }).click();
+    // With edits not saved, they stay, and the pane says it changed:
+    // Claude's choice, to save them over that version or discard them.
+    const autoSave = async () => {
+      await page.getByRole('button', { name: 'Files settings' }).click();
+      await page.getByRole('menuitemcheckbox', { name: 'Auto save' }).click();
+    };
+    await autoSave();
     await text.click();
     await page.keyboard.press('Meta+ArrowDown');
     await page.keyboard.type('mine');
     writeFileSync(path.join(project, 'notes.md'), 'three\n');
-    await pane.getByTestId('file-stale').waitFor({ timeout: 10_000 });
+    const stale = pane.getByTestId('file-stale');
+    await stale.waitFor({ timeout: 10_000 });
     expect(await editorText(editor)).toBe('two\nmine');
-    await pane.getByTestId('file-stale').getByRole('button', { name: 'Reload' }).click();
+    await stale.getByRole('button', { name: 'Discard' }).click();
     await expect.poll(() => editorText(editor), { timeout: 10_000 }).toBe('three\n');
-    await expect(pane.getByTestId('file-stale').count()).resolves.toBe(0);
+    await expect(stale.count()).resolves.toBe(0);
+    expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('three\n');
+
+    // With auto save on, edits made against what the disk no longer has
+    // wait for the choice too; Save writes them over it.
+    await autoSave();
+    await text.click();
+    await page.keyboard.press('Meta+ArrowDown');
+    await page.keyboard.type('ours');
+    writeFileSync(path.join(project, 'notes.md'), 'four\n');
+    await stale.waitFor({ timeout: 10_000 });
+    await expect.poll(() => pane.getByTestId('file-status').textContent(), { timeout: 10_000 }).toBe('Unsaved');
+    expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('four\n');
+    await stale.getByRole('button', { name: 'Save' }).click();
+    await expect.poll(() => pane.getByTestId('file-status').textContent(), { timeout: 10_000 }).toBe('Saved');
+    expect(readFileSync(path.join(project, 'notes.md'), 'utf8')).toBe('three\nours');
+    await expect(stale.count()).resolves.toBe(0);
   });
 });

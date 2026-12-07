@@ -261,12 +261,22 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
     }
   };
 
+  /** Keep the keyboard in the pane as the box or the button that had it goes, so Cmd+Enter is still the pane's. */
+  const keepKeys = () => root.current?.focus({ preventScroll: true });
+
   /** The comments with the one being typed, if it says anything. */
   const withDraft = (): LineComment[] => (draft?.text.trim() ? [...comments, { ...draft.at, comment: draft.text }] : comments);
 
-  // Cmd+Enter sends every comment, the one being typed included.
+  // Cmd+Enter sends every comment, the one being typed included, as in
+  // Claude's diff view: with the keyboard in this pane only, not in the
+  // prompt box (whose Cmd+Enter queues or sends the prompt), a question
+  // card, the terminal or another session's pane. A click anywhere in the
+  // pane puts the keyboard there, and adding a comment leaves it there.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      const pane = root.current;
+      if (!pane || !pane.contains(pane.ownerDocument.activeElement)) return;
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         const all = withDraft();
         if (!all.length) return;
@@ -325,7 +335,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
   ];
 
   return (
-    <div className={settings.wrap ? 'review' : 'review no-wrap'} data-testid="review" ref={root}>
+    <div className={settings.wrap ? 'review' : 'review no-wrap'} data-testid="review" ref={root} tabIndex={-1}>
       {heading && (
         <header>
           <MenuButton label="Changes to show" entries={views}>
@@ -449,12 +459,19 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
               draft={draft}
               onLine={(key, at) => setDraft({ key, at, text: '' })}
               onDraft={(text) => setDraft((d) => (d ? { ...d, text } : d))}
-              onCancel={() => setDraft(null)}
+              onCancel={() => {
+                setDraft(null);
+                keepKeys();
+              }}
               onAdd={() => {
                 setComments(withDraft());
                 setDraft(null);
+                keepKeys();
               }}
-              onRemove={(c) => setComments(comments.filter((x) => x !== c))}
+              onRemove={(c) => {
+                setComments(comments.filter((x) => x !== c));
+                keepKeys();
+              }}
             />
           ))}
         </div>

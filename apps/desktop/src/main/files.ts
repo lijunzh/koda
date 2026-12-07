@@ -80,12 +80,27 @@ export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<Opened
   return { path: rel, text: bytes.toString('utf8'), readOnly: null };
 }
 
-/** Save a file in the session's folder. */
-export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<void> {
-  const text = (sent as { text?: unknown } | null)?.text;
+/**
+ * Save a file in the session's folder. With `base`, the text the edits were
+ * made against, only while the file still has it: false, and nothing
+ * written, when the model or a command changed it meanwhile (or it went),
+ * so the pane can ask, as Claude Code's warns that the file changed on disk.
+ * Codex's `fs/writeFile` has no condition, so this reads first.
+ */
+export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<boolean> {
+  const { text, base } = (sent ?? {}) as { text?: unknown; base?: unknown };
   if (typeof text !== 'string') throw new Error('refused: a file is saved as text');
+  if (base !== undefined && typeof base !== 'string') throw new Error('refused: the text the edits were made against is text');
   const { full } = await inside(deps, sent, 'path', false);
+  if (typeof base === 'string') {
+    const now = await deps.request('fs/readFile', { path: full }).then(
+      (answer) => Buffer.from((answer as { dataBase64: string }).dataBase64, 'base64').toString('utf8'),
+      () => null,
+    );
+    if (now !== base) return false;
+  }
   await deps.request('fs/writeFile', { path: full, dataBase64: Buffer.from(text, 'utf8').toString('base64') });
+  return true;
 }
 
 /**

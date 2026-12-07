@@ -101,8 +101,8 @@ contextBridge.exposeInMainWorld('koda', {
   filesList: (target: { sessionId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
   /** A file in the session's folder, as text when it is. */
   fileRead: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
-  /** Save a file in the session's folder. */
-  fileWrite: (target: { sessionId: string; path: string; text: string }) => ipcRenderer.invoke('koda:fileWrite', target),
+  /** Save a file in the session's folder; with `base`, only while the file still has it (false if not). */
+  fileWrite: (target: { sessionId: string; path: string; text: string; base?: string }) => ipcRenderer.invoke('koda:fileWrite', target),
   filesWatch: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:filesWatch', target),
   filesUnwatch: (watchId: string) => ipcRenderer.invoke('koda:filesUnwatch', watchId),
   /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */

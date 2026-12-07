@@ -12,12 +12,12 @@ const koda = {
   })),
   closeSideChat: vi.fn(async () => {}),
   request: vi.fn(async () => ({})),
-  fileWrite: vi.fn(async () => {}),
+  fileWrite: vi.fn(async (_target: unknown) => true),
 };
 (globalThis as unknown as { window: unknown }).window = { koda };
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
-const { keptFiles, saveFile } = await import('../src/renderer/FilesPane');
+const { flushSave, keptFiles, saveFile, saveLater } = await import('../src/renderer/FilesPane');
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
@@ -88,5 +88,49 @@ describe('a kept Files pane', () => {
     keptFiles.drop('s');
     await saveFile('s', 'a.txt', 'edited');
     expect(keptFiles.get('s').file).toBeNull();
+  });
+
+  it('saves only over the text the edits were made against, and says when the disk changed under them', async () => {
+    open('edited');
+    await saveFile('s', 'a.txt', 'edited');
+    expect(koda.fileWrite).toHaveBeenCalledWith({ sessionId: 's', path: 'a.txt', text: 'edited', base: 'on disk' });
+    // The model wrote the file first: not written over, and the pane asks.
+    open('edited');
+    koda.fileWrite.mockResolvedValueOnce(false);
+    expect(await saveFile('s', 'a.txt', 'edited')).toBe(false);
+    expect(keptFiles.get('s')).toMatchObject({ stale: true, saved: 'unsaved', base: 'on disk' });
+    // While it asks, no save goes, auto save's or Cmd+S's.
+    keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'edited more' } }));
+    koda.fileWrite.mockClear();
+    expect(await saveFile('s', 'a.txt', 'edited more')).toBe(false);
+    expect(koda.fileWrite).not.toHaveBeenCalled();
+    // Its Save writes over what is there.
+    expect(await saveFile('s', 'a.txt', 'edited more', { over: true })).toBe(true);
+    expect(koda.fileWrite).toHaveBeenCalledWith({ sessionId: 's', path: 'a.txt', text: 'edited more' });
+    expect(keptFiles.get('s')).toMatchObject({ stale: false, saved: 'saved', base: 'edited more' });
+  });
+
+  it('saves what auto save holds before another file opens', async () => {
+    vi.useFakeTimers();
+    try {
+      open('typed');
+      saveLater('s', 'a.txt', 'typed');
+      // Another file, at once: the edits are written first, once.
+      expect(await flushSave('s', true)).toBe(true);
+      expect(koda.fileWrite).toHaveBeenCalledTimes(1);
+      expect(koda.fileWrite).toHaveBeenCalledWith(expect.objectContaining({ path: 'a.txt', text: 'typed' }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(koda.fileWrite).toHaveBeenCalledTimes(1);
+      // Edits that can't be written (the disk changed) keep the file open.
+      open('typed again');
+      koda.fileWrite.mockResolvedValueOnce(false);
+      saveLater('s', 'a.txt', 'typed again');
+      expect(await flushSave('s', true)).toBe(false);
+      expect(keptFiles.get('s').stale).toBe(true);
+      // With auto save off, nothing is held to write.
+      expect(await flushSave('s', false)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

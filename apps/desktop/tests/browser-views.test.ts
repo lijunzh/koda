@@ -2,7 +2,8 @@
 // an id open for one session isn't handed to another (a reloaded page counts
 // its ids from 1 again), a pane drawn again gets its session's page as it
 // was left, and closing them all, or a session's, takes them off the window.
-import { mkdtempSync } from 'node:fs';
+// Its setting's file survives saves that come at once.
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -24,21 +25,40 @@ vi.mock('electron', () => {
   return { WebContentsView, session, clipboard: {}, dialog: {}, shell: {}, systemPreferences: {} };
 });
 
+// A write as the system may do it: in pieces, the file emptied first.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    writeFile: async (file: string, data: string) => {
+      const handle = await fs.open(file, 'w');
+      try {
+        const half = Math.floor(data.length / 2);
+        await handle.write(data.slice(0, half));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await handle.write(data.slice(half));
+      } finally {
+        await handle.close();
+      }
+    },
+  };
+});
+
 const { BrowserViews } = await import('../src/main/browser-views');
 
-function views() {
+function views(folder = mkdtempSync(path.join(tmpdir(), 'kbv-'))) {
   const children: unknown[] = [];
   const contentView = {
     addChildView: (v: unknown) => children.push(v),
     removeChildView: (v: unknown) => children.splice(children.indexOf(v), 1),
   };
-  const folder = mkdtempSync(path.join(tmpdir(), 'kbv-'));
+  const stored = path.join(folder, 'browser-storage.json');
   const browsers = new BrowserViews(
     () => ({ contentView }) as never,
     () => {},
-    { stored: path.join(folder, 'browser-storage.json'), partitions: path.join(folder, 'Partitions') },
+    { stored, partitions: path.join(folder, 'Partitions') },
   );
-  return { browsers, children };
+  return { browsers, children, folder, stored };
 }
 
 const a = { sessionId: 'session-a', folder: '/work/a' };
@@ -88,5 +108,23 @@ describe('a session that goes', () => {
     expect(children).toHaveLength(1);
     expect(() => browsers.place('browser-1', null)).toThrow(/refused/);
     browsers.place('browser-2', null);
+  });
+});
+
+describe("the Browser's setting", () => {
+  it('survives saves at once: the file is whole and has both, so the next start keeps the saved sign-ins', async () => {
+    const { browsers, folder, stored } = views();
+    await browsers.setKeepCookies('session');
+    // Two sessions open their Browser together, each saving the list of sessions with one.
+    await Promise.all([
+      browsers.open('browser-1', { sessionId: 'a', folder: '/work/a' }),
+      browsers.open('browser-2', { sessionId: 'session-with-a-much-longer-id', folder: '/work/b' }),
+    ]);
+    expect(JSON.parse(readFileSync(stored, 'utf8'))).toMatchObject({
+      keepCookies: 'session',
+      sessions: ['a', 'session-with-a-much-longer-id'],
+    });
+    // Read whole at the next start: Per session still, so nothing saved is swept.
+    expect(await views(folder).browsers.keepCookies()).toBe('session');
   });
 });
