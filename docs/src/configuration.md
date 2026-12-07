@@ -220,7 +220,9 @@ unattended run, set it in `config.toml`, or for one run with
   [task budget](https://platform.claude.com/docs/en/build-with-claude/task-budgets)
   (Haiku 5.5, Sonnet 5.5, Opus 5.5 and others) is sent the budget and sees it
   count down. Any other model is told once, at 90% of the budget, to wrap up:
-  start nothing new, summarize what's done and what's left.
+  start nothing new, summarize what's done and what's left. Pacing is the
+  main agent's: a sub-agent's calls count, but it isn't sent the countdown or
+  told to wrap up, as Codex steers only the thread whose goal it is.
 - **The stop**, as Claude Code's `--max-budget-usd`: Koda checks the budget
   as each model call returns. The call that reaches it completes and its
   tools run; then the turn makes no further call, a running sub-agent stops at

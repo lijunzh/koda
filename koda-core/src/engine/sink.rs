@@ -346,16 +346,6 @@ impl<'a> TurnMeter<'a> {
                 budget.charge(usage);
             }
         }
-        if let (
-            Some(budget),
-            EngineEvent::Compaction {
-                status: super::event::CompactionStatus::Completed { .. },
-                ..
-            },
-        ) = (&self.budget, event)
-        {
-            budget.compacted();
-        }
     }
 }
 

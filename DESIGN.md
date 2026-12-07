@@ -684,7 +684,10 @@ Koda reclaims context one way: full compaction (`compact.rs`). It runs when
 context usage reaches 85% before a model call (auto), past
 `model_post_turn_compact_threshold_percent` after a final reply (off by
 default), or on `/compact` (manual). It costs one LLM call on the session's
-model, at the session's effort. A microcompact layer that cleared old tool
+model, at the session's effort, with the settings the turn's calls go with
+(the MCP tools deferred to tool search, a Claude model's task budget), as
+Codex compacts on the turn's context; the retry after an overflow goes with
+them too. A microcompact layer that cleared old tool
 results without a model call, after Claude Code's, was removed; the
 `RecallContext` tool still reads history a summary replaced.
 
@@ -905,8 +908,17 @@ calls to potentially different providers.
 > naming it, it can't start or message agents or ask the user, and at its
 > step limit it stops without asking. The limit is the main loop's (200)
 > unless the agent file sets `max_iterations`, as Claude Code's `maxTurns`;
-> the answer then comes back marked partial. `SubAgentSink` keeps the
-> child's context gauge from the parent's client. Background sub-agents
+> the answer then comes back marked partial. Stopped by anything else before
+> its model answered (the loop guard), it returns no answer, as Codex returns
+> only a reply that ended the turn (`last_agent_message`): not the note it
+> wrote beside its last tool call. **A recorded deviation:** where Codex's
+> result is then empty, Koda's says what stopped it, since the loop guard is
+> Koda's own and an empty result reads as "found nothing". Its calls count
+> toward the turn's `turn_token_budget` and stop when it is spent, but the
+> countdown and the wrap-up are the main loop's, as Codex charges a child's
+> tokens to the root's goal and steers only the root's thread.
+> `SubAgentSink` keeps the child's context gauge from the parent's client.
+> Background sub-agents
 > returned in 0.7.11 (`run_in_background`, `SendMessage`, `TaskStop`, in
 > Claude Code's shape); a running one's `SendMessage` arrives as steering
 > text through its loop's command channel. The status notes below record

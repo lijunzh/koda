@@ -410,6 +410,74 @@ async fn resume_interrupted_tool_call_session() {
     assert!(has_text, "should produce a response after resume");
 }
 
+/// A turn dropped while a tool ran (abandoned after its cancel, or a host
+/// that stopped) leaves a call with no result. The next request keeps the
+/// reply, the call that ran and its result, and answers the missing one
+/// `aborted`, as Codex's `ensure_call_outputs_present` does: the edit
+/// happened, and the model must still see it.
+#[tokio::test]
+async fn a_call_left_without_a_result_is_answered_aborted_not_dropped() {
+    let env = Env::new().await;
+    env.insert_user_message("fix the bug and run the tests")
+        .await;
+    let calls = r#"[{"id":"edit-1","function_name":"Edit","arguments":"{}"},
+                    {"id":"bash-2","function_name":"Bash","arguments":"{}"}]"#;
+    let reply = env
+        .db
+        .insert_message(
+            &env.session_id,
+            &koda_state::db::Role::Assistant,
+            Some("Fixing it, then testing."),
+            Some(calls),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    env.db.mark_message_complete(reply).await.unwrap();
+    env.db
+        .insert_message(
+            &env.session_id,
+            &koda_state::db::Role::Tool,
+            Some("Edited src/lib.rs"),
+            None,
+            Some("edit-1"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let provider = MockProvider::new(vec![MockResponse::Text("Done.".into())]);
+    let (result, _) = env.run_inference_result(&provider).await;
+    result.unwrap();
+
+    let sent: Vec<_> = provider.recorded_calls()[0]
+        .iter()
+        .map(|m| {
+            (
+                m.role.clone(),
+                m.tool_call_id.clone(),
+                m.content.clone(),
+                m.tool_calls.as_ref().map(Vec::len),
+            )
+        })
+        .collect();
+    let expected = [
+        ("assistant", None, Some("Fixing it, then testing."), Some(2)),
+        ("tool", Some("edit-1"), Some("Edited src/lib.rs"), None),
+        ("tool", Some("bash-2"), Some("aborted"), None),
+    ];
+    for (role, id, content, calls) in expected {
+        let row = (
+            role.to_string(),
+            id.map(str::to_string),
+            content.map(str::to_string),
+            calls,
+        );
+        assert!(sent.contains(&row), "{row:?} not sent: {sent:#?}");
+    }
+}
+
 // ── Multi-turn conversation coherence ──────────────────────────────────────
 
 #[tokio::test]

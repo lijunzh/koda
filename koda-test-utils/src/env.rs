@@ -54,6 +54,10 @@ pub struct Env {
     /// live status snapshots, or call [`ChildAgentRegistry::subscribe`]
     /// to get a watch receiver for a specific task.
     pub bg_agents: Arc<ChildAgentRegistry>,
+    /// Tools the inference loop marks as found through tool search
+    /// ([`koda_core::inference::InferenceContext::deferred_tools`]); none by
+    /// default.
+    pub deferred_tools: Vec<String>,
 }
 
 /// Builder for [`Env`] — customise provider, context window, agent name, etc.
@@ -145,6 +149,7 @@ impl EnvBuilder {
             tools,
             trust: self.trust,
             bg_agents,
+            deferred_tools: Vec::new(),
         }
     }
 }
@@ -275,6 +280,9 @@ impl Env {
         // run_inference returns (enables QA-001 iteration-counter test).
         let bg_agents = Arc::clone(&self.bg_agents);
         let sub_agent_cache = koda_core::sub_agent_cache::SubAgentCache::new();
+        // The turn's meter and its token budget, as a session's turn has.
+        let meter =
+            koda_core::engine::TurnMeter::with_budget(sink.as_ref(), self.config.turn_token_budget);
 
         let result = inference::inference_loop(InferenceContext {
             project_root: &self.root,
@@ -287,12 +295,12 @@ impl Env {
             provider,
             tools: &self.tools,
             tool_defs: &tool_defs,
-            deferred_tools: &[],
+            deferred_tools: &self.deferred_tools,
             prompt_parts: None,
             pending_images: None,
             mode: self.trust,
             follows: None,
-            sink: sink.as_ref(),
+            sink: &meter,
             cancel,
             cmd_rx: &mut cmd_rx,
             queued_steers: &mut Vec::new(),

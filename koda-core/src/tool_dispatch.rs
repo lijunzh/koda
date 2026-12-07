@@ -713,10 +713,9 @@ pub(crate) async fn execute_tools_split_batch(
 /// What the model reads for a call the user stopped before it ran.
 const STOPPED_TOOL_RESULT: &str = "The user stopped the turn before this ran.";
 
-/// Answer the calls a stopped turn left open.
-///
-/// An unanswered call gets its assistant message pruned on the next load, which
-/// would hide what the model proposed and the results of the calls that ran.
+/// Answer the calls a stopped turn left open, saying why: a call left with no
+/// result reads `aborted`, which a turn dropped mid-call or a host that
+/// stopped leaves ([`crate::inference_helpers::ABORTED_TOOL_RESULT`]).
 async fn record_stopped_calls(tool_calls: &[ToolCall], ctx: &TurnContext<'_>) -> Result<()> {
     for tc in tool_calls {
         ctx.db

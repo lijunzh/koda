@@ -316,8 +316,11 @@ pub async fn compact_session_with_provider(
     // was cut off, resend with a larger cap.
     let mut retry_cap = room.min(first_cap * 2);
 
-    // Same model, settings and effort as the session, as Codex summarizes,
-    // except the output cap and the temperature.
+    // The settings the turn's calls go with (`model_settings`), as Codex
+    // summarizes on the turn's context: the same model and effort, and on
+    // Claude the same deferred tools and task budget, so the conversation
+    // reads as the turn's request. Only the output cap and the temperature
+    // differ.
     let mut cap = first_cap;
     let mut attempts = 0u32;
     let mut usage = crate::providers::TokenUsage::default();

@@ -712,6 +712,164 @@ async fn a_sub_agent_stops_at_its_limit_and_says_its_answer_is_partial() {
     assert_eq!(server.chat_messages().await.len(), 3, "three model calls");
 }
 
+/// A sub-agent the loop guard stops never gave an answer: the line it wrote
+/// beside its last tool call is a note on the way, not one. Codex returns
+/// only a reply that ended the turn (`last_agent_message`), nothing for a
+/// turn that stopped short of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_stopped_by_the_loop_guard_returns_no_note_as_its_answer() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
+
+    let agents_dir = env.root.join(".koda/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("looper.json"),
+        serde_json::json!({
+            "name": "looper",
+            "system_prompt": "You are a test agent that repeats itself.",
+            "allowed_tools": ["Glob"],
+            "model": "stub"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The same call every step, with a line beside it, until the guard
+    // stops the run.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            koda_test_utils::openai::sse_message(
+                &serde_json::json!({
+                    "role": "assistant",
+                    "content": "Let me look once more.",
+                    "tool_calls": [{
+                        "id": format!("glob-{n}"),
+                        "type": "function",
+                        "function": {
+                            "name": "Glob",
+                            "arguments": serde_json::json!({"pattern": "nope_*"}).to_string(),
+                        },
+                    }],
+                }),
+                30,
+                3,
+            )
+        })
+        .await;
+    env.insert_user_message("delegate to looper").await;
+
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            serde_json::json!({"agent_name": "looper", "prompt": "find it"}),
+        ),
+        MockResponse::Text("Sub-agent reported back.".into()),
+    ]);
+    let events = env.run_inference(&provider).await;
+
+    let invoke_output = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ToolCallResult { name, output, .. } if name == "InvokeAgent" => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .expect("InvokeAgent must produce a result");
+    assert!(
+        !invoke_output.contains("Let me look once more."),
+        "a note beside a tool call came back as the answer: {invoke_output}"
+    );
+    assert!(
+        invoke_output.contains("sub-agent 'looper'") && invoke_output.contains("loop guard"),
+        "{invoke_output}"
+    );
+}
+
+/// A turn's sub-agent is charged to the turn's token budget and stops when
+/// it is spent, but the wrap-up is the main loop's, as Codex charges a
+/// child's tokens to the root's goal and steers only the root's thread. The
+/// child whose call crossed 90% isn't told; the parent is, at its next call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_leaves_the_turns_wrap_up_to_the_main_loop() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
+
+    let agents_dir = env.root.join(".koda/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("reader.json"),
+        serde_json::json!({
+            "name": "reader",
+            "system_prompt": "You are a test agent that reads.",
+            "allowed_tools": ["Glob"],
+            "model": "stub"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The child's first call takes the turn past 90% of its budget; its
+    // second answers.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            let (message, prompt) = match calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => (
+                    serde_json::json!({"role": "assistant", "tool_calls": [{
+                        "id": "glob-1",
+                        "type": "function",
+                        "function": {
+                            "name": "Glob",
+                            "arguments": serde_json::json!({"pattern": "*.txt"}).to_string(),
+                        },
+                    }]}),
+                    18_000,
+                ),
+                _ => (
+                    serde_json::json!({"role": "assistant", "content": "Found nothing."}),
+                    30,
+                ),
+            };
+            koda_test_utils::openai::sse_message(&message, prompt, 3)
+        })
+        .await;
+    env.insert_user_message("delegate to reader").await;
+
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            serde_json::json!({"agent_name": "reader", "prompt": "look"}),
+        ),
+        MockResponse::Text("Done.".into()),
+    ]);
+    env.config.turn_token_budget = Some(20_000);
+    let (result, _) = env.run_inference_result(&provider).await;
+    result.unwrap();
+
+    let wrap_up = |text: &str| text.contains("Wrap up now");
+    let child = server.chat_messages().await;
+    assert_eq!(child.len(), 2, "two child calls");
+    assert!(
+        !child.iter().flatten().any(|m| wrap_up(&m.to_string())),
+        "the child was told to wrap up: {child:#?}"
+    );
+    let parent = provider.recorded_calls();
+    assert_eq!(parent.len(), 2, "two parent calls");
+    assert!(
+        parent[1]
+            .iter()
+            .any(|m| m.content.as_deref().is_some_and(wrap_up)),
+        "the parent wasn't told to wrap up: {:#?}",
+        parent[1]
+    );
+}
+
 // ── #1232 §3a: pre-flight context-budget check ──────────────────────────────
 
 /// When the resolved sub-agent context (system + tools + prompt) exceeds the

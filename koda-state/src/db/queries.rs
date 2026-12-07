@@ -2,7 +2,7 @@
 //!
 //! All SQL queries that fulfill the `SessionStore` contract live here,
 //! along with message sanitisation helpers that run on every `load_context`
-//! call: orphan tool-call pruning, null-content cleanup, and whitespace-only
+//! call: orphan tool-result pruning, null-content cleanup, and whitespace-only
 //! message removal.
 
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
@@ -14,82 +14,37 @@ use crate::session_store::{Message, Role, SessionEvent, SessionInfo, SessionStor
 
 // ── Private helpers ─────────────────────────────────────────────────────────
 
-/// Remove messages with mismatched tool_use / tool_result pairing (#428).
+/// Remove tool results whose call isn't in the history (#428), as Codex's
+/// `remove_orphan_outputs` does: a compaction that archived the call, or a
+/// repeated id. Providers refuse a result with no call.
 ///
-/// Uses the symmetric-difference approach (inspired by Code Puppy):
-/// collect all tool_call IDs from calls and returns, find IDs that appear
-/// in only one set, and drop any message referencing a mismatched ID.
-///
-/// Handles orphans from any source: interrupted sessions, compaction
-/// boundaries, or session resume.
-///
-/// Dropping an assistant message orphans the results of its other calls, so
-/// this repeats until a pass finds nothing. Each repeat removes at least one
-/// message, which bounds the loop.
-pub(crate) fn prune_mismatched_tool_calls(messages: &mut Vec<Message>) {
-    while prune_mismatched_tool_calls_once(messages) {}
-}
-
-/// One pruning pass. Returns whether it found any mismatched ID.
-fn prune_mismatched_tool_calls_once(messages: &mut Vec<Message>) -> bool {
-    if messages.is_empty() {
-        return false;
-    }
-
-    let mut tool_call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut tool_return_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for msg in messages.iter() {
-        if msg.role == Role::Assistant {
-            if let Some(ref tc_json) = msg.tool_calls
-                && let Ok(calls) = serde_json::from_str::<Vec<serde_json::Value>>(tc_json)
-            {
-                for call in &calls {
-                    if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
-                        tool_call_ids.insert(id.to_string());
-                    }
-                }
-            }
-        } else if msg.role == Role::Tool
-            && let Some(ref id) = msg.tool_call_id
-        {
-            tool_return_ids.insert(id.clone());
-        }
-    }
-
-    let mismatched: std::collections::HashSet<&String> = tool_call_ids
-        .symmetric_difference(&tool_return_ids)
-        .collect();
-
-    if mismatched.is_empty() {
-        return false;
-    }
-
-    messages.retain(|msg| {
-        // Drop tool_result messages with mismatched IDs
-        if msg.role == Role::Tool
-            && let Some(ref id) = msg.tool_call_id
-            && mismatched.contains(id)
-        {
-            return false;
-        }
-        // Drop assistant messages whose tool_calls contain mismatched IDs
-        if msg.role == Role::Assistant
-            && let Some(ref tc_json) = msg.tool_calls
+/// A call with no result stays, with the reply that made it and the results
+/// of its other calls: the call may have run (an edit, a command) before
+/// its turn was dropped or its host stopped, and the model has to know.
+/// The request gives it `aborted` as its result, as Codex's
+/// `ensure_call_outputs_present` does (`koda_core::inference_helpers`).
+/// Dropping the reply instead hid what ran.
+pub(crate) fn prune_orphan_tool_results(messages: &mut Vec<Message>) {
+    let mut call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for msg in messages.iter().filter(|m| m.role == Role::Assistant) {
+        if let Some(ref tc_json) = msg.tool_calls
             && let Ok(calls) = serde_json::from_str::<Vec<serde_json::Value>>(tc_json)
         {
-            let has_mismatched = calls.iter().any(|call| {
-                call.get("id")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|id| mismatched.contains(&id.to_string()))
-            });
-            if has_mismatched {
-                return false;
-            }
+            call_ids.extend(
+                calls
+                    .iter()
+                    .filter_map(|call| call.get("id").and_then(|v| v.as_str()))
+                    .map(str::to_string),
+            );
         }
-        true
+    }
+    messages.retain(|msg| {
+        msg.role != Role::Tool
+            || msg
+                .tool_call_id
+                .as_ref()
+                .is_none_or(|id| call_ids.contains(id))
     });
-    true
 }
 
 /// One sanitization pass that removed rows from the model's view.
@@ -149,7 +104,7 @@ type SanitizePass = (&'static str, fn(&mut Vec<Message>));
 pub(crate) fn sanitize_history(messages: &mut Vec<Message>) -> Vec<HistoryEdit> {
     let passes: [SanitizePass; 5] = [
         ("prune_legacy_compaction_hint", prune_legacy_compaction_hint), // (#1444)
-        ("prune_mismatched_tool_calls", prune_mismatched_tool_calls),   // (#428)
+        ("prune_orphan_tool_results", prune_orphan_tool_results),       // (#428)
         ("prune_null_content_messages", prune_null_content_messages),   // (#594)
         (
             "prune_whitespace_only_messages",
@@ -412,8 +367,8 @@ pub(crate) fn dedupe_tool_results_by_call_id(messages: &mut Vec<Message>) {
         }
         let Some(call_id) = msg.tool_call_id.as_deref() else {
             // Defensive: a Tool row with no tool_call_id is malformed but
-            // we don't drop it here — `prune_mismatched_tool_calls` will
-            // handle it on a subsequent pass if needed.
+            // we don't drop it here, and `prune_orphan_tool_results`
+            // keeps it too.
             return true;
         };
         latest_id_for

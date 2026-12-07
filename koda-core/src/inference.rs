@@ -99,10 +99,42 @@ struct TurnState<'a> {
     tool_defs: &'a [ToolDefinition],
     /// The MCP tools found through tool search.
     deferred_tools: &'a [String],
+    /// The turn's token budget when this loop is the turn's own
+    /// ([`LoopEnv::own_budget`]).
+    own_budget: Option<&'a crate::budget::TurnBudget>,
+    /// A Claude model that takes the API's task budget.
+    paces_itself: bool,
     /// What [`InferenceContext::prompt_parts`] holds.
     prompt_parts: Option<&'a crate::context_usage::PromptParts>,
     sink: &'a dyn EngineSink,
     cancel: &'a CancellationToken,
+}
+
+impl TurnState<'_> {
+    /// The settings every call of the turn goes with, its summaries and an
+    /// overflow's retry included, as Codex compacts and retries on the
+    /// turn's context: the config's, the MCP tools a model with tool search
+    /// finds on demand, and the turn's budget for a Claude model that paces
+    /// itself. Built at each call: a compaction restarts the countdown.
+    fn call_settings(&self) -> std::borrow::Cow<'_, crate::config::ModelSettings> {
+        let budget = self.own_budget.filter(|_| self.paces_itself);
+        if budget.is_none() && self.deferred_tools.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.config.model_settings);
+        }
+        std::borrow::Cow::Owned(crate::config::ModelSettings {
+            task_budget: budget.map(crate::budget::TurnBudget::task_budget),
+            deferred_tools: self.deferred_tools.to_vec(),
+            ..self.config.model_settings.clone()
+        })
+    }
+
+    /// A compaction replaced this loop's history: the server counted what
+    /// it removed, and won't again ([`crate::budget::TurnBudget::compacted`]).
+    fn compacted(&self) {
+        if let Some(budget) = self.own_budget {
+            budget.compacted();
+        }
+    }
 }
 
 /// Result of collecting a streamed LLM response.
@@ -341,12 +373,13 @@ async fn preflight_compact_if_needed(
     // Esc stops the compaction, as Codex's compaction samples on the turn's
     // cancellation: dropping it closes the summary's stream and rolls back
     // its transaction, if it got that far, so the history is as it was.
+    let settings = turn.call_settings();
     let compacted = crate::inference_helpers::finish_unless_cancelled(
         crate::compact::compact_session_with_provider(
             turn.db,
             turn.session_id,
             turn.max_context_tokens,
-            &turn.config.model_settings,
+            &settings,
             turn.provider,
             Some(request),
         ),
@@ -380,6 +413,7 @@ async fn preflight_compact_if_needed(
                 status: compaction_completed(&result),
                 notice: Some(notice),
             });
+            turn.compacted();
             turn.context_correction.store(0, Ordering::Relaxed);
             let (messages, context_used) = assemble_context(turn).await?;
             shrink_if_over_window(turn, messages, context_used).await
@@ -446,13 +480,14 @@ pub(crate) enum CompactOutcome {
 }
 
 /// Compact now, outside a model call: for `/compact` (`manual`) and after a
-/// turn's final reply (`post_turn`). Says how it went with
-/// [`EngineEvent::Compaction`] events, and stops if `cancel` fires.
+/// turn's final reply (`post_turn`), with `settings`, those the turn's calls
+/// go with. Says how it went with [`EngineEvent::Compaction`] events, and
+/// stops if `cancel` fires.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn compact_now(
     db: &Database,
     session_id: &str,
-    config: &KodaConfig,
+    settings: &crate::config::ModelSettings,
     max_context_tokens: usize,
     provider: &dyn LlmProvider,
     sink: &dyn EngineSink,
@@ -479,7 +514,7 @@ pub(crate) async fn compact_now(
             db,
             session_id,
             max_context_tokens,
-            &config.model_settings,
+            settings,
             provider,
             request,
         ),
@@ -597,6 +632,7 @@ async fn shrink_if_over_window(
                         result.deleted
                     ))),
                 });
+                turn.compacted();
                 turn.context_correction.store(0, Ordering::Relaxed);
                 (messages, context_used) = assemble_context(turn).await?;
                 if context_used
@@ -751,7 +787,7 @@ async fn try_overflow_recovery(
             turn.db,
             turn.session_id,
             turn.max_context_tokens,
-            &turn.config.model_settings,
+            &turn.call_settings(),
             turn.provider,
             None,
         ),
@@ -775,6 +811,7 @@ async fn try_overflow_recovery(
                     result.deleted
                 ))),
             });
+            turn.compacted();
             None
         }
         Ok(Err(skip)) => Some(CompactionStatus::Skipped {
@@ -806,8 +843,11 @@ async fn try_overflow_recovery(
     turn.sink.emit(EngineEvent::SpinnerStart {
         message: "Retrying...".into(),
     });
+    // The turn's request again, as Codex's next request after a compaction
+    // is: the same settings, the countdown read after the compaction.
+    let settings = turn.call_settings();
     let collector = tokio::select! {
-        result = turn.provider.chat_stream(&messages, turn.tool_defs, &turn.config.model_settings) => {
+        result = turn.provider.chat_stream(&messages, turn.tool_defs, &settings) => {
             result.context("LLM inference failed after compaction retry")?
         }
         _ = turn.cancel.cancelled() => return Ok(None),
@@ -1186,9 +1226,11 @@ pub async fn inference_loop(ctx: InferenceContext<'_>) -> Result<()> {
 pub enum TurnOutcome {
     /// The loop ran to its normal end (or was cancelled by the user).
     Finished {
-        /// It stopped at its step limit, the model's work not done: a
-        /// sub-agent's answer is then partial.
-        at_limit: bool,
+        /// What stopped it before the model was done, if anything: its step
+        /// limit (`iteration_cap`), the loop guard (`loop_guard`) or replies
+        /// cut off at the output limit (`max_tokens`). A sub-agent's answer
+        /// is then partial, or missing.
+        stopped: Option<&'static str>,
     },
     /// The turn stopped early after a warning the user can read (provider
     /// server error, image rejection, dropped connection). No reply was
@@ -1321,7 +1363,7 @@ pub async fn inference_loop_outcome(ctx: InferenceContext<'_>) -> Result<TurnOut
     stats.log(session_id, stats.outcome(&result, cancel.is_cancelled()));
     match result {
         Ok(()) => Ok(TurnOutcome::Finished {
-            at_limit: stats.limit == Some("iteration_cap"),
+            stopped: stats.limit,
         }),
         Err(e) if e.is::<TurnAbandoned>() => Ok(TurnOutcome::Abandoned),
         Err(e) if e.is::<TurnBudgetSpent>() => match e.downcast::<TurnBudgetSpent>() {
@@ -1432,6 +1474,13 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // and needs no wrap-up message of Koda's.
     let paces_itself = config.provider_type == crate::config::ProviderType::Anthropic
         && crate::providers::model_effort::takes_task_budget(&config.model);
+    // A loop that runs as a sub-agent is charged to the turn's budget and
+    // stops when it is spent, but the countdown and the wrap-up are the
+    // turn's own loop's: Codex charges a child's tokens to the root's goal
+    // and steers only the root's thread.
+    let own_budget = sink
+        .turn_budget()
+        .filter(|_| tools.asking_agent().is_none());
     let env = LoopEnv {
         project_root,
         config,
@@ -1449,6 +1498,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         output_schema,
         bg_agents,
         paces_itself,
+        own_budget,
         base_system_prompt: system_prompt,
         suggestion,
     };
@@ -1479,6 +1529,8 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             provider,
             tool_defs: &request.tool_defs,
             deferred_tools,
+            own_budget,
+            paces_itself,
             prompt_parts,
             sink,
             cancel: &cancel,
@@ -1496,21 +1548,8 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         });
 
         let call_started = Instant::now();
-        // The turn's budget goes with the main loop's calls only: a
-        // sub-agent or a summary is a conversation of its own.
-        // So do the MCP tools a model with tool search may find on demand.
-        let budget = sink.turn_budget().filter(|_| paces_itself);
-        let call_settings;
-        let model_settings = if budget.is_some() || !deferred_tools.is_empty() {
-            call_settings = crate::config::ModelSettings {
-                task_budget: budget.map(|budget| budget.task_budget()),
-                deferred_tools: deferred_tools.to_vec(),
-                ..config.model_settings.clone()
-            };
-            &call_settings
-        } else {
-            &config.model_settings
-        };
+        let call_settings = turn.call_settings();
+        let model_settings: &crate::config::ModelSettings = &call_settings;
         let collector = step!(
             open_stream(
                 &env,
@@ -1613,6 +1652,9 @@ struct LoopEnv<'a> {
     /// A Claude model that takes the API's task budget sees it count down,
     /// and needs no wrap-up message of Koda's.
     paces_itself: bool,
+    /// The turn's token budget, when this loop is the turn's own and not a
+    /// sub-agent's: what it is told to wrap up by, or counts down.
+    own_budget: Option<&'a crate::budget::TurnBudget>,
     /// The system prompt, before each step adds the git line.
     base_system_prompt: &'a str,
     /// Where the turn's last request is kept for the suggested next prompt.
@@ -1693,6 +1735,7 @@ async fn before_step(
         cancel,
         bg_agents,
         paces_itself,
+        own_budget,
         ..
     } = *env;
     // #1321: bg-task status events normally flow continuously
@@ -1781,7 +1824,7 @@ async fn before_step(
             stats.limit = Some("token_budget");
             return Err(TurnBudgetSpent(message).into());
         }
-        if !paces_itself && budget.take_wrap_up() {
+        if !paces_itself && own_budget.is_some() && budget.take_wrap_up() {
             tracing::info!(
                 spent = budget.spent(),
                 limit = budget.limit(),
@@ -2613,7 +2656,7 @@ async fn finish_turn(
             let outcome = compact_now(
                 db,
                 session_id,
-                config,
+                model_settings,
                 max_context,
                 provider,
                 sink,

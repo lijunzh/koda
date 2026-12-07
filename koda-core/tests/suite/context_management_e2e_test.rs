@@ -326,3 +326,52 @@ async fn overflow_recovery_propagates_when_session_too_short_to_compact() {
         "expected overflow-recovery Warn event even when recovery ultimately failed; events: {events:?}"
     );
 }
+
+/// Every call of a turn goes with the turn's call settings, as Codex
+/// compacts on the turn's context and retries with the turn's next request:
+/// the summary and the retry after a context overflow carry the MCP tools a
+/// model finds through tool search. Without them a Claude model gets every
+/// deferred tool up front: the summary misses the conversation's prompt
+/// cache, and the retry is larger than the request that overflowed.
+#[tokio::test]
+async fn compaction_and_the_overflow_retry_keep_the_turns_call_settings() {
+    let deferred = vec!["docs__lookup".to_string()];
+    for (case, window, limit, script) in [
+        (
+            "pre-flight summary",
+            200_000,
+            Some(5_000),
+            vec![
+                MockResponse::Text("SUMMARY: prior conversation".into()),
+                MockResponse::Text("Here is the real answer.".into()),
+            ],
+        ),
+        (
+            "overflow retry",
+            100_000,
+            None,
+            vec![
+                MockResponse::ContextOverflow,
+                MockResponse::Text("SUMMARY: prior conversation".into()),
+                MockResponse::Text("Here is the real answer.".into()),
+            ],
+        ),
+    ] {
+        let mut env = Env::builder().max_context_tokens(window).build().await;
+        env.config.auto_compact_token_limit = limit;
+        env.deferred_tools = deferred.clone();
+        fill_history_with_pairs(&env, 7, &"x".repeat(1700)).await;
+        env.insert_user_message("now answer the real question")
+            .await;
+        let provider = MockProvider::new(script);
+
+        let (result, events) = env.run_inference_result(&provider).await;
+        assert!(result.is_ok(), "{case}: {:?}", result.err());
+        assert!(saw_compact_success(&events), "{case}: {events:?}");
+        let settings = provider.recorded_settings();
+        assert_eq!(settings.len(), provider.recorded_calls().len(), "{case}");
+        for (call, settings) in settings.iter().enumerate() {
+            assert_eq!(settings.deferred_tools, deferred, "{case}: call {call}");
+        }
+    }
+}
