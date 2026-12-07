@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-07
+
 ### Fixed
 
 - **Closing a Terminal stops its shell and everything it started, every job included.** `command/exec/terminate` of a command in a terminal kills every process in the terminal's session, where it killed only its leader's process group, as Codex's `command/exec` still does. An interactive shell's job control gives each job a group of its own, and the shell itself one when it doesn't lead the session, as on Linux, where `sh -c` runs it as a child (under bwrap too): closing the app's Terminal while a command ran left the shell running for good on Linux, and a background job (`server &`) outlived the Terminal everywhere. A real terminal's close hangs up its session; the kill now reaches all of it. The likely cause of the app's `session-panes` test failing now and then in CI, whose Close Terminal can land while the shell runs `clear`.
