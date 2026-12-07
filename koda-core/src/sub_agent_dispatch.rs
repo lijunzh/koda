@@ -1437,18 +1437,24 @@ pub(crate) async fn run_reviewer(
     .await;
     let outcome = outcome?;
     let history = db.load_context(&sub_session).await?;
-    let answer = history
-        .iter()
-        .rev()
-        .filter(|m| m.role == Role::Assistant)
-        .find_map(|m| {
-            m.content
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        });
-    Ok((outcome, answer))
+    Ok((outcome, review_answer(&history)))
+}
+
+/// The reviewer's review: its last reply, when that reply called no tool
+/// and has text. Codex takes the review only from the message that ended
+/// the reviewer's turn (`last_agent_message`); a run stopped before one (the
+/// loop guard, the step limit) gave none, and the line it wrote beside its
+/// last tool call is a note on the way, not a review.
+fn review_answer(history: &[koda_state::db::Message]) -> Option<String> {
+    let last = history.iter().rev().find(|m| m.role == Role::Assistant)?;
+    if last.tool_calls.is_some() {
+        return None;
+    }
+    last.content
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Give back a sub-agent's workspace and say what became of any work in it.

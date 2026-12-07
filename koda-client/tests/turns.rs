@@ -5664,6 +5664,66 @@ async fn a_review_runs_as_a_turn_and_the_history_keeps_its_findings() {
     koda.client.shutdown().await;
 }
 
+/// A reviewer the loop guard stops gave no review: the line it wrote beside
+/// its last tool call is a note on the way. As Codex takes the review only
+/// from a reply that ended the reviewer's turn, the review says the
+/// reviewer gave no response, never that note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_stopped_by_the_loop_guard_gives_no_note_as_its_review() {
+    use koda_client::protocol::review::{REVIEW_FALLBACK_MESSAGE, ReviewTarget};
+    let server = FakeLlmServer::spawn().await;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                return text("Changed it.");
+            }
+            // The reviewer reads the same file every step, with a line
+            // beside the call, until the loop guard stops it.
+            koda_test_utils::openai::sse_message(
+                &json!({
+                    "role": "assistant",
+                    "content": "Let me look once more.",
+                    "tool_calls": [{
+                        "id": format!("read-{n}"),
+                        "type": "function",
+                        "function": {
+                            "name": "Read",
+                            "arguments": json!({"file_path": "a.txt"}).to_string(),
+                        },
+                    }],
+                }),
+                30,
+                3,
+            )
+        })
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("project")).unwrap();
+    std::fs::write(dir.path().join("project/a.txt"), "the code").unwrap();
+    let mut koda = Koda::start_in(config(&server), dir).await;
+    koda.turn("make a change").await;
+    koda.until("turn/completed").await;
+
+    koda.review(ReviewTarget::UncommittedChanges).await.unwrap();
+    let messages = koda.until("turn/completed").await;
+    let items = completed(&messages);
+    let review = items
+        .iter()
+        .find_map(|item| match item {
+            Item::ExitedReviewMode { review, .. } => Some(review.clone()),
+            _ => None,
+        })
+        .expect("exitedReviewMode");
+    assert!(
+        !review.contains("Let me look once more."),
+        "a note beside a tool call came back as the review: {review}"
+    );
+    assert_eq!(review, REVIEW_FALLBACK_MESSAGE);
+    koda.client.shutdown().await;
+}
+
 /// A review is refused as Codex refuses one: a target without its words,
 /// or a session with a turn running. While it runs it takes no steering;
 /// stopped, it records that it was interrupted, in Codex's words, and the
