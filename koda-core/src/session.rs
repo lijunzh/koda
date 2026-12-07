@@ -945,10 +945,17 @@ impl KodaSession {
                     messages,
                     tool_defs: &request.tool_defs,
                 });
+        // With the settings the next turn's calls go with: the MCP tools a
+        // model with tool search finds on demand stay deferred, as in the
+        // conversation the summary reuses.
+        let settings = crate::config::ModelSettings {
+            deferred_tools: request.deferred_tools.clone(),
+            ..config.model_settings.clone()
+        };
         let outcome = crate::inference::compact_now(
             &self.db,
             &self.id,
-            config,
+            &settings,
             config.max_context_tokens,
             self.provider.as_ref(),
             &meter,

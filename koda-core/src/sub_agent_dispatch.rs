@@ -1270,13 +1270,13 @@ fn run_sub_agent<'a>(
             {
                 anyhow::bail!("{message}");
             }
-            let at_limit = matches!(
-                outcome,
-                crate::inference::TurnOutcome::Finished { at_limit: true }
-            );
+            let stopped = match outcome {
+                crate::inference::TurnOutcome::Finished { stopped } => stopped,
+                _ => None,
+            };
             let history = db.load_context(&sub_session).await?;
             let result = with_workspace_hint(
-                final_answer(&history, agent_name, sub_config.max_iterations, at_limit),
+                final_answer(&history, agent_name, sub_config.max_iterations, stopped),
                 hint,
             );
             sub_agent_cache.put(agent_name, prompt, &result);
@@ -1529,35 +1529,49 @@ fn workspace_provision_failure_marker(agent_name: &str, reason: &str) -> String 
 }
 
 /// What a sub-agent run on the main loop returns: its last answer, marked
-/// partial when the loop stopped at its step limit (`at_limit`, which the
-/// loop reports), as Claude Code returns a sub-agent cut off at its
-/// `maxTurns`. Not worked out from the history: compaction shortens it.
+/// partial when the loop stopped at its step limit, as Claude Code returns a
+/// sub-agent cut off at its `maxTurns`. Stopped by anything else before it
+/// answered (the loop guard), it has no answer: the text it last wrote went
+/// with a tool call, a note on the way, and Codex returns only a reply that
+/// ended the turn (`last_agent_message`), nothing for one that didn't.
+/// `stopped` is what the loop reports; it isn't worked out from the history,
+/// which compaction shortens.
 fn final_answer(
     history: &[koda_state::db::Message],
     agent_name: &str,
     limit: u32,
-    at_limit: bool,
+    stopped: Option<&str>,
 ) -> String {
-    let text = history
-        .iter()
-        .rev()
-        .filter(|m| m.role == Role::Assistant)
-        .find_map(|m| {
-            m.content
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-        });
+    let assistant = || history.iter().rev().filter(|m| m.role == Role::Assistant);
+    let text = assistant().find_map(|m| {
+        m.content
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    });
+    // Its last reply called no tool: the model was done.
+    let answered = assistant().next().is_some_and(|m| m.tool_calls.is_none());
     let partial = format!(
         "[partial: sub-agent '{agent_name}' stopped at its limit of {limit} steps before it \
          finished]"
     );
-    match (at_limit, text) {
-        (true, Some(text)) => format!("{text}\n\n{partial}"),
-        (true, None) => partial,
-        (false, Some(text)) => text,
-        (false, None) => format!(
+    match (stopped, text) {
+        (Some("iteration_cap"), Some(text)) => format!("{text}\n\n{partial}"),
+        (Some("iteration_cap"), None) => partial,
+        (Some(reason), _) if !answered => {
+            let by = match reason {
+                "loop_guard" => "the loop guard (it kept repeating itself)",
+                "max_tokens" => "its reply limit (max_tokens)",
+                other => other,
+            };
+            format!(
+                "[sub-agent '{agent_name}' was stopped by {by} before it gave an answer. Try \
+                 a narrower prompt, do the work directly, or switch models.]"
+            )
+        }
+        (_, Some(text)) => text,
+        (_, None) => format!(
             "[sub-agent '{agent_name}' finished without producing any text response. Try \
              rephrasing the prompt, simplifying the task, or switching models.]"
         ),

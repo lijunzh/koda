@@ -1,10 +1,10 @@
 //! Tests for the SQLite persistence layer.
 //!
 //! Covers the `SessionStore` trait methods on `Database`, message pruning
-//! helpers (`prune_mismatched_tool_calls`, `prune_null_content_messages`,
+//! helpers (`prune_orphan_tool_results`, `prune_null_content_messages`,
 //! `prune_whitespace_only_messages`), and interrupted turn detection.
 
-use super::queries::{HistoryEdit, prune_mismatched_tool_calls, sanitize_history};
+use super::queries::{HistoryEdit, prune_orphan_tool_results, sanitize_history};
 use super::queries::{
     dedupe_tool_results_by_call_id, prune_null_content_messages, prune_whitespace_only_messages,
 };
@@ -309,21 +309,24 @@ async fn test_has_pending_tool_calls() {
     assert!(!db.has_pending_tool_calls(&session).await.unwrap());
 }
 
+/// A reply whose call never got a result stays, with the results of its
+/// other calls: the call may have run before its turn was dropped. A reply
+/// never marked complete (its stream was cut off) stays out.
 #[tokio::test]
-async fn test_prune_mismatched_tool_calls() {
+async fn load_context_keeps_a_call_without_a_result() {
     let (db, _tmp) = setup().await;
     let session = db.create_session("default", _tmp.path()).await.unwrap();
 
-    // Normal turn: user → assistant with tool_calls → tool result
     db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
+    // A turn dropped while its second call ran.
     let mid = db
         .insert_message(
             &session,
             &Role::Assistant,
-            Some("Let me read that."),
-            Some(r#"[{"id":"tc1","name":"Read","arguments":"{}"}]"#),
+            Some("Editing, then testing."),
+            Some(r#"[{"id":"tc1","name":"Edit","arguments":"{}"},{"id":"tc2","name":"Bash","arguments":"{}"}]"#),
             None,
             None,
         )
@@ -333,51 +336,42 @@ async fn test_prune_mismatched_tool_calls() {
     db.insert_message(
         &session,
         &Role::Tool,
-        Some("file contents"),
+        Some("edited"),
         None,
         Some("tc1"),
         None,
     )
     .await
     .unwrap();
-
-    // Interrupted turn: assistant with tool_calls but NO tool result and NOT marked complete
+    // A reply cut off mid-stream: never marked complete.
     db.insert_message(
         &session,
         &Role::Assistant,
         Some("I'll edit the file."),
-        Some(r#"[{"id":"tc2","name":"Edit","arguments":"{}"}]"#),
+        Some(r#"[{"id":"tc3","name":"Edit","arguments":"{}"}]"#),
         None,
         None,
     )
     .await
     .unwrap();
-    // deliberately no mark_message_complete — simulates interrupted turn
 
     let msgs = db.load_context(&session).await.unwrap();
-
-    // The first assistant's tool_calls should be preserved (has tool result)
-    let first_asst = msgs
+    let rows: Vec<_> = msgs
         .iter()
-        .find(|m| m.content.as_deref() == Some("Let me read that."))
-        .unwrap();
-    assert!(
-        first_asst.tool_calls.is_some(),
-        "completed tool_calls should be preserved"
-    );
-
-    // The orphaned assistant (tool_calls with no result) should be dropped entirely
-    let orphaned = msgs
-        .iter()
-        .find(|m| m.content.as_deref() == Some("I'll edit the file."));
-    assert!(
-        orphaned.is_none(),
-        "orphaned assistant message should be dropped by prune_mismatched_tool_calls"
+        .map(|m| (m.role.clone(), m.content.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (Role::User, Some("hello")),
+            (Role::Assistant, Some("Editing, then testing.")),
+            (Role::Tool, Some("edited")),
+        ]
     );
 }
 
 #[test]
-fn test_prune_mismatched_tool_calls_unit() {
+fn prune_orphan_tool_results_drops_only_results_with_no_call() {
     fn msg(
         role: &str,
         content: Option<&str>,
@@ -405,60 +399,39 @@ fn test_prune_mismatched_tool_calls_unit() {
         }
     }
 
-    // No messages — no crash
-    let mut empty: Vec<Message> = vec![];
-    prune_mismatched_tool_calls(&mut empty);
-    assert!(empty.is_empty());
-
-    // User message only — no change
-    let mut msgs = vec![msg("user", Some("hi"), None, None)];
-    prune_mismatched_tool_calls(&mut msgs);
-    assert_eq!(msgs.len(), 1);
-
-    // Orphaned assistant with tool_calls, no result — dropped
-    let mut msgs = vec![
-        msg("user", Some("hi"), None, None),
-        msg(
-            "assistant",
-            Some("doing it"),
-            Some(r#"[{"id":"t1"}]"#),
-            None,
+    let user = || msg("user", Some("hi"), None, None);
+    let calls = |ids: &str| msg("assistant", None, Some(ids), None);
+    let result = |id: &str| msg("tool", Some("ok"), None, Some(id));
+    let cases: Vec<(&str, Vec<Message>, usize)> = vec![
+        ("empty", vec![], 0),
+        ("no calls", vec![user()], 1),
+        (
+            "a call with no result stays",
+            vec![user(), calls(r#"[{"id":"t1"}]"#)],
+            2,
         ),
-    ];
-    prune_mismatched_tool_calls(&mut msgs);
-    assert_eq!(msgs.len(), 1, "orphaned assistant should be dropped");
-    assert_eq!(msgs[0].role, Role::User);
-
-    // Complete pair — preserved
-    let mut msgs = vec![
-        msg("user", Some("hi"), None, None),
-        msg("assistant", None, Some(r#"[{"id":"t1"}]"#), None),
-        msg("tool", Some("ok"), None, Some("t1")),
-    ];
-    prune_mismatched_tool_calls(&mut msgs);
-    assert_eq!(msgs.len(), 3, "complete pair should be preserved");
-    assert!(msgs[1].tool_calls.is_some());
-
-    // Partial batch: dropping the assistant must take its finished sibling too
-    let mut msgs = vec![
-        msg("user", Some("hi"), None, None),
-        msg(
-            "assistant",
-            None,
-            Some(r#"[{"id":"t1"},{"id":"t2"}]"#),
-            None,
+        (
+            "a call and its result",
+            vec![user(), calls(r#"[{"id":"t1"}]"#), result("t1")],
+            3,
         ),
-        msg("tool", Some("ok"), None, Some("t1")),
+        (
+            "a batch with one result stays whole",
+            vec![user(), calls(r#"[{"id":"t1"},{"id":"t2"}]"#), result("t1")],
+            3,
+        ),
+        ("a result with no call goes", vec![user(), result("t9")], 1),
     ];
-    prune_mismatched_tool_calls(&mut msgs);
-    assert_eq!(msgs.len(), 1, "partial batch should leave no orphan");
-    assert_eq!(msgs[0].role, Role::User);
+    for (case, mut msgs, kept) in cases {
+        prune_orphan_tool_results(&mut msgs);
+        assert_eq!(msgs.len(), kept, "{case}: {msgs:?}");
+    }
 }
 
 // ── #1159: dedupe_tool_results_by_call_id ─────────────────────────────────
 
 /// Helper: build a `Message` with an explicit `id`. Mirrors the helper in
-/// `test_prune_mismatched_tool_calls_unit` but sets `id` so we can
+/// `prune_orphan_tool_results_drops_only_results_with_no_call` but sets `id` so we can
 /// exercise the "latest by id" semantics.
 fn msg_with_id(id: i64, role: &str, content: Option<&str>, tool_call_id: Option<&str>) -> Message {
     Message {
@@ -499,7 +472,7 @@ fn sanitize_reports_each_row_a_pass_removes() {
         edits,
         vec![
             HistoryEdit {
-                pass: "prune_mismatched_tool_calls",
+                pass: "prune_orphan_tool_results",
                 ids: vec![2],
                 tool_rows: 1,
                 chars: 10,
@@ -1679,7 +1652,7 @@ async fn test_copy_messages_preserves_tool_call_wiring() {
     // tool_calls JSON and tool_call_id columns must survive the
     // copy or the model's tool_use/tool_result pairing in the fork
     // session would be broken (load_context would prune them via
-    // `prune_mismatched_tool_calls`).
+    // `prune_orphan_tool_results`).
     let (db, _tmp) = setup().await;
     let src = db.create_session("default", _tmp.path()).await.unwrap();
     let dst = db.create_session("default", _tmp.path()).await.unwrap();
@@ -1885,9 +1858,9 @@ async fn ctx_cache_delta_picks_up_new_tool_results() {
 
     // Prime the cache.
     let before = db.load_context(&session).await.unwrap();
-    // The assistant has a tool_call with no matching tool result, so
-    // `prune_mismatched_tool_calls` strips it. Pre-tool: just the user.
-    assert_eq!(before.len(), 1);
+    // The assistant's call has no result yet: it stays, and the request
+    // answers it `aborted` until the result comes.
+    assert_eq!(before.len(), 2);
 
     // Append a tool result. This is the inference loop's hot path.
     db.insert_message(
@@ -1901,9 +1874,7 @@ async fn ctx_cache_delta_picks_up_new_tool_results() {
     .await
     .unwrap();
 
-    // Now the assistant's tool_call has a match — both the assistant
-    // AND the tool row are valid. Delta-fetch picks them up; sanitization
-    // re-runs on the merged vec and stops pruning the assistant.
+    // Delta-fetch picks up the result.
     let after = db.load_context(&session).await.unwrap();
     assert_eq!(after.len(), 3);
     assert_eq!(after[0].role, Role::User);

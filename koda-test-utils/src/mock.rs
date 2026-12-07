@@ -128,6 +128,8 @@ pub struct MockProvider {
     recorded_max_tokens: Mutex<Vec<Option<u32>>>,
     /// The tool definitions offered on every call, in order.
     recorded_tools: Arc<Mutex<Vec<Vec<ToolDefinition>>>>,
+    /// The settings of every call, streamed or not, in order.
+    recorded_settings: Mutex<Vec<ModelSettings>>,
 }
 
 impl MockProvider {
@@ -138,6 +140,7 @@ impl MockProvider {
             recorded_calls: Arc::new(Mutex::new(Vec::new())),
             recorded_max_tokens: Mutex::new(Vec::new()),
             recorded_tools: Arc::new(Mutex::new(Vec::new())),
+            recorded_settings: Mutex::new(Vec::new()),
         }
     }
 
@@ -172,6 +175,11 @@ impl MockProvider {
         Arc::clone(&self.recorded_calls)
     }
 
+    /// The settings each call went with, streamed or not, in order.
+    pub fn recorded_settings(&self) -> Vec<ModelSettings> {
+        self.recorded_settings.lock().unwrap().clone()
+    }
+
     /// A handle to the tool definitions each call offered, in order.
     pub fn recorded_tools_handle(&self) -> Arc<Mutex<Vec<Vec<ToolDefinition>>>> {
         Arc::clone(&self.recorded_tools)
@@ -188,6 +196,10 @@ impl LlmProvider for MockProvider {
     ) -> Result<LlmResponse> {
         self.recorded_calls.lock().unwrap().push(messages.to_vec());
         self.recorded_tools.lock().unwrap().push(tools.to_vec());
+        self.recorded_settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
         self.recorded_max_tokens
             .lock()
             .unwrap()
@@ -238,10 +250,14 @@ impl LlmProvider for MockProvider {
         &self,
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
-        _settings: &ModelSettings,
+        settings: &ModelSettings,
     ) -> Result<SseCollector> {
         self.recorded_calls.lock().unwrap().push(messages.to_vec());
         self.recorded_tools.lock().unwrap().push(tools.to_vec());
+        self.recorded_settings
+            .lock()
+            .unwrap()
+            .push(settings.clone());
         let response = self.next_response();
 
         // Error responses fail at the call site, not inside the stream.

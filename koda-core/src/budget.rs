@@ -7,7 +7,10 @@
 //! - **Pacing:** a Claude model that takes the API's task budget is sent
 //!   it, and sees it count down ([`crate::providers::TaskBudget`]). Any
 //!   other model is told once, at 90% of the budget, to wrap up, in Codex's
-//!   words for a goal that reached its budget.
+//!   words for a goal that reached its budget. Both are the turn's own
+//!   loop's: a sub-agent's calls are charged and stop at the budget, but
+//!   carry no countdown and take no wrap-up, as Codex charges a child's
+//!   tokens to the root's goal and steers only the root's thread.
 //! - **The stop** is Claude Code's `--max-budget-usd`: checked as each model
 //!   call returns, so the call that reaches the budget completes, and its
 //!   tool calls run, and the turn makes no further call. Sub-agents stop at
@@ -76,8 +79,9 @@ impl TurnBudget {
             && !self.wrap_up_told.swap(true, Ordering::Relaxed)
     }
 
-    /// Note that a compaction replaced history: the server counted what it
-    /// removed, and won't again.
+    /// Note that a compaction replaced the turn's own loop's history: the
+    /// server counted what it removed, and won't again. A sub-agent's
+    /// compaction replaced only its own, and doesn't count.
     pub fn compacted(&self) {
         self.left_at_compaction
             .store(self.remaining() + 1, Ordering::Relaxed);

@@ -593,13 +593,15 @@ pub struct ModelSettings {
     /// Maximum context window size in tokens.
     pub max_context_tokens: usize,
     /// The turn's token budget, for a Claude model that paces itself
-    /// against one ([`model_effort::takes_task_budget`]). Only the main
-    /// loop's calls carry it.
+    /// against one ([`model_effort::takes_task_budget`]). Only the turn's
+    /// own loop's calls carry it, its summaries included; a sub-agent's
+    /// don't.
     pub task_budget: Option<TaskBudget>,
     /// Tools the model may find through tool search rather than see up
     /// front: a turn's MCP tools, which a provider defers only on a model
     /// that has the search ([`model_effort::takes_tool_search`]), as Codex
-    /// defers them. Only the main loop's calls carry them.
+    /// defers them. Every call of the loop that offers them carries them,
+    /// its summaries and an overflow's retry included.
     pub deferred_tools: Vec<String>,
     /// The reply may not call a tool. The tools are still sent, so the
     /// request reads as the turn's own and a server's prompt cache holds;

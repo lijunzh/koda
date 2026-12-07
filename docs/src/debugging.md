@@ -213,7 +213,7 @@ the rows are there. Written in `koda-state/src/db/queries.rs`.
 | Field | Meaning |
 |---|---|
 | `session_id` | The session |
-| `pass` | `prune_legacy_compaction_hint`, `prune_mismatched_tool_calls`, `prune_null_content_messages`, `prune_whitespace_only_messages` or `dedupe_tool_results_by_call_id` |
+| `pass` | `prune_legacy_compaction_hint`, `prune_orphan_tool_results`, `prune_null_content_messages`, `prune_whitespace_only_messages` or `dedupe_tool_results_by_call_id` |
 | `rows`, `tool_rows` | Rows hidden, and how many were tool results |
 | `chars` | Characters of text the model no longer sees |
 | `ids` | The row ids, to look up in `messages` |
