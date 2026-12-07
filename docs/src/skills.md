@@ -39,6 +39,10 @@ Place a `SKILL.md` file inside a named directory under `.koda/skills/`
 (project-local) or `~/.config/koda/skills/` (global). The directory name
 becomes the skill name.
 
+The directory can be a link to a folder kept elsewhere, such as a repository
+of skills you share with other tools: Koda follows it, as Codex and Claude
+Code do. A `SKILL.md` that is itself a link is skipped, as Codex skips one.
+
 ```text
 .koda/
   skills/
