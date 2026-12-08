@@ -169,8 +169,8 @@ describe.skipIf(!koda)('session extras', () => {
     // The model shows under the prompt box, not here.
     expect(await card.textContent()).not.toContain('stub');
 
-    // What Copy writes, kept in the page: the test window has no focus to
-    // write the system clipboard with, and mustn't change the user's.
+    // What Copy writes, kept in the page, so this test leaves the clipboard
+    // alone (clipboard.test.ts writes the real one).
     await page.evaluate(() => {
       const w = window as unknown as { copied: string[] };
       w.copied = [];

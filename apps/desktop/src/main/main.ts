@@ -70,6 +70,7 @@ import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
 import { FileWatches, listFolder, readFileIn, writeFileIn } from './files';
 import { BrowserViews } from './browser-views';
+import { pageMayUse } from './permissions';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -172,8 +173,13 @@ async function main() {
       },
     });
   });
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  // Only the clipboard write, for the page's Copy buttons; nothing else.
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+    callback(pageMayUse(permission, details.requestingUrl, ORIGIN)),
+  );
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+    pageMayUse(permission, requestingOrigin, ORIGIN),
+  );
   // Nothing from outside the app: every other request is cancelled.
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const ours = details.url.startsWith(ORIGIN + '/') || details.url.startsWith('devtools:');
