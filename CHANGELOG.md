@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The app's Copy buttons and `/copy` copy again.** The app refused its own page every browser permission, the clipboard write that `navigator.clipboard.writeText` asks for included, so a reply's Copy, a code block's Copy, the Environment card's Copy path and Copy branch name, `/copy` and the terminal's copy on select failed without a word since 0.8.1. The page is now granted that one permission, for its own origin only; reading the clipboard and every other permission stay refused, and Cmd+V pastes without one.
+
 ## [0.9.1] - 2026-12-07
 
 ### Fixed
