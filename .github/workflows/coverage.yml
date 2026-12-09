@@ -68,7 +68,7 @@ jobs:
           # can only be read by that PR, and seven of them per PR pushed the
           # repo past GitHub's 10 GB limit, evicting main's (2026-11-15).
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2
         id: install
         # The action's CDN download already retries 11 times. We tolerate the
         # remaining 0.x% of cases (GitHub releases CDN returning sustained
