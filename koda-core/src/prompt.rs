@@ -368,17 +368,26 @@ fn cap_memory(memory: &str) -> String {
 /// The system prompt's note on deferred MCP tools: which servers' tools the
 /// model finds through tool search, as the Claude API's guide suggests
 /// naming the tool categories, and Codex lists its deferred namespaces.
+///
+/// The tools that list and read MCP resources are found the same way, so
+/// the note is there whenever a server is configured: with `servers` empty
+/// (none connected yet) it names only those.
 pub fn render_deferred_tools_section(servers: &[String]) -> String {
-    if servers.is_empty() {
-        return String::new();
-    }
     let search = crate::providers::anthropic::TOOL_SEARCH_NAME;
+    let whose = if servers.is_empty() {
+        "The tools that list and read MCP resources aren't listed up front".to_string()
+    } else {
+        format!(
+            "The tools of these MCP servers aren't listed up front: {}. Neither are the tools \
+             that list and read MCP resources",
+            servers.join(", ")
+        )
+    };
     format!(
-        "\n\n## MCP tools on demand\n\nThe tools of these MCP servers aren't listed up front: \
-         {}. When a task needs one, search for it with `{search}` (in plain words: what you want \
-         to do), then call what it finds. Call the search by exactly that name, lowercase with \
-         underscores: it is the API's own tool, not one of Koda's, whose names are capitalized.\n",
-        servers.join(", ")
+        "\n\n## MCP tools on demand\n\n{whose}. When a task needs one, search for it with \
+         `{search}` (in plain words: what you want to do), then call what it finds. Call the \
+         search by exactly that name, lowercase with underscores: it is the API's own tool, \
+         not one of Koda's, whose names are capitalized.\n"
     )
 }
 
@@ -478,7 +487,12 @@ mod tests {
         assert!(section.contains("mail."));
         assert!(section.contains("`tool_search_tool_bm25`"));
         assert!(section.contains("exactly that name"));
-        assert_eq!(render_deferred_tools_section(&[]), "");
+        assert!(section.contains("list and read MCP resources"), "{section}");
+        // With no server connected yet, the resource tools alone are named.
+        let alone = render_deferred_tools_section(&[]);
+        assert!(alone.contains("list and read MCP resources"), "{alone}");
+        assert!(!alone.contains("these MCP servers"), "{alone}");
+        assert!(alone.contains("`tool_search_tool_bm25`"));
     }
     use crate::skills::SkillRegistry;
     use tempfile::TempDir;
