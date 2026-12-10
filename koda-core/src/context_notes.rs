@@ -17,7 +17,7 @@
 //! rewind, a fork and a restart need no bookkeeping: a note that is no
 //! longer there is sent again. A compaction folds the notes into its
 //! summary, so the next step sends them again, and the instruction files
-//! open the first message afresh ([`forget_window`]).
+//! open the first message afresh ([`crate::context_notes::forget_window`]).
 
 use koda_state::db::{Message, Role};
 use koda_state::session_store::SessionStore;
