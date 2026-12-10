@@ -43,10 +43,15 @@ async fn plan_then_implement_it() {
                 implementing.contains("Implement the plan."),
                 "{implementing}"
             );
-            assert!(
-                !implementing.contains("Read-only session"),
-                "still told it plans: {implementing}"
-            );
+            // Plan's note stays where it was said, so the request still
+            // starts as the last one did; that Plan ended comes after it.
+            let told = implementing
+                .rfind("Read-only session")
+                .expect("Plan's note");
+            let ended = implementing
+                .rfind("## Plan mode ended")
+                .expect("that it ended");
+            assert!(told < ended, "still told it plans: {implementing}");
             driver.wait_for_screen("AUTO").await;
             driver.wait_for_screen_without(BUSY_PROMPT).await;
             driver

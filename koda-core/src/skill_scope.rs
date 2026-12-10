@@ -1,9 +1,16 @@
-//! Skill-scoped tool filtering.
+//! A skill's tool scope.
 //!
-//! When a skill with `allowed_tools` is activated, only those tools
-//! (plus meta-tools like `ActivateSkill`, `ListSkills`, `ListAgents`,
-//! `InvokeAgent`) are sent to the LLM. This is the "hard enforcement"
-//! counterpart to the prompt hint in `activate_skill()`.
+//! When a skill with `allowed_tools` is activated, a call to any other tool
+//! (but the meta-tools below) is refused until the turn ends or another
+//! skill takes over. This is the "hard enforcement" counterpart to the
+//! prompt hint in `activate_skill()`.
+//!
+//! The tools offered to the model stay the same. The tool list leads every
+//! request, so sending a shorter one while a scope is active lost the
+//! prompt cache for the whole conversation when the scope started and again
+//! when it ended. Neither peer changes its list for a skill: Codex's skills
+//! name no tools, and Claude Code's `allowed-tools` pre-approves the tools
+//! it names. A scope that refuses calls is Koda's own.
 //!
 //! ## How it works
 //!
@@ -13,12 +20,12 @@
 //!    and args.
 //! 3. `SkillToolScope` inspects the skill registry to check if the
 //!    activated skill has `allowed_tools`.
-//! 4. On the next iteration, `filter_tool_defs()` returns only the
-//!    in-scope tools.
+//! 4. From then on, `check_tool_call()` refuses a call outside the scope
+//!    with a result that names the tools the skill allows.
 //!
 //! ## Meta-tools
 //!
-//! These tools are always available regardless of scope, so the model
+//! These tools are always allowed regardless of scope, so the model
 //! can switch skills, delegate, ask the user for help, or manage its
 //! own background work even when scoped to a restricted tool set:
 //!
@@ -32,7 +39,6 @@
 //! - Activating a skill without `allowed_tools` → scope is cleared
 //! - No `ActivateSkill` call → scope unchanged
 
-use crate::providers::ToolDefinition;
 use crate::skills::SkillRegistry;
 
 /// Tools that are always available regardless of skill scope.
@@ -105,21 +111,6 @@ impl SkillToolScope {
         self.allowed.is_some()
     }
 
-    /// Filter tool definitions to only include in-scope tools.
-    ///
-    /// Returns the full set (cloned) if no scope is active. Otherwise returns
-    /// only tools whose names match `allowed_tools` or are meta-tools.
-    pub fn filter_tool_defs(&self, tool_defs: &[ToolDefinition]) -> Vec<ToolDefinition> {
-        match &self.allowed {
-            None => tool_defs.to_vec(),
-            Some(allowed) => tool_defs
-                .iter()
-                .filter(|td| allowed.contains(&td.name) || META_TOOLS.contains(&td.name.as_str()))
-                .cloned()
-                .collect(),
-        }
-    }
-
     /// Check if a tool call is allowed under the current scope.
     ///
     /// Returns `None` if allowed, or `Some(error_message)` if blocked.
@@ -169,36 +160,13 @@ mod tests {
         registry
     }
 
-    fn tool_defs() -> Vec<ToolDefinition> {
-        [
-            "Read",
-            "Grep",
-            "Write",
-            "Bash",
-            "ActivateSkill",
-            "ListSkills",
-        ]
-        .iter()
-        .map(|n| ToolDefinition {
-            name: n.to_string(),
-            description: format!("{n} tool"),
-            parameters: serde_json::json!({}),
-        })
-        .collect()
-    }
-
     #[test]
-    fn test_no_scope_passes_all_tools() {
-        let scope = SkillToolScope::new();
-        let defs = tool_defs();
-        let filtered = scope.filter_tool_defs(&defs);
-        assert_eq!(filtered.len(), defs.len());
-    }
-
-    #[test]
-    fn test_activate_scoped_skill_filters_tools() {
+    fn a_scoped_skill_refuses_other_tools_and_keeps_the_meta_tools() {
         let registry = make_registry();
         let mut scope = SkillToolScope::new();
+        assert!(!scope.is_active());
+        assert!(scope.check_tool_call("Write").is_none());
+
         let calls = vec![(
             "ActivateSkill".to_string(),
             serde_json::json!({"skill_name": "scoped"}),
@@ -206,16 +174,13 @@ mod tests {
         scope.update_from_tool_calls(&calls, &registry);
 
         assert!(scope.is_active());
-
-        let defs = tool_defs();
-        let filtered = scope.filter_tool_defs(&defs);
-        let names: Vec<&str> = filtered.iter().map(|d| d.name.as_str()).collect();
-        assert!(names.contains(&"Read"));
-        assert!(names.contains(&"Grep"));
-        assert!(names.contains(&"ActivateSkill")); // meta-tool always present
-        assert!(names.contains(&"ListSkills")); // meta-tool always present
-        assert!(!names.contains(&"Write")); // not in allowed_tools
-        assert!(!names.contains(&"Bash")); // not in allowed_tools
+        for allowed in ["Read", "Grep", "ActivateSkill", "ListSkills"] {
+            assert!(scope.check_tool_call(allowed).is_none(), "{allowed}");
+        }
+        for refused in ["Write", "Bash"] {
+            let message = scope.check_tool_call(refused).expect(refused);
+            assert!(message.contains("Read, Grep"), "{message}");
+        }
     }
 
     #[test]

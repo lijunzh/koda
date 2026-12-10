@@ -750,13 +750,18 @@ async fn replace_with_summary(
     let compact_message = format!("{SUMMARY_HEADING}\n\n{summary}");
     // Debug only: this is conversation text, which the default logs leave out.
     tracing::debug!("Stored compaction summary:\n{summary}");
-    db.compact_session_before(
-        session_id,
-        &compact_message,
-        keep_from_id,
-        usage.map(crate::inference_helpers::stored_usage).as_ref(),
-    )
-    .await
+    let replaced = db
+        .compact_session_before(
+            session_id,
+            &compact_message,
+            keep_from_id,
+            usage.map(crate::inference_helpers::stored_usage).as_ref(),
+        )
+        .await?;
+    // The history starts over, so the instruction files may open it as they
+    // are now: the provider reads it from the start whatever it says.
+    crate::context_notes::forget_window(db, session_id).await;
+    Ok(replaced)
 }
 
 /// Move a split off any tool result, so a call and its results stay together.
