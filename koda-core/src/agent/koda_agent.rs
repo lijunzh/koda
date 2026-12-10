@@ -74,19 +74,16 @@ pub struct KodaAgent {
 /// Told to a headless session in Plan (`koda exec --mode plan`) so it
 /// knows before its first call that only reading will work, as Claude
 /// Code's plan mode tells its model.
-const PLAN_MODE_NOTE: &str = "\n## Read-only session\n\n\
+const PLAN_MODE_NOTE: &str = "## Read-only session\n\n\
      This session is read-only (plan mode). You can read files, search, run commands that \
      only read (they have no network), and use tools that only read. Anything that would change a file, run another \
      command or act somewhere else is refused. Don't try it: do what you can by reading, and \
      say in your answer what you would change or do.\n";
 
-/// Opens [`PLAN_MODE_NOTE`] and [`PLAN_MODE_INTERACTIVE_NOTE`] alike.
-const PLAN_MODE_HEADING: &str = "\n## Read-only session";
-
 /// Told to a session a person answers while it is in Plan, as Codex's
 /// plan mode tells its model: explore, ask, then propose a plan in a
 /// `<proposed_plan>` block, which the TUI offers to implement.
-const PLAN_MODE_INTERACTIVE_NOTE: &str = "\n## Read-only session (plan mode)\n\n\
+const PLAN_MODE_INTERACTIVE_NOTE: &str = "## Read-only session (plan mode)\n\n\
      You are in plan mode until the user leaves it. Plan the work with the user; don't do it. \
      You can read files, search, run commands that only read (they have no network) and \
      use tools that only read. Anything that would change a file, run another command or act somewhere else is refused. Don't try \
@@ -106,9 +103,8 @@ const PLAN_MODE_INTERACTIVE_NOTE: &str = "\n## Read-only session (plan mode)\n\n
      planning. A revised plan is a complete new `<proposed_plan>` block, and there is at \
      most one per answer.\n";
 
-/// The base system prompt. Plan's note is added per turn
-/// ([`KodaAgent::system_prompt_for_turn`]), as the mode can change between
-/// turns.
+/// The base system prompt. Plan's note is not in it: the mode can change
+/// between turns, and the system prompt must not ([`KodaAgent::plan_note`]).
 fn system_prompt_for(
     config: &KodaConfig,
     env: &crate::prompt::EnvironmentInfo<'_>,
@@ -236,21 +232,22 @@ impl KodaAgent {
         )
     }
 
-    /// The system prompt for a turn on `model` in `mode`: in Plan, with
-    /// the note saying what that means, as Codex tells its model when its
-    /// plan mode starts. A session a person answers is told to plan with
-    /// them and to propose the plan in a `<proposed_plan>` block; a
-    /// headless one only that it can't change anything.
-    pub fn system_prompt_for_turn(&self, model: &str, mode: crate::trust::TrustMode) -> String {
-        let mut prompt = self.system_prompt_for_model(model);
-        if mode == crate::trust::TrustMode::Plan && !prompt.contains(PLAN_MODE_HEADING) {
-            prompt.push_str(if self.interactive {
-                PLAN_MODE_INTERACTIVE_NOTE
-            } else {
-                PLAN_MODE_NOTE
-            });
-        }
-        prompt
+    /// What a turn in `mode` tells its model about the mode: in Plan, the
+    /// note saying what that means, as Codex tells its model when its plan
+    /// mode starts. A session a person answers is told to plan with them
+    /// and to propose the plan in a `<proposed_plan>` block; a headless one
+    /// only that it can't change anything.
+    ///
+    /// The note goes into the conversation as a message
+    /// ([`crate::context_notes`]), as Codex's and Claude Code's do, not
+    /// into the system prompt: there, entering and leaving Plan each made
+    /// the provider read the whole conversation again.
+    pub fn plan_note(&self, mode: crate::trust::TrustMode) -> Option<&'static str> {
+        (mode == crate::trust::TrustMode::Plan).then_some(if self.interactive {
+            PLAN_MODE_INTERACTIVE_NOTE
+        } else {
+            PLAN_MODE_NOTE
+        })
     }
 
     /// The tools a turn offers the model: the built-ins plus `mcp`, what the
@@ -366,29 +363,21 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_turn_is_told_it_plans() {
+    fn a_plan_turn_is_told_it_plans_outside_the_system_prompt() {
         use crate::trust::TrustMode;
         let mut agent = agent("# Base\n", "m");
-        assert_eq!(
-            agent.system_prompt_for_turn("m", TrustMode::Auto),
-            "# Base\n"
-        );
-        assert_eq!(
-            agent.system_prompt_for_turn("m", TrustMode::Auto),
-            "# Base\n"
-        );
-        let headless = agent.system_prompt_for_turn("m", TrustMode::Plan);
-        assert!(headless.ends_with(PLAN_MODE_NOTE), "{headless}");
+        // The system prompt is the same in every mode.
+        assert_eq!(agent.system_prompt_for_model("m"), "# Base\n");
+        assert_eq!(agent.plan_note(TrustMode::Auto), None);
+
+        let headless = agent.plan_note(TrustMode::Plan).unwrap();
+        assert_eq!(headless, PLAN_MODE_NOTE);
         assert!(!headless.contains("<proposed_plan>"), "{headless}");
 
         agent.interactive = true;
-        let answered = agent.system_prompt_for_turn("m", TrustMode::Plan);
-        assert!(answered.ends_with(PLAN_MODE_INTERACTIVE_NOTE), "{answered}");
+        let answered = agent.plan_note(TrustMode::Plan).unwrap();
+        assert_eq!(answered, PLAN_MODE_INTERACTIVE_NOTE);
         assert!(answered.contains("\n<proposed_plan>\n"), "{answered}");
-        // Back in Safe, the next turn has no note.
-        assert_eq!(
-            agent.system_prompt_for_turn("m", TrustMode::Auto),
-            "# Base\n"
-        );
+        assert_eq!(agent.plan_note(TrustMode::Auto), None);
     }
 }

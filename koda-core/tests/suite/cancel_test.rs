@@ -120,6 +120,7 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
         session_id: &session_id,
         system_prompt: "You are a test assistant.",
         memory_context: None,
+        context_notes: None,
         git_snapshot: &koda_core::git::GitSnapshot::default(),
         provider: &provider,
         tools: &tools,

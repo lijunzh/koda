@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Switching to Plan and back no longer makes the model read the whole conversation again, as it doesn't in Codex or Claude Code.** Plan's note was added to the system prompt on the way in and taken out on the way out; a prompt cache reuses only an identical start of a request, so both changes lost the cache for every message, on a provider and on a local server alike. The note is now a message after your prompt, and a second one says Plan ended, as Codex appends its mode's instructions and Claude Code a message on entry and on exit.
+- **An edit to `AGENTS.md` mid-session reaches the next turn without rewriting the start of the conversation, as Codex and Claude Code append a changed instruction file.** The file's text opens the first user message, and an edit replaced it there, so the provider read every message again. The first message now keeps the text the conversation began with, and the new text follows your next prompt in a note saying it replaces the old; after a compaction the conversation opens with the files as they are then.
+- **A skill that names its tools no longer changes the tools the model is offered.** While a skill with `allowed_tools` was active Koda sent only those tools, and all of them again at the next turn; the tool list leads every request, so each change lost the prompt cache for the whole conversation. A call outside the skill's tools is still refused, with the tools the skill allows, as before. Neither Codex nor Claude Code changes its tool list for a skill.
+
 - **The app's Copy buttons and `/copy` copy again.** The app refused its own page every browser permission, the clipboard write that `navigator.clipboard.writeText` asks for included, so a reply's Copy, a code block's Copy, the Environment card's Copy path and Copy branch name, `/copy` and the terminal's copy on select failed without a word since 0.8.1. The page is now granted that one permission, for its own origin only; reading the clipboard and every other permission stay refused, and Cmd+V pastes without one.
 
 ## [0.9.1] - 2026-12-07

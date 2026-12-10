@@ -76,6 +76,7 @@ pub(crate) mod context;
 /// Context analysis — per-tool token breakdown and duplicate detection.
 pub mod context_analysis;
 /// What fills the context window, by category (`session/context/read`).
+pub mod context_notes;
 pub mod context_usage;
 /// Engine protocol: `EngineEvent` / `EngineCommand` enums.
 pub mod engine;
