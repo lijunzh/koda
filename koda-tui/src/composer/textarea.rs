@@ -121,6 +121,11 @@
 //   - several vim_normal_keymap fields (operator-pending edge cases not yet
 //     exercised by `input(key)` dispatch in koda's call sites)
 #![allow(dead_code)]
+#![expect(
+    clippy::string_slice,
+    reason = "owned copy of codex's tui/src/bottom_pane/textarea.rs, which slices directly; \
+              kept close to upstream so its changes port without conflicts"
+)]
 
 use super::key_hint::KeyBindingListExt;
 use super::key_hint::is_altgr;
@@ -181,19 +186,11 @@ fn split_word_pieces(run: &str) -> Vec<(usize, &str)> {
             if is_separator == in_separator {
                 continue;
             }
-            #[expect(
-                clippy::string_slice,
-                reason = "piece_start and idx are char_indices offsets, always on char boundaries"
-            )]
             pieces.push((segment_start + piece_start, &segment[piece_start..idx]));
             piece_start = idx;
             in_separator = is_separator;
         }
 
-        #[expect(
-            clippy::string_slice,
-            reason = "piece_start is 0 or a char_indices offset, always on a char boundary"
-        )]
         pieces.push((segment_start + piece_start, &segment[piece_start..]));
     }
 
@@ -589,7 +586,7 @@ impl TextArea {
         let effective_scroll = self.effective_scroll(area.height, &lines, state.scroll);
         let i = Self::wrapped_line_index_by_start(&lines, self.cursor_pos)?;
         let ls = &lines[i];
-        let col = display_width(self.text.get(ls.start..self.cursor_pos).unwrap_or_default())
+        let col = display_width(&self.text[ls.start..self.cursor_pos])
             .min(usize::from(area.width.saturating_sub(1))) as u16;
         let screen_row = i
             .saturating_sub(effective_scroll as usize)
@@ -604,7 +601,7 @@ impl TextArea {
 
     fn current_display_col(&self) -> usize {
         let bol = self.beginning_of_current_line();
-        display_width(self.text.get(bol..self.cursor_pos).unwrap_or_default())
+        display_width(&self.text[bol..self.cursor_pos])
     }
 
     fn wrapped_line_index_by_start(lines: &[Range<usize>], pos: usize) -> Option<usize> {
@@ -621,12 +618,7 @@ impl TextArea {
         target_col: usize,
     ) {
         let mut width_so_far = 0usize;
-        for (i, g) in self
-            .text
-            .get(line_start..line_end)
-            .unwrap_or_default()
-            .grapheme_indices(true)
-        {
+        for (i, g) in self.text[line_start..line_end].grapheme_indices(true) {
             width_so_far += display_width(g);
             if width_so_far > target_col {
                 self.cursor_pos = line_start + i;
@@ -640,12 +632,7 @@ impl TextArea {
     }
 
     fn beginning_of_line(&self, pos: usize) -> usize {
-        self.text
-            .get(..pos)
-            .unwrap_or_default()
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0)
+        self.text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0)
     }
     fn beginning_of_current_line(&self) -> usize {
         self.beginning_of_line(self.cursor_pos)
@@ -654,18 +641,14 @@ impl TextArea {
     fn first_non_blank_of_current_line(&self) -> usize {
         let bol = self.beginning_of_current_line();
         let eol = self.end_of_current_line();
-        self.text
-            .get(bol..eol)
-            .unwrap_or_default()
+        self.text[bol..eol]
             .char_indices()
             .find_map(|(offset, ch)| (!ch.is_whitespace()).then_some(bol + offset))
             .unwrap_or(eol)
     }
 
     fn end_of_line(&self, pos: usize) -> usize {
-        self.text
-            .get(pos..)
-            .unwrap_or_default()
+        self.text[pos..]
             .find('\n')
             .map(|i| i + pos)
             .unwrap_or(self.text.len())
@@ -1219,7 +1202,7 @@ impl TextArea {
             return;
         }
 
-        let removed = self.text.get(range.clone()).unwrap_or_default().to_string();
+        let removed = self.text[range.clone()].to_string();
         if removed.is_empty() {
             return;
         }
@@ -1241,7 +1224,7 @@ impl TextArea {
         if range.start >= range.end {
             return;
         }
-        let removed = self.text.get(range).unwrap_or_default().to_string();
+        let removed = self.text[range].to_string();
         if removed.is_empty() {
             return;
         }
@@ -1326,11 +1309,7 @@ impl TextArea {
                 if let Some(idx) = Self::wrapped_line_index_by_start(lines, self.cursor_pos) {
                     let cur_range = &lines[idx];
                     let target_col = self.preferred_col.unwrap_or_else(|| {
-                        display_width(
-                            self.text
-                                .get(cur_range.start..self.cursor_pos)
-                                .unwrap_or_default(),
-                        )
+                        display_width(&self.text[cur_range.start..self.cursor_pos])
                     });
                     if idx > 0 {
                         let prev = &lines[idx - 1];
@@ -1371,12 +1350,7 @@ impl TextArea {
         }
 
         // Fallback to logical line navigation if we don't have wrapping info yet.
-        if let Some(prev_nl) = self
-            .text
-            .get(..self.cursor_pos)
-            .unwrap_or_default()
-            .rfind('\n')
-        {
+        if let Some(prev_nl) = self.text[..self.cursor_pos].rfind('\n') {
             let target_col = match self.preferred_col {
                 Some(c) => c,
                 None => {
@@ -1385,10 +1359,6 @@ impl TextArea {
                     c
                 }
             };
-            #[expect(
-                clippy::string_slice,
-                reason = "prev_nl is an rfind('\\n') offset, so it is on a char boundary"
-            )]
             let prev_line_start = self.text[..prev_nl].rfind('\n').map(|i| i + 1).unwrap_or(0);
             let prev_line_end = prev_nl;
             self.move_to_display_col_on_line(prev_line_start, prev_line_end, target_col);
@@ -1407,11 +1377,7 @@ impl TextArea {
                 if let Some(idx) = Self::wrapped_line_index_by_start(lines, self.cursor_pos) {
                     let cur_range = &lines[idx];
                     let target_col = self.preferred_col.unwrap_or_else(|| {
-                        display_width(
-                            self.text
-                                .get(cur_range.start..self.cursor_pos)
-                                .unwrap_or_default(),
-                        )
+                        display_width(&self.text[cur_range.start..self.cursor_pos])
                     });
                     if idx + 1 < lines.len() {
                         let next = &lines[idx + 1];
@@ -1460,18 +1426,11 @@ impl TextArea {
                 c
             }
         };
-        if let Some(next_nl) = self
-            .text
-            .get(self.cursor_pos..)
-            .unwrap_or_default()
+        if let Some(next_nl) = self.text[self.cursor_pos..]
             .find('\n')
             .map(|i| i + self.cursor_pos)
         {
             let next_line_start = next_nl + 1;
-            #[expect(
-                clippy::string_slice,
-                reason = "next_nl is a find('\\n') offset, so next_line_start is one past an ASCII byte and on a char boundary"
-            )]
             let next_line_end = self.text[next_line_start..]
                 .find('\n')
                 .map(|i| i + next_line_start)
@@ -1906,7 +1865,7 @@ impl TextArea {
     }
 
     pub(crate) fn beginning_of_previous_word(&self) -> usize {
-        let prefix = self.text.get(..self.cursor_pos).unwrap_or_default();
+        let prefix = &self.text[..self.cursor_pos];
         let Some((first_non_ws_idx, ch)) = prefix
             .char_indices()
             .rev()
@@ -1914,20 +1873,12 @@ impl TextArea {
         else {
             return 0;
         };
-        #[expect(
-            clippy::string_slice,
-            reason = "first_non_ws_idx is a char_indices offset of prefix, so on a char boundary"
-        )]
         let run_start = prefix[..first_non_ws_idx]
             .char_indices()
             .rev()
             .find(|&(_, ch)| ch.is_whitespace())
             .map_or(0, |(idx, ch)| idx + ch.len_utf8());
         let run_end = first_non_ws_idx + ch.len_utf8();
-        #[expect(
-            clippy::string_slice,
-            reason = "run_start and run_end are char boundaries of prefix (char_indices offsets plus len_utf8)"
-        )]
         let pieces = split_word_pieces(&prefix[run_start..run_end]);
         let mut pieces = pieces.into_iter().rev().peekable();
         let Some((piece_start, piece)) = pieces.next() else {
@@ -1953,19 +1904,11 @@ impl TextArea {
     }
 
     fn end_of_next_word_from(&self, cursor_pos: usize) -> usize {
-        let suffix = self.text.get(cursor_pos..).unwrap_or_default();
+        let suffix = &self.text[cursor_pos..];
         let Some(first_non_ws) = suffix.find(|ch: char| !ch.is_whitespace()) else {
             return self.text.len();
         };
-        #[expect(
-            clippy::string_slice,
-            reason = "first_non_ws is a find() offset of suffix, so on a char boundary"
-        )]
         let run = &suffix[first_non_ws..];
-        #[expect(
-            clippy::string_slice,
-            reason = "the find() result and run.len() are char boundaries of run"
-        )]
         let run = &run[..run.find(char::is_whitespace).unwrap_or(run.len())];
         let mut pieces = split_word_pieces(run).into_iter().peekable();
         let Some((start, piece)) = pieces.next() else {
@@ -2022,11 +1965,7 @@ impl TextArea {
     }
 
     pub(crate) fn beginning_of_next_word(&self) -> usize {
-        let Some(first_non_ws) = self
-            .text
-            .get(self.cursor_pos..)
-            .unwrap_or_default()
-            .find(|c: char| !c.is_whitespace())
+        let Some(first_non_ws) = self.text[self.cursor_pos..].find(|c: char| !c.is_whitespace())
         else {
             return self.text.len();
         };
@@ -2038,12 +1977,7 @@ impl TextArea {
         if end >= self.text.len() {
             return self.text.len();
         }
-        let Some(next_non_ws) = self
-            .text
-            .get(end..)
-            .unwrap_or_default()
-            .find(|c: char| !c.is_whitespace())
-        else {
+        let Some(next_non_ws) = self.text[end..].find(|c: char| !c.is_whitespace()) else {
             return self.text.len();
         };
         self.adjust_pos_out_of_elements(end + next_non_ws, /*prefer_start*/ true)
@@ -2093,9 +2027,7 @@ impl TextArea {
                         let mut line_start = wrapped_line.start;
                         let mut line_width = 0;
 
-                        for (offset, grapheme) in display_text
-                            .get(wrapped_line.start..line_end)
-                            .unwrap_or_default()
+                        for (offset, grapheme) in display_text[wrapped_line.start..line_end]
                             .grapheme_indices(/*is_extended*/ true)
                         {
                             let grapheme_width = display_width(grapheme);
@@ -2261,7 +2193,7 @@ impl TextArea {
             buf.set_stringn(
                 area.x,
                 y,
-                text_for_display(self.text.get(line_range.clone()).unwrap_or_default()),
+                text_for_display(&self.text[line_range.clone()]),
                 usize::from(area.width),
                 base_style,
             );
@@ -2274,15 +2206,8 @@ impl TextArea {
                 if overlap_start >= overlap_end {
                     continue;
                 }
-                let styled = self
-                    .text
-                    .get(overlap_start..overlap_end)
-                    .unwrap_or_default();
-                let x_off = display_width(
-                    self.text
-                        .get(line_range.start..overlap_start)
-                        .unwrap_or_default(),
-                ) as u16;
+                let styled = &self.text[overlap_start..overlap_end];
+                let x_off = display_width(&self.text[line_range.start..overlap_start]) as u16;
                 let style = base_style.fg(ratatui::style::Color::Cyan);
                 buf.set_stringn(
                     area.x + x_off,
@@ -2301,15 +2226,8 @@ impl TextArea {
                 if overlap_start >= overlap_end {
                     continue;
                 }
-                let highlighted = self
-                    .text
-                    .get(overlap_start..overlap_end)
-                    .unwrap_or_default();
-                let x_off = display_width(
-                    self.text
-                        .get(line_range.start..overlap_start)
-                        .unwrap_or_default(),
-                ) as u16;
+                let highlighted = &self.text[overlap_start..overlap_end];
+                let x_off = display_width(&self.text[line_range.start..overlap_start]) as u16;
                 buf.set_stringn(
                     area.x + x_off,
                     y,
@@ -2335,10 +2253,7 @@ impl TextArea {
             let y = area.y + row as u16;
             let line_range = r.start..r.end - 1;
             buf.set_style(Rect::new(area.x, y, area.width, 1), base_style);
-            let masked = self
-                .text
-                .get(line_range.clone())
-                .unwrap_or_default()
+            let masked = self.text[line_range.clone()]
                 .graphemes(/*is_extended*/ true)
                 .flat_map(|grapheme| std::iter::repeat_n(mask_char, display_width(grapheme)))
                 .collect::<String>();

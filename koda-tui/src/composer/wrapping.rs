@@ -31,6 +31,12 @@
 //! - **Dropped:** `wrap_ranges_trim` (used by codex but not by the
 //!   textarea sub-module; would be dead code here).
 
+#![expect(
+    clippy::string_slice,
+    reason = "owned copy of codex's tui/src/wrapping.rs, which slices directly; \
+              kept close to upstream so its changes port without conflicts"
+)]
+
 use std::ops::Range;
 use textwrap::Options;
 use textwrap::core::Word;
@@ -163,16 +169,8 @@ fn break_projected_words<'a>(
                 break;
             }
 
-            #[expect(
-                clippy::string_slice,
-                reason = "atom_start and atom_end are grapheme_boundaries, recorded right after whole chars are pushed into projected.text"
-            )]
             let atom_width = display_width(&projected.text[atom_start..atom_end]);
             if piece_width > 0 && piece_width + atom_width > line_width {
-                #[expect(
-                    clippy::string_slice,
-                    reason = "piece_start is the word start or a grapheme boundary, and atom_start is a grapheme boundary; both are char boundaries of projected.text"
-                )]
                 pieces.push(Word::from(&projected.text[piece_start..atom_start]));
                 piece_start = atom_start;
                 piece_width = 0;
@@ -181,10 +179,6 @@ fn break_projected_words<'a>(
             atom_start = atom_end;
         }
 
-        #[expect(
-            clippy::string_slice,
-            reason = "piece_start is a char boundary (see above) and word_end is the end of word, a sub-slice of projected.text"
-        )]
         let mut last = Word::from(&projected.text[piece_start..word_end]);
         last.whitespace = word.whitespace;
         last.penalty = word.penalty;
@@ -233,10 +227,7 @@ fn wrap_projected_ranges(projected: &ProjectedText, opts: &Options<'_>) -> Vec<R
                 .sum::<usize>()
                 - last_word.whitespace.len();
             let end = cursor + len;
-            let trailing_spaces = projected
-                .text
-                .get(end..)
-                .unwrap_or_default()
+            let trailing_spaces = projected.text[end..]
                 .chars()
                 .take_while(|ch| *ch == ' ')
                 .count();
@@ -281,23 +272,14 @@ where
                         .then(|| next_hard_line_start(text, cursor, line_index))
                 }) else {
                     let mapped = map_owned_wrapped_line_to_range(text, cursor, slice, "");
-                    let trailing_spaces = text
-                        .get(mapped.end..)
-                        .unwrap_or_default()
-                        .chars()
-                        .take_while(|c| *c == ' ')
-                        .count();
+                    let trailing_spaces =
+                        text[mapped.end..].chars().take_while(|c| *c == ' ').count();
                     lines.push(mapped.start..mapped.end + trailing_spaces + 1);
                     cursor = mapped.end + trailing_spaces;
                     continue;
                 };
                 let end = start + slice.len();
-                let trailing_spaces = text
-                    .get(end..)
-                    .unwrap_or_default()
-                    .chars()
-                    .take_while(|c| *c == ' ')
-                    .count();
+                let trailing_spaces = text[end..].chars().take_while(|c| *c == ' ').count();
                 lines.push(start..end + trailing_spaces + 1);
                 cursor = end + trailing_spaces;
             }
@@ -308,12 +290,7 @@ where
                     opts.subsequent_indent
                 };
                 let mapped = map_owned_wrapped_line_to_range(text, cursor, slice, synthetic_prefix);
-                let trailing_spaces = text
-                    .get(mapped.end..)
-                    .unwrap_or_default()
-                    .chars()
-                    .take_while(|c| *c == ' ')
-                    .count();
+                let trailing_spaces = text[mapped.end..].chars().take_while(|c| *c == ' ').count();
                 lines.push(mapped.start..mapped.end + trailing_spaces + 1);
                 cursor = mapped.end + trailing_spaces;
             }
@@ -336,8 +313,7 @@ fn next_hard_line_start(text: &str, cursor: usize, line_index: usize) -> usize {
     if line_index == 0 {
         return 0;
     }
-    text.get(cursor..)
-        .unwrap_or_default()
+    text[cursor..]
         .find('\n')
         .map_or(text.len(), |newline| cursor + newline + 1)
 }
@@ -363,7 +339,7 @@ fn map_owned_wrapped_line_to_range(
 
     let mut start = cursor;
     while start < text.len() && !wrapped.starts_with(' ') {
-        let Some(ch) = text.get(start..).and_then(|rest| rest.chars().next()) else {
+        let Some(ch) = text[start..].chars().next() else {
             break;
         };
         if ch != ' ' {
@@ -377,8 +353,8 @@ fn map_owned_wrapped_line_to_range(
     let mut chars = wrapped.chars().peekable();
     while let Some(ch) = chars.next() {
         if end < text.len() {
-            let Some(src) = text.get(end..).and_then(|rest| rest.chars().next()) else {
-                break;
+            let Some(src) = text[end..].chars().next() else {
+                unreachable!("checked end < text.len()");
             };
             if ch == src {
                 end += src.len_utf8();
