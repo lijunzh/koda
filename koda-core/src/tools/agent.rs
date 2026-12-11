@@ -313,16 +313,32 @@ pub fn list_agents_detail(project_root: &Path, koda_home: Option<&Path>) -> Stri
 fn extract_description(prompt: &str) -> String {
     // Try to find "Your job is to ..." pattern
     if let Some(idx) = prompt.find("Your job is to ") {
+        #[expect(
+            clippy::string_slice,
+            reason = "idx is from find and the pattern is ASCII, so the offset is a char boundary"
+        )]
         let rest = &prompt[idx + "Your job is to ".len()..];
-        let end = rest.find('.').unwrap_or(rest.len().min(80));
+        let end = rest.find('.').unwrap_or(rest.floor_char_boundary(80));
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a '.' position or a floor_char_boundary, a char boundary"
+        )]
         let desc: String = rest[..end].chars().take(80).collect();
         return capitalize_first(&desc);
     }
 
     // Try "You are a ..." pattern — extract the role
     if let Some(idx) = prompt.find("You are a ") {
+        #[expect(
+            clippy::string_slice,
+            reason = "idx is from find and the pattern is ASCII, so the offset is a char boundary"
+        )]
         let rest = &prompt[idx + "You are a ".len()..];
-        let end = rest.find('.').unwrap_or(rest.len().min(60));
+        let end = rest.find('.').unwrap_or(rest.floor_char_boundary(60));
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a '.' position or a floor_char_boundary, a char boundary"
+        )]
         let role: String = rest[..end].chars().take(60).collect();
         return capitalize_first(&role);
     }

@@ -411,6 +411,10 @@ fn numbered_window(
                 while !numbered.is_char_boundary(end) {
                     end -= 1;
                 }
+                #[expect(
+                    clippy::string_slice,
+                    reason = "end is walked back to a char boundary by the loop above"
+                )]
                 return format!(
                     "{}\n\n... [Line {} is {} bytes and is cut here. Read a narrower \
                      range with Bash, such as `cut -c1-2000`.]",
@@ -592,9 +596,9 @@ pub async fn write_file_in(
 
 /// Convert a byte offset in `content` to a 1-based line number.
 fn byte_offset_to_line(content: &str, offset: usize) -> usize {
-    content[..offset.min(content.len())]
-        .chars()
-        .filter(|&c| c == '\n')
+    content.as_bytes()[..offset.min(content.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
         .count()
         + 1
 }
@@ -604,8 +608,8 @@ fn byte_offset_to_line(content: &str, offset: usize) -> usize {
 fn has_line_number_prefixes(text: &str) -> bool {
     text.lines().all(|line| {
         let rest = line.trim_start_matches(' ');
-        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        digits > 0 && rest[digits..].starts_with('\t')
+        let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        after_digits.len() < rest.len() && after_digits.starts_with('\t')
     })
 }
 
@@ -706,7 +710,12 @@ pub(crate) fn apply_edit(
                     changes.push(format!("+{line}"));
                 }
                 changes.push("(fuzzy match: trailing whitespace ignored)".into());
-                content = format!("{}{}{}", &content[..r.start], new_str, &content[r.end..]);
+                #[expect(
+                    clippy::string_slice,
+                    reason = "fuzzy ranges start and end at line starts or '\\n' positions, char boundaries"
+                )]
+                let spliced = format!("{}{}{}", &content[..r.start], new_str, &content[r.end..]);
+                content = spliced;
             }
             n => anyhow::bail!(
                 "'old_str' is ambiguous — {n} fuzzy matches \
