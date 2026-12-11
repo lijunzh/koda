@@ -215,11 +215,11 @@ async fn bridge_streams(
 /// for the `url` crate.
 pub fn rewrite_proxy_url_port(url: &str, new_port: u16) -> Option<String> {
     // Accept `http://`, `https://`, `socks5://`, `socks5h://`, etc.
-    let scheme_end = url.find("://")?;
-    let after_scheme = &url[scheme_end + 3..];
-    let authority_end = after_scheme.find('/').unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    let rest = &after_scheme[authority_end..];
+    let (scheme, after_scheme) = url.split_once("://")?;
+    let (authority, rest) = match after_scheme.find('/') {
+        Some(slash) => after_scheme.split_at(slash),
+        None => (after_scheme, ""),
+    };
 
     // Authority is `[userinfo@]host[:port]`. We only rewrite the port.
     let (userinfo, host_port) = match authority.rsplit_once('@') {
@@ -235,7 +235,8 @@ pub fn rewrite_proxy_url_port(url: &str, new_port: u16) -> Option<String> {
     }
 
     let mut out = String::with_capacity(url.len() + 6);
-    out.push_str(&url[..scheme_end + 3]);
+    out.push_str(scheme);
+    out.push_str("://");
     if let Some(u) = userinfo {
         out.push_str(u);
         out.push('@');
