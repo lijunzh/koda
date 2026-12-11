@@ -696,6 +696,10 @@ fn carried_text(replaced: &[koda_state::db::Message], whole_summaries: bool) -> 
             .last()
             .unwrap_or(0);
         budget -= end;
+        #[expect(
+            clippy::string_slice,
+            reason = "end is 0 or the end of a char_indices entry, so it is a char boundary"
+        )]
         carried.push(&text[..end]);
     }
     carried.reverse();
@@ -1031,6 +1035,10 @@ fn analysis_text(content: &str) -> String {
 pub fn strip_analysis_block(summary: &str) -> String {
     // Find the block before touching the analysis: removing that first loses
     // a summary nested inside it, or cuts at a tag it only quotes.
+    #[expect(
+        clippy::string_slice,
+        reason = "end and start are match offsets of ASCII tags, so they are char boundaries"
+    )]
     if let Some(end) = summary.rfind("</summary>")
         && let Some(start) = summary_open_tag(&summary[..end])
     {
@@ -1041,6 +1049,10 @@ pub fn strip_analysis_block(summary: &str) -> String {
     }
 
     // Remove <analysis>...</analysis> including the tags
+    #[expect(
+        clippy::string_slice,
+        reason = "start and after are find offsets of ASCII tags, so they are char boundaries"
+    )]
     let stripped = if let Some(start) = summary.find("<analysis>") {
         if let Some(end) = summary.find("</analysis>") {
             let after = end + "</analysis>".len();
@@ -1053,6 +1065,10 @@ pub fn strip_analysis_block(summary: &str) -> String {
     };
 
     // Extract content from <summary> tags if present
+    #[expect(
+        clippy::string_slice,
+        reason = "content_start and end are find offsets of ASCII tags, so they are char boundaries"
+    )]
     let stripped = if let Some(start) = stripped.find("<summary>") {
         if let Some(end) = stripped.find("</summary>") {
             let content_start = start + "<summary>".len();
@@ -1076,11 +1092,19 @@ const SUMMARY_OPEN: &str = "<summary>";
 /// nor the last one can be trusted. The real one follows the analysis, and
 /// usually starts a line.
 fn summary_open_tag(reply: &str) -> Option<usize> {
+    #[expect(
+        clippy::string_slice,
+        reason = "at is a match_indices offset and nl a rfind offset, so both are char boundaries"
+    )]
     let starts_line = |at: usize| {
         reply[..at]
             .rfind('\n')
             .is_none_or(|nl| reply[nl + 1..at].trim().is_empty())
     };
+    #[expect(
+        clippy::string_slice,
+        reason = "from is 0 or the end of an ASCII tag found by match_indices, so it is a char boundary"
+    )]
     let opens_from = |from: usize| {
         reply[from..]
             .match_indices(SUMMARY_OPEN)
