@@ -168,6 +168,10 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             '`' => {
                 // Flush plain text before this marker
                 if i > plain_start {
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
+                    )]
                     spans.push(Span::styled(text[plain_start..i].to_string(), base));
                 }
                 chars.next();
@@ -177,6 +181,10 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 while let Some(&(j, c2)) = chars.peek() {
                     chars.next();
                     if c2 == '`' {
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "code_start follows an ASCII backtick and j is a char_indices offset, so both are char boundaries"
+                        )]
                         spans.push(Span::styled(text[code_start..j].to_string(), CODE_STYLE));
                         plain_start = j + 1;
                         found = true;
@@ -185,6 +193,10 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 }
                 if !found {
                     // No closing backtick — treat as plain
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "i is a char_indices offset, so it is a char boundary"
+                    )]
                     spans.push(Span::styled(text[i..].to_string(), base));
                     return spans;
                 }
@@ -195,13 +207,25 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 if next_char == Some("*") {
                     // Bold: **text**
                     if i > plain_start {
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
+                        )]
                         spans.push(Span::styled(text[plain_start..i].to_string(), base));
                     }
                     chars.next(); // consume first *
                     chars.next(); // consume second *
                     let bold_start = i + 2;
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "bold_start follows an ASCII \"**\" pair, so it is a char boundary"
+                    )]
                     if let Some(end) = text[bold_start..].find("**") {
                         let end_abs = bold_start + end;
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "bold_start and end_abs are both char boundaries: bold_start follows an ASCII pair and end_abs is a find() match of an ASCII pattern"
+                        )]
                         spans.push(Span::styled(
                             text[bold_start..end_abs].to_string(),
                             base.add_modifier(Modifier::BOLD),
@@ -217,18 +241,34 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                         }
                     } else {
                         // No closing ** — treat as plain
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "i is a char_indices offset, so it is a char boundary"
+                        )]
                         spans.push(Span::styled(text[i..].to_string(), base));
                         return spans;
                     }
                 } else {
                     // Italic: *text*
                     if i > plain_start {
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
+                        )]
                         spans.push(Span::styled(text[plain_start..i].to_string(), base));
                     }
                     chars.next(); // consume *
                     let italic_start = i + 1;
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "italic_start follows an ASCII '*', so it is a char boundary"
+                    )]
                     if let Some(end) = text[italic_start..].find('*') {
                         let end_abs = italic_start + end;
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "italic_start and end_abs are both char boundaries: italic_start follows an ASCII '*' and end_abs is a find() match of an ASCII pattern"
+                        )]
                         spans.push(Span::styled(
                             text[italic_start..end_abs].to_string(),
                             base.add_modifier(Modifier::ITALIC),
@@ -241,6 +281,10 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                             chars.next();
                         }
                     } else {
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "i is a char_indices offset, so it is a char boundary"
+                        )]
                         spans.push(Span::styled(text[i..].to_string(), base));
                         return spans;
                     }
@@ -254,6 +298,10 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
 
     // Flush remaining plain text
     if plain_start < text.len() {
+        #[expect(
+            clippy::string_slice,
+            reason = "plain_start is 0 or follows an ASCII delimiter, so it is a char boundary"
+        )]
         spans.push(Span::styled(text[plain_start..].to_string(), base));
     }
 
@@ -266,6 +314,10 @@ fn parse_heading(line: &str) -> Option<(usize, &str)> {
     let trimmed = line.trim_start();
     let level = trimmed.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&level) {
+        #[expect(
+            clippy::string_slice,
+            reason = "level counts leading ASCII '#' bytes, so it is a char boundary"
+        )]
         let rest = trimmed[level..].strip_prefix(' ')?;
         Some((level, rest))
     } else {
@@ -275,6 +327,10 @@ fn parse_heading(line: &str) -> Option<(usize, &str)> {
 
 fn parse_list_item(line: &str) -> Option<(usize, &str)> {
     let indent = line.bytes().take_while(|&b| b == b' ').count();
+    #[expect(
+        clippy::string_slice,
+        reason = "indent counts leading ASCII space bytes, so it is a char boundary"
+    )]
     let after_indent = &line[indent..];
     if let Some(rest) = after_indent
         .strip_prefix("- ")
@@ -291,8 +347,16 @@ fn parse_ordered_item(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
     let num_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if num_end > 0 {
+        #[expect(
+            clippy::string_slice,
+            reason = "num_end counts leading ASCII digit bytes, so it is a char boundary"
+        )]
         let rest = &trimmed[num_end..];
         if let Some(text) = rest.strip_prefix(". ") {
+            #[expect(
+                clippy::string_slice,
+                reason = "num_end counts leading ASCII digit bytes, so it is a char boundary"
+            )]
             return Some((&trimmed[..num_end], text));
         }
     }
