@@ -178,6 +178,10 @@ impl LoopDetector {
 /// Stable fingerprint: tool name + the first 200 bytes of args, cut back to
 /// a char boundary so multi-byte text never splits.
 fn fingerprint(name: &str, args: &str) -> String {
+    #[expect(
+        clippy::string_slice,
+        reason = "`floor_char_boundary` returns a char boundary"
+    )]
     let prefix = &args[..args.floor_char_boundary(200)];
     format!("{name}:{prefix}")
 }

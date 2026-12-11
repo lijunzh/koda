@@ -88,10 +88,19 @@ fn collect_lines(text: &str) -> Vec<(usize, usize, &str)> {
     loop {
         match rest.find('\n') {
             Some(nl) => {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`nl` is a `find` match offset of an ASCII `\\n`, so it is a char boundary"
+                )]
                 let line = &rest[..nl];
                 result.push((offset, offset + line.len(), line));
                 offset += nl + 1;
-                rest = &rest[nl + 1..];
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`nl + 1` follows an ASCII `\\n`, so it is a char boundary"
+                )]
+                let tail = &rest[nl + 1..];
+                rest = tail;
             }
             None => {
                 // Final line with no trailing newline.
