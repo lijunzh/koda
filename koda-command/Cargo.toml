@@ -17,3 +17,6 @@ regex = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 shlex = { workspace = true }
+
+[lints]
+workspace = true

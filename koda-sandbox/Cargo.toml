@@ -74,3 +74,6 @@ required-features = []
 name = "parallel_dispatch"
 harness = false
 required-features = []
+
+[lints]
+workspace = true

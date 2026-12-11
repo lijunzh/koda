@@ -21,3 +21,6 @@ libc = { workspace = true }
 
 [build-dependencies]
 cc = { version = "1", features = ["parallel"] }
+
+[lints]
+workspace = true

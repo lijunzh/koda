@@ -41,6 +41,14 @@
 //!   from the provider API at startup. Hardcoded lookup is the fallback,
 //!   not the primary source.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+
 /// Anthropic Claude API provider.
 pub mod anthropic;
 /// Typed provider failures.
