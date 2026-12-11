@@ -254,9 +254,14 @@ fn get_git_diff() -> String {
         while end > 0 && !diff.is_char_boundary(end) {
             end -= 1;
         }
+        #[expect(
+            clippy::string_slice,
+            reason = "end is moved back to a char boundary by the loop above"
+        )]
+        let shown = &diff[..end];
         format!(
             "{}\n\n[TRUNCATED: diff was {} chars, showing first {}]",
-            &diff[..end],
+            shown,
             diff.len(),
             MAX_DIFF_CHARS,
         )
@@ -322,7 +327,13 @@ async fn handle_delete_session(
         })
         .await;
     match deleted {
-        Ok(_) => tui_output::ok_msg(buffer, format!("Deleted session {}", &full_id[..8])),
+        Ok(_) => tui_output::ok_msg(
+            buffer,
+            format!(
+                "Deleted session {}",
+                full_id.chars().take(8).collect::<String>()
+            ),
+        ),
         Err(e) => tui_output::err_msg(buffer, format!("Error: {e}")),
     }
 }
@@ -373,7 +384,7 @@ async fn handle_resume_session(
                         let target = &matches[0];
                         // The TUI opens it on the host before the next turn.
                         session.id = target.id.clone();
-                        let short_id = target.id[..8].to_string();
+                        let short_id = target.id.chars().take(8).collect::<String>();
                         let title_part = target
                             .name
                             .as_deref()

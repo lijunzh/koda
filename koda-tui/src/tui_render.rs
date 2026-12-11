@@ -1217,6 +1217,10 @@ impl TuiRenderer {
     fn reply_text(&mut self, text: &str, buffer: &mut ScrollBuffer) {
         self.text_buf.push_str(text);
         while let Some(pos) = self.text_buf.find('\n') {
+            #[expect(
+                clippy::string_slice,
+                reason = "pos is the index of a '\n' found by find, a char boundary"
+            )]
             let line = self.text_buf[..pos].to_string();
             self.text_buf.drain(..=pos);
             // Blank lines at the very start of a reply are skipped.
@@ -1235,6 +1239,10 @@ impl TuiRenderer {
     fn thinking_text(&mut self, text: &str, buffer: &mut ScrollBuffer) {
         self.think_buf.push_str(text);
         while let Some(pos) = self.think_buf.find('\n') {
+            #[expect(
+                clippy::string_slice,
+                reason = "pos is the index of a '\n' found by find, a char boundary"
+            )]
             let line = self.think_buf[..pos].to_string();
             self.think_buf.drain(..=pos);
             self.thinking_text |= !line.trim().is_empty();

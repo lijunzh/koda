@@ -447,6 +447,10 @@ impl PasteBurst {
         retro_chars: usize,
     ) -> Option<RetroGrab> {
         let start_byte = retro_start_index(before, retro_chars);
+        #[expect(
+            clippy::string_slice,
+            reason = "retro_start_index returns a char_indices offset, always a char boundary"
+        )]
         let grabbed = before[start_byte..].to_string();
         let looks_pastey =
             grabbed.chars().any(char::is_whitespace) || grabbed.chars().count() >= 16;

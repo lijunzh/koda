@@ -61,13 +61,15 @@ fn mime_type_for(path: &str) -> &'static str {
 
 /// Strip surrounding quotes from a token (terminals often quote dragged paths).
 fn strip_quotes(s: &str) -> &str {
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
+    for quote in ['"', '\''] {
+        if let Some(inner) = s
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
     }
+    s
 }
 
 /// Remove shell escape backslashes from a path (POSIX only).
@@ -419,6 +421,10 @@ pub(crate) fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
             continue;
         };
         let chars = pasted.chars().count();
+        #[expect(
+            clippy::string_slice,
+            reason = "end comes from char_indices, always a char boundary"
+        )]
         let content = match pasted.char_indices().nth(PASTE_MAX_CHARS) {
             Some((end, _)) => format!("{}\n\n[truncated: {chars} chars in all]", &pasted[..end]),
             None => pasted.clone(),
