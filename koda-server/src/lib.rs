@@ -15,6 +15,14 @@
 //! its own: a 0.7.x release may change it. The Koda crates pin each other
 //! exactly, so every koda-cli builds against the crates it shipped with.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+
 mod background;
 mod command_exec;
 mod config_file;

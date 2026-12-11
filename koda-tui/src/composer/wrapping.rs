@@ -31,6 +31,12 @@
 //! - **Dropped:** `wrap_ranges_trim` (used by codex but not by the
 //!   textarea sub-module; would be dead code here).
 
+#![expect(
+    clippy::string_slice,
+    reason = "owned copy of codex's tui/src/wrapping.rs, which slices directly; \
+              kept close to upstream so its changes port without conflicts"
+)]
+
 use std::ops::Range;
 use textwrap::Options;
 use textwrap::core::Word;

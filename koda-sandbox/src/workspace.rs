@@ -196,7 +196,11 @@ impl GitWorktreeProvider {
 
     /// Build the branch name for a given slot.
     fn branch_name(&self, slot_id: &str) -> String {
-        let short = &slot_id[..slot_id.len().min(8)];
+        let short = slot_id
+            .char_indices()
+            .nth(8)
+            .and_then(|(i, _)| slot_id.get(..i))
+            .unwrap_or(slot_id);
         format!("koda/wt/{}-{short}", self.safe_agent())
     }
 

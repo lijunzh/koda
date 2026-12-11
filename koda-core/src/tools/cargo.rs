@@ -669,6 +669,10 @@ fn parse_panic_section(lines: &[String], start: usize) -> (Option<String>, Optio
         } else if location.is_none()
             && let Some(idx) = line.find("panicked at ")
         {
+            #[expect(
+                clippy::string_slice,
+                reason = "`idx` is a `find` match offset and the pattern is ASCII, so the end is a char boundary"
+            )]
             let after = &line[idx + "panicked at ".len()..];
             if let Some(msg_rest) = after.strip_prefix('\'') {
                 // Pre-1.73 shape: `panicked at 'msg', src/lib.rs:1:5`

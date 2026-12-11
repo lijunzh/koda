@@ -19,3 +19,6 @@ tokio = { workspace = true, features = ["process", "rt", "macros"] }
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true

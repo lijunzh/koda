@@ -47,6 +47,10 @@ static SPECIAL_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 /// qualified name) as untrusted data.
 pub fn wrap(source: &str, content: &str) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
+    #[expect(
+        clippy::string_slice,
+        reason = "`simple()` yields 32 ASCII hex digits, so byte 16 is a char boundary"
+    )]
     let id = &id[..16];
     let body = defuse(content);
     let source = source.replace(['"', '\n', '\r'], "");

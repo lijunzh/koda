@@ -154,3 +154,6 @@ async-trait = { workspace = true }
 [[bench]]
 name = "assemble_context_bench"
 harness = false
+
+[lints]
+workspace = true

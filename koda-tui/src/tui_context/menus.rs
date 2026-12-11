@@ -252,6 +252,10 @@ impl TuiContext {
             .map(|d| d.subsec_nanos())
             .unwrap_or_default();
         let suffix = format!("{:08x}", nanos ^ std::process::id());
+        #[expect(
+            clippy::string_slice,
+            reason = "suffix is 8 ASCII hex digits from format!(\"{:08x}\", u32)"
+        )]
         let path = dir.join(format!(
             "koda-feedback-{:04}-{:02}-{:02}T{:02}-{:02}-{:02}Z-{}.zip",
             now.year(),
@@ -383,7 +387,7 @@ impl TuiContext {
     ) -> crate::widgets::session_menu::SessionItem {
         crate::widgets::session_menu::SessionItem {
             id: session.id.clone(),
-            short_id: session.id[..8.min(session.id.len())].to_string(),
+            short_id: session.id.chars().take(8).collect(),
             updated: crate::util::unix_minutes(session.updated_at),
             is_current: session.id == self.session.id,
             title: session.name.clone(),

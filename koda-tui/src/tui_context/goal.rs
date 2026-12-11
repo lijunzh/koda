@@ -135,6 +135,10 @@ async fn show(requests: &RequestHandle, session_id: &str, buffer: &mut ScrollBuf
 /// `200000`, `200k` or `1.5m` tokens.
 fn parse_tokens(text: &str) -> Option<i64> {
     let text = text.trim().to_ascii_lowercase().replace([',', '_'], "");
+    #[expect(
+        clippy::string_slice,
+        reason = "the arms match an ASCII last char, so len() - 1 is a char boundary"
+    )]
     let (number, scale) = match text.chars().last()? {
         'k' => (&text[..text.len() - 1], 1_000.0),
         'm' => (&text[..text.len() - 1], 1_000_000.0),

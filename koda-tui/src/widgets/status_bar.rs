@@ -159,7 +159,12 @@ impl Widget for StatusBar<'_> {
 
         // Truncate long model names to keep status bar readable
         let model_display = if self.model.len() > 32 {
-            format!("{}…", &self.model[..self.model.floor_char_boundary(31)])
+            #[expect(
+                clippy::string_slice,
+                reason = "floor_char_boundary returns a char boundary"
+            )]
+            let head = &self.model[..self.model.floor_char_boundary(31)];
+            format!("{head}…")
         } else {
             self.model.to_string()
         };

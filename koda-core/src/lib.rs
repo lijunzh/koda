@@ -50,6 +50,13 @@
 // The built-in shell tool uses `sh` which does not exist on Windows.
 // Windows users: install WSL2 — https://learn.microsoft.com/windows/wsl
 #![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+#![cfg_attr(
     not(unix),
     compile_error(
         "koda-core requires a Unix-like operating system (macOS or Linux). \

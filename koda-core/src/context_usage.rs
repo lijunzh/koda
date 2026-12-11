@@ -62,9 +62,18 @@ fn skills_section(prompt: &str) -> &str {
     let Some(start) = prompt.find(SKILLS_HEADING) else {
         return "";
     };
+    #[expect(
+        clippy::string_slice,
+        reason = "`start` is a `find` match offset, so it is a char boundary"
+    )]
     let rest = &prompt[start..];
     let end = rest.find(MEMORY_HEADING).unwrap_or(rest.len());
-    &rest[..end]
+    #[expect(
+        clippy::string_slice,
+        reason = "`end` is a `find` match offset or `rest.len()`, so it is a char boundary"
+    )]
+    let section = &rest[..end];
+    section
 }
 
 /// `request`, broken down by category, with `used` and the free space
