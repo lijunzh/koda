@@ -78,6 +78,10 @@ fn flag_matches(t: &str, flag: &str) -> bool {
     // Combined short flags: `-fd` should match flag `-f`
     if flag.len() == 2 && flag.starts_with('-') && t.starts_with('-') && !t.starts_with("--") {
         let ch = flag.chars().nth(1).unwrap();
+        #[expect(
+            clippy::string_slice,
+            reason = "`t` starts with an ASCII '-', so byte 1 is a char boundary"
+        )]
         return t[1..].contains(ch);
     }
     false
@@ -193,6 +197,10 @@ fn gh_api_writes(args: &[String]) -> bool {
                 if !GH_API_VALUE_SHORTS.contains(&c) {
                     continue;
                 }
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`i` and `c` come from `char_indices`, so the end of `c` is a char boundary"
+                )]
                 let rest = &shorts[i + c.len_utf8()..];
                 let rest = rest.strip_prefix('=').unwrap_or(rest);
                 let value = if rest.is_empty() {
@@ -430,6 +438,10 @@ fn shell_script(tokens: &[String]) -> Option<&str> {
     if !is_shell(tokens.first()?) {
         return None;
     }
+    #[expect(
+        clippy::string_slice,
+        reason = "`t` starts with an ASCII '-', so byte 1 is a char boundary"
+    )]
     let at = tokens[1..]
         .iter()
         .position(|t| t.starts_with('-') && !t.starts_with("--") && t[1..].contains('c'))?;
@@ -607,6 +619,10 @@ static FUNCTION_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `segment` without a leading function header: `f() { cargo test` →
 /// `cargo test`.
+#[expect(
+    clippy::string_slice,
+    reason = "`m.end()` is the end of a regex match, so it is a char boundary"
+)]
 fn strip_function_header(segment: &str) -> &str {
     FUNCTION_HEADER
         .find(segment)
@@ -626,6 +642,7 @@ fn defines_recursive_function(unquoted: &str) -> bool {
         let body_start = cap.get(0).map_or(0, |m| m.end());
         let mut depth = 1usize;
         let mut end = unquoted.len();
+        #[expect(clippy::string_slice, reason = "`body_start` is the end of a regex match, so it is a char boundary")]
         for (i, c) in unquoted[body_start..].char_indices() {
             match c {
                 '{' => depth += 1,
@@ -641,8 +658,9 @@ fn defines_recursive_function(unquoted: &str) -> bool {
         }
         // Called, not just named: the first word of a command in the body,
         // so `build() { cargo build; }` doesn't count.
-        unquoted[body_start..end]
-            .split(|c: char| "\n;&|(){}".contains(c))
+        #[expect(clippy::string_slice, reason = "`end` is `unquoted.len()` or `body_start` plus a `char_indices` offset, so a char boundary")]
+        let body = &unquoted[body_start..end];
+        body.split(|c: char| "\n;&|(){}".contains(c))
             .filter_map(|command| command.split_whitespace().next())
             .any(|word| word.trim_start_matches('!') == name.as_str())
     })
@@ -744,13 +762,25 @@ fn classify_heredocs(command: &str) -> Option<ToolEffect> {
     let mut rest = String::with_capacity(command.len());
     let mut at = 0;
     for h in &heredocs {
+        #[expect(
+            clippy::string_slice,
+            reason = "heredoc body ranges start and end on char boundaries (see `lex_with_heredocs`)"
+        )]
         rest.push_str(&command[at..h.body.start]);
         at = h.body.end;
     }
+    #[expect(
+        clippy::string_slice,
+        reason = "heredoc body ranges end on char boundaries (see `lex_with_heredocs`)"
+    )]
     rest.push_str(&command[at..]);
 
     let to_shell = feeds_a_shell(&rest);
     for h in &heredocs {
+        #[expect(
+            clippy::string_slice,
+            reason = "heredoc body ranges start and end on char boundaries (see `lex_with_heredocs`)"
+        )]
         let body = &command[h.body.clone()];
         let destructive = if to_shell {
             classify_bash_command(body) == ToolEffect::Destructive
@@ -1014,6 +1044,10 @@ pub(crate) fn is_plain_command_sequence(command: &str) -> bool {
         if redirect_starts_here(command, b, Some(prev)) {
             // A `>` right after a digit is an fd redirect other than 1 or 2
             // (`3>`), or follows a word ending in a digit (`a2>`): reject both.
+            #[expect(
+                clippy::string_slice,
+                reason = "`b` is a `char_indices` offset, so it is a char boundary"
+            )]
             let Some(len) = harmless_redirect_len(&command[b..])
                 .filter(|_| !(c == '>' && prev.is_ascii_digit()))
             else {
@@ -1076,6 +1110,10 @@ pub(crate) fn is_plain_command_sequence(command: &str) -> bool {
 
 /// Whether a redirect operator starts at byte `b` of `s`: `>`, `&>`, or a
 /// `1>` / `2>` that begins a word (`prev` is the character before it).
+#[expect(
+    clippy::string_slice,
+    reason = "`b` is a `char_indices` offset (or a lexer offset), so it is a char boundary"
+)]
 fn redirect_starts_here(s: &str, b: usize, prev: Option<char>) -> bool {
     let rest = &s[b..];
     rest.starts_with('>')
@@ -1098,8 +1136,16 @@ fn harmless_redirect_len(s: &str) -> Option<usize> {
             .find(|op| s.starts_with(op))?;
         (op.len(), "/dev/null")
     };
+    #[expect(
+        clippy::string_slice,
+        reason = "`op_len` is the length of an ASCII operator just matched, so a char boundary"
+    )]
     let after_op = &s[op_len..];
     let blanks = after_op.len() - after_op.trim_start_matches([' ', '\t']).len();
+    #[expect(
+        clippy::string_slice,
+        reason = "`blanks` counts ASCII blanks, so it is a char boundary"
+    )]
     let rest = after_op[blanks..].strip_prefix(target)?;
     let at_boundary = rest
         .chars()
@@ -1155,6 +1201,10 @@ fn classify_segment(segment: &str) -> ToolEffect {
 
 /// The command in a `case` arm: `case x in a) rm -f b` and, after `;;`,
 /// `b) rm -f c` are `rm -f …`. Any other segment comes back as it is.
+#[expect(
+    clippy::string_slice,
+    reason = "`close` is the byte offset of an ASCII ')', so `close + 1` is a char boundary"
+)]
 fn case_arm(seg: &str) -> &str {
     let lexed = lex(seg);
     let close = lexed
@@ -1164,6 +1214,10 @@ fn case_arm(seg: &str) -> &str {
     let Some(close) = close else {
         return seg;
     };
+    #[expect(
+        clippy::string_slice,
+        reason = "`close` is the byte offset of an ASCII ')' from `lex`, so a char boundary"
+    )]
     let header = &seg[..close];
     let is_case = header
         .strip_prefix("case")
@@ -1171,6 +1225,10 @@ fn case_arm(seg: &str) -> &str {
         && header.split_whitespace().any(|w| w == "in");
     // A pattern is the first word and a command follows it; `reboot)` closes
     // a subshell instead.
+    #[expect(
+        clippy::string_slice,
+        reason = "`close` is the byte offset of an ASCII ')', so `close + 1` is a char boundary"
+    )]
     let first_word =
         !header.contains(char::is_whitespace) && seg[close + 1..].starts_with(char::is_whitespace);
     if is_case || first_word {
@@ -1570,6 +1628,10 @@ fn split_segments_and_heredocs(command: &str) -> (Vec<&str>, Vec<&str>) {
             continue;
         }
         if let Some(body) = body_start.take() {
+            #[expect(
+                clippy::string_slice,
+                reason = "`body` and `b` are lexer offsets (see `lex_with_heredocs`), so char boundaries"
+            )]
             bodies.push(&command[body..b]);
         }
         if kind == Lex::Comment {
@@ -1586,6 +1648,10 @@ fn split_segments_and_heredocs(command: &str) -> (Vec<&str>, Vec<&str>) {
             _ => 0,
         };
         if sep_len > 0 {
+            #[expect(
+                clippy::string_slice,
+                reason = "`start` and the separator offset are lexer offsets, so char boundaries"
+            )]
             segments.push(&command[start..comment_start.take().unwrap_or(b)]);
             // Separators are ASCII, so `sep_len` chars are `sep_len` bytes.
             start = b + sep_len;
@@ -1595,9 +1661,17 @@ fn split_segments_and_heredocs(command: &str) -> (Vec<&str>, Vec<&str>) {
         k += 1;
     }
     if let Some(body) = body_start {
+        #[expect(
+            clippy::string_slice,
+            reason = "`body` is a lexer offset (see `lex_with_heredocs`), so a char boundary"
+        )]
         bodies.push(&command[body..]);
     }
     if start < command.len() {
+        #[expect(
+            clippy::string_slice,
+            reason = "`start` and `comment_start` are lexer offsets or `command.len()`, so char boundaries"
+        )]
         segments.push(&command[start..comment_start.unwrap_or(command.len())]);
     }
     (segments, bodies)
@@ -1635,13 +1709,25 @@ pub fn strip_env_vars(segment: &str) -> String {
     loop {
         let trimmed = rest.trim_start();
         if let Some(eq_pos) = trimmed.find('=') {
+            #[expect(
+                clippy::string_slice,
+                reason = "`eq_pos` is the byte offset of an ASCII '=', so a char boundary"
+            )]
             let before_eq = &trimmed[..eq_pos];
             if !before_eq.is_empty()
                 && before_eq
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`eq_pos` is the byte offset of an ASCII '=', so `eq_pos + 1` is a char boundary"
+                )]
                 let after_eq = &trimmed[eq_pos + 1..];
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`space_pos` is the byte offset of an ASCII blank from `char_indices`, so a char boundary"
+                )]
                 if let Some(space_pos) = find_unquoted_space(after_eq) {
                     rest = &after_eq[space_pos..];
                     continue;
@@ -1664,6 +1750,10 @@ fn strip_redirections(segment: &str) -> String {
             continue;
         }
         let prev = k.checked_sub(1).map(|p| lexed[p].1);
+        #[expect(
+            clippy::string_slice,
+            reason = "`b` is a lexer offset and `len` a harmless redirect's ASCII length, so char boundaries"
+        )]
         if kind == Lex::Code
             && redirect_starts_here(segment, b, prev)
             && let Some(len) = harmless_redirect_len(&segment[b..])
