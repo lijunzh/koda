@@ -408,10 +408,12 @@ impl ChunkParser for OpenAiChunkParser {
         let chunk = match serde_json::from_str::<StreamChatResponse>(data) {
             Ok(c) => c,
             Err(e) => {
-                tracing::debug!(
-                    "OpenAI-compat: failed to parse SSE chunk: {e} — raw: {truncated}",
-                    truncated = &data[..data.floor_char_boundary(200)]
-                );
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`floor_char_boundary` returns a char boundary"
+                )]
+                let truncated = &data[..data.floor_char_boundary(200)];
+                tracing::debug!("OpenAI-compat: failed to parse SSE chunk: {e} — raw: {truncated}");
                 return vec![];
             }
         };
