@@ -492,6 +492,10 @@ pub struct McpRequest {
     /// The system prompt's note on the tools found through tool search;
     /// empty when none is deferred.
     pub deferred_note: String,
+    /// The model finds MCP tools through tool search, so nothing a server
+    /// brings is sent up front and the two sections above can stay as a
+    /// context window began with them ([`crate::context_notes`]).
+    pub searches: bool,
 }
 
 /// [`McpRequest`] for `config`'s model, with `denied` as its deny list. A
@@ -508,8 +512,22 @@ pub async fn mcp_request(
     let mgr = mgr.read().await;
     let searches = config.provider_type == crate::config::ProviderType::Anthropic
         && crate::providers::model_effort::takes_tool_search(&config.model);
-    let deferred_tools = if searches {
-        mgr.deferrable_tool_names()
+    // With a server configured, the resource tools are deferred too. Sent
+    // up front they joined the tool list with the first server, and the
+    // search tool appeared only once a server had connected; either way a
+    // server connecting mid-session changed the start of the request and
+    // lost the prompt cache for the conversation. Deferred, they keep the
+    // search tool in the list from the first turn, and a server that
+    // connects later only adds deferred tools, which the API keeps out of
+    // the cached prefix.
+    let deferred_tools = if searches && mgr.has_servers() {
+        let mut names = mgr.deferrable_tool_names();
+        names.extend(
+            crate::mcp::resource_tools::definitions()
+                .into_iter()
+                .map(|tool| tool.name),
+        );
+        names
     } else {
         Vec::new()
     };
@@ -523,6 +541,7 @@ pub async fn mcp_request(
         deferred_tools,
         instructions: crate::prompt::render_mcp_instructions_section(&mgr.server_instructions()),
         deferred_note,
+        searches,
     }
 }
 

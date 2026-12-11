@@ -741,7 +741,12 @@ A prompt cache, a provider's or a local server's, reuses only an identical start
 
 What the model has been told is read from the history, not kept beside it: a note that a compaction, a rewind or a fork removed is sent again at the next step. A note that follows the user's message is joined to it when the request is built, as Claude Code's reminders ride on a user message, so no reply has to be made up between two user turns.
 
-**Still open:** an MCP server that connects mid-session changes the tool list (on a Claude model the search tool goes first), which reads the whole conversation again once. Codex appends tool changes for its own models; MiniMax Code freezes the list until the next compaction.
+- **An MCP server that connects or goes away mid-session changes nothing early, on a Claude model that searches for tools.** Three things did: the search tool joined the tool list with the first deferred tool, the three resource tools were sent up front, and the system prompt's two MCP sections were rebuilt each turn. Now the resource tools are deferred with the servers' own, so the search tool is in the list from the first turn whenever a server is configured, and a server that connects later adds only deferred tools, which the API keeps out of the cached prefix. The two sections stay as the context window began with them, and a change is appended as a note with the sections as they are now. Codex appends its added and removed tool namespaces the same way; Claude Code's docs say it lists a newly connected server's tool names to the model on its next request. **A deviation from Claude Code's placement:** it keeps server instructions in its system prompt, and so does Koda for the servers a window begins with; only a change goes in a note.
+
+**Still open:**
+
+- **The first MCP server configured mid-session, on a Claude model,** still adds the search tool to the tool list, one break. Sending the search tool in every Claude session would close it; whether the API takes the search tool with nothing deferred isn't known.
+- **Every other model, local ones included, gets a server's tools in the tool list,** so a server that connects mid-session changes the request's start there. Only a search tool and a call bridge of Koda's own would avoid it, as MiniMax Code and Qwen Code have; Codex loads every tool for a model outside its catalog, as Koda does.
 
 ### System Prompt: Every Line Is Paid on Every Call (P1, P2)
 

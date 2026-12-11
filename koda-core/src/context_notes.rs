@@ -1,5 +1,6 @@
 //! What the model is told when something it was told at the start of a
-//! conversation changes: the session's mode, and the instruction files.
+//! conversation changes: the session's mode, the instruction files, and
+//! the MCP servers it can use.
 //!
 //! A prompt cache reuses only an identical start of a request: the tools,
 //! the system prompt, then the messages in order. So neither change may
@@ -11,7 +12,11 @@
 //! when plan mode starts, when it ends, and when a `CLAUDE.md` has
 //! changed. Before, Plan's note went in and out of the system prompt and
 //! an edited instruction file rewrote the first user message; either way
-//! the provider read the whole conversation again.
+//! the provider read the whole conversation again. An MCP server that
+//! connected or went away rewrote two sections of the system prompt, with
+//! the same cost; where the model finds MCP tools through tool search, those
+//! sections now stay as the context window began with them and the change
+//! is a note, as Codex appends its added and removed tool namespaces.
 //!
 //! What the model has been told is read from the history itself, so a
 //! rewind, a fork and a restart need no bookkeeping: a note that is no
@@ -37,9 +42,16 @@ const PLAN_ENDED: &str = "<system-reminder>\n\
 /// Opens every note about changed instruction files.
 const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\n";
 
+/// Opens every note about changed MCP servers.
+const MCP_OPEN: &str = "<system-reminder>\n## MCP servers (updated)\n";
+
 /// The session metadata that keeps what opened the first user message when
 /// the context window began.
-const WINDOW_KEY: &str = "instructions_window";
+pub const INSTRUCTIONS_WINDOW: &str = "instructions_window";
+
+/// The session metadata that keeps the system prompt's MCP sections as the
+/// context window began with them.
+pub const MCP_WINDOW: &str = "mcp_window";
 
 /// What a turn's model must have been told by the time a step runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,6 +64,20 @@ pub struct Expected {
     pub window: Option<String>,
     /// The same block as the files are now.
     pub current: Option<String>,
+    /// The system prompt's MCP sections, where they are kept through a
+    /// context window: a session whose model finds MCP tools through tool
+    /// search. `None` where the sections follow the servers turn by turn.
+    pub mcp: Option<McpSections>,
+}
+
+/// The system prompt's sections on MCP servers: their instructions and the
+/// note on tools found through tool search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpSections {
+    /// As the system prompt carries them for this context window.
+    pub window: String,
+    /// As the servers are now.
+    pub current: String,
 }
 
 /// Plan's `note`, as the message that carries it.
@@ -84,9 +110,32 @@ fn instructions_message(current: Option<&str>) -> String {
 /// reminders ride on a user message: sent as a turn of its own, it would
 /// need a made-up reply between the two.
 pub fn is_note(text: &str) -> bool {
-    [PLAN_OPEN, PLAN_ENDED, INSTRUCTIONS_OPEN]
+    [PLAN_OPEN, PLAN_ENDED, INSTRUCTIONS_OPEN, MCP_OPEN]
         .iter()
         .any(|open| text.starts_with(open))
+}
+
+/// The message that replaces what the system prompt says about MCP
+/// servers with `current`, its sections as the servers are now.
+fn mcp_message(current: &str) -> String {
+    let current = current.trim();
+    if current.is_empty() {
+        format!(
+            "{MCP_OPEN}\
+             The MCP servers changed: none is available now. What the system prompt and \
+             earlier notes say about MCP servers, their instructions and their tools no \
+             longer applies.\n\
+             </system-reminder>"
+        )
+    } else {
+        format!(
+            "{MCP_OPEN}\
+             The MCP servers changed. What follows replaces what the system prompt and \
+             earlier notes say about MCP servers, their instructions and their tools.\n\n\
+             {current}\n\
+             </system-reminder>"
+        )
+    }
 }
 
 /// The last message in `history` that Koda wrote and that opens with one of
@@ -115,6 +164,19 @@ pub fn pending(history: &[Message], expected: &Expected) -> Vec<String> {
         notes.push(now);
     }
 
+    // The MCP servers: the system prompt carries their sections as the
+    // window began; a note says what replaced them since.
+    if let Some(mcp) = &expected.mcp {
+        let now = mcp_message(&mcp.current);
+        let told = match last_note(history, &[MCP_OPEN]) {
+            Some(last) => last == now,
+            None => mcp.current == mcp.window,
+        };
+        if !told {
+            notes.push(now);
+        }
+    }
+
     // The mode: Plan's note while in Plan, and that it ended once out.
     let in_plan = last_note(history, &[PLAN_OPEN, PLAN_ENDED])
         .is_some_and(|last| !last.starts_with(PLAN_ENDED));
@@ -126,45 +188,49 @@ pub fn pending(history: &[Message], expected: &Expected) -> Vec<String> {
     notes
 }
 
-/// What opens the first user message in this context window: `current`
-/// when the window begins, and the same text from then on, whatever the
-/// files become. `begin` is a turn about to run: only that starts a window,
-/// so measuring the context before the first turn doesn't pin files the
-/// user is still editing. A store that fails is the files as they are.
+/// What a context window began with under `key`: `current` when the window
+/// begins, and the same text from then on, whatever it becomes
+/// ([`INSTRUCTIONS_WINDOW`] for what opens the first user message,
+/// [`MCP_WINDOW`] for the system prompt's MCP sections). `begin` is a turn
+/// about to run: only that starts a window, so measuring the context before
+/// the first turn doesn't pin files the user is still editing or servers
+/// still connecting. A store that fails is `current`.
 pub async fn window(
     db: &dyn SessionStore,
     session_id: &str,
+    key: &str,
     current: Option<&str>,
     begin: bool,
 ) -> Option<String> {
-    match db.get_metadata(session_id, WINDOW_KEY).await {
-        // Kept as an empty string when there were no files.
+    match db.get_metadata(session_id, key).await {
+        // Kept as an empty string when there was nothing.
         Ok(Some(kept)) => (!kept.is_empty()).then_some(kept),
         Ok(None) => {
             if begin
                 && let Err(e) = db
-                    .set_metadata(session_id, WINDOW_KEY, current.unwrap_or_default())
+                    .set_metadata(session_id, key, current.unwrap_or_default())
                     .await
             {
-                tracing::warn!(
-                    "Couldn't keep the instructions this context window opened with: {e:#}"
-                );
+                tracing::warn!("Couldn't keep what this context window began with ({key}): {e:#}");
             }
             current.map(str::to_string)
         }
         Err(e) => {
-            tracing::warn!("Couldn't read the instructions this context window opened with: {e:#}");
+            tracing::warn!("Couldn't read what this context window began with ({key}): {e:#}");
             current.map(str::to_string)
         }
     }
 }
 
 /// Start a new context window: the next turn opens with the instruction
-/// files as they are then. Called when a compaction has rewritten the
-/// history, which the provider reads from its start anyway.
+/// files and the MCP servers as they are then. Called when a compaction
+/// has rewritten the history, which the provider reads from its start
+/// anyway.
 pub async fn forget_window(db: &dyn SessionStore, session_id: &str) {
-    if let Err(e) = db.take_metadata(session_id, WINDOW_KEY).await {
-        tracing::warn!("Couldn't forget the instructions the context window opened with: {e:#}");
+    for key in [INSTRUCTIONS_WINDOW, MCP_WINDOW] {
+        if let Err(e) = db.take_metadata(session_id, key).await {
+            tracing::warn!("Couldn't forget what the context window began with ({key}): {e:#}");
+        }
     }
 }
 
@@ -206,6 +272,7 @@ mod tests {
             plan_note: None,
             window: window.map(str::to_string),
             current: current.map(str::to_string),
+            mcp: None,
         }
     }
 
@@ -298,6 +365,7 @@ mod tests {
             plan_note: Some("\n## Read-only session\n\nRead only.\n".to_string()),
             window: Some(BLOCK.to_string()),
             current: Some(EDITED.to_string()),
+            mcp: None,
         };
         // After a compaction or a rewind neither note is there.
         let history = [message(Role::System, "a summary"), user("go on")];
@@ -319,32 +387,83 @@ mod tests {
 
         // Measuring the context before a turn pins nothing.
         assert_eq!(
-            window(&db, &session, Some(BLOCK), false).await.as_deref(),
+            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), false)
+                .await
+                .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, Some(EDITED), false).await.as_deref(),
+            window(&db, &session, INSTRUCTIONS_WINDOW, Some(EDITED), false)
+                .await
+                .as_deref(),
             Some(EDITED)
         );
 
         // A turn does, and an edit after it doesn't move the window.
         assert_eq!(
-            window(&db, &session, Some(BLOCK), true).await.as_deref(),
+            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), true)
+                .await
+                .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, Some(EDITED), true).await.as_deref(),
+            window(&db, &session, INSTRUCTIONS_WINDOW, Some(EDITED), true)
+                .await
+                .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, None, false).await.as_deref(),
+            window(&db, &session, INSTRUCTIONS_WINDOW, None, false)
+                .await
+                .as_deref(),
             Some(BLOCK)
         );
 
         // A compaction starts a new one, here with no files left.
         forget_window(&db, &session).await;
-        assert_eq!(window(&db, &session, None, true).await, None);
-        assert_eq!(window(&db, &session, Some(BLOCK), true).await, None);
+        assert_eq!(
+            window(&db, &session, INSTRUCTIONS_WINDOW, None, true).await,
+            None
+        );
+        assert_eq!(
+            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), true).await,
+            None
+        );
+    }
+
+    #[test]
+    fn changed_mcp_servers_are_said_where_their_sections_are_kept() {
+        const MAIL: &str = "\n\n# MCP Server Instructions\n\n## mail\nAsk before sending.\n";
+        let kept = |window: &str, current: &str| Expected {
+            mcp: Some(McpSections {
+                window: window.to_string(),
+                current: current.to_string(),
+            }),
+            ..Expected::default()
+        };
+        let mut history = vec![user("hello")];
+
+        // Nothing changed, and a session whose sections aren't kept: no note.
+        assert!(pending(&history, &kept(MAIL, MAIL)).is_empty());
+        assert!(pending(&history, &Expected::default()).is_empty());
+
+        // A server connected after the window began: its sections, once.
+        let connected = pending(&history, &kept("", MAIL));
+        assert_eq!(connected.len(), 1);
+        assert!(connected[0].starts_with(MCP_OPEN), "{}", connected[0]);
+        assert!(
+            connected[0].contains("## mail\nAsk before sending."),
+            "{}",
+            connected[0]
+        );
+        history.push(user(&connected[0]));
+        assert!(pending(&history, &kept("", MAIL)).is_empty());
+
+        // It went away again: said, though the window began without it.
+        let gone = pending(&history, &kept("", ""));
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].contains("none is available now"), "{}", gone[0]);
+        assert!(is_note(&gone[0]));
     }
 
     #[test]
