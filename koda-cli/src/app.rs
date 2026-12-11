@@ -927,7 +927,7 @@ pub(crate) async fn run() -> Result<()> {
             "Working in a new worktree: {} (a detached checkout of {} at {})",
             checkout.cwd.display(),
             checkout.source_root.display(),
-            &checkout.head_sha[..checkout.head_sha.len().min(10)]
+            checkout.head_sha.get(..10).unwrap_or(&checkout.head_sha)
         );
         Some(WorktreeSession::new(checkout))
     } else {
