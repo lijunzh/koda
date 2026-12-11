@@ -419,6 +419,10 @@ fn nothing_found(search: &SessionSearch, found: &SessionHits) -> String {
 fn session_line(session: &ArchivedSession) -> String {
     let title = session.title.as_deref().unwrap_or_default();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    #[expect(
+        clippy::string_slice,
+        reason = "the offset comes from char_indices, so it is a char boundary"
+    )]
     let title = match title.char_indices().nth(MAX_TITLE_CHARS) {
         Some((cut, _)) => format!("{}…", &title[..cut]),
         None if title.is_empty() => "(untitled)".to_string(),
@@ -507,7 +511,15 @@ fn turn_text(
         text.push_str(&format!("[{}]\n", row.speaker.label()));
         match row.text.char_indices().nth(MAX_TEXT_CHARS) {
             Some((cut, _)) => {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "the offset comes from char_indices, so it is a char boundary"
+                )]
                 let rest = row.text[cut..].chars().count();
+                #[expect(
+                    clippy::string_slice,
+                    reason = "the offset comes from char_indices, so it is a char boundary"
+                )]
                 text.push_str(row.text[..cut].trim_end());
                 text.push_str(&format!("\n[cut: {rest} more characters]\n"));
             }

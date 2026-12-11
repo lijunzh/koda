@@ -380,6 +380,10 @@ impl BgAgents {
     }
 
     /// Whether `id` looks like an agent's id rather than a process's.
+    #[expect(
+        clippy::string_slice,
+        reason = "the offset 1 follows the ASCII 'a' checked by starts_with, so it is a char boundary"
+    )]
     pub fn is_agent_id(id: &str) -> bool {
         id.starts_with('a') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_hexdigit())
     }
@@ -405,6 +409,10 @@ impl BgAgents {
             return None;
         }
         let id = loop {
+            #[expect(
+                clippy::string_slice,
+                reason = "the simple UUID form is 32 ASCII hex digits, so offset 12 is a char boundary"
+            )]
             let id = format!("a{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
             if !inner.contains_key(&id) {
                 break id;
@@ -895,6 +903,10 @@ pub fn notice_text(notices: &[AgentNotice]) -> String {
             notice.agent_name.replace('"', "'"),
             notice.state.as_str()
         ));
+        #[expect(
+            clippy::string_slice,
+            reason = "the offset comes from char_indices, so it is a char boundary"
+        )]
         let (result, cut) = match notice.result.char_indices().nth(MAX_RESULT_CHARS) {
             Some((at, _)) => (&notice.result[..at], true),
             None => (notice.result.as_str(), false),
