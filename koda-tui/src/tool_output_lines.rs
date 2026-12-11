@@ -22,6 +22,10 @@ use ratatui::text::{Line, Span};
 /// the same here, in `Glob`, and (eventually) in any future file picker.
 pub(crate) fn list_line(line: &str) -> Line<'static> {
     let is_dir = line.starts_with("d ");
+    #[expect(
+        clippy::string_slice,
+        reason = "is_dir means line starts with the ASCII prefix \"d \", so byte 2 is a char boundary"
+    )]
     let path_str = if is_dir {
         &line[2..]
     } else {
@@ -161,8 +165,16 @@ fn extend_with_match_highlights(
             continue;
         }
         if start > cursor {
+            #[expect(
+                clippy::string_slice,
+                reason = "start and cursor are match boundaries from regex or match_indices, which are char boundaries"
+            )]
             spans.push(Span::raw(content[cursor..start].to_string()));
         }
+        #[expect(
+            clippy::string_slice,
+            reason = "start and end are match boundaries from regex or match_indices, which are char boundaries"
+        )]
         spans.push(Span::styled(
             content[start..end].to_string(),
             theme::MATCH_HIT,
@@ -170,6 +182,10 @@ fn extend_with_match_highlights(
         cursor = end;
     }
     if cursor < content.len() {
+        #[expect(
+            clippy::string_slice,
+            reason = "cursor is the end of a match, a char boundary from regex or match_indices"
+        )]
         spans.push(Span::raw(content[cursor..].to_string()));
     }
 }
