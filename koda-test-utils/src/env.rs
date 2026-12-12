@@ -291,6 +291,7 @@ impl Env {
             session_id: &self.session_id,
             system_prompt: "You are a test assistant.",
             memory_context: None,
+            context_notes: None,
             git_snapshot: &koda_core::git::GitSnapshot::default(),
             provider,
             tools: &self.tools,

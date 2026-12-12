@@ -2,6 +2,11 @@
 //! real session against a scripted model server, and the test drives it
 //! with requests and reads what comes back on the event queue.
 
+#![allow(
+    clippy::string_slice,
+    reason = "tests slice ASCII literals and output they build themselves"
+)]
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

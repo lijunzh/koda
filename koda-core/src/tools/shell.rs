@@ -1039,6 +1039,10 @@ pub(crate) fn plain_kill(command: &str) -> Option<PlainKill> {
             words.drain(..2);
         }
         Some(flag) if flag.starts_with('-') => {
+            #[expect(
+                clippy::string_slice,
+                reason = "flag starts with ASCII '-', so byte 1 is a char boundary"
+            )]
             let signal = &flag[1..];
             if signal.is_empty() || !signal.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return None;
@@ -1088,6 +1092,10 @@ fn split_and_or(command: &str) -> Vec<(Option<&'static str>, &str)> {
             None if i + 1 < bytes.len()
                 && (&bytes[i..i + 2] == b"&&" || &bytes[i..i + 2] == b"||") =>
             {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "start and i are at ASCII '&' or '|' bytes or 0, so char boundaries"
+                )]
                 parts.push((op, &command[start..i]));
                 op = Some(if c == b'&' { "&&" } else { "||" });
                 start = i + 2;
@@ -1097,6 +1105,10 @@ fn split_and_or(command: &str) -> Vec<(Option<&'static str>, &str)> {
         }
         i += 1;
     }
+    #[expect(
+        clippy::string_slice,
+        reason = "start is 0 or just past an ASCII operator, so a char boundary"
+    )]
     parts.push((op, &command[start..]));
     parts
 }
@@ -1279,12 +1291,29 @@ fn resolve_pid_files(segment: &str) -> Option<String> {
             (None, Some(b)) => (b, "`cat ", "`"),
             (None, None) => break,
         };
+        #[expect(
+            clippy::string_slice,
+            reason = "start is where an ASCII marker was found, a char boundary"
+        )]
         out.push_str(&rest[..start]);
+        #[expect(
+            clippy::string_slice,
+            reason = "start + open.len() is just past an ASCII marker, a char boundary"
+        )]
         let after = &rest[start + open.len()..];
         let end = after.find(close)?;
+        #[expect(
+            clippy::string_slice,
+            reason = "end is where an ASCII close marker was found, a char boundary"
+        )]
         let path = after[..end].trim().trim_matches(['"', '\'']);
         out.push_str(std::fs::read_to_string(path).ok()?.trim());
-        rest = &after[end + close.len()..];
+        #[expect(
+            clippy::string_slice,
+            reason = "end + close.len() is just past an ASCII marker, a char boundary"
+        )]
+        let next = &after[end + close.len()..];
+        rest = next;
     }
     out.push_str(rest);
     Some(out)
@@ -1484,6 +1513,10 @@ fn head_and_tail(lines: &[String], budget: usize) -> String {
             line.floor_char_boundary(head_budget),
             line.ceil_char_boundary(line.len() - tail_budget),
         );
+        #[expect(
+            clippy::string_slice,
+            reason = "cut points come from floor/ceil_char_boundary, so they are char boundaries"
+        )]
         return format!(
             "{}…{} bytes of this line truncated…{}",
             &line[..cut_head],
@@ -1495,20 +1528,26 @@ fn head_and_tail(lines: &[String], budget: usize) -> String {
     let mut head_shown = head.len();
     if head.is_empty() {
         let line = &lines[0];
-        head_text = format!(
-            "{}…[line cut]",
-            &line[..line.floor_char_boundary(head_budget)]
-        );
+        let cut = line.floor_char_boundary(head_budget);
+        #[expect(
+            clippy::string_slice,
+            reason = "cut comes from floor_char_boundary, so it is a char boundary"
+        )]
+        let kept = &line[..cut];
+        head_text = format!("{}…[line cut]", kept);
         head_shown = 1;
     }
     let mut tail_text = lines[tail_start..].join("\n");
     let mut tail_from = tail_start;
     if tail_start == total {
         let line = &lines[total - 1];
-        tail_text = format!(
-            "[line cut]…{}",
-            &line[line.ceil_char_boundary(line.len() - tail_budget)..]
-        );
+        let cut = line.ceil_char_boundary(line.len() - tail_budget);
+        #[expect(
+            clippy::string_slice,
+            reason = "cut comes from ceil_char_boundary, so it is a char boundary"
+        )]
+        let kept = &line[cut..];
+        tail_text = format!("[line cut]…{}", kept);
         tail_from = total - 1;
     }
 

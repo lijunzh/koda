@@ -164,6 +164,10 @@ fn find_earliest_match(buffer: &str, think: ThinkTags) -> (EarliestMatch, bool) 
         let Some(pos) = buffer.find(pair.open) else {
             continue;
         };
+        #[expect(
+            clippy::string_slice,
+            reason = "pos comes from buffer.find(pair.open), so it is a char boundary"
+        )]
         if pair.action == TagAction::Thinking && !(think.open && buffer[..pos].trim().is_empty()) {
             literal_open = literal_open.min(pos);
             continue;
@@ -317,8 +321,17 @@ impl StreamTagFilter {
                 FilterState::InBlock { close_tag, action } => {
                     if let Some(end_pos) = self.buffer.find(close_tag) {
                         // Found the close tag — extract content and transition
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
+                        )]
                         let content = self.buffer[..end_pos].to_string();
-                        self.buffer = self.buffer[end_pos + close_tag.len()..].to_string();
+                        #[expect(
+                            clippy::string_slice,
+                            reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
+                        )]
+                        let rest = self.buffer[end_pos + close_tag.len()..].to_string();
+                        self.buffer = rest;
                         self.state = FilterState::Normal;
                         if action == TagAction::Thinking {
                             // A reply reasons once, at its start.
@@ -345,8 +358,17 @@ impl StreamTagFilter {
                             self.buffer.len().saturating_sub(hold),
                         );
                         if safe_len > 0 {
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                            )]
                             let safe = self.buffer[..safe_len].to_string();
-                            self.buffer = self.buffer[safe_len..].to_string();
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                            )]
+                            let rest = self.buffer[safe_len..].to_string();
+                            self.buffer = rest;
                             if action == TagAction::Thinking {
                                 output.push(StreamChunk::ThinkingDelta(safe));
                             }
@@ -363,8 +385,17 @@ impl StreamTagFilter {
                     match found {
                         EarliestMatch::OpenTag { pos, pair_idx } => {
                             let pair = &TAG_PAIRS[pair_idx];
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
+                            )]
                             let before = self.buffer[..pos].to_string();
-                            self.buffer = self.buffer[pos + pair.open.len()..].to_string();
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
+                            )]
+                            let rest = self.buffer[pos + pair.open.len()..].to_string();
+                            self.buffer = rest;
                             self.state = FilterState::InBlock {
                                 close_tag: pair.close,
                                 action: pair.action,
@@ -377,8 +408,17 @@ impl StreamTagFilter {
                             close_len,
                             thinking,
                         } => {
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
+                            )]
                             let before = self.buffer[..pos].to_string();
-                            self.buffer = self.buffer[pos + close_len..].to_string();
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
+                            )]
+                            let rest = self.buffer[pos + close_len..].to_string();
+                            self.buffer = rest;
                             if thinking {
                                 self.think.open = false;
                                 self.think.stale_close = false;
@@ -387,8 +427,17 @@ impl StreamTagFilter {
                             continue;
                         }
                         EarliestMatch::SpecialToken { pos, token_len } => {
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
+                            )]
                             let before = self.buffer[..pos].to_string();
-                            self.buffer = self.buffer[pos + token_len..].to_string();
+                            #[expect(
+                                clippy::string_slice,
+                                reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
+                            )]
+                            let rest = self.buffer[pos + token_len..].to_string();
+                            self.buffer = rest;
                             self.emit_text(&mut output, before);
                             continue;
                         }
@@ -400,8 +449,17 @@ impl StreamTagFilter {
                                 self.buffer.len().saturating_sub(MAX_TAG_LEN),
                             );
                             if safe_len > 0 {
+                                #[expect(
+                                    clippy::string_slice,
+                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                                )]
                                 let safe = self.buffer[..safe_len].to_string();
-                                self.buffer = self.buffer[safe_len..].to_string();
+                                #[expect(
+                                    clippy::string_slice,
+                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                                )]
+                                let rest = self.buffer[safe_len..].to_string();
+                                self.buffer = rest;
                                 self.emit_text(&mut output, safe);
                             }
                             break;

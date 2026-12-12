@@ -79,7 +79,7 @@ When reviewing code, always check:
 | `description` | recommended | One-line summary shown in `ListSkills` |
 | `tags` | optional | Tags the model's `ListSkills` searches: `[tag1, tag2]` |
 | `when_to_use` | recommended | Guidance for the model on when to activate |
-| `allowed_tools` | optional | Restrict tools during activation (empty = all) |
+| `allowed_tools` | optional | The only tools the model may call while the skill is active (empty = all) |
 | `user_invocable` | optional | `false` = model-only, hidden from `/skills` |
 | `argument_hint` | optional | Usage hint (e.g. `<file_path>`) |
 
@@ -90,14 +90,22 @@ When reviewing code, always check:
 
 When a skill with `allowed_tools` is activated:
 
-1. **Tool definitions are filtered** — only the listed tools (plus meta-tools
-   like `ActivateSkill`, `ListSkills`, `ListAgents`, `InvokeAgent`, `AskUser`)
-   are sent to the LLM on subsequent turns.
-2. **Blocked tool calls are rejected** — if the model still attempts a blocked
-   tool (e.g., from cached context), the call returns an error explaining the
-   scope restriction.
-3. **Scope clears automatically** when a different skill without `allowed_tools`
-   is activated.
+1. **The model is told the scope** — the skill's text ends with the tools it
+   may use.
+2. **Other tool calls are refused** — a call to a tool that isn't listed (and
+   isn't a meta-tool like `ActivateSkill`, `ListSkills`, `ListAgents`,
+   `InvokeAgent` or `AskUser`) returns an error naming the tools the skill
+   allows, and doesn't run.
+3. **Scope clears automatically** when the turn ends, or when a different
+   skill without `allowed_tools` is activated.
+
+The tools offered to the model stay the same while a skill is active. Until
+December 2026 Koda sent only the listed tools; the tool list leads every request, so
+that made the provider read the whole conversation again when the scope
+started and when it ended. Neither Codex nor Claude Code changes its tool
+list for a skill: Codex's skills name no tools, and Claude Code's
+`allowed-tools` pre-approves the tools it names without restricting the
+rest. A scope that refuses calls is Koda's own.
 
 Scope transitions are logged as info events (`🔒 scope activated` /
 `🔓 scope cleared`).

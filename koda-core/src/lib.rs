@@ -50,6 +50,13 @@
 // The built-in shell tool uses `sh` which does not exist on Windows.
 // Windows users: install WSL2 — https://learn.microsoft.com/windows/wsl
 #![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+#![cfg_attr(
     not(unix),
     compile_error(
         "koda-core requires a Unix-like operating system (macOS or Linux). \
@@ -75,6 +82,9 @@ pub mod config;
 pub(crate) mod context;
 /// Context analysis — per-tool token breakdown and duplicate detection.
 pub mod context_analysis;
+/// What the model is told when the mode or the instruction files change,
+/// in messages after the conversation's start.
+pub mod context_notes;
 /// What fills the context window, by category (`session/context/read`).
 pub mod context_usage;
 /// Engine protocol: `EngineEvent` / `EngineCommand` enums.

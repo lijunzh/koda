@@ -27,3 +27,6 @@ koda-test-utils = { path = "../koda-test-utils" }
 tempfile = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

@@ -464,25 +464,46 @@ fn parse_results(html: &str, max: usize) -> Vec<SearchResult> {
             break;
         }
         let scope_end = anchors.get(i + 1).copied().unwrap_or(html.len());
+        #[expect(
+            clippy::string_slice,
+            reason = "start and scope_end are '<' of an anchor tag or the end of the input"
+        )]
         let block = &html[start..scope_end];
 
         let Some(tag_end) = block.find('>') else {
             continue;
         };
+        #[expect(
+            clippy::string_slice,
+            reason = "tag_end is the position of an ASCII '>'"
+        )]
         let Some(url) = attribute(&block[..tag_end], "href").and_then(|h| result_url(&h)) else {
             continue;
         };
 
+        #[expect(clippy::string_slice, reason = "tag_end + 1 follows an ASCII '>'")]
         let after = &block[tag_end + 1..];
         let title_end = after
             .find("</a>")
             .unwrap_or_else(|| after.floor_char_boundary(200));
+        #[expect(
+            clippy::string_slice,
+            reason = "title_end comes from find of an ASCII pattern or floor_char_boundary"
+        )]
         let title = strip_inline(&after[..title_end]);
         if title.is_empty() {
             continue;
         }
 
+        #[expect(
+            clippy::string_slice,
+            reason = "title_end comes from find of an ASCII pattern or floor_char_boundary"
+        )]
         let rest = &after[title_end..];
+        #[expect(
+            clippy::string_slice,
+            reason = "floor_char_boundary returns a character boundary"
+        )]
         let snippet = extract_snippet(&rest[..rest.floor_char_boundary(4096)]);
 
         results.push(SearchResult {
@@ -497,6 +518,10 @@ fn parse_results(html: &str, max: usize) -> Vec<SearchResult> {
 }
 
 /// Byte offsets of each `<a …>` tag whose class list includes `result__a`.
+#[expect(
+    clippy::string_slice,
+    reason = "every offset is a '<' or '>' position, or the position just after an ASCII \"<a\""
+)]
 fn result_anchor_starts(html: &str) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut from = 0;
@@ -517,6 +542,10 @@ fn result_anchor_starts(html: &str) -> Vec<usize> {
 }
 
 /// The value of `name="…"` in an opening tag.
+#[expect(
+    clippy::string_slice,
+    reason = "match_indices and find return character boundaries; pos follows an ASCII needle"
+)]
 fn attribute(tag: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
     let pos = tag
@@ -563,6 +592,10 @@ fn is_bot_check(html: &str) -> bool {
 
 /// Extract the text of the first `class="result__snippet"` element (an `<a>`
 /// in current pages, a `<div>` in older ones).
+#[expect(
+    clippy::string_slice,
+    reason = "m + marker.len() follows the ASCII closing quote of the marker, and every other offset comes from find or floor_char_boundary"
+)]
 fn extract_snippet(html: &str) -> String {
     let marker = "result__snippet\"";
     let Some(m) = html.find(marker) else {
@@ -583,6 +616,10 @@ fn extract_snippet(html: &str) -> String {
 }
 
 /// A snippet cut to about 300 bytes on a character boundary.
+#[expect(
+    clippy::string_slice,
+    reason = "floor_char_boundary returns a character boundary"
+)]
 fn shorten(raw: String) -> String {
     if raw.len() > 300 {
         format!("{}…", raw[..raw.floor_char_boundary(297)].trim_end())
@@ -593,13 +630,26 @@ fn shorten(raw: String) -> String {
 
 /// Decode the named entities DuckDuckGo uses and any numeric one
 /// (`&#39;`, `&#x27;`); anything else is left as written.
+#[expect(
+    clippy::string_slice,
+    reason = "every offset is the position of an ASCII '&' or ';', or one byte past a leading '&'"
+)]
 fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(amp) = rest.find('&') {
+        #[expect(clippy::string_slice, reason = "amp is the position of an ASCII '&'")]
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
+        #[expect(
+            clippy::string_slice,
+            reason = "rest starts with an ASCII '&', and n is a find of an ASCII ';' so n + 1 is its position"
+        )]
         let decoded = rest[1..].find(';').filter(|&n| n <= 10).and_then(|n| {
+            #[expect(
+                clippy::string_slice,
+                reason = "the range ends at the position of an ASCII ';'"
+            )]
             let name = &rest[1..=n];
             let ch = match name {
                 "amp" => Some('&'),

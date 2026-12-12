@@ -106,6 +106,10 @@ pub fn parse_verdict(reply: &str) -> Option<(GoalVerdict, Option<String>)> {
     // The last object that reads as an answer: a model may think aloud, or
     // quote the format, before it.
     let answer = reply.match_indices('{').rev().find_map(|(start, _)| {
+        #[expect(
+            clippy::string_slice,
+            reason = "`start` is a `match_indices` offset of an ASCII `{`, so it is a char boundary"
+        )]
         let mut stream = serde_json::Deserializer::from_str(&reply[start..]).into_iter::<Answer>();
         stream.next()?.ok()
     })?;

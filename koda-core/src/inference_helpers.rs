@@ -430,8 +430,11 @@ fn compaction_message(history: &[koda_state::db::Message]) -> Option<String> {
 /// it replace the system prompt (#1444). When the tail opens with a user
 /// message the two are joined, because no reply sits between them.
 ///
-/// Injects a synthetic `assistant` sentinel between any consecutive user-side
-/// messages (`user` or `tool` followed by a plain `user`). This repairs broken
+/// A note about the mode or the instruction files
+/// ([`crate::context_notes`]) that follows a user message is joined to it.
+///
+/// Injects a synthetic `assistant` sentinel between any other consecutive
+/// user-side messages (`user` or `tool` followed by a plain `user`). This repairs broken
 /// role alternation caused by an interrupted turn without touching the DB.
 /// All three providers (Anthropic, Gemini, OpenAI-compat) require alternating
 /// roles; Anthropic and Gemini remap `tool` → user-role internally, so the
@@ -470,6 +473,21 @@ pub fn assemble_messages(
                 continue;
             }
             messages.push(ChatMessage::text("user", &text));
+        }
+
+        // Koda's note about the mode or the instruction files joins the
+        // user's message before it; after anything else it is a message of
+        // its own, as any other user message is.
+        if is_plain_user
+            && let Some(note) = msg.content.as_deref()
+            && crate::context_notes::is_note(note)
+            && let Some(last) = messages.last_mut().filter(|last| last.role == "user")
+        {
+            last.content = Some(match last.content.take() {
+                Some(text) if !text.is_empty() => format!("{text}\n\n{note}"),
+                _ => note.to_string(),
+            });
+            continue;
         }
 
         if is_plain_user {
@@ -1293,6 +1311,34 @@ mod tests {
         assert_eq!(out[2].role, "assistant");
         assert_eq!(out[2].content.as_deref(), Some(INTERRUPTED_TURN_SENTINEL));
         assert_eq!(out[3].content.as_deref(), Some("continue"));
+    }
+
+    /// Koda's note about the mode or the instruction files rides on the
+    /// user's message before it, so no reply has to be made up between
+    /// them; after a tool result it is a message of its own.
+    #[test]
+    fn a_context_note_joins_the_user_message_before_it() {
+        let note = crate::context_notes::plan_message("## Read-only session\n\nRead only.\n");
+        let history = vec![
+            msg("user", Some("plan the change"), None),
+            msg("user", Some(&note), None),
+        ];
+        let out = assemble_messages(&system(), &history, "m");
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(
+            out[1].content.as_deref(),
+            Some(format!("plan the change\n\n{note}").as_str())
+        );
+
+        let history = vec![
+            msg("user", Some("read the file"), None),
+            msg("assistant", Some("sure"), None),
+            msg("tool", Some("file contents"), Some("tc_1")),
+            msg("user", Some(&note), None),
+        ];
+        let out = assemble_messages(&system(), &history, "m");
+        assert_eq!(out.len(), 6, "{out:?}");
+        assert_eq!(out[5].content.as_deref(), Some(note.as_str()));
     }
 
     /// Ctrl+C during tool execution: DB ends with a `tool` result, then user

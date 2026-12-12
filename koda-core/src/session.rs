@@ -46,7 +46,12 @@ struct TurnRequest {
     system_prompt: String,
     deferred_tools: Vec<String>,
     tool_defs: Vec<crate::providers::ToolDefinition>,
+    /// What opens the first user message: the instruction files' block as
+    /// this context window began with it ([`crate::context_notes::window`]).
     memory_context: Option<String>,
+    /// What the model must be told that isn't in the request's start: the
+    /// instruction files as they are now, and Plan's note.
+    context_notes: crate::context_notes::Expected,
     prompt_parts: crate::context_usage::PromptParts,
 }
 
@@ -646,23 +651,53 @@ impl KodaSession {
     /// prompt with the MCP servers' sections, the tools, and the memory
     /// block. Per turn, not cached: MCP servers connect after the agent is
     /// built and `/mcp` can change them mid-session, and an edit to an
-    /// instruction file reaches the next turn.
-    async fn turn_request(&self, config: &KodaConfig) -> TurnRequest {
-        let mcp = crate::tools::catalog::mcp_request(
+    /// instruction file reaches the next turn. What a context window began
+    /// with stays at the request's start, and a change since is a note
+    /// ([`crate::context_notes`]); `begins_turn` is a turn about to run,
+    /// which is what starts a window.
+    async fn turn_request(&self, config: &KodaConfig, begins_turn: bool) -> TurnRequest {
+        let mut mcp = crate::tools::catalog::mcp_request(
             self.agent.tools.mcp_manager().as_ref(),
             config,
             &config.disallowed_tools,
         )
         .await;
+        // Where the model finds MCP tools through tool search, the system
+        // prompt keeps the MCP sections this context window began with, and
+        // a server that connects or goes away is said in a note: nothing a
+        // server brings is sent up front there, so the start of the request
+        // stays as it was. Elsewhere a server's tools join the tool list,
+        // which changes the request's start whatever the sections do.
+        let mcp_sections = if mcp.searches {
+            let now = format!("{}{}", mcp.instructions, mcp.deferred_note);
+            let current = serde_json::json!([mcp.instructions, mcp.deferred_note]).to_string();
+            let kept = crate::context_notes::window(
+                &self.db,
+                &self.id,
+                crate::context_notes::MCP_WINDOW,
+                Some(&current),
+                begins_turn,
+            )
+            .await
+            .and_then(|kept| serde_json::from_str::<(String, String)>(&kept).ok());
+            if let Some((instructions, deferred_note)) = kept {
+                mcp.instructions = instructions;
+                mcp.deferred_note = deferred_note;
+            }
+            Some(crate::context_notes::McpSections {
+                window: format!("{}{}", mcp.instructions, mcp.deferred_note),
+                current: now,
+            })
+        } else {
+            None
+        };
         let mut parts = crate::context_usage::PromptParts {
             mcp_instructions: mcp.instructions,
             deferred_note: mcp.deferred_note,
             ..Default::default()
         };
         let deferred_tools = mcp.deferred_tools;
-        let base_prompt = self
-            .agent
-            .system_prompt_for_turn(&config.model, self.mode());
+        let base_prompt = self.agent.system_prompt_for_model(&config.model);
         let system_prompt = format!(
             "{base_prompt}{}{}",
             parts.mcp_instructions, parts.deferred_note
@@ -683,16 +718,32 @@ impl KodaSession {
             .into_iter()
             .map(|(path, chars)| (path.display().to_string(), chars))
             .collect();
+        // The instructions' block and the notes vault's. The first user
+        // message keeps the one this context window began with, so an edit
+        // to a file doesn't change the start of the request; the edit is
+        // appended as a note instead.
+        let current =
+            crate::prompt::memory_context_with_vault(&memory, config.notes_vault.as_deref());
+        let window = crate::context_notes::window(
+            &self.db,
+            &self.id,
+            crate::context_notes::INSTRUCTIONS_WINDOW,
+            current.as_deref(),
+            begins_turn,
+        )
+        .await;
         TurnRequest {
             system_prompt,
             deferred_tools,
             tool_defs,
-            // The instructions' block and the notes vault's, as the request
-            // carries them; the turn's record hashes exactly this.
-            memory_context: crate::prompt::memory_context_with_vault(
-                &memory,
-                config.notes_vault.as_deref(),
-            ),
+            // As the request carries it; the turn's record hashes exactly this.
+            memory_context: window.clone(),
+            context_notes: crate::context_notes::Expected {
+                plan_note: self.agent.plan_note(self.mode()).map(str::to_string),
+                window,
+                current,
+                mcp: mcp_sections,
+            },
             prompt_parts: parts,
         }
     }
@@ -703,7 +754,7 @@ impl KodaSession {
         &self,
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
-        let request = self.turn_request(config).await;
+        let request = self.turn_request(config, false).await;
         let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
@@ -778,8 +829,9 @@ impl KodaSession {
             deferred_tools,
             tool_defs,
             memory_context,
+            context_notes,
             prompt_parts,
-        } = self.turn_request(config).await;
+        } = self.turn_request(config, true).await;
 
         // #1216: snapshot the effective cancel token *before* handing
         // it to the inference loop. After the loop finishes we need to
@@ -814,6 +866,7 @@ impl KodaSession {
             session_id: &self.id,
             system_prompt: &system_prompt,
             memory_context: memory_context.as_deref(),
+            context_notes: Some(&context_notes),
             provider: self.provider.as_ref(),
             tools: &self.agent.tools,
             tool_defs: &tool_defs,
@@ -910,7 +963,7 @@ impl KodaSession {
         // send, so it reuses the conversation's prompt cache, as the
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
-        let request = self.turn_request(config).await;
+        let request = self.turn_request(config, false).await;
         let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));

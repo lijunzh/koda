@@ -86,10 +86,16 @@ shlex = "2"
 time = "0.3"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 uuid = { version = "1", features = ["v4"] }
-htmd = "0.6.1"
+htmd = "0.7.0"
 
 # Dev-only deps shared across crates.
 tempfile = "3"
+
+# Clippy lints beyond the defaults, rolled out one lint per PR. Every hit
+# is fixed or kept with `#[expect(..., reason = "...")]` saying why.
+[workspace.lints.clippy]
+# Slicing a `str` at a byte offset panics inside a multi-byte character.
+string_slice = "warn"
 
 [profile.release]
 strip = true

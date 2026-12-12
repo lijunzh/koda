@@ -120,3 +120,6 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 serial_test = "4"
 # Better assert_eq! diff output for ported codex tests (#1178).
 pretty_assertions = "1"
+
+[lints]
+workspace = true

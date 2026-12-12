@@ -121,6 +121,11 @@
 //   - several vim_normal_keymap fields (operator-pending edge cases not yet
 //     exercised by `input(key)` dispatch in koda's call sites)
 #![allow(dead_code)]
+#![expect(
+    clippy::string_slice,
+    reason = "owned copy of codex's tui/src/bottom_pane/textarea.rs, which slices directly; \
+              kept close to upstream so its changes port without conflicts"
+)]
 
 use super::key_hint::KeyBindingListExt;
 use super::key_hint::is_altgr;

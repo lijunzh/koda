@@ -152,11 +152,17 @@ fn truncate_middle(text: &str, max_bytes: usize) -> String {
     let head_end = text.floor_char_boundary(keep / 2);
     let tail_start = text.ceil_char_boundary(text.len() - (keep - keep / 2));
     let omitted = tail_start - head_end;
-    format!(
-        "{}\n[... {omitted} bytes omitted ...]\n{}",
-        &text[..head_end],
-        &text[tail_start..]
-    )
+    #[expect(
+        clippy::string_slice,
+        reason = "head_end is a char boundary from floor_char_boundary"
+    )]
+    let head = &text[..head_end];
+    #[expect(
+        clippy::string_slice,
+        reason = "tail_start is a char boundary from ceil_char_boundary"
+    )]
+    let tail = &text[tail_start..];
+    format!("{head}\n[... {omitted} bytes omitted ...]\n{tail}")
 }
 
 /// `text` as one line, a JSON string, in `max_bytes` at most: whole when
@@ -277,8 +283,13 @@ pub fn input_message(session_cwd: &str, session_contents: &str) -> String {
         String::with_capacity(INPUT_TEMPLATE.len() + cwd.len() + session_contents.len());
     let mut rest = INPUT_TEMPLATE;
     while let Some(at) = rest.find("{{ ") {
-        message.push_str(&rest[..at]);
-        rest = &rest[at..];
+        #[expect(
+            clippy::string_slice,
+            reason = "at is the byte offset of a find match, a char boundary"
+        )]
+        let (before, from) = (&rest[..at], &rest[at..]);
+        message.push_str(before);
+        rest = from;
         if let Some(after) = rest.strip_prefix(CWD) {
             message.push_str(&cwd);
             rest = after;
@@ -287,7 +298,12 @@ pub fn input_message(session_cwd: &str, session_contents: &str) -> String {
             rest = after;
         } else {
             message.push_str("{{ ");
-            rest = &rest[3..];
+            #[expect(
+                clippy::string_slice,
+                reason = "rest starts with the ASCII marker \"{{ \", so 3 is a char boundary"
+            )]
+            let after_marker = &rest[3..];
+            rest = after_marker;
         }
     }
     message.push_str(rest);

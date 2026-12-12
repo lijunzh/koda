@@ -200,8 +200,20 @@ fn truncate_str(s: &str, max: usize) -> String {
     }
     // Find last newline before max
     let max = s.floor_char_boundary(max);
+    #[expect(
+        clippy::string_slice,
+        reason = "max is a char boundary from floor_char_boundary"
+    )]
     let end = s[..max].rfind('\n').unwrap_or(max);
+    #[expect(
+        clippy::string_slice,
+        reason = "end is a '\\n' position from rfind or max, a char boundary"
+    )]
     let truncated = &s[..end];
+    #[expect(
+        clippy::string_slice,
+        reason = "end is a '\\n' position from rfind or max, a char boundary"
+    )]
     let remaining = s[end..].lines().count();
     format!("{truncated}\n  ... ({remaining} more lines)")
 }

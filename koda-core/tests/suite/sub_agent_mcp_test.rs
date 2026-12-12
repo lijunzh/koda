@@ -142,7 +142,19 @@ async fn a_claude_model_that_searches_finds_the_mcp_tools_on_demand() {
     env.config.provider_type = koda_core::config::ProviderType::Anthropic;
     env.config.model = "claude-sonnet-5-5".into();
     let request = koda_core::tools::catalog::mcp_request(Some(&mcp), &env.config, &[]).await;
-    assert_eq!(request.deferred_tools, vec!["docs__lookup".to_string()]);
+    // The server's tools, and the tools that list and read MCP resources:
+    // deferred too, so the tools sent up front are the same with a server
+    // as without one.
+    assert_eq!(
+        request.deferred_tools,
+        [
+            "docs__lookup",
+            "ListMcpResources",
+            "ListMcpResourceTemplates",
+            "ReadMcpResource"
+        ]
+    );
+    assert!(request.searches);
     assert!(
         request.deferred_note.contains("docs"),
         "{}",
@@ -159,6 +171,7 @@ async fn a_claude_model_that_searches_finds_the_mcp_tools_on_demand() {
     env.config.model = "qwen".into();
     let request = koda_core::tools::catalog::mcp_request(Some(&mcp), &env.config, &[]).await;
     assert!(request.deferred_tools.is_empty());
+    assert!(!request.searches);
     assert_eq!(request.deferred_note, "");
     assert!(
         request

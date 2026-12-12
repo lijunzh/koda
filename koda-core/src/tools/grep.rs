@@ -392,6 +392,10 @@ async fn search_whole_files(
             continue;
         };
         for m in re.find_iter(&content) {
+            #[expect(
+                clippy::string_slice,
+                reason = "`regex` match offsets on a `&str` always fall on char boundaries"
+            )]
             let line = content[..m.start()].matches('\n').count() + 1;
             let end_line = line + m.as_str().trim_end_matches('\n').matches('\n').count();
             let text = m.as_str().lines().next().unwrap_or("").to_string();
@@ -480,7 +484,12 @@ fn truncate_line(line: &str, max_bytes: usize) -> &str {
         while end > 0 && !line.is_char_boundary(end) {
             end -= 1;
         }
-        &line[..end]
+        #[expect(
+            clippy::string_slice,
+            reason = "`end` is decremented until `is_char_boundary` holds"
+        )]
+        let kept = &line[..end];
+        kept
     }
 }
 

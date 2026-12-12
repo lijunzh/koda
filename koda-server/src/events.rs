@@ -319,8 +319,13 @@ impl EventProjector {
     /// scoped to the run, as its session's other runs count from one too.
     pub fn for_sub_agent(session_id: &str) -> Self {
         let run = uuid::Uuid::new_v4().simple().to_string();
+        #[expect(
+            clippy::string_slice,
+            reason = "a simple UUID is 32 ASCII hex digits, so byte 8 is a character boundary"
+        )]
+        let item_scope = run[..8].to_string();
         Self {
-            item_scope: run[..8].to_string(),
+            item_scope,
             ..Self::new(session_id)
         }
     }
@@ -337,9 +342,14 @@ impl EventProjector {
     /// the host's other sessions share.
     pub fn with_request_ids(session_id: &str, ids: Arc<AtomicI64>) -> Self {
         let opening = uuid::Uuid::new_v4().simple().to_string();
+        #[expect(
+            clippy::string_slice,
+            reason = "a simple UUID is 32 ASCII hex digits, so byte 8 is a character boundary"
+        )]
+        let item_scope = opening[..8].to_string();
         Self {
             shared_request_ids: Some(ids),
-            item_scope: opening[..8].to_string(),
+            item_scope,
             ..Self::new(session_id)
         }
     }

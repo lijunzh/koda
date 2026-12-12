@@ -41,6 +41,14 @@
 //!   from the provider API at startup. Hardcoded lookup is the fallback,
 //!   not the primary source.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+
 /// Anthropic Claude API provider.
 pub mod anthropic;
 /// Typed provider failures.
@@ -418,7 +426,15 @@ fn redact_url_credentials(url: &str) -> String {
     if let Some(at_pos) = url.find('@')
         && let Some(scheme_end) = url.find("://")
     {
+        #[expect(
+            clippy::string_slice,
+            reason = "`scheme_end` is the start of the ASCII \"://\", so `+ 3` is a char boundary"
+        )]
         let prefix = &url[..scheme_end + 3]; // "http://"
+        #[expect(
+            clippy::string_slice,
+            reason = "`at_pos` is the start of the ASCII '@', a char boundary"
+        )]
         let host_part = &url[at_pos..]; // "@proxy:8080/..."
         return format!("{prefix}***:***{host_part}");
     }

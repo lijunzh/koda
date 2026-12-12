@@ -87,3 +87,6 @@ pretty_assertions = "1"
 # is on screen now.
 vt100 = "0.18"
 
+
+[lints]
+workspace = true

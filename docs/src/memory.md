@@ -47,7 +47,11 @@ text is cut with a note telling the model to `Read` the rest and to ask you
 to trim the file. Keep rarely needed detail in other files.
 
 The files are read again at the start of each turn, so an edit applies from
-the next turn.
+the next turn. The model is told of it in a note after your prompt, with the
+new text, which replaces what it was given before. The start of the
+conversation is left as it was sent, so the provider's prompt cache keeps
+the conversation; Codex and Claude Code append a changed file the same way.
+After a compaction the conversation opens with the files as they are then.
 
 ## Memory from past sessions
 

@@ -427,13 +427,25 @@ fn normalize_placeholder_line(line: &str) -> Option<String> {
 
     // Strip optional parentheses: (rest of code ...)
     if text.starts_with('(') && text.ends_with(')') {
-        text = &text[1..text.len() - 1];
-        text = text.trim();
+        #[expect(
+            clippy::string_slice,
+            reason = "the text starts and ends with the ASCII parentheses, so offsets 1 and len-1 are char boundaries"
+        )]
+        let inner = &text[1..text.len() - 1];
+        text = inner.trim();
     }
 
     // Must contain "..."
     let ellipsis_pos = text.find("...")?;
+    #[expect(
+        clippy::string_slice,
+        reason = "ellipsis_pos is the start of the ASCII \"...\" match, so it and ellipsis_pos + 3 are char boundaries"
+    )]
     let prefix = text[..ellipsis_pos].trim();
+    #[expect(
+        clippy::string_slice,
+        reason = "ellipsis_pos is the start of the ASCII \"...\" match, so it and ellipsis_pos + 3 are char boundaries"
+    )]
     let suffix = text[ellipsis_pos + 3..].trim();
 
     // Suffix must be empty or all dots ("...." is fine)

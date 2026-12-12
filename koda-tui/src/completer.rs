@@ -68,7 +68,15 @@ impl InputCompleter {
 
         // @file completion: find the last @token in the input
         if let Some(at_pos) = find_last_at_token(trimmed) {
+            #[expect(
+                clippy::string_slice,
+                reason = "at_pos is the byte index of an ASCII '@' from char_indices, so both slices sit on char boundaries"
+            )]
             let partial = &trimmed[at_pos + 1..]; // after @
+            #[expect(
+                clippy::string_slice,
+                reason = "at_pos is the byte index of an ASCII '@' from char_indices, so both slices sit on char boundaries"
+            )]
             let prefix = &trimmed[..at_pos]; // everything before @
             return self.complete_file(prefix, partial).await;
         }
@@ -199,6 +207,10 @@ pub fn find_last_dollar_token(text: &str) -> Option<usize> {
     let start = text.rfind('$')?;
     let before_ok = start == 0 || matches!(text.as_bytes()[start - 1], b' ' | b'\n');
     // Codex's name characters, as the host reads `$name`.
+    #[expect(
+        clippy::string_slice,
+        reason = "start is the byte index of an ASCII '$' from rfind, so start + 1 is a char boundary"
+    )]
     let name_ok = text[start + 1..]
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));

@@ -131,9 +131,14 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
     while end > 0 && !output.is_char_boundary(end) {
         end -= 1;
     }
+    #[expect(
+        clippy::string_slice,
+        reason = "`end` is decremented until `is_char_boundary` holds"
+    )]
+    let kept = &output[..end];
     format!(
         "{}\n\n[...truncated {} chars. Re-read the file if you need the full content.]",
-        &output[..end],
+        kept,
         output.len() - end
     )
 }

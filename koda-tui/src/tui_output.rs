@@ -86,7 +86,12 @@ pub fn interrupted_turn_banner(unanswered: Option<&str>) -> Vec<Line<'static>> {
             let preview: String = preview.chars().take(80).collect();
             let display = if preview.len() >= 77 {
                 let cut = preview.floor_char_boundary(77);
-                format!("  \u{201c}{}\u{2026}\u{201d}", &preview[..cut])
+                #[expect(
+                    clippy::string_slice,
+                    reason = "cut comes from floor_char_boundary, so it is a char boundary"
+                )]
+                let head = &preview[..cut];
+                format!("  \u{201c}{head}\u{2026}\u{201d}")
             } else {
                 format!("  \u{201c}{}\u{201d}", preview)
             };

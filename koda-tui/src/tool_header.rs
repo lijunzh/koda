@@ -169,7 +169,12 @@ fn truncate_for_header(s: &str) -> String {
         .last()
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(0);
-    format!("{}\u{2026}", &s[..cut])
+    #[expect(
+        clippy::string_slice,
+        reason = "cut is 0 or the end of a char yielded by char_indices, so it is a char boundary"
+    )]
+    let head = &s[..cut];
+    format!("{head}\u{2026}")
 }
 
 #[cfg(test)]

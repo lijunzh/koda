@@ -83,11 +83,12 @@ pub async fn recall_context(db: &Database, session_id: &str, args: &serde_json::
             .unwrap_or("(no content)");
         // Truncate very long messages
         let display = if content.len() > 2000 {
-            format!(
-                "{}... [truncated, {} chars total]",
-                &content[..content.floor_char_boundary(2000)],
-                content.len()
-            )
+            #[expect(
+                clippy::string_slice,
+                reason = "`floor_char_boundary` returns a char boundary"
+            )]
+            let head = &content[..content.floor_char_boundary(2000)];
+            format!("{}... [truncated, {} chars total]", head, content.len())
         } else {
             content.to_string()
         };
@@ -164,6 +165,10 @@ fn extract_snippet(text: &str, query: &str, max_len: usize) -> String {
     let found = original_range(text, pos..pos + query.len());
     let start = text.floor_char_boundary(found.start.saturating_sub(50));
     let end = text.floor_char_boundary(found.end + 150);
+    #[expect(
+        clippy::string_slice,
+        reason = "`start` and `end` are both `floor_char_boundary` results"
+    )]
     let snippet = &text[start..end];
 
     if start > 0 || end < text.len() {

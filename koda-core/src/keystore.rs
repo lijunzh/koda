@@ -42,6 +42,10 @@ pub async fn remove_key(db: &Database, env_name: &str) -> Result<()> {
 pub async fn inject_into_env(db: &Database) -> Result<()> {
     let entries = db.kv_list_prefix(PREFIX).await?;
     for (key, value) in entries {
+        #[expect(
+            clippy::string_slice,
+            reason = "the query matches keys starting with the ASCII PREFIX, so this offset is a char boundary"
+        )]
         let env_name = &key[PREFIX.len()..];
         if crate::runtime_env::get(env_name).is_none() {
             crate::runtime_env::set(env_name, &value);
@@ -62,10 +66,9 @@ pub async fn inject_into_env(db: &Database) -> Result<()> {
 /// assert_eq!(mask_key("short"), "****");
 /// ```
 pub fn mask_key(key: &str) -> String {
-    if key.len() > 8 {
-        format!("{}...{}", &key[..4], &key[key.len() - 4..])
-    } else {
-        "****".to_string()
+    match (key.get(..4), key.get(key.len().saturating_sub(4)..)) {
+        (Some(head), Some(tail)) if key.len() > 8 => format!("{head}...{tail}"),
+        _ => "****".to_string(),
     }
 }
 

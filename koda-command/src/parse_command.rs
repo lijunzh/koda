@@ -2063,6 +2063,10 @@ fn is_small_formatting_command(tokens: &[String]) -> bool {
                 // `tail <file>` or `tail -n30`/`tail -n+10`
                 [_, arg] => arg.starts_with('-'),
                 // `tail -n 30` / `tail -n +10` (no file operand)
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`count` starts with the ASCII '+' checked in the guard, so [1..] is a char boundary"
+                )]
                 [_, flag, count]
                     if flag == "-n"
                         && (count.chars().all(|c| c.is_ascii_digit())
@@ -2072,6 +2076,10 @@ fn is_small_formatting_command(tokens: &[String]) -> bool {
                     true
                 }
                 // `tail -c 100` / `tail -c +10` (no file operand)
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`count` starts with the ASCII '+' checked in the guard, so [1..] is a char boundary"
+                )]
                 [_, flag, count]
                     if flag == "-c"
                         && (count.chars().all(|c| c.is_ascii_digit())
@@ -2475,7 +2483,12 @@ fn summarize_main_tokens(main_cmd: &[String]) -> ParsedCommand {
                     .first()
                     .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())),
                 Some((first, _)) if first.starts_with("-n") => {
-                    first[2..].chars().all(|c| c.is_ascii_digit())
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "`first` starts with the ASCII \"-n\" checked in the guard, so [2..] is a char boundary"
+                    )]
+                    let digits = &first[2..];
+                    digits.chars().all(|c| c.is_ascii_digit())
                 }
                 _ => false,
             };
@@ -2526,6 +2539,10 @@ fn summarize_main_tokens(main_cmd: &[String]) -> ParsedCommand {
                     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
                 }),
                 Some((first, _)) if first.starts_with("-n") => {
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "`first` starts with the ASCII \"-n\" checked in the guard, so [2..] is a char boundary"
+                    )]
                     let v = &first[2..];
                     let s = v.strip_prefix('+').unwrap_or(v);
                     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())

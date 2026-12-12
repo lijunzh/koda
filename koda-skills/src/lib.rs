@@ -457,11 +457,23 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
     }
 
     // Find closing ---
+    #[expect(
+        clippy::string_slice,
+        reason = "trimmed starts with the ASCII \"---\" checked above, so byte 3 is a boundary"
+    )]
     let after_open = &trimmed[3..];
     let close_pos = after_open
         .find("\n---")
         .ok_or("its frontmatter has no closing `---`")?;
+    #[expect(
+        clippy::string_slice,
+        reason = "close_pos is the start of an ASCII \"\\n---\" match from find, so it is a boundary"
+    )]
     let frontmatter = &after_open[..close_pos].trim();
+    #[expect(
+        clippy::string_slice,
+        reason = "close_pos + 4 is the end of the ASCII \"\\n---\" match from find, so it is a boundary"
+    )]
     let content = after_open[close_pos + 4..].trim_start().to_string();
 
     // Simple YAML parsing (no serde_yaml dependency).
@@ -579,16 +591,29 @@ pub fn mentioned_names(text: &str) -> Vec<&str> {
     let mut names: Vec<&str> = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find('$') {
+        #[expect(
+            clippy::string_slice,
+            reason = "at is the start of a '$' match from find, and '$' is one byte, so at + 1 is a boundary"
+        )]
         let after = &rest[at + 1..];
         let end = after
             .char_indices()
             .find(|(_, c)| !is_mention_name_char(*c))
             .map_or(after.len(), |(i, _)| i);
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a char_indices offset or after.len(), so it is a boundary"
+        )]
         let name = &after[..end];
         if !name.is_empty() && !is_common_env_var(name) && !names.contains(&name) {
             names.push(name);
         }
-        rest = &after[end..];
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a char_indices offset or after.len(), so it is a boundary"
+        )]
+        let next = &after[end..];
+        rest = next;
     }
     names
 }

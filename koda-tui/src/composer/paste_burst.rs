@@ -200,6 +200,11 @@
 // each follow-up PR wires them up; until then, allow them at the module
 // level so the faithful port can land without piecemeal #[allow] tags.
 #![allow(dead_code)]
+#![expect(
+    clippy::string_slice,
+    reason = "owned copy of codex's tui/src/bottom_pane/paste_burst.rs, which slices directly; \
+              kept close to upstream so its changes port without conflicts"
+)]
 
 use std::time::Duration;
 use std::time::Instant;

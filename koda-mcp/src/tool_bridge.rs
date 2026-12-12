@@ -23,7 +23,15 @@ pub fn format_mcp_tool_name(server: &str, tool: &str) -> String {
 pub fn parse_mcp_tool_name(name: &str) -> Option<(&str, &str)> {
     // Split on FIRST occurrence of `__` — tool names may contain `__` too.
     let idx = name.find(MCP_SEPARATOR)?;
+    #[expect(
+        clippy::string_slice,
+        reason = "idx comes from find() of the ASCII separator, so it is a char boundary"
+    )]
     let server = &name[..idx];
+    #[expect(
+        clippy::string_slice,
+        reason = "idx + separator length is just past the ASCII separator, so it is a char boundary"
+    )]
     let tool = &name[idx + MCP_SEPARATOR.len()..];
     if server.is_empty() || tool.is_empty() {
         return None;

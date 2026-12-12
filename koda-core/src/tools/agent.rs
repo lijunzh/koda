@@ -313,16 +313,32 @@ pub fn list_agents_detail(project_root: &Path, koda_home: Option<&Path>) -> Stri
 fn extract_description(prompt: &str) -> String {
     // Try to find "Your job is to ..." pattern
     if let Some(idx) = prompt.find("Your job is to ") {
+        #[expect(
+            clippy::string_slice,
+            reason = "idx is from find and the pattern is ASCII, so the offset is a char boundary"
+        )]
         let rest = &prompt[idx + "Your job is to ".len()..];
-        let end = rest.find('.').unwrap_or(rest.len().min(80));
+        let end = rest.find('.').unwrap_or(rest.floor_char_boundary(80));
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a '.' position or a floor_char_boundary, a char boundary"
+        )]
         let desc: String = rest[..end].chars().take(80).collect();
         return capitalize_first(&desc);
     }
 
     // Try "You are a ..." pattern — extract the role
     if let Some(idx) = prompt.find("You are a ") {
+        #[expect(
+            clippy::string_slice,
+            reason = "idx is from find and the pattern is ASCII, so the offset is a char boundary"
+        )]
         let rest = &prompt[idx + "You are a ".len()..];
-        let end = rest.find('.').unwrap_or(rest.len().min(60));
+        let end = rest.find('.').unwrap_or(rest.floor_char_boundary(60));
+        #[expect(
+            clippy::string_slice,
+            reason = "end is a '.' position or a floor_char_boundary, a char boundary"
+        )]
         let role: String = rest[..end].chars().take(60).collect();
         return capitalize_first(&role);
     }
@@ -776,5 +792,18 @@ mod tests {
     fn test_extract_description_fallback() {
         let desc = extract_description("Review all the code carefully.");
         assert_eq!(desc, "Review all the code carefully.");
+    }
+
+    /// A prompt with no period is cut at a byte limit (80 for the job, 60 for
+    /// the role). With one ASCII letter and then three-byte characters, both
+    /// limits fall inside a character, so the cut has to move back to the
+    /// character's start instead of panicking.
+    #[test]
+    fn test_extract_description_cuts_on_a_char_boundary() {
+        let long = "审".repeat(40);
+        for (prefix, kept) in [("Your job is to ", 26), ("You are a ", 19)] {
+            let desc = extract_description(&format!("{prefix}x{long}"));
+            assert_eq!(desc, format!("X{}", "审".repeat(kept)), "{prefix}");
+        }
     }
 }

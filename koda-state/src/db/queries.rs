@@ -655,12 +655,17 @@ pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
         return None;
     }
     let json = serde_json::to_string(term).ok()?;
+    #[expect(
+        clippy::string_slice,
+        reason = "serde_json always quotes a string with one ASCII '\"' at each end, so both offsets are char boundaries"
+    )]
+    let escaped = &json[1..json.len() - 1];
     let as_written =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | ':' | '/');
     let in_a_number = |c: char| matches!(c, '0'..='9' | '.' | '-' | '+' | 'e' | 'E');
     let plain = term.chars().all(as_written) && !term.chars().all(in_a_number);
     Some(StoredTextPatterns {
-        records: like_contains(&json[1..json.len() - 1]),
+        records: like_contains(escaped),
         messages: like_contains(term),
         tool_calls: plain.then(|| like_contains(term)),
     })

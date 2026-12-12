@@ -1,8 +1,7 @@
 # Contributing to Koda
 
-[AGENTS.md](AGENTS.md) has project structure, conventions, build commands and
-documentation rules. [docs/src/development.md](docs/src/development.md) has the
-full workspace tree, the release checklist, and how CI works.
+[docs/src/development.md](docs/src/development.md) has the full workspace tree,
+the release checklist, and how CI works.
 
 ## Quick Start
 

@@ -5,6 +5,11 @@
 //!
 //! Usage: cargo bench --bench render_bench
 
+#![allow(
+    clippy::string_slice,
+    reason = "tests slice ASCII literals and output they build themselves"
+)]
+
 use std::time::Instant;
 
 // We can't easily import koda-cli internals in a bench without lib exposure,

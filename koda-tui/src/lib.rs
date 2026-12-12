@@ -9,6 +9,15 @@
 
 // koda requires Unix (macOS or Linux). The Bash tool uses `sh` which does
 // not exist on Windows. Fail at compile time with a clear message.
+
+#![cfg_attr(
+    test,
+    allow(
+        clippy::string_slice,
+        reason = "tests slice ASCII literals and output they build themselves"
+    )
+)]
+
 #[cfg(not(unix))]
 compile_error!(
     "koda requires a Unix-like operating system (macOS or Linux). \

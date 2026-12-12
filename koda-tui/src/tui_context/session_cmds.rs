@@ -153,7 +153,7 @@ impl TuiContext {
             super::replay_turns(&mut self.renderer, &forked.turns, &mut self.scroll_buffer);
         }
         let name = forked.name.unwrap_or_else(|| "Fork".to_string());
-        let short = &forked.id[..8.min(forked.id.len())];
+        let short = forked.id.get(..8).unwrap_or(&forked.id);
         tui_output::ok_msg(
             &mut self.scroll_buffer,
             format!("Forked into \"{name}\" ({short}). /resume goes back to the original."),

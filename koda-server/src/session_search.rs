@@ -152,10 +152,18 @@ impl Query {
     fn find_pieces(&self, folded: &str) -> Option<Range<usize>> {
         let (first, rest) = self.pieces.split_first()?;
         let mut from = 0;
+        #[expect(
+            clippy::string_slice,
+            reason = "`from` is 0 or a char boundary past a match, so it is a char boundary"
+        )]
         while let Some(found) = folded[from..].find(first.as_str()) {
             let start = from + found;
             let mut end = start + first.len();
             let all = rest.iter().all(|piece| {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "`end` is the end of a match or of a trimmed run, so it is a char boundary"
+                )]
                 let after = folded[end..].trim_start_matches(separates);
                 let run = folded.len() - end - after.len();
                 let next = run > 0 && after.starts_with(piece.as_str());
@@ -167,7 +175,12 @@ impl Query {
             if all {
                 return Some(start..end);
             }
-            from = start + folded[start..].chars().next().map_or(1, char::len_utf8);
+            #[expect(
+                clippy::string_slice,
+                reason = "`start` is the start of a match, so it is a char boundary"
+            )]
+            let next_char = folded[start..].chars().next();
+            from = start + next_char.map_or(1, char::len_utf8);
         }
         None
     }
@@ -235,7 +248,15 @@ impl<'a> Searched<'a> {
 fn found(row: &Row<'_>, folded: &str, at: Range<usize>) -> Found {
     // A character folds to one character, so the match is as many
     // characters into the text as into its folded form.
+    #[expect(
+        clippy::string_slice,
+        reason = "a match is a char boundary, as are the char_indices offsets it is compared with"
+    )]
     let before = folded[..at.start].chars().count();
+    #[expect(
+        clippy::string_slice,
+        reason = "a match is a char boundary at both ends"
+    )]
     let chars = folded[at].chars().count();
     let mut starts = row.text.char_indices().map(|(at, _)| at).skip(before);
     let start = starts.next().unwrap_or(row.text.len());
@@ -313,15 +334,27 @@ pub(crate) fn first_match(
 /// and 96 after, white space run together into single spaces, and `...`
 /// at an end that was cut.
 fn snippet(text: &str, at: Range<usize>) -> String {
+    #[expect(
+        clippy::string_slice,
+        reason = "`at` is a match in `text`, so both its ends are char boundaries"
+    )]
     let start = text[..at.start]
         .char_indices()
         .rev()
         .nth(CONTEXT_BEFORE - 1)
         .map_or(0, |(index, _)| index);
+    #[expect(
+        clippy::string_slice,
+        reason = "`at` is a match in `text`, so both its ends are char boundaries"
+    )]
     let end = text[at.end..]
         .char_indices()
         .nth(CONTEXT_AFTER)
         .map_or(text.len(), |(index, _)| at.end + index);
+    #[expect(
+        clippy::string_slice,
+        reason = "`start` and `end` are char boundaries: from `char_indices` or `text.len()`"
+    )]
     let excerpt = text[start..end].split_whitespace().collect::<Vec<_>>();
     let mut snippet = String::new();
     if start > 0 {

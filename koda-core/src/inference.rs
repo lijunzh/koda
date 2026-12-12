@@ -86,6 +86,8 @@ struct TurnState<'a> {
     system_message: &'a ChatMessage,
     /// Project memory that opens the first user message, if there is any.
     memory_context: Option<&'a str>,
+    /// What [`InferenceContext::context_notes`] holds.
+    context_notes: Option<&'a crate::context_notes::Expected>,
     iteration: u32,
     config: &'a KodaConfig,
     /// Context window for this iteration: `config.max_context_tokens`, or
@@ -197,7 +199,22 @@ struct StreamResult {
 /// returned value: the atomics are process-wide, so another turn may have
 /// overwritten them by the time they are read back.
 async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usize)> {
-    let history = turn.db.load_context(turn.session_id).await?;
+    let mut history = turn.db.load_context(turn.session_id).await?;
+    // Tell the model what changed since the start of the conversation (the
+    // mode, the instruction files) in messages after it, never by editing
+    // what was sent. Checked against the history on every assembly, so a
+    // note lost to a compaction or a rewind is sent again.
+    if let Some(expected) = turn.context_notes {
+        let notes = crate::context_notes::pending(&history, expected);
+        if !notes.is_empty() {
+            for note in &notes {
+                turn.db
+                    .insert_message(turn.session_id, &Role::User, Some(note), None, None, None)
+                    .await?;
+            }
+            history = turn.db.load_context(turn.session_id).await?;
+        }
+    }
 
     // Run per-tool context analysis for smarter compaction decisions.
     // Logged at debug level.
@@ -1156,6 +1173,11 @@ pub struct InferenceContext<'a> {
     /// What opens the first user message: the instruction files' block, as
     /// [`crate::prompt::memory_context`] made it. `None` when there are none.
     pub memory_context: Option<&'a str>,
+    /// What the model must be told in appended messages: Plan's note and
+    /// instruction files that changed since the context window began
+    /// ([`crate::context_notes`]). `None` for a sub-agent, whose mode and
+    /// instructions are fixed for its one run.
+    pub context_notes: Option<&'a crate::context_notes::Expected>,
     /// Git context taken once per session, so the prompt prefix stays stable.
     pub git_snapshot: &'a crate::git::GitSnapshot,
     /// LLM provider to use.
@@ -1385,6 +1407,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         session_id,
         system_prompt,
         memory_context,
+        context_notes,
         git_snapshot,
         provider,
         tools,
@@ -1522,6 +1545,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
             session_id,
             system_message: &request.system_message,
             memory_context,
+            context_notes,
             iteration: st.iteration,
             config,
             max_context_tokens: st.learned_context.unwrap_or(config.max_context_tokens),
@@ -1961,12 +1985,15 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     let system_prompt_full = format!("{base_system_prompt}{git_line}");
     let system_message = ChatMessage::text("system", &system_prompt_full);
 
-    // Apply skill-scoped tool filtering: when a skill with `allowed_tools`
-    // is active, only those tools (+ meta-tools) are sent to the LLM.
-    let scoped_tool_defs = st.skill_scope.filter_tool_defs(tool_defs);
+    // Every step offers the turn's tools, a skill's scope or not: the tool
+    // list leads the request, so a shorter one while a skill is active
+    // would lose the prompt cache for the whole conversation, twice. Codex's
+    // skills name no tools and Claude Code's `allowed-tools` leaves its list
+    // alone. The scope is enforced where a call is dispatched (`run_tools`).
+    let tool_defs = tool_defs.to_vec();
 
     let system_hash = short_hash(&system_prompt_full);
-    let tools_json = serde_json::to_string(&scoped_tool_defs).unwrap_or_default();
+    let tools_json = serde_json::to_string(&tool_defs).unwrap_or_default();
     let tools_hash = short_hash(&tools_json);
     if st.last_system_hash.as_deref() != Some(&system_hash) {
         tracing::debug!(system_hash, "System prompt:\n{system_prompt_full}");
@@ -1979,7 +2006,7 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     Request {
         system_prompt_full,
         system_message,
-        tool_defs: scoped_tool_defs,
+        tool_defs,
         system_hash,
         tools_hash,
     }

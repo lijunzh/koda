@@ -345,9 +345,19 @@ whether a server's tools are listed up front or found on demand.
 - **No config required.** If you've added a server with `koda mcp add`, its
   instructions reach the model the next turn after it connects.
 - **Hot-reload friendly.** A server added or removed mid-session, then
-  taken with `/mcp reconnect`, updates the section in the next turn. A turn
+  taken with `/mcp reconnect`, reaches the model in the next turn. A turn
   that starts while servers are connecting waits for them, as Codex waits
   for its tool list.
+- **A change doesn't cost the conversation's prompt cache on a Claude
+  model.** There the section stays as the conversation began with it, and a
+  server that connects or goes away later is told to the model in a note
+  after your next prompt, with the servers' instructions as they are then.
+  The server's tools, and the tools that list and read MCP resources, are
+  found through tool search, so the tools sent up front don't change either.
+  The one exception is the first server you configure in a session that
+  started with none: the search tool joins the tool list then, once. On
+  other models a server's tools are listed up front, so a server that
+  connects mid-session changes the start of the request.
 - **Sub-agents** get the same section, with the same servers' tools.
 - **Context:** the Context card counts them under **MCP server
   instructions**.

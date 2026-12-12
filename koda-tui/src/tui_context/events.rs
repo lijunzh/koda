@@ -625,11 +625,19 @@ impl TuiContext {
                 .map(|skill| FileItem::skill(&skill.name, &skill.description))
         };
         match (at, dollar) {
+            #[expect(
+                clippy::string_slice,
+                reason = "start is the byte index of an ASCII '$' from rfind on input, and text is input without trailing whitespace, so start + 1 and start are char boundaries in text"
+            )]
             (_, Some(start)) if at.is_none_or(|at| start > at) => Some((
                 skills(&text[start + 1..]).collect(),
                 "\u{1f4da} Skills",
                 text[..start].to_string(),
             )),
+            #[expect(
+                clippy::string_slice,
+                reason = "start is the byte index of an ASCII '@' from char_indices on text, so start + 1 and start are char boundaries"
+            )]
             (Some(start), _) => {
                 let partial = &text[start + 1..];
                 // Skills before files, as Codex's `@` list orders them, so
@@ -723,6 +731,10 @@ impl TuiContext {
         let cur = self.textarea.cursor();
         let txt = self.textarea.text();
         let safe_cur = clamp_to_char_boundary(txt, cur);
+        #[expect(
+            clippy::string_slice,
+            reason = "safe_cur is clamped to a char boundary by clamp_to_char_boundary"
+        )]
         let before = &txt[..safe_cur];
         if let Some(grab) = self
             .paste_burst

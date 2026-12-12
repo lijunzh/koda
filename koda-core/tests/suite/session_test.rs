@@ -641,11 +641,14 @@ fn instructions_block(rule: &str) -> String {
     )
 }
 
-/// A turn's request opens with the instruction files' block, read again for
-/// each turn, and the turn's record hashes exactly what was sent. A
-/// `MEMORY.md` Koda used to keep notes in is left alone and not read.
+/// A turn's request opens with the instruction files' block as the
+/// conversation began with it, and an edit to a file reaches the next turn
+/// as a note after it: the start of the request never changes, so a prompt
+/// cache keeps the conversation, as with Codex's and Claude Code's appended
+/// instructions. The turn's record hashes exactly what opened the request.
+/// A `MEMORY.md` Koda used to keep notes in is left alone and not read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_request_opens_with_the_instructions_read_for_each_turn() {
+async fn an_edited_instruction_file_is_appended_and_the_request_s_start_kept() {
     use sha2::{Digest, Sha256};
     let sha256 = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
     /// The first user message of the last request `calls` recorded.
@@ -657,6 +660,17 @@ async fn a_request_opens_with_the_instructions_read_for_each_turn() {
             .find(|m| m.role == "user")
             .expect("a user message");
         first.content.clone().unwrap()
+    }
+    /// The last user message of the last request `calls` recorded.
+    fn last_user_message(calls: &Arc<Mutex<Vec<Vec<ChatMessage>>>>) -> String {
+        let calls = calls.lock().unwrap();
+        let request = calls.last().expect("a request");
+        let last = request
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .expect("a user message");
+        last.content.clone().unwrap()
     }
 
     // Global instructions live in the session's Koda folder, which here is
@@ -689,7 +703,8 @@ async fn a_request_opens_with_the_instructions_read_for_each_turn() {
         format!("{tabs}\n\nfirst question")
     );
 
-    // The instruction file edited: the next turn's request carries the edit.
+    // The instruction file edited: the next turn's request opens as before
+    // and carries the edit after the prompt.
     std::fs::write(env.root.join("AGENTS.md"), "Use spaces.\n").unwrap();
     env.insert_user_message("second question").await;
     let provider = MockProvider::new(vec![MockResponse::Text("two".into())]);
@@ -709,25 +724,42 @@ async fn a_request_opens_with_the_instructions_read_for_each_turn() {
     let spaces = instructions_block("Use spaces.");
     assert_eq!(
         first_user_message(&calls),
-        format!("{spaces}\n\nfirst question")
+        format!("{tabs}\n\nfirst question")
     );
+    let edited = last_user_message(&calls);
+    assert!(
+        edited.starts_with("second question\n\n<system-reminder>\n## Project Memory (updated)\n"),
+        "{edited}"
+    );
+    assert!(edited.contains("replaces the project memory"), "{edited}");
+    assert!(edited.ends_with(&spaces), "{edited}");
+
+    // Said once.
+    let request = calls.lock().unwrap().last().unwrap().clone();
+    let notes = request
+        .iter()
+        .filter(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|text| text.contains("## Project Memory (updated)"))
+        })
+        .count();
+    assert_eq!(notes, 1, "{request:#?}");
     assert_eq!(
         std::fs::read_to_string(&old_notes).unwrap(),
         "- the CI is slow on Mondays\n",
         "the old notes file is left as it was"
     );
 
-    // One hash a turn, of the block as sent.
+    // One hash a turn, of the block that opened the request.
     let contexts = stored_contexts(&env).await;
     assert_eq!(contexts.len(), 2, "{contexts:#?}");
-    assert_eq!(
-        contexts[0].project_memory_sha256.as_deref(),
-        Some(sha256(&tabs).as_str())
-    );
-    assert_eq!(
-        contexts[1].project_memory_sha256.as_deref(),
-        Some(sha256(&spaces).as_str())
-    );
+    for context in &contexts {
+        assert_eq!(
+            context.project_memory_sha256.as_deref(),
+            Some(sha256(&tabs).as_str())
+        );
+    }
 }
 
 /// A compaction turn stores its context too, as Codex's does: the model
