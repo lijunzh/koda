@@ -163,29 +163,8 @@ async fn handle_inference_key_inline(
         return false;
     }
 
-    // The panel below the prompt, as Claude Code's subagent panel: `↓` on
-    // an empty prompt with no dialog open focuses it; focused, it takes
-    // `↑`/`↓`, Enter, `x` and Esc.
-    if menu.is_none()
-        && !child_activity.panel_focused()
-        && key.code == KeyCode::Down
-        && key.modifiers.is_empty()
-        && textarea.text().is_empty()
-        && child_activity.focus_panel()
-    {
+    if handle_panel_key(key, menu, textarea, child_activity, cmd_tx).await {
         return false;
-    }
-    match child_activity.panel_key(key) {
-        crate::child_activity::PanelKey::NotMine => {}
-        crate::child_activity::PanelKey::Handled => return false,
-        crate::child_activity::PanelKey::Open(target) => {
-            let _ = cmd_tx.send(TurnCommand::OpenAgent { target }).await;
-            return false;
-        }
-        crate::child_activity::PanelKey::Stop(target) => {
-            let _ = cmd_tx.send(TurnCommand::StopAgent { target }).await;
-            return false;
-        }
     }
 
     // Esc and Ctrl+C stop the turn from any dialog, so they close it and fall
@@ -216,74 +195,21 @@ async fn handle_inference_key_inline(
         close_dialog(menu, prompt_mode, pending_approval_id, textarea);
     }
 
-    // Approval hotkeys
-    if let MenuContent::Approval {
-        id,
-        allow_for_session,
-        always,
-        background,
-        ..
-    } = menu
-    {
-        let approval_id = id.clone();
-        let background = *background;
-        let decision = match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => Some(ApprovalDecision::Accept),
-            // Yes, and don't ask again this session for this command or
-            // file. Offered only for local changes inside the project.
-            KeyCode::Char('s') | KeyCode::Char('S') if *allow_for_session => {
-                Some(ApprovalDecision::AcceptForSession)
-            }
-            // A host for good: Claude Code's "Yes, and don't ask again".
-            KeyCode::Char('a') | KeyCode::Char('A') if always.is_some() => {
-                always
-                    .clone()
-                    .map(|amendment| ApprovalDecision::ApplyNetworkPolicyAmendment {
-                        network_policy_amendment: amendment,
-                    })
-            }
-            KeyCode::Char('n') | KeyCode::Char('N') => Some(ApprovalDecision::Decline),
-            KeyCode::Char('f') | KeyCode::Char('F') if !background => {
-                *prompt_mode = PromptMode::WizardInput {
-                    label: "Feedback".into(),
-                    mask: false,
-                };
-                *menu = MenuContent::WizardTrail(vec![(
-                    "Action".into(),
-                    "Rejected with feedback".into(),
-                )]);
-                *pending_approval_id = Some(approval_id.clone());
-                textarea.set_text_clearing_elements("");
-                None
-            }
-            _ => None,
-        };
-        if let Some(d) = decision {
-            *menu = MenuContent::None;
-            let _ = cmd_tx
-                .send(TurnCommand::answer(
-                    approval_id,
-                    ToolCallApprovalResponse { decision: d },
-                ))
-                .await;
-        }
+    if matches!(menu, MenuContent::Approval { .. }) {
+        handle_approval_key(
+            key,
+            menu,
+            prompt_mode,
+            pending_approval_id,
+            textarea,
+            cmd_tx,
+        )
+        .await;
         return false;
     }
 
-    // Loop cap hotkeys
-    if let MenuContent::LoopCap { id } = menu {
-        let id = id.clone();
-        let decision = match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => Some(LoopCapDecision::Continue200),
-            KeyCode::Char('n') | KeyCode::Char('N') => Some(LoopCapDecision::Stop),
-            _ => None,
-        };
-        if let Some(decision) = decision {
-            *menu = MenuContent::None;
-            let _ = cmd_tx
-                .send(TurnCommand::answer(id, LoopCapResponse { decision }))
-                .await;
-        }
+    if matches!(menu, MenuContent::LoopCap { .. }) {
+        handle_loop_cap_key(key, menu, cmd_tx).await;
         return false;
     }
 
@@ -292,116 +218,446 @@ async fn handle_inference_key_inline(
     if matches!(menu, MenuContent::AskUser { .. })
         && matches!(prompt_mode, PromptMode::WizardInput { .. })
     {
-        match (key.code, key.modifiers) {
-            (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
-                textarea.insert_str("\n");
-            }
-            (KeyCode::Enter, KeyModifiers::NONE)
-                if matches!(menu, MenuContent::AskUser { form: Some(_), .. }) =>
-            {
-                // An MCP server's form: the next field, or the answer.
-                let answer = textarea.text().to_string();
-                let MenuContent::AskUser {
-                    question,
-                    options,
-                    form: Some(form),
-                    ..
-                } = menu
-                else {
-                    return false;
-                };
-                match form.submit(&answer) {
-                    Ok(None) => {
-                        textarea.set_text_clearing_elements("");
-                        *question = form.question();
-                        *options = form.options();
-                    }
-                    Ok(Some(content)) => {
-                        textarea.set_text_clearing_elements("");
-                        let id = form.id.clone();
-                        *prompt_mode = PromptMode::Chat;
-                        *menu = MenuContent::None;
-                        let _ = cmd_tx
-                            .send(TurnCommand::answer(
-                                id,
-                                McpServerElicitationRequestResponse {
-                                    action: McpServerElicitationAction::Accept,
-                                    content: Some(content),
-                                },
-                            ))
-                            .await;
-                    }
-                    Err(why) => crate::tui_output::warn_msg(scroll_buffer, why),
-                }
-            }
-            (KeyCode::Esc, _) if matches!(menu, MenuContent::AskUser { form: Some(_), .. }) => {
-                // Declined: the server's tool goes on without it.
-                textarea.set_text_clearing_elements("");
-                *prompt_mode = PromptMode::Chat;
-                if let MenuContent::AskUser { id, .. } = std::mem::replace(menu, MenuContent::None)
-                {
-                    let _ = cmd_tx
-                        .send(TurnCommand::answer(
-                            id,
-                            McpServerElicitationRequestResponse {
-                                action: McpServerElicitationAction::Decline,
-                                content: None,
-                            },
-                        ))
-                        .await;
-                }
-            }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let answer = textarea.text().to_string();
-                textarea.set_text_clearing_elements("");
-                *prompt_mode = PromptMode::Chat;
-                if let MenuContent::AskUser { id, .. } = std::mem::replace(menu, MenuContent::None)
-                {
-                    let _ = cmd_tx
-                        .send(TurnCommand::answer(id, UserInputResponse { answer }))
-                        .await;
-                }
-            }
-            _ => {
-                textarea.input(key);
-            }
-        }
+        handle_ask_user_key(key, menu, prompt_mode, textarea, cmd_tx, scroll_buffer).await;
         return false;
     }
 
     // Feedback text input during inference
     if matches!(prompt_mode, PromptMode::WizardInput { .. }) && pending_approval_id.is_some() {
-        match (key.code, key.modifiers) {
-            (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
-                textarea.insert_str("\n");
-            }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let feedback = textarea.text().to_string();
-                textarea.set_text_clearing_elements("");
-                *prompt_mode = PromptMode::Chat;
-                *menu = MenuContent::None;
-                if let Some(aid) = pending_approval_id.take() {
-                    let decision = if feedback.trim().is_empty() {
-                        ApprovalDecision::Decline
-                    } else {
-                        ApprovalDecision::DeclineWithFeedback { feedback }
-                    };
-                    let _ = cmd_tx
-                        .send(TurnCommand::answer(
-                            aid,
-                            ToolCallApprovalResponse { decision },
-                        ))
-                        .await;
-                }
-            }
-            _ => {
-                textarea.input(key);
-            }
-        }
+        handle_feedback_key(
+            key,
+            menu,
+            prompt_mode,
+            pending_approval_id,
+            textarea,
+            cmd_tx,
+        )
+        .await;
         return false;
     }
 
     // General keys during inference
+    handle_general_key(
+        key,
+        stop,
+        cmd_tx,
+        scroll_buffer,
+        textarea,
+        HistoryState {
+            history,
+            history_idx,
+            pastes,
+            input_history,
+        },
+        TurnState {
+            mode,
+            completer,
+            child_activity,
+            plan_shown,
+        },
+    )
+    .await
+}
+
+/// The prompt history a submitted line is recorded in.
+struct HistoryState<'a> {
+    history: (&'a mut Vec<String>, &'a mut Vec<input::PasteList>),
+    history_idx: &'a mut Option<usize>,
+    pastes: &'a mut input::Pastes,
+    input_history: (&'a crate::input_history::InputHistory, &'a str),
+}
+
+/// The turn-level state the general keys act on.
+struct TurnState<'a> {
+    mode: (&'a mut TrustMode, &'a SandboxState),
+    completer: &'a mut crate::completer::InputCompleter,
+    child_activity: &'a mut crate::child_activity::ChildActivityTracker,
+    plan_shown: &'a mut bool,
+}
+
+/// The panel below the prompt. True when it took the key.
+async fn handle_panel_key(
+    key: crossterm::event::KeyEvent,
+    menu: &MenuContent,
+    textarea: &crate::composer::textarea::TextArea,
+    child_activity: &mut crate::child_activity::ChildActivityTracker,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+) -> bool {
+    // The panel below the prompt, as Claude Code's subagent panel: `↓` on
+    // an empty prompt with no dialog open focuses it; focused, it takes
+    // `↑`/`↓`, Enter, `x` and Esc.
+    if menu.is_none()
+        && !child_activity.panel_focused()
+        && key.code == KeyCode::Down
+        && key.modifiers.is_empty()
+        && textarea.text().is_empty()
+        && child_activity.focus_panel()
+    {
+        return true;
+    }
+    match child_activity.panel_key(key) {
+        crate::child_activity::PanelKey::NotMine => {}
+        crate::child_activity::PanelKey::Handled => return false,
+        crate::child_activity::PanelKey::Open(target) => {
+            let _ = cmd_tx.send(TurnCommand::OpenAgent { target }).await;
+            return true;
+        }
+        crate::child_activity::PanelKey::Stop(target) => {
+            let _ = cmd_tx.send(TurnCommand::StopAgent { target }).await;
+            return true;
+        }
+    }
+    false
+}
+
+/// Y/S/A/N/F hotkeys of an approval dialog.
+async fn handle_approval_key(
+    key: crossterm::event::KeyEvent,
+    menu: &mut MenuContent,
+    prompt_mode: &mut PromptMode,
+    pending_approval_id: &mut Option<RequestId>,
+    textarea: &mut crate::composer::textarea::TextArea,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+) {
+    let MenuContent::Approval {
+        id,
+        allow_for_session,
+        always,
+        background,
+        ..
+    } = menu
+    else {
+        return;
+    };
+    let approval_id = id.clone();
+    let background = *background;
+    let decision = match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => Some(ApprovalDecision::Accept),
+        // Yes, and don't ask again this session for this command or
+        // file. Offered only for local changes inside the project.
+        KeyCode::Char('s') | KeyCode::Char('S') if *allow_for_session => {
+            Some(ApprovalDecision::AcceptForSession)
+        }
+        // A host for good: Claude Code's "Yes, and don't ask again".
+        KeyCode::Char('a') | KeyCode::Char('A') if always.is_some() => {
+            always
+                .clone()
+                .map(|amendment| ApprovalDecision::ApplyNetworkPolicyAmendment {
+                    network_policy_amendment: amendment,
+                })
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') => Some(ApprovalDecision::Decline),
+        KeyCode::Char('f') | KeyCode::Char('F') if !background => {
+            *prompt_mode = PromptMode::WizardInput {
+                label: "Feedback".into(),
+                mask: false,
+            };
+            *menu =
+                MenuContent::WizardTrail(vec![("Action".into(), "Rejected with feedback".into())]);
+            *pending_approval_id = Some(approval_id.clone());
+            textarea.set_text_clearing_elements("");
+            None
+        }
+        _ => None,
+    };
+    if let Some(d) = decision {
+        *menu = MenuContent::None;
+        let _ = cmd_tx
+            .send(TurnCommand::answer(
+                approval_id,
+                ToolCallApprovalResponse { decision: d },
+            ))
+            .await;
+    }
+}
+
+/// Y/N hotkeys of the loop-cap dialog.
+async fn handle_loop_cap_key(
+    key: crossterm::event::KeyEvent,
+    menu: &mut MenuContent,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+) {
+    let MenuContent::LoopCap { id } = menu else {
+        return;
+    };
+    let id = id.clone();
+    let decision = match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => Some(LoopCapDecision::Continue200),
+        KeyCode::Char('n') | KeyCode::Char('N') => Some(LoopCapDecision::Stop),
+        _ => None,
+    };
+    if let Some(decision) = decision {
+        *menu = MenuContent::None;
+        let _ = cmd_tx
+            .send(TurnCommand::answer(id, LoopCapResponse { decision }))
+            .await;
+    }
+}
+
+/// Freeform text input of an `AskUser` dialog (or an MCP form) during inference.
+async fn handle_ask_user_key(
+    key: crossterm::event::KeyEvent,
+    menu: &mut MenuContent,
+    prompt_mode: &mut PromptMode,
+    textarea: &mut crate::composer::textarea::TextArea,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+    scroll_buffer: &mut ScrollBuffer,
+) {
+    match (key.code, key.modifiers) {
+        (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
+            textarea.insert_str("\n");
+        }
+        (KeyCode::Enter, KeyModifiers::NONE)
+            if matches!(menu, MenuContent::AskUser { form: Some(_), .. }) =>
+        {
+            // An MCP server's form: the next field, or the answer.
+            let answer = textarea.text().to_string();
+            let MenuContent::AskUser {
+                question,
+                options,
+                form: Some(form),
+                ..
+            } = menu
+            else {
+                return;
+            };
+            match form.submit(&answer) {
+                Ok(None) => {
+                    textarea.set_text_clearing_elements("");
+                    *question = form.question();
+                    *options = form.options();
+                }
+                Ok(Some(content)) => {
+                    textarea.set_text_clearing_elements("");
+                    let id = form.id.clone();
+                    *prompt_mode = PromptMode::Chat;
+                    *menu = MenuContent::None;
+                    let _ = cmd_tx
+                        .send(TurnCommand::answer(
+                            id,
+                            McpServerElicitationRequestResponse {
+                                action: McpServerElicitationAction::Accept,
+                                content: Some(content),
+                            },
+                        ))
+                        .await;
+                }
+                Err(why) => crate::tui_output::warn_msg(scroll_buffer, why),
+            }
+        }
+        (KeyCode::Esc, _) if matches!(menu, MenuContent::AskUser { form: Some(_), .. }) => {
+            // Declined: the server's tool goes on without it.
+            textarea.set_text_clearing_elements("");
+            *prompt_mode = PromptMode::Chat;
+            if let MenuContent::AskUser { id, .. } = std::mem::replace(menu, MenuContent::None) {
+                let _ = cmd_tx
+                    .send(TurnCommand::answer(
+                        id,
+                        McpServerElicitationRequestResponse {
+                            action: McpServerElicitationAction::Decline,
+                            content: None,
+                        },
+                    ))
+                    .await;
+            }
+        }
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            let answer = textarea.text().to_string();
+            textarea.set_text_clearing_elements("");
+            *prompt_mode = PromptMode::Chat;
+            if let MenuContent::AskUser { id, .. } = std::mem::replace(menu, MenuContent::None) {
+                let _ = cmd_tx
+                    .send(TurnCommand::answer(id, UserInputResponse { answer }))
+                    .await;
+            }
+        }
+        _ => {
+            textarea.input(key);
+        }
+    }
+}
+
+/// Feedback text input for a rejected approval during inference.
+async fn handle_feedback_key(
+    key: crossterm::event::KeyEvent,
+    menu: &mut MenuContent,
+    prompt_mode: &mut PromptMode,
+    pending_approval_id: &mut Option<RequestId>,
+    textarea: &mut crate::composer::textarea::TextArea,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+) {
+    match (key.code, key.modifiers) {
+        (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
+            textarea.insert_str("\n");
+        }
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            let feedback = textarea.text().to_string();
+            textarea.set_text_clearing_elements("");
+            *prompt_mode = PromptMode::Chat;
+            *menu = MenuContent::None;
+            if let Some(aid) = pending_approval_id.take() {
+                let decision = if feedback.trim().is_empty() {
+                    ApprovalDecision::Decline
+                } else {
+                    ApprovalDecision::DeclineWithFeedback { feedback }
+                };
+                let _ = cmd_tx
+                    .send(TurnCommand::answer(
+                        aid,
+                        ToolCallApprovalResponse { decision },
+                    ))
+                    .await;
+            }
+        }
+        _ => {
+            textarea.input(key);
+        }
+    }
+}
+
+/// Enter during inference: run a mid-turn command, or steer the turn with the text.
+async fn submit_steer(
+    textarea: &mut crate::composer::textarea::TextArea,
+    stop: &super::TurnStop,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+    scroll_buffer: &mut ScrollBuffer,
+    hist: HistoryState<'_>,
+) {
+    let HistoryState {
+        history,
+        history_idx,
+        pastes,
+        input_history,
+    } = hist;
+
+    let text = textarea.text().to_string();
+    if !text.trim().is_empty() {
+        // #1211: reject slash-command attempts before they
+        // silently steer. `/compact`, `/clear` etc. only run
+        // through `dispatch_command` at idle; during inference
+        // the queue-as-text path would inject them as raw user
+        // input. Surface a visible warning so the user can
+        // either Esc-interrupt or strip the leading slash to
+        // queue as a real steer message. `/stop` is the one that
+        // runs mid-turn, as in Codex: the overlay offers it.
+        // `/side` (`/btw`) runs mid-turn, as in Codex: the turn goes
+        // on and a side conversation opens.
+        if let Some(question) = ["/side", "/btw"].iter().find_map(|command| {
+            text.trim()
+                .strip_prefix(command)
+                .filter(|rest| rest.is_empty() || rest.starts_with(' '))
+        }) {
+            let question = question.trim().to_string();
+            textarea.set_text_clearing_elements("");
+            let _ = cmd_tx.send(TurnCommand::Side { question }).await;
+            return;
+        }
+        if matches!(text.trim(), "/stop" | "/clean") {
+            textarea.set_text_clearing_elements("");
+            stop.stop_background(scroll_buffer).await;
+            return;
+        }
+        // `/goal` runs mid-turn: an interrupt stops the turn, not
+        // the goal, so pausing it must be possible while it runs.
+        if let Some(arg) = text
+            .trim()
+            .strip_prefix("/goal")
+            .filter(|rest| rest.is_empty() || rest.starts_with(' '))
+        {
+            let arg = arg.to_string();
+            textarea.set_text_clearing_elements("");
+            stop.goal(&arg, scroll_buffer).await;
+            return;
+        }
+        if is_slash_command_attempt(&text) {
+            textarea.set_text_clearing_elements("");
+            crate::tui_output::warn_msg(
+                scroll_buffer,
+                "Slash commands are disabled during inference. \
+                 Press Esc to interrupt, then run the command at idle."
+                    .into(),
+            );
+            return;
+        }
+        textarea.set_text_clearing_elements("");
+        history.0.push(text.clone());
+        history.1.push(pastes.list.clone());
+        input_history
+            .0
+            .push_with_pastes(input_history.1, &text, &pastes.list);
+        *history_idx = None;
+
+        let preview = truncate_preview(&text, 80);
+        scroll_buffer.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("\u{1f4e5} Next: ", Style::default().fg(Color::Green)),
+            Span::styled(preview, Style::default().fg(Color::DarkGray)),
+        ]));
+
+        // The model gets each paste where its marker is.
+        let text = input::expand_pastes(&text, &pastes.take());
+        let _ = cmd_tx.send(TurnCommand::Steer { text }).await;
+    }
+}
+
+/// Tab during inference: complete the text, or queue it for after the turn.
+async fn complete_or_queue(
+    textarea: &mut crate::composer::textarea::TextArea,
+    completer: &mut crate::completer::InputCompleter,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+    scroll_buffer: &mut ScrollBuffer,
+    hist: HistoryState<'_>,
+) {
+    let HistoryState {
+        history,
+        history_idx,
+        pastes,
+        input_history,
+    } = hist;
+
+    let current = textarea.text().to_string();
+    if let Some(completed) = completer.complete(&current).await {
+        textarea.set_text_clearing_elements("");
+        textarea.insert_str(&completed);
+    } else if !current.trim().is_empty() {
+        // Nothing to complete: queue the text for after the turn,
+        // as Codex's Tab does. A slash command queues too, and runs
+        // once the turn is over.
+        textarea.set_text_clearing_elements("");
+        history.0.push(current.clone());
+        history.1.push(pastes.list.clone());
+        input_history
+            .0
+            .push_with_pastes(input_history.1, &current, &pastes.list);
+        *history_idx = None;
+        scroll_buffer.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("\u{23ed} Queued: ", Style::default().fg(Color::Green)),
+            Span::styled(
+                truncate_preview(&current, 80),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]));
+        let _ = cmd_tx.send(TurnCommand::Queue { text: current }).await;
+    }
+}
+
+/// Keys with no dialog open during inference. True when Koda should quit.
+async fn handle_general_key(
+    key: crossterm::event::KeyEvent,
+    stop: &super::TurnStop,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+    scroll_buffer: &mut ScrollBuffer,
+    textarea: &mut crate::composer::textarea::TextArea,
+    hist: HistoryState<'_>,
+    turn: TurnState<'_>,
+) -> bool {
+    let TurnState {
+        mode,
+        completer,
+        child_activity,
+        plan_shown,
+    } = turn;
     match (key.code, key.modifiers) {
         (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
             textarea.insert_str("\n");
@@ -410,74 +666,7 @@ async fn handle_inference_key_inline(
         // The text is sent directly to the engine as QueueNext; it will be
         // injected before the next provider request in the current turn.
         (KeyCode::Enter, KeyModifiers::NONE) => {
-            let text = textarea.text().to_string();
-            if !text.trim().is_empty() {
-                // #1211: reject slash-command attempts before they
-                // silently steer. `/compact`, `/clear` etc. only run
-                // through `dispatch_command` at idle; during inference
-                // the queue-as-text path would inject them as raw user
-                // input. Surface a visible warning so the user can
-                // either Esc-interrupt or strip the leading slash to
-                // queue as a real steer message. `/stop` is the one that
-                // runs mid-turn, as in Codex: the overlay offers it.
-                // `/side` (`/btw`) runs mid-turn, as in Codex: the turn goes
-                // on and a side conversation opens.
-                if let Some(question) = ["/side", "/btw"].iter().find_map(|command| {
-                    text.trim()
-                        .strip_prefix(command)
-                        .filter(|rest| rest.is_empty() || rest.starts_with(' '))
-                }) {
-                    let question = question.trim().to_string();
-                    textarea.set_text_clearing_elements("");
-                    let _ = cmd_tx.send(TurnCommand::Side { question }).await;
-                    return false;
-                }
-                if matches!(text.trim(), "/stop" | "/clean") {
-                    textarea.set_text_clearing_elements("");
-                    stop.stop_background(scroll_buffer).await;
-                    return false;
-                }
-                // `/goal` runs mid-turn: an interrupt stops the turn, not
-                // the goal, so pausing it must be possible while it runs.
-                if let Some(arg) = text
-                    .trim()
-                    .strip_prefix("/goal")
-                    .filter(|rest| rest.is_empty() || rest.starts_with(' '))
-                {
-                    let arg = arg.to_string();
-                    textarea.set_text_clearing_elements("");
-                    stop.goal(&arg, scroll_buffer).await;
-                    return false;
-                }
-                if is_slash_command_attempt(&text) {
-                    textarea.set_text_clearing_elements("");
-                    crate::tui_output::warn_msg(
-                        scroll_buffer,
-                        "Slash commands are disabled during inference. \
-                         Press Esc to interrupt, then run the command at idle."
-                            .into(),
-                    );
-                    return false;
-                }
-                textarea.set_text_clearing_elements("");
-                history.0.push(text.clone());
-                history.1.push(pastes.list.clone());
-                input_history
-                    .0
-                    .push_with_pastes(input_history.1, &text, &pastes.list);
-                *history_idx = None;
-
-                let preview = truncate_preview(&text, 80);
-                scroll_buffer.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled("\u{1f4e5} Next: ", Style::default().fg(Color::Green)),
-                    Span::styled(preview, Style::default().fg(Color::DarkGray)),
-                ]));
-
-                // The model gets each paste where its marker is.
-                let text = input::expand_pastes(&text, &pastes.take());
-                let _ = cmd_tx.send(TurnCommand::Steer { text }).await;
-            }
+            submit_steer(textarea, stop, cmd_tx, scroll_buffer, hist).await;
         }
         (KeyCode::Esc, _) => {
             // `turn/interrupt` stops the turn, and its sub-agents with it;
@@ -520,31 +709,7 @@ async fn handle_inference_key_inline(
             stop.set_mode(next);
         }
         (KeyCode::Tab, KeyModifiers::NONE) => {
-            let current = textarea.text().to_string();
-            if let Some(completed) = completer.complete(&current).await {
-                textarea.set_text_clearing_elements("");
-                textarea.insert_str(&completed);
-            } else if !current.trim().is_empty() {
-                // Nothing to complete: queue the text for after the turn,
-                // as Codex's Tab does. A slash command queues too, and runs
-                // once the turn is over.
-                textarea.set_text_clearing_elements("");
-                history.0.push(current.clone());
-                history.1.push(pastes.list.clone());
-                input_history
-                    .0
-                    .push_with_pastes(input_history.1, &current, &pastes.list);
-                *history_idx = None;
-                scroll_buffer.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled("\u{23ed} Queued: ", Style::default().fg(Color::Green)),
-                    Span::styled(
-                        truncate_preview(&current, 80),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]));
-                let _ = cmd_tx.send(TurnCommand::Queue { text: current }).await;
-            }
+            complete_or_queue(textarea, completer, cmd_tx, scroll_buffer, hist).await;
         }
         (KeyCode::Up, m) if m.contains(KeyModifiers::ALT) && textarea.text().is_empty() => {
             let _ = cmd_tx.send(TurnCommand::Unqueue).await;

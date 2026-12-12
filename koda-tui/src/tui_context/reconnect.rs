@@ -25,26 +25,7 @@ impl TuiContext {
     /// tries quits. Returns the session's turn still running on the server,
     /// for the caller to follow.
     pub(crate) async fn reconnect(&mut self) -> Option<String> {
-        // The server stopped for a newer Koda, which this window can't use.
-        if let Some(version) = self.updated_to.clone() {
-            self.offline = true;
-            err_msg(
-                &mut self.scroll_buffer,
-                updated_away(&version, &self.session.id),
-            );
-            return None;
-        }
-        // A host in this process that stopped has nothing to reconnect to.
-        if self.backend == crate::backend::Backend::InProcess {
-            self.offline = true;
-            err_msg(
-                &mut self.scroll_buffer,
-                format!(
-                    "Koda's host stopped. /quit leaves, and `koda --resume {}` picks this \
-                     session up later.",
-                    self.session.id
-                ),
-            );
+        if self.cannot_reconnect() {
             return None;
         }
         dim_msg(
@@ -105,58 +86,105 @@ impl TuiContext {
                 None
             }
             Some(Ok((client, note, started))) => {
-                self.client = client;
-                self.offline = false;
-                self.file_search.reconnected(self.client.request_handle());
-                self.session_search
-                    .reconnected(self.client.request_handle());
-                self.mcp_stale = true;
-                // What runs in the background may have changed unheard
-                // (a new server has its own): listed again once.
-                self.child_activity.forget_listing();
-                if let Some(left) = left_side {
-                    self.back_in_main_after_reconnect(left).await;
-                }
-                dim_msg(
-                    &mut self.scroll_buffer,
-                    "Reconnected to Koda's server.".into(),
-                );
-                if let Some(note) = note {
-                    warn_msg(&mut self.scroll_buffer, note);
-                }
-                let running = started
-                    .session
-                    .turns
-                    .last()
-                    .filter(|turn| turn.status == TurnStatus::InProgress)
-                    .map(|turn| turn.id.clone());
-                if std::mem::take(&mut self.turn_cut) && running.is_none() {
-                    warn_msg(
-                        &mut self.scroll_buffer,
-                        "The turn that was running ended with the server. What it had done is \
-                         saved; send a prompt to go on."
-                            .into(),
-                    );
-                }
-                running
+                self.reconnected_to(client, note, started, left_side).await
             }
             Some(Err(gave_up)) => {
-                self.offline = true;
-                let why = match gave_up {
-                    GaveUp::Stopped(error) | GaveUp::TimedOut(Some(error)) => error,
-                    GaveUp::TimedOut(None) => "it didn't answer".into(),
-                };
-                err_msg(
-                    &mut self.scroll_buffer,
-                    format!(
-                        "Couldn't reconnect to Koda's server: {why}. Your next prompt tries \
-                         again; /quit leaves, and `koda --resume {}` picks this session up later.",
-                        self.session.id
-                    ),
-                );
+                self.gave_up_reconnecting(gave_up);
                 None
             }
         }
+    }
+}
+
+impl TuiContext {
+    /// Say why there is nothing to reconnect to, if so: the server stopped for
+    /// a newer Koda, or the host in this process stopped.
+    fn cannot_reconnect(&mut self) -> bool {
+        // The server stopped for a newer Koda, which this window can't use.
+        if let Some(version) = self.updated_to.clone() {
+            self.offline = true;
+            err_msg(
+                &mut self.scroll_buffer,
+                updated_away(&version, &self.session.id),
+            );
+            return true;
+        }
+        // A host in this process that stopped has nothing to reconnect to.
+        if self.backend == crate::backend::Backend::InProcess {
+            self.offline = true;
+            err_msg(
+                &mut self.scroll_buffer,
+                format!(
+                    "Koda's host stopped. /quit leaves, and `koda --resume {}` picks this \
+                     session up later.",
+                    self.session.id
+                ),
+            );
+            return true;
+        }
+        false
+    }
+
+    /// The connection is back: use its client, list again what the server
+    /// holds, and return the turn still running there.
+    async fn reconnected_to(
+        &mut self,
+        client: InProcessClient,
+        note: Option<String>,
+        started: SessionResumeResponse,
+        left_side: Option<LeftSide>,
+    ) -> Option<String> {
+        self.client = client;
+        self.offline = false;
+        self.file_search.reconnected(self.client.request_handle());
+        self.session_search
+            .reconnected(self.client.request_handle());
+        self.mcp_stale = true;
+        // What runs in the background may have changed unheard
+        // (a new server has its own): listed again once.
+        self.child_activity.forget_listing();
+        if let Some(left) = left_side {
+            self.back_in_main_after_reconnect(left).await;
+        }
+        dim_msg(
+            &mut self.scroll_buffer,
+            "Reconnected to Koda's server.".into(),
+        );
+        if let Some(note) = note {
+            warn_msg(&mut self.scroll_buffer, note);
+        }
+        let running = started
+            .session
+            .turns
+            .last()
+            .filter(|turn| turn.status == TurnStatus::InProgress)
+            .map(|turn| turn.id.clone());
+        if std::mem::take(&mut self.turn_cut) && running.is_none() {
+            warn_msg(
+                &mut self.scroll_buffer,
+                "The turn that was running ended with the server. What it had done is \
+                 saved; send a prompt to go on."
+                    .into(),
+            );
+        }
+        running
+    }
+
+    /// Say that the server could not be reached, and why.
+    fn gave_up_reconnecting(&mut self, gave_up: GaveUp<String>) {
+        self.offline = true;
+        let why = match gave_up {
+            GaveUp::Stopped(error) | GaveUp::TimedOut(Some(error)) => error,
+            GaveUp::TimedOut(None) => "it didn't answer".into(),
+        };
+        err_msg(
+            &mut self.scroll_buffer,
+            format!(
+                "Couldn't reconnect to Koda's server: {why}. Your next prompt tries \
+                 again; /quit leaves, and `koda --resume {}` picks this session up later.",
+                self.session.id
+            ),
+        );
     }
 }
 

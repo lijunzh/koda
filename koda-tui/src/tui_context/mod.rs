@@ -454,6 +454,277 @@ pub(crate) enum CommandOutcome {
     Quit,
 }
 
+/// The host's warnings so far (an assumed context window, the config's) for
+/// the banner, and the other events it has sent, held for the idle loop.
+fn drain_startup_events(
+    client: &mut koda_client::InProcessClient,
+) -> (
+    std::collections::VecDeque<koda_client::ServerEvent>,
+    Vec<String>,
+) {
+    let mut held = std::collections::VecDeque::new();
+    let mut host_warnings = Vec::new();
+    while let Some(message) = client.try_next_event() {
+        use koda_client::protocol::ServerNotification;
+        match message {
+            koda_client::ServerEvent::Notification(ServerNotification::Warning(w)) => {
+                host_warnings.push(w.message);
+            }
+            koda_client::ServerEvent::Notification(ServerNotification::ConfigWarning(w)) => {
+                host_warnings.push(w.summary)
+            }
+            other => held.push_back(other),
+        }
+    }
+    (held, host_warnings)
+}
+
+/// What the banner shows at start-up: the session's settings, the host's
+/// warnings, the backend's note and a newer version, if one is out.
+async fn startup_banner(
+    client: &mut koda_client::InProcessClient,
+    session_settings: &koda_client::protocol::session::SessionSettings,
+    providers: &crate::providers::Providers,
+    backend_note: Option<String>,
+    project_root: &std::path::Path,
+    version_check: tokio::task::JoinHandle<Option<String>>,
+) -> (
+    std::collections::VecDeque<koda_client::ServerEvent>,
+    Vec<ratatui::text::Line<'static>>,
+) {
+    let (held, host_warnings) = drain_startup_events(client);
+    let mut startup_lines = crate::startup::collect_startup_lines(session_settings, providers);
+    for warning in host_warnings {
+        startup_lines.push(crate::startup::warning_line(warning));
+    }
+    if let Some(note) = backend_note {
+        startup_lines.push(crate::startup::warning_line(note));
+    }
+    startup_lines.extend(crate::startup::home_dir_warning_lines(project_root));
+    if let Ok(Some(latest)) = version_check.await
+        && let Some((current, latest)) = crate::updates::update_available(&latest)
+    {
+        startup_lines.extend(crate::startup::update_notice_lines(current, &latest));
+    }
+    (held, startup_lines)
+}
+
+/// The terminal and its event stream: the real ones, or a test's screen.
+fn open_terminal(io: crate::tui_types::TuiIo) -> Result<(Term, crate::tui_types::Events)> {
+    Ok(match io {
+        crate::tui_types::TuiIo::Terminal => (init_terminal()?, Box::pin(EventStream::new())),
+        #[cfg(test)]
+        crate::tui_types::TuiIo::Test { screen, events } => (
+            ratatui::Terminal::with_options(
+                crate::tui_types::Screen::Test(screen),
+                ratatui::TerminalOptions {
+                    viewport: ratatui::Viewport::Fullscreen,
+                },
+            )?,
+            events,
+        ),
+    })
+}
+
+/// The scroll buffer at start-up: the view the config names, the banner, and
+/// a resumed session's earlier turns.
+fn startup_scroll_buffer(
+    startup_lines: Vec<ratatui::text::Line<'static>>,
+    renderer: &mut TuiRenderer,
+    earlier_turns: &[koda_client::protocol::turn::Turn],
+) -> ScrollBuffer {
+    let mut scroll_buffer = ScrollBuffer::new(2500);
+    // The view the file names, as Claude Code's `viewMode`.
+    match crate::user_config::tui().view_mode.unwrap_or_default() {
+        koda_config::ViewMode::Default => {}
+        koda_config::ViewMode::Verbose => scroll_buffer.set_full(true),
+        koda_config::ViewMode::Focus => scroll_buffer.set_turns_folded(true),
+    }
+    scroll_buffer.push_lines(startup_lines);
+    // A resumed session's earlier turns, drawn as they were live, as
+    // Codex's TUI replays a resumed thread.
+    replay_turns(renderer, earlier_turns, &mut scroll_buffer);
+    scroll_buffer
+}
+
+/// The input history file, with what Koda kept in its database before the first time.
+async fn load_input_history(
+    home: &std::path::Path,
+) -> (
+    crate::input_history::InputHistory,
+    Vec<(String, Vec<(String, String)>)>,
+) {
+    // Input history is the TUI's own file. The first time, what Koda kept
+    // in its database before comes over.
+    let input_history = crate::input_history::InputHistory::in_dir(home);
+    if !input_history.exists() {
+        let earlier = koda_client::earlier_input_history(home).await;
+        if let Err(e) = input_history.import(earlier) {
+            tracing::warn!("couldn't bring the input history over: {e}");
+        }
+    }
+    let history = input_history.load_entries();
+    (input_history, history)
+}
+
+/// What opening the host's session gives the TUI to start from.
+struct HostStart {
+    client: koda_client::InProcessClient,
+    backend_note: Option<String>,
+    providers: crate::providers::Providers,
+    named: settings::Named,
+    session: TuiSession,
+    earlier_turns: Vec<koda_client::protocol::turn::Turn>,
+    session_settings: koda_client::protocol::session::SessionSettings,
+    follow_first: Option<String>,
+    skills: Vec<koda_client::protocol::skills::SkillMetadata>,
+    sandbox: koda_client::protocol::state::SandboxState,
+}
+
+/// Connect to the host, and start, resume or fork the session on it.
+async fn start_host_session(
+    project_root: &std::path::Path,
+    named: settings::Named,
+    resume: Option<crate::session_id::Resume>,
+    fork: bool,
+    backend: &crate::backend::Backend,
+    home: &std::path::Path,
+) -> Result<HostStart> {
+    // Koda's host runs the session's turns and builds each session's
+    // agent (its tools, MCP servers and prompt); the TUI is its client,
+    // on the shared server or in this process.
+    let (client, backend_note) = crate::backend::client(backend, project_root, home).await?;
+    // `named` is what the flags gave, and nothing else: the host fills
+    // in the rest from the saved choice for a new session, or a resumed
+    // one's own. A provider goes by its id.
+    let providers = crate::providers::Providers::fetch(&client).await;
+    let mut named = named;
+    if let Some(typed) = named.provider.take() {
+        named.provider = Some(providers.id_for(&typed));
+    }
+    // A mistyped id (once, a llama-server pid) used to run a session
+    // that didn't exist; now it stops the start.
+    let resume = match &resume {
+        Some(resume) => Some(crate::session_id::resolve_target(&client, resume).await?),
+        None => None,
+    };
+    // `koda fork` opens a copy of it instead.
+    let (session, earlier_turns, session_settings) = match resume {
+        Some(source) if fork => fork_host_session(&client, &source, &named).await?,
+        resume => open_host_session(&client, resume, &named).await?,
+    };
+    // What the session runs with, which the host decided: the saved
+    // choice, a resumed session's own, or the flags, with the mode after
+    // the host's rule (Auto needs the sandbox). The TUI mirrors it; a
+    // turn running there changes nothing about it.
+    let session_settings = *session_settings
+        .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the session runs with"))?;
+    // On the shared server, a turn may be running in it: followed first.
+    let follow_first = earlier_turns
+        .last()
+        .filter(|turn| turn.status == koda_client::protocol::turn::TurnStatus::InProgress)
+        .map(|turn| turn.id.clone());
+    let skills = skills::user_skills(&client.request_handle(), project_root).await;
+
+    let sandbox = client
+        .request::<koda_client::protocol::methods::StateRead>(
+            koda_client::protocol::state::StateReadParams {},
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .sandbox;
+    Ok(HostStart {
+        client,
+        backend_note,
+        providers,
+        named,
+        session,
+        earlier_turns,
+        session_settings,
+        follow_first,
+        skills,
+        sandbox,
+    })
+}
+
+/// A model alias picks its own provider, so it skips onboarding too: the
+/// session says it chose by one.
+fn chose_by_alias(
+    named: &settings::Named,
+    session_settings: &koda_client::protocol::session::SessionSettings,
+) -> bool {
+    named.model.is_some() && session_settings.alias == named.model
+}
+
+/// Onboarding opens the provider picker on the first run.
+fn onboarding_menu(first_run: bool, providers: &crate::providers::Providers) -> MenuContent {
+    if first_run {
+        // Onboarding: auto-open provider dropdown
+        // (emit_above happens after terminal is created below)
+        let items = menus::provider_items(providers, false);
+        return MenuContent::Provider(crate::widgets::dropdown::DropdownState::new(
+            items,
+            "Choose your LLM provider",
+        ));
+    }
+    MenuContent::None
+}
+
+/// The renderer for the session's model, in the project's folder.
+fn new_renderer(
+    session_settings: &koda_client::protocol::session::SessionSettings,
+    project_root: &std::path::Path,
+) -> TuiRenderer {
+    let mut renderer = TuiRenderer::new();
+    renderer.model = session_settings.model.clone();
+    renderer.root = project_root.to_path_buf();
+    renderer
+}
+
+/// The composer textarea, with the default keymap.
+fn new_composer_textarea() -> TextArea {
+    // Composer textarea (codex `bottom_pane::textarea` port; #1178 PR 2).
+    // No cursor/style/placeholder configuration here — codex's textarea
+    // owns its own cursor styling (block in vim normal, bar in insert)
+    // and koda renders the empty-state "Type a message..." hint outside
+    // the textarea in `tui_viewport::draw_viewport` so we don't depend on
+    // ratatui-textarea's placeholder feature (codex doesn't have an
+    // equivalent at the textarea level).
+    //
+    // Keymap (PR 3): construct defaults and hand them to the textarea so
+    // its internal `input(key)` dispatcher routes to the editor / vim /
+    // vim-operator handlers correctly. The textarea owns its own clone of
+    // the keymap from this point on; TuiContext does not need to keep a
+    // copy. Future PRs that need the keymap (e.g. the key-hint footer)
+    // can either ask the textarea for it or rebuild defaults on the fly.
+    let mut textarea = TextArea::new();
+    textarea.set_keymap_bindings(&RuntimeKeymap::defaults());
+    textarea
+}
+
+/// The host's file and session search, and the completer that uses the first.
+fn host_searches(
+    client: &koda_client::InProcessClient,
+    project_root: &std::path::Path,
+    frame_requester: &crate::frame_requester::FrameRequester,
+) -> (
+    crate::file_search::FileSearch,
+    crate::completer::InputCompleter,
+    crate::session_search::SessionSearch,
+) {
+    // `@` mentions' files, found by the host; an answer wakes the loop
+    // so the dropdown shows it.
+    let file_search = crate::file_search::FileSearch::new(client.request_handle(), project_root)
+        .waking(frame_requester.clone());
+    let completer = crate::completer::InputCompleter::with_file_search(file_search.clone());
+    let session_search = crate::session_search::SessionSearch::new(
+        client.request_handle(),
+        client.project_root(),
+        frame_requester.clone(),
+    );
+    (file_search, completer, session_search)
+}
+
 impl TuiContext {
     /// Initialize all TUI state. Call before entering the event loop.
     ///
@@ -471,177 +742,55 @@ impl TuiContext {
         backend: crate::backend::Backend,
         io: crate::tui_types::TuiIo,
     ) -> Result<Self> {
-        // Input history is the TUI's own file. The first time, what Koda kept
-        // in its database before comes over.
         let home = koda_config::config_dir()?;
-        let input_history = crate::input_history::InputHistory::in_dir(&home);
-        if !input_history.exists() {
-            let earlier = koda_client::earlier_input_history(&home).await;
-            if let Err(e) = input_history.import(earlier) {
-                tracing::warn!("couldn't bring the input history over: {e}");
-            }
-        }
-        let history = input_history.load_entries();
+        let (input_history, history) = load_input_history(&home).await;
 
-        // Koda's host runs the session's turns and builds each session's
-        // agent (its tools, MCP servers and prompt); the TUI is its client,
-        // on the shared server or in this process.
-        let (mut client, backend_note) =
-            crate::backend::client(&backend, &project_root, &home).await?;
-        // `named` is what the flags gave, and nothing else: the host fills
-        // in the rest from the saved choice for a new session, or a resumed
-        // one's own. A provider goes by its id.
-        let providers = crate::providers::Providers::fetch(&client).await;
-        let mut named = named;
-        if let Some(typed) = named.provider.take() {
-            named.provider = Some(providers.id_for(&typed));
-        }
-        // A mistyped id (once, a llama-server pid) used to run a session
-        // that didn't exist; now it stops the start.
-        let resume = match &resume {
-            Some(resume) => Some(crate::session_id::resolve_target(&client, resume).await?),
-            None => None,
-        };
-        // `koda fork` opens a copy of it instead.
-        let (session, earlier_turns, session_settings) = match resume {
-            Some(source) if fork => fork_host_session(&client, &source, &named).await?,
-            resume => open_host_session(&client, resume, &named).await?,
-        };
-        // What the session runs with, which the host decided: the saved
-        // choice, a resumed session's own, or the flags, with the mode after
-        // the host's rule (Auto needs the sandbox). The TUI mirrors it; a
-        // turn running there changes nothing about it.
-        let session_settings = *session_settings
-            .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the session runs with"))?;
-        // On the shared server, a turn may be running in it: followed first.
-        let follow_first = earlier_turns
-            .last()
-            .filter(|turn| turn.status == koda_client::protocol::turn::TurnStatus::InProgress)
-            .map(|turn| turn.id.clone());
-        let skills = skills::user_skills(&client.request_handle(), &project_root).await;
-
+        let HostStart {
+            mut client,
+            backend_note,
+            providers,
+            named,
+            session,
+            earlier_turns,
+            session_settings,
+            follow_first,
+            skills,
+            sandbox,
+        } = start_host_session(&project_root, named, resume, fork, &backend, &home).await?;
         let initial_mode = session_settings.mode;
-        let sandbox = client
-            .request::<koda_client::protocol::methods::StateRead>(
-                koda_client::protocol::state::StateReadParams {},
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .sandbox;
 
         // The host's warnings so far (an assumed context window, the
         // config's) go in the banner; the rest of what it has sent is the
         // idle loop's, and so is what comes later.
-        let mut held = std::collections::VecDeque::new();
-        let mut host_warnings = Vec::new();
-        while let Some(message) = client.try_next_event() {
-            use koda_client::protocol::ServerNotification;
-            match message {
-                koda_client::ServerEvent::Notification(ServerNotification::Warning(w)) => {
-                    host_warnings.push(w.message);
-                }
-                koda_client::ServerEvent::Notification(ServerNotification::ConfigWarning(w)) => {
-                    host_warnings.push(w.summary)
-                }
-                other => held.push_back(other),
-            }
-        }
         // Flags are for this run only, as Codex's are: only `/model` and
         // `/provider` save a choice into config.toml.
-
-        let mut startup_lines =
-            crate::startup::collect_startup_lines(&session_settings, &providers);
-        for warning in host_warnings {
-            startup_lines.push(crate::startup::warning_line(warning));
-        }
-        if let Some(note) = backend_note {
-            startup_lines.push(crate::startup::warning_line(note));
-        }
-        startup_lines.extend(crate::startup::home_dir_warning_lines(&project_root));
-        if let Ok(Some(latest)) = version_check.await
-            && let Some((current, latest)) = crate::updates::update_available(&latest)
-        {
-            startup_lines.extend(crate::startup::update_notice_lines(current, &latest));
-        }
+        let (held, startup_lines) = startup_banner(
+            &mut client,
+            &session_settings,
+            &providers,
+            backend_note,
+            &project_root,
+            version_check,
+        )
+        .await;
 
         // Terminal + textarea
-        let (terminal, crossterm_events): (Term, crate::tui_types::Events) = match io {
-            crate::tui_types::TuiIo::Terminal => (init_terminal()?, Box::pin(EventStream::new())),
-            #[cfg(test)]
-            crate::tui_types::TuiIo::Test { screen, events } => (
-                ratatui::Terminal::with_options(
-                    crate::tui_types::Screen::Test(screen),
-                    ratatui::TerminalOptions {
-                        viewport: ratatui::Viewport::Fullscreen,
-                    },
-                )?,
-                events,
-            ),
-        };
+        let (terminal, crossterm_events) = open_terminal(io)?;
 
-        // Composer textarea (codex `bottom_pane::textarea` port; #1178 PR 2).
-        // No cursor/style/placeholder configuration here — codex's textarea
-        // owns its own cursor styling (block in vim normal, bar in insert)
-        // and koda renders the empty-state "Type a message..." hint outside
-        // the textarea in `tui_viewport::draw_viewport` so we don't depend on
-        // ratatui-textarea's placeholder feature (codex doesn't have an
-        // equivalent at the textarea level).
-        //
-        // Keymap (PR 3): construct defaults and hand them to the textarea so
-        // its internal `input(key)` dispatcher routes to the editor / vim /
-        // vim-operator handlers correctly. The textarea owns its own clone of
-        // the keymap from this point on; TuiContext does not need to keep a
-        // copy. Future PRs that need the keymap (e.g. the key-hint footer)
-        // can either ask the textarea for it or rebuild defaults on the fly.
-        let mut textarea = TextArea::new();
-        textarea.set_keymap_bindings(&RuntimeKeymap::defaults());
+        let textarea = new_composer_textarea();
 
-        let mut renderer = TuiRenderer::new();
-        renderer.model = session_settings.model.clone();
-        renderer.root = project_root.clone();
+        let mut renderer = new_renderer(&session_settings, &project_root);
 
-        // A model alias picks its own provider, so it skips onboarding too;
-        // the session says it chose by one.
-        let by_alias = named.model.is_some() && session_settings.alias == named.model;
-        let first_run = first_run && !by_alias;
-        let mut menu = MenuContent::None;
-        if first_run {
-            // Onboarding: auto-open provider dropdown
-            // (emit_above happens after terminal is created below)
-            let items = menus::provider_items(&providers, false);
-            menu = MenuContent::Provider(crate::widgets::dropdown::DropdownState::new(
-                items,
-                "Choose your LLM provider",
-            ));
-        }
+        let first_run = first_run && !chose_by_alias(&named, &session_settings);
 
         // Spawn the coalescing draw scheduler (#1138). The inference loop's
         // select consumes from `draw_rx`; everywhere else holds clones of
         // `frame_requester` to fire-and-forget redraw requests.
         let (frame_requester, draw_rx) = crate::frame_requester::spawn_frame_scheduler();
-        // `@` mentions' files, found by the host; an answer wakes the loop
-        // so the dropdown shows it.
-        let file_search =
-            crate::file_search::FileSearch::new(client.request_handle(), &project_root)
-                .waking(frame_requester.clone());
-        let completer = crate::completer::InputCompleter::with_file_search(file_search.clone());
-        let session_search = crate::session_search::SessionSearch::new(
-            client.request_handle(),
-            client.project_root(),
-            frame_requester.clone(),
-        );
+        let (file_search, completer, session_search) =
+            host_searches(&client, &project_root, &frame_requester);
 
-        let mut scroll_buffer = ScrollBuffer::new(2500);
-        // The view the file names, as Claude Code's `viewMode`.
-        match crate::user_config::tui().view_mode.unwrap_or_default() {
-            koda_config::ViewMode::Default => {}
-            koda_config::ViewMode::Verbose => scroll_buffer.set_full(true),
-            koda_config::ViewMode::Focus => scroll_buffer.set_turns_folded(true),
-        }
-        scroll_buffer.push_lines(startup_lines);
-        // A resumed session's earlier turns, drawn as they were live, as
-        // Codex's TUI replays a resumed thread.
-        replay_turns(&mut renderer, &earlier_turns, &mut scroll_buffer);
+        let scroll_buffer = startup_scroll_buffer(startup_lines, &mut renderer, &earlier_turns);
 
         let mut ctx = Self {
             terminal,
@@ -650,7 +799,7 @@ impl TuiContext {
             scroll_buffer,
             crossterm_events,
             tui_state: TuiState::Idle,
-            menu,
+            menu: onboarding_menu(first_run, &providers),
             prompt_mode: PromptMode::Chat,
             provider_wizard: None,
             pending_approval_id: None,
@@ -863,84 +1012,203 @@ impl TuiContext {
             // notifications keep the overlay current from then on.
             self.list_background_once().await;
 
-            // ── A turn running in the session when the TUI opened it ──
-            if let Some(turn_id) = self.follow_first.take() {
-                self.run_inference_turn(
-                    TurnRequest::Watch {
-                        turn_id,
-                        waiting: Vec::new(),
-                    },
-                    cmd_tx,
-                    cmd_rx,
-                )
-                .await?;
+            if self.follow_other_turn(cmd_tx, cmd_rx).await? {
                 continue;
             }
+            if self.run_pending_command(cmd_tx, cmd_rx).await? {
+                continue;
+            }
+            self.wait_idle(cmd_tx, cmd_rx).await?;
+        }
+        Ok(())
+    }
 
-            // ── The side conversation: back from it, or into it ──
-            if std::mem::take(&mut self.leave_side_requested)
-                && let Some((turn_id, waiting)) = self.leave_side().await
+    /// A turn to follow before the idle loop goes on: one running when the TUI
+    /// opened the session, the way back from a side conversation, a sub-agent
+    /// opened from the panel, or a side question. True when one ran.
+    async fn follow_other_turn(
+        &mut self,
+        cmd_tx: &mpsc::Sender<crate::inference::TurnCommand>,
+        cmd_rx: &mut mpsc::Receiver<crate::inference::TurnCommand>,
+    ) -> Result<bool> {
+        // ── A turn running in the session when the TUI opened it ──
+        if let Some(turn_id) = self.follow_first.take() {
+            self.run_inference_turn(
+                TurnRequest::Watch {
+                    turn_id,
+                    waiting: Vec::new(),
+                },
+                cmd_tx,
+                cmd_rx,
+            )
+            .await?;
+            return Ok(true);
+        }
+
+        // ── The side conversation: back from it, or into it ──
+        if std::mem::take(&mut self.leave_side_requested)
+            && let Some((turn_id, waiting)) = self.leave_side().await
+        {
+            self.run_inference_turn(TurnRequest::Watch { turn_id, waiting }, cmd_tx, cmd_rx)
+                .await?;
+            return Ok(true);
+        }
+        // ── A sub-agent's session, opened from the panel mid-turn ──
+        if let Some((target, turn)) = self.agent_from_turn.take() {
+            let request = match self.enter_agent(target, Some(turn.clone())).await {
+                Some(running) => TurnRequest::Watch {
+                    turn_id: running,
+                    waiting: Vec::new(),
+                },
+                // Not opened: back to the turn it left.
+                None if self.side.is_none() => TurnRequest::Watch {
+                    turn_id: turn,
+                    waiting: Vec::new(),
+                },
+                None => return Ok(true),
+            };
+            self.run_inference_turn(request, cmd_tx, cmd_rx).await?;
+            return Ok(true);
+        }
+        if let Some((question, turn)) = self.side_from_turn.take() {
+            if let CommandOutcome::StartInference(input) =
+                self.enter_side(&question, Some(turn)).await
             {
-                self.run_inference_turn(TurnRequest::Watch { turn_id, waiting }, cmd_tx, cmd_rx)
+                self.run_inference_turn(TurnRequest::Prompt(input), cmd_tx, cmd_rx)
                     .await?;
-                continue;
             }
-            // ── A sub-agent's session, opened from the panel mid-turn ──
-            if let Some((target, turn)) = self.agent_from_turn.take() {
-                let request = match self.enter_agent(target, Some(turn.clone())).await {
-                    Some(running) => TurnRequest::Watch {
-                        turn_id: running,
-                        waiting: Vec::new(),
-                    },
-                    // Not opened: back to the turn it left.
-                    None if self.side.is_none() => TurnRequest::Watch {
-                        turn_id: turn,
-                        waiting: Vec::new(),
-                    },
-                    None => continue,
-                };
-                self.run_inference_turn(request, cmd_tx, cmd_rx).await?;
-                continue;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The next queued message or pending command, if the TUI is idle. True
+    /// when something ran, so the loop starts over.
+    async fn run_pending_command(
+        &mut self,
+        cmd_tx: &mpsc::Sender<crate::inference::TurnCommand>,
+        cmd_rx: &mut mpsc::Receiver<crate::inference::TurnCommand>,
+    ) -> Result<bool> {
+        // ── A message queued during the last turn: the next prompt ──
+        // One per turn, as Codex sends them. The input box keeps what
+        // is being typed, with its pastes and images.
+        let mut draft = None;
+        if self.tui_state == TuiState::Idle
+            && self.pending_command.is_none()
+            && matches!(self.prompt_mode, PromptMode::Chat)
+            && let Some(message) = self.queued.next()
+        {
+            let icon = crate::mode::icon(self.mode);
+            self.scroll_buffer.push(Line::from(vec![
+                Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
+                Span::raw(message.text.clone()),
+            ]));
+            draft = Some((
+                std::mem::replace(&mut self.pastes.list, message.pastes),
+                std::mem::replace(&mut self.pasted_images, message.images),
+            ));
+            self.pending_command = Some(message.text);
+        }
+
+        // ── Dispatch pending commands ────────────────────
+        if self.tui_state == TuiState::Idle
+            && let Some(raw) = self.pending_command.take()
+        {
+            // Offline: a prompt reconnects first; a command such as
+            // /quit needs no server. Still offline, the prompt goes
+            // back to the input box.
+            if self.offline && !raw.trim_start().starts_with('/') {
+                if let Some(turn_id) = self.reconnect().await {
+                    self.run_inference_turn(
+                        TurnRequest::Watch {
+                            turn_id,
+                            waiting: Vec::new(),
+                        },
+                        cmd_tx,
+                        cmd_rx,
+                    )
+                    .await?;
+                }
+                if self.offline || self.should_quit {
+                    self.textarea.set_text_clearing_elements(&raw);
+                    if let Some((pastes, images)) = draft.take() {
+                        self.pastes.list.extend(pastes);
+                        self.pasted_images.extend(images);
+                    }
+                    return Ok(true);
+                }
             }
-            if let Some((question, turn)) = self.side_from_turn.take() {
-                if let CommandOutcome::StartInference(input) =
-                    self.enter_side(&question, Some(turn)).await
-                {
+            let outcome = self.dispatch_command(&raw).await;
+            if let Some((pastes, images)) = draft.take() {
+                self.pastes.list.extend(pastes);
+                self.pasted_images.extend(images);
+            }
+            match outcome {
+                CommandOutcome::NoInput => {}
+                CommandOutcome::Handled => return Ok(true),
+                CommandOutcome::Quit => {
+                    self.should_quit = true;
+                    return Ok(true);
+                }
+                CommandOutcome::StartInference(input) => {
                     self.run_inference_turn(TurnRequest::Prompt(input), cmd_tx, cmd_rx)
                         .await?;
+                    return Ok(true);
                 }
-                continue;
+                CommandOutcome::Review(target) => {
+                    self.run_inference_turn(TurnRequest::Review(target), cmd_tx, cmd_rx)
+                        .await?;
+                    return Ok(true);
+                }
+                CommandOutcome::Compact => {
+                    self.run_inference_turn(TurnRequest::Compact, cmd_tx, cmd_rx)
+                        .await?;
+                    return Ok(true);
+                }
             }
+        }
+        Ok(false)
+    }
 
-            // ── A message queued during the last turn: the next prompt ──
-            // One per turn, as Codex sends them. The input box keeps what
-            // is being typed, with its pastes and images.
-            let mut draft = None;
-            if self.tui_state == TuiState::Idle
-                && self.pending_command.is_none()
-                && matches!(self.prompt_mode, PromptMode::Chat)
-                && let Some(message) = self.queued.next()
-            {
-                let icon = crate::mode::icon(self.mode);
-                self.scroll_buffer.push(Line::from(vec![
-                    Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
-                    Span::raw(message.text.clone()),
-                ]));
-                draft = Some((
-                    std::mem::replace(&mut self.pastes.list, message.pastes),
-                    std::mem::replace(&mut self.pasted_images, message.images),
-                ));
-                self.pending_command = Some(message.text);
+    /// Redraw, then wait for keyboard input or the host's messages.
+    async fn wait_idle(
+        &mut self,
+        cmd_tx: &mpsc::Sender<crate::inference::TurnCommand>,
+        cmd_rx: &mut mpsc::Receiver<crate::inference::TurnCommand>,
+    ) -> Result<()> {
+        self.show_next_request();
+        // The host answered an `@` search: the dropdown shows it.
+        if self.file_search.take_fresh() {
+            self.refresh_mention_menu();
+        }
+        // The host answered the `/resume` picker's search.
+        if let Some((term, found)) = self.session_search.take_fresh() {
+            self.show_found_sessions(&term, found);
+        }
+        // Redraw viewport (resize if textarea grew/shrank)
+        self.draw()?;
+
+        // ── Idle: wait for keyboard input or bg-agent activity ──
+        //
+        // The optional paste-burst flush arm (#1186) only races the
+        // event branch when a non-bracketed paste is currently being
+        // accumulated. The `if` guard makes the branch disabled when
+        // there's no pending burst, so we don't churn timers in the
+        // common case (idle waiting for the user). When a burst IS
+        // active and the user stops typing, the timer fires and we
+        // commit the buffered text into the textarea as one insert.
+        tokio::select! {
+            Some(Ok(ev)) = self.crossterm_events.next() => {
+                self.handle_idle_event(ev).await?;
             }
-
-            // ── Dispatch pending commands ────────────────────
-            if self.tui_state == TuiState::Idle
-                && let Some(raw) = self.pending_command.take()
+            // The host's messages while idle, a set-aside one first.
+            message = host_messages::next_host_event(&mut self.client, &mut self.held),
+                if !self.offline =>
             {
-                // Offline: a prompt reconnects first; a command such as
-                // /quit needs no server. Still offline, the prompt goes
-                // back to the input box.
-                if self.offline && !raw.trim_start().starts_with('/') {
+                // The host is gone: the shared server stopped or the
+                // connection broke. Reconnect, as Codex's TUI does, and
+                // follow a turn the server kept running.
+                let Some(message) = message else {
                     if let Some(turn_id) = self.reconnect().await {
                         self.run_inference_turn(
                             TurnRequest::Watch {
@@ -952,125 +1220,41 @@ impl TuiContext {
                         )
                         .await?;
                     }
-                    if self.offline || self.should_quit {
-                        self.textarea.set_text_clearing_elements(&raw);
-                        if let Some((pastes, images)) = draft.take() {
-                            self.pastes.list.extend(pastes);
-                            self.pasted_images.extend(images);
-                        }
-                        continue;
-                    }
+                    return Ok(());
+                };
+                // A turn the host started by itself, on the session's
+                // goal: follow it as one of ours.
+                if let Some(turn_id) = host_messages::turn_started(&message, &self.session.id) {
+                    let turn_id = turn_id.to_string();
+                    self.run_inference_turn(
+                        TurnRequest::Watch {
+                            turn_id,
+                            waiting: Vec::new(),
+                        },
+                        cmd_tx,
+                        cmd_rx,
+                    )
+                    .await?;
+                    return Ok(());
                 }
-                let outcome = self.dispatch_command(&raw).await;
-                if let Some((pastes, images)) = draft.take() {
-                    self.pastes.list.extend(pastes);
-                    self.pasted_images.extend(images);
-                }
-                match outcome {
-                    CommandOutcome::NoInput => {}
-                    CommandOutcome::Handled => continue,
-                    CommandOutcome::Quit => {
-                        self.should_quit = true;
-                        continue;
-                    }
-                    CommandOutcome::StartInference(input) => {
-                        self.run_inference_turn(TurnRequest::Prompt(input), cmd_tx, cmd_rx)
-                            .await?;
-                        continue;
-                    }
-                    CommandOutcome::Review(target) => {
-                        self.run_inference_turn(TurnRequest::Review(target), cmd_tx, cmd_rx)
-                            .await?;
-                        continue;
-                    }
-                    CommandOutcome::Compact => {
-                        self.run_inference_turn(TurnRequest::Compact, cmd_tx, cmd_rx)
-                            .await?;
-                        continue;
-                    }
-                }
+                self.absorb_idle_message(message);
             }
-
-            self.show_next_request();
-            // The host answered an `@` search: the dropdown shows it.
-            if self.file_search.take_fresh() {
-                self.refresh_mention_menu();
+            // #1354: bg-activity overlay self-perpetuating tick.
+            // `TuiContext::draw()` calls `schedule_frame_in(1 s)`
+            // whenever there's non-terminal bg work, so this arm
+            // wakes the loop on each tick \u2014 the loop iterates,
+            // calls `draw()` again at the top, and the cycle
+            // continues until work drains. Without this arm the
+            // notification would queue with no consumer and the
+            // pill freezes between engine events / keystrokes.
+            Some(()) = self.draw_rx.recv() => {
+                // No body needed: redraw happens via `self.draw()?`
+                // at the top of the next loop iteration.
             }
-            // The host answered the `/resume` picker's search.
-            if let Some((term, found)) = self.session_search.take_fresh() {
-                self.show_found_sessions(&term, found);
-            }
-            // Redraw viewport (resize if textarea grew/shrank)
-            self.draw()?;
-
-            // ── Idle: wait for keyboard input or bg-agent activity ──
-            //
-            // The optional paste-burst flush arm (#1186) only races the
-            // event branch when a non-bracketed paste is currently being
-            // accumulated. The `if` guard makes the branch disabled when
-            // there's no pending burst, so we don't churn timers in the
-            // common case (idle waiting for the user). When a burst IS
-            // active and the user stops typing, the timer fires and we
-            // commit the buffered text into the textarea as one insert.
-            tokio::select! {
-                Some(Ok(ev)) = self.crossterm_events.next() => {
-                    self.handle_idle_event(ev).await?;
-                }
-                // The host's messages while idle, a set-aside one first.
-                message = host_messages::next_host_event(&mut self.client, &mut self.held),
-                    if !self.offline =>
-                {
-                    // The host is gone: the shared server stopped or the
-                    // connection broke. Reconnect, as Codex's TUI does, and
-                    // follow a turn the server kept running.
-                    let Some(message) = message else {
-                        if let Some(turn_id) = self.reconnect().await {
-                            self.run_inference_turn(
-                                TurnRequest::Watch {
-                                    turn_id,
-                                    waiting: Vec::new(),
-                                },
-                                cmd_tx,
-                                cmd_rx,
-                            )
-                            .await?;
-                        }
-                        continue;
-                    };
-                    // A turn the host started by itself, on the session's
-                    // goal: follow it as one of ours.
-                    if let Some(turn_id) = host_messages::turn_started(&message, &self.session.id) {
-                        let turn_id = turn_id.to_string();
-                        self.run_inference_turn(
-                            TurnRequest::Watch {
-                                turn_id,
-                                waiting: Vec::new(),
-                            },
-                            cmd_tx,
-                            cmd_rx,
-                        )
-                        .await?;
-                        continue;
-                    }
-                    self.absorb_idle_message(message);
-                }
-                // #1354: bg-activity overlay self-perpetuating tick.
-                // `TuiContext::draw()` calls `schedule_frame_in(1 s)`
-                // whenever there's non-terminal bg work, so this arm
-                // wakes the loop on each tick \u2014 the loop iterates,
-                // calls `draw()` again at the top, and the cycle
-                // continues until work drains. Without this arm the
-                // notification would queue with no consumer and the
-                // pill freezes between engine events / keystrokes.
-                Some(()) = self.draw_rx.recv() => {
-                    // No body needed: redraw happens via `self.draw()?`
-                    // at the top of the next loop iteration.
-                }
-                _ = tokio::time::sleep(
-                    crate::composer::paste_burst::PasteBurst::recommended_flush_delay(),
-                ), if self.paste_burst.is_active() => {
-                    self.flush_paste_burst_if_due();
-                }
+            _ = tokio::time::sleep(
+                crate::composer::paste_burst::PasteBurst::recommended_flush_delay(),
+            ), if self.paste_burst.is_active() => {
+                self.flush_paste_burst_if_due();
             }
         }
         Ok(())
@@ -1106,6 +1290,33 @@ impl TuiContext {
     }
 
     async fn dispatch_slash(&mut self, input: &str) -> CommandOutcome {
+        if let Some(outcome) = self.dispatch_session_slash(input).await {
+            return outcome;
+        }
+        if let Some(outcome) = self.dispatch_settings_slash(input).await {
+            return outcome;
+        }
+
+        let action = tui_commands::handle_slash_command(
+            &mut self.scroll_buffer,
+            input,
+            &mut self.session,
+            (&mut self.mode, &self.sandbox),
+            &mut self.renderer,
+            &self.project_root,
+            &mut self.pending_command,
+            &mut self.menu,
+            &mut self.child_activity,
+            &self.client,
+        )
+        .await;
+
+        self.finish_slash(action).await
+    }
+
+    /// The slash commands that edit the composer or work on the session:
+    /// `/vim` to `/status`. `Some` when one took the input.
+    async fn dispatch_session_slash(&mut self, input: &str) -> Option<CommandOutcome> {
         if input.trim() == "/vim" {
             // Toggle vim-mode editing on the textarea (PR 3 of #1178).
             // The textarea owns the mode flag; we just flip it and emit
@@ -1124,30 +1335,30 @@ impl TuiContext {
                 msg,
                 Style::default().fg(Color::Cyan),
             )));
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/model" {
             self.open_model_picker().await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if matches!(input.trim(), "/new" | "/clear") {
             self.start_new_session().await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/fork" {
             self.fork_session().await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/archive" {
             self.ask_archive();
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if let Some(arg) = input
             .trim()
             .strip_prefix("/review")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            return self.enter_review(arg).await;
+            return Some(self.enter_review(arg).await);
         }
         if let Some(question) = ["/side", "/btw"].iter().find_map(|command| {
             input
@@ -1155,12 +1366,18 @@ impl TuiContext {
                 .strip_prefix(command)
                 .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         }) {
-            return self.enter_side(question, None).await;
+            return Some(self.enter_side(question, None).await);
         }
         if input.trim() == "/status" {
             self.show_status().await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
+        None
+    }
+
+    /// The slash commands on the goal, the project, the provider, MCP and the
+    /// session picker: `/goal` to `/resume`. `Some` when one took the input.
+    async fn dispatch_settings_slash(&mut self, input: &str) -> Option<CommandOutcome> {
         if let Some(arg) = input
             .trim()
             .strip_prefix("/goal")
@@ -1173,7 +1390,7 @@ impl TuiContext {
                 &mut self.scroll_buffer,
             )
             .await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if let Some(name) = input
             .trim()
@@ -1181,7 +1398,7 @@ impl TuiContext {
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
             self.rename_session(name).await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if let Some(count) = input
             .trim()
@@ -1189,21 +1406,21 @@ impl TuiContext {
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
             self.rewind_session(count).await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/init" {
-            return self.init_project();
+            return Some(self.init_project());
         }
         if let Some(prompt) = input
             .trim()
             .strip_prefix("/plan")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            return self.enter_plan(prompt.trim()).await;
+            return Some(self.enter_plan(prompt.trim()).await);
         }
         if input.trim() == "/provider" {
             self.open_provider_picker();
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if let Some(arg) = input.trim().strip_prefix("/provider ") {
             let arg = arg.trim();
@@ -1216,7 +1433,7 @@ impl TuiContext {
             } else {
                 self.start_provider_wizard(arg);
             }
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if let Some(arg) = input
             .trim()
@@ -1224,27 +1441,17 @@ impl TuiContext {
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
             self.handle_mcp(arg.trim()).await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/resume" {
             self.open_session_picker().await;
-            return CommandOutcome::Handled;
+            return Some(CommandOutcome::Handled);
         }
+        None
+    }
 
-        let action = tui_commands::handle_slash_command(
-            &mut self.scroll_buffer,
-            input,
-            &mut self.session,
-            (&mut self.mode, &self.sandbox),
-            &mut self.renderer,
-            &self.project_root,
-            &mut self.pending_command,
-            &mut self.menu,
-            &mut self.child_activity,
-            &self.client,
-        )
-        .await;
-
+    /// What the TUI does for the action a slash command asked for.
+    async fn finish_slash(&mut self, action: SlashAction) -> CommandOutcome {
         match action {
             SlashAction::Continue => {
                 self.reinit_after_slash().await;

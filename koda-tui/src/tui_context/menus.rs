@@ -556,74 +556,81 @@ impl TuiContext {
 
     // ── Menu navigation ───────────────────────────────────────
 
-    pub(crate) async fn handle_menu_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-    ) -> Option<bool> {
-        // History search: intercept ALL keys while search overlay is open.
-        if let MenuContent::HistorySearch {
+    /// History search: intercept ALL keys while the search overlay is open.
+    fn handle_history_search_key(&mut self, key: crossterm::event::KeyEvent) -> Option<bool> {
+        let MenuContent::HistorySearch {
             query,
             matches,
             selected,
         } = &mut self.menu
-        {
-            match (key.code, key.modifiers) {
-                // Ctrl+R → older match (down the list)
-                (KeyCode::Char('r'), m) if m.contains(KeyModifiers::CONTROL) => {
-                    if *selected + 1 < matches.len() {
-                        *selected += 1;
-                    }
+        else {
+            return None;
+        };
+        match (key.code, key.modifiers) {
+            // Ctrl+R → older match (down the list)
+            (KeyCode::Char('r'), m) if m.contains(KeyModifiers::CONTROL) => {
+                if *selected + 1 < matches.len() {
+                    *selected += 1;
                 }
-                // Ctrl+S → newer match (up the list)
-                (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
-                }
-                // Arrow keys to navigate
-                (KeyCode::Up, _) => {
-                    if *selected + 1 < matches.len() {
-                        *selected += 1;
-                    }
-                }
-                (KeyCode::Down, _) => {
-                    if *selected > 0 {
-                        *selected -= 1;
-                    }
-                }
-                // Printable char → extend query
-                (KeyCode::Char(c), m)
-                    if !m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::ALT) =>
-                {
-                    query.push(c);
-                    let new_matches =
-                        history_search_matches(&self.history, &self.history_pastes, query);
-                    *selected = 0;
-                    *matches = new_matches;
-                }
-                // Backspace → shrink query
-                (KeyCode::Backspace, _) => {
-                    query.pop();
-                    let new_matches =
-                        history_search_matches(&self.history, &self.history_pastes, query);
-                    *selected = 0;
-                    *matches = new_matches;
-                }
-                // Enter → accept (textarea already shows the match)
-                (KeyCode::Enter, _) => {
-                    self.menu = MenuContent::None;
-                    return Some(true);
-                }
-                // Esc / Ctrl+G → cancel, clear textarea
-                (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
-                    self.menu = MenuContent::None;
-                    self.textarea.set_text_clearing_elements("");
-                    return Some(true);
-                }
-                _ => return Some(true), // consume everything else
             }
-            self.sync_search_textarea();
-            return Some(true);
+            // Ctrl+S → newer match (up the list)
+            (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            // Arrow keys to navigate
+            (KeyCode::Up, _) => {
+                if *selected + 1 < matches.len() {
+                    *selected += 1;
+                }
+            }
+            (KeyCode::Down, _) => {
+                if *selected > 0 {
+                    *selected -= 1;
+                }
+            }
+            // Printable char → extend query
+            (KeyCode::Char(c), m)
+                if !m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::ALT) =>
+            {
+                query.push(c);
+                let new_matches =
+                    history_search_matches(&self.history, &self.history_pastes, query);
+                *selected = 0;
+                *matches = new_matches;
+            }
+            // Backspace → shrink query
+            (KeyCode::Backspace, _) => {
+                query.pop();
+                let new_matches =
+                    history_search_matches(&self.history, &self.history_pastes, query);
+                *selected = 0;
+                *matches = new_matches;
+            }
+            // Enter → accept (textarea already shows the match)
+            (KeyCode::Enter, _) => {
+                self.menu = MenuContent::None;
+                return Some(true);
+            }
+            // Esc / Ctrl+G → cancel, clear textarea
+            (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
+                self.menu = MenuContent::None;
+                self.textarea.set_text_clearing_elements("");
+                return Some(true);
+            }
+            _ => return Some(true), // consume everything else
+        }
+        self.sync_search_textarea();
+        Some(true)
+    }
+
+    pub(crate) async fn handle_menu_key(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+    ) -> Option<bool> {
+        if matches!(self.menu, MenuContent::HistorySearch { .. }) {
+            return self.handle_history_search_key(key);
         }
 
         // Shortcuts overlay (#1194 / #1195): the keybinding cheat-sheet
@@ -774,50 +781,12 @@ impl TuiContext {
                     self.change_model(&choice, ModelScope::Default).await;
                 }
             }
-            MenuContent::Provider(dd) => {
-                let picked = dd
-                    .selected_item()
-                    .and_then(|item| self.providers.find(&item.key))
-                    .cloned();
-                if let Some(provider) = picked {
-                    if provider.requires_api_key && !provider.has_api_key {
-                        // Need API key first — enter wizard
-                        self.start_provider_wizard(&provider.id);
-                    } else {
-                        // Key is set (or not needed) — list models from this provider
-                        self.open_provider_model_list(provider).await;
-                    }
-                }
+            MenuContent::Provider(_) => {
+                self.select_provider_item().await;
                 return;
             }
-            MenuContent::Key(dd) => {
-                if dd
-                    .selected_item()
-                    .is_some_and(|item| item.key == WEB_SEARCH_KEY_ITEM)
-                {
-                    // Asked again: the item only knows the name.
-                    if let Some(key) = super::settings::web_search_key(&self.client).await {
-                        self.start_web_search_key(key);
-                    }
-                    return;
-                }
-                let picked = dd
-                    .selected_item()
-                    .and_then(|item| self.providers.find(&item.key))
-                    .cloned();
-                if let Some(provider) = picked {
-                    let label = if provider.has_api_key {
-                        format!("API key for {} (Enter to keep current)", provider.id)
-                    } else {
-                        format!("API key for {}", provider.id)
-                    };
-                    self.menu = MenuContent::WizardTrail(vec![("Key".into(), provider.id.clone())]);
-                    // PR 6 of #1178: second API-key entry path (re-enter
-                    // an existing key from the /key picker). Also masked.
-                    self.prompt_mode = PromptMode::WizardInput { label, mask: true };
-                    self.provider_wizard = Some(ProviderWizard::ApiKeyOnly { provider });
-                    self.textarea.set_text_clearing_elements("");
-                }
+            MenuContent::Key(_) => {
+                self.select_key_item().await;
                 return;
             }
             MenuContent::Feedback {
@@ -861,53 +830,8 @@ impl TuiContext {
                 }
                 return;
             }
-            MenuContent::Session(picker) => {
-                let archived = picker.is_archived();
-                if let Some(item) = picker.dropdown.selected_item() {
-                    // An archived session comes back first, as Enter on one
-                    // in Codex's picker restores it and opens it.
-                    if archived {
-                        use koda_client::protocol::session::SessionUnarchiveParams;
-                        let restored = self
-                            .client
-                            .request::<koda_client::protocol::methods::SessionUnarchive>(
-                                SessionUnarchiveParams {
-                                    session_id: item.id.clone(),
-                                },
-                            )
-                            .await;
-                        if let Err(e) = restored {
-                            crate::tui_output::err_msg(
-                                &mut self.scroll_buffer,
-                                format!("Failed to restore archived session: {e}"),
-                            );
-                            self.menu = MenuContent::None;
-                            return;
-                        }
-                    }
-                    if item.is_current {
-                        self.scroll_buffer.push(Line::styled(
-                            "  Already in this session.",
-                            Style::default().fg(Color::DarkGray),
-                        ));
-                    } else {
-                        let target_id = item.id.clone();
-                        let short = item.short_id.clone();
-                        self.session.id = target_id.clone();
-                        self.scroll_buffer.push(Line::from(vec![
-                            Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
-                            Span::raw("Resumed session "),
-                            Span::styled(short, Style::default().fg(Color::Cyan)),
-                        ]));
-                        super::show_earlier_turns(
-                            &self.client,
-                            &target_id,
-                            &mut self.renderer,
-                            &mut self.scroll_buffer,
-                        )
-                        .await;
-                    }
-                }
+            MenuContent::Session(_) => {
+                self.select_session_item().await;
             }
             MenuContent::ProviderModels(dd, provider) => {
                 if let Some(item) = dd.selected_item() {
@@ -939,6 +863,113 @@ impl TuiContext {
             | MenuContent::None => {}
         }
         self.menu = MenuContent::None;
+    }
+
+    /// Enter on a provider: its key first if it needs one, else its models.
+    async fn select_provider_item(&mut self) {
+        let MenuContent::Provider(dd) = &self.menu else {
+            return;
+        };
+        let picked = dd
+            .selected_item()
+            .and_then(|item| self.providers.find(&item.key))
+            .cloned();
+        if let Some(provider) = picked {
+            if provider.requires_api_key && !provider.has_api_key {
+                // Need API key first — enter wizard
+                self.start_provider_wizard(&provider.id);
+            } else {
+                // Key is set (or not needed) — list models from this provider
+                self.open_provider_model_list(provider).await;
+            }
+        }
+    }
+
+    /// Enter in `/key`: ask for the Brave Search key, or the provider's.
+    async fn select_key_item(&mut self) {
+        let MenuContent::Key(dd) = &self.menu else {
+            return;
+        };
+        if dd
+            .selected_item()
+            .is_some_and(|item| item.key == WEB_SEARCH_KEY_ITEM)
+        {
+            // Asked again: the item only knows the name.
+            if let Some(key) = super::settings::web_search_key(&self.client).await {
+                self.start_web_search_key(key);
+            }
+            return;
+        }
+        let picked = dd
+            .selected_item()
+            .and_then(|item| self.providers.find(&item.key))
+            .cloned();
+        if let Some(provider) = picked {
+            let label = if provider.has_api_key {
+                format!("API key for {} (Enter to keep current)", provider.id)
+            } else {
+                format!("API key for {}", provider.id)
+            };
+            self.menu = MenuContent::WizardTrail(vec![("Key".into(), provider.id.clone())]);
+            // PR 6 of #1178: second API-key entry path (re-enter
+            // an existing key from the /key picker). Also masked.
+            self.prompt_mode = PromptMode::WizardInput { label, mask: true };
+            self.provider_wizard = Some(ProviderWizard::ApiKeyOnly { provider });
+            self.textarea.set_text_clearing_elements("");
+        }
+    }
+
+    /// Enter in the `/resume` picker: restore an archived session if need be, then switch to it.
+    async fn select_session_item(&mut self) {
+        let MenuContent::Session(picker) = &self.menu else {
+            return;
+        };
+        let archived = picker.is_archived();
+        if let Some(item) = picker.dropdown.selected_item() {
+            // An archived session comes back first, as Enter on one
+            // in Codex's picker restores it and opens it.
+            if archived {
+                use koda_client::protocol::session::SessionUnarchiveParams;
+                let restored = self
+                    .client
+                    .request::<koda_client::protocol::methods::SessionUnarchive>(
+                        SessionUnarchiveParams {
+                            session_id: item.id.clone(),
+                        },
+                    )
+                    .await;
+                if let Err(e) = restored {
+                    crate::tui_output::err_msg(
+                        &mut self.scroll_buffer,
+                        format!("Failed to restore archived session: {e}"),
+                    );
+                    self.menu = MenuContent::None;
+                    return;
+                }
+            }
+            if item.is_current {
+                self.scroll_buffer.push(Line::styled(
+                    "  Already in this session.",
+                    Style::default().fg(Color::DarkGray),
+                ));
+            } else {
+                let target_id = item.id.clone();
+                let short = item.short_id.clone();
+                self.session.id = target_id.clone();
+                self.scroll_buffer.push(Line::from(vec![
+                    Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
+                    Span::raw("Resumed session "),
+                    Span::styled(short, Style::default().fg(Color::Cyan)),
+                ]));
+                super::show_earlier_turns(
+                    &self.client,
+                    &target_id,
+                    &mut self.renderer,
+                    &mut self.scroll_buffer,
+                )
+                .await;
+            }
+        }
     }
 
     /// `/key`'s Brave Search entry: ask for the key, masked.

@@ -164,135 +164,23 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     let mut plain_start = 0;
 
     while let Some(&(i, c)) = chars.peek() {
-        match c {
-            '`' => {
-                // Flush plain text before this marker
-                if i > plain_start {
-                    #[expect(
-                        clippy::string_slice,
-                        reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
-                    )]
-                    spans.push(Span::styled(text[plain_start..i].to_string(), base));
-                }
-                chars.next();
-                // Find closing backtick
-                let code_start = i + 1;
-                let mut found = false;
-                while let Some(&(j, c2)) = chars.peek() {
-                    chars.next();
-                    if c2 == '`' {
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "code_start follows an ASCII backtick and j is a char_indices offset, so both are char boundaries"
-                        )]
-                        spans.push(Span::styled(text[code_start..j].to_string(), CODE_STYLE));
-                        plain_start = j + 1;
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    // No closing backtick — treat as plain
-                    #[expect(
-                        clippy::string_slice,
-                        reason = "i is a char_indices offset, so it is a char boundary"
-                    )]
-                    spans.push(Span::styled(text[i..].to_string(), base));
-                    return spans;
-                }
-            }
+        let closed = match c {
+            '`' => render_code_span(text, base, &mut chars, &mut spans, &mut plain_start, i),
             '*' => {
                 // Check for ** (bold) or * (italic)
-                let next_char = text.get(i + 1..i + 2);
-                if next_char == Some("*") {
-                    // Bold: **text**
-                    if i > plain_start {
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
-                        )]
-                        spans.push(Span::styled(text[plain_start..i].to_string(), base));
-                    }
-                    chars.next(); // consume first *
-                    chars.next(); // consume second *
-                    let bold_start = i + 2;
-                    #[expect(
-                        clippy::string_slice,
-                        reason = "bold_start follows an ASCII \"**\" pair, so it is a char boundary"
-                    )]
-                    if let Some(end) = text[bold_start..].find("**") {
-                        let end_abs = bold_start + end;
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "bold_start and end_abs are both char boundaries: bold_start follows an ASCII pair and end_abs is a find() match of an ASCII pattern"
-                        )]
-                        spans.push(Span::styled(
-                            text[bold_start..end_abs].to_string(),
-                            base.add_modifier(Modifier::BOLD),
-                        ));
-                        // Skip past closing **
-                        plain_start = end_abs + 2;
-                        // Advance chars iterator past the closing **
-                        while let Some(&(j, _)) = chars.peek() {
-                            if j >= plain_start {
-                                break;
-                            }
-                            chars.next();
-                        }
-                    } else {
-                        // No closing ** — treat as plain
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "i is a char_indices offset, so it is a char boundary"
-                        )]
-                        spans.push(Span::styled(text[i..].to_string(), base));
-                        return spans;
-                    }
+                if text.get(i + 1..i + 2) == Some("*") {
+                    render_bold_span(text, base, &mut chars, &mut spans, &mut plain_start, i)
                 } else {
-                    // Italic: *text*
-                    if i > plain_start {
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
-                        )]
-                        spans.push(Span::styled(text[plain_start..i].to_string(), base));
-                    }
-                    chars.next(); // consume *
-                    let italic_start = i + 1;
-                    #[expect(
-                        clippy::string_slice,
-                        reason = "italic_start follows an ASCII '*', so it is a char boundary"
-                    )]
-                    if let Some(end) = text[italic_start..].find('*') {
-                        let end_abs = italic_start + end;
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "italic_start and end_abs are both char boundaries: italic_start follows an ASCII '*' and end_abs is a find() match of an ASCII pattern"
-                        )]
-                        spans.push(Span::styled(
-                            text[italic_start..end_abs].to_string(),
-                            base.add_modifier(Modifier::ITALIC),
-                        ));
-                        plain_start = end_abs + 1;
-                        while let Some(&(j, _)) = chars.peek() {
-                            if j >= plain_start {
-                                break;
-                            }
-                            chars.next();
-                        }
-                    } else {
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "i is a char_indices offset, so it is a char boundary"
-                        )]
-                        spans.push(Span::styled(text[i..].to_string(), base));
-                        return spans;
-                    }
+                    render_italic_span(text, base, &mut chars, &mut spans, &mut plain_start, i)
                 }
             }
             _ => {
                 chars.next();
+                true
             }
+        };
+        if !closed {
+            return spans;
         }
     }
 
@@ -306,6 +194,154 @@ fn render_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     }
 
     spans
+}
+
+type InlineChars<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+/// Push the plain text before the marker at `i`.
+fn flush_plain(
+    text: &str,
+    base: Style,
+    spans: &mut Vec<Span<'static>>,
+    plain_start: usize,
+    i: usize,
+) {
+    if i > plain_start {
+        #[expect(
+            clippy::string_slice,
+            reason = "plain_start and i are char_indices offsets or the index after an ASCII delimiter, so both are char boundaries"
+        )]
+        spans.push(Span::styled(text[plain_start..i].to_string(), base));
+    }
+}
+
+/// Push the rest of the text from `i` as plain: the marker there never closed.
+fn push_unclosed(text: &str, base: Style, spans: &mut Vec<Span<'static>>, i: usize) {
+    #[expect(
+        clippy::string_slice,
+        reason = "i is a char_indices offset, so it is a char boundary"
+    )]
+    spans.push(Span::styled(text[i..].to_string(), base));
+}
+
+/// The `code` span opening at the backtick at `i`. False when it never
+/// closes and the rest of the text was pushed as plain.
+fn render_code_span(
+    text: &str,
+    base: Style,
+    chars: &mut InlineChars<'_>,
+    spans: &mut Vec<Span<'static>>,
+    plain_start: &mut usize,
+    i: usize,
+) -> bool {
+    // Flush plain text before this marker
+    flush_plain(text, base, spans, *plain_start, i);
+    chars.next();
+    // Find closing backtick
+    let code_start = i + 1;
+    while let Some(&(j, c2)) = chars.peek() {
+        chars.next();
+        if c2 == '`' {
+            #[expect(
+                clippy::string_slice,
+                reason = "code_start follows an ASCII backtick and j is a char_indices offset, so both are char boundaries"
+            )]
+            spans.push(Span::styled(text[code_start..j].to_string(), CODE_STYLE));
+            *plain_start = j + 1;
+            return true;
+        }
+    }
+    // No closing backtick — treat as plain
+    push_unclosed(text, base, spans, i);
+    false
+}
+
+/// Move `chars` on to the offset `plain_start`.
+fn skip_to(chars: &mut InlineChars<'_>, plain_start: usize) {
+    while let Some(&(j, _)) = chars.peek() {
+        if j >= plain_start {
+            break;
+        }
+        chars.next();
+    }
+}
+
+/// The **bold** span opening at the `**` at `i`. False when it never closes
+/// and the rest of the text was pushed as plain.
+fn render_bold_span(
+    text: &str,
+    base: Style,
+    chars: &mut InlineChars<'_>,
+    spans: &mut Vec<Span<'static>>,
+    plain_start: &mut usize,
+    i: usize,
+) -> bool {
+    // Bold: **text**
+    flush_plain(text, base, spans, *plain_start, i);
+    chars.next(); // consume first *
+    chars.next(); // consume second *
+    let bold_start = i + 2;
+    #[expect(
+        clippy::string_slice,
+        reason = "bold_start follows an ASCII \"**\" pair, so it is a char boundary"
+    )]
+    if let Some(end) = text[bold_start..].find("**") {
+        let end_abs = bold_start + end;
+        #[expect(
+            clippy::string_slice,
+            reason = "bold_start and end_abs are both char boundaries: bold_start follows an ASCII pair and end_abs is a find() match of an ASCII pattern"
+        )]
+        spans.push(Span::styled(
+            text[bold_start..end_abs].to_string(),
+            base.add_modifier(Modifier::BOLD),
+        ));
+        // Skip past closing **
+        *plain_start = end_abs + 2;
+        // Advance chars iterator past the closing **
+        skip_to(chars, *plain_start);
+        true
+    } else {
+        // No closing ** — treat as plain
+        push_unclosed(text, base, spans, i);
+        false
+    }
+}
+
+/// The *italic* span opening at the `*` at `i`. False when it never closes
+/// and the rest of the text was pushed as plain.
+fn render_italic_span(
+    text: &str,
+    base: Style,
+    chars: &mut InlineChars<'_>,
+    spans: &mut Vec<Span<'static>>,
+    plain_start: &mut usize,
+    i: usize,
+) -> bool {
+    // Italic: *text*
+    flush_plain(text, base, spans, *plain_start, i);
+    chars.next(); // consume *
+    let italic_start = i + 1;
+    #[expect(
+        clippy::string_slice,
+        reason = "italic_start follows an ASCII '*', so it is a char boundary"
+    )]
+    if let Some(end) = text[italic_start..].find('*') {
+        let end_abs = italic_start + end;
+        #[expect(
+            clippy::string_slice,
+            reason = "italic_start and end_abs are both char boundaries: italic_start follows an ASCII '*' and end_abs is a find() match of an ASCII pattern"
+        )]
+        spans.push(Span::styled(
+            text[italic_start..end_abs].to_string(),
+            base.add_modifier(Modifier::ITALIC),
+        ));
+        *plain_start = end_abs + 1;
+        skip_to(chars, *plain_start);
+        true
+    } else {
+        push_unclosed(text, base, spans, i);
+        false
+    }
 }
 
 // ── Helpers ─────────────────────────────────────────────────

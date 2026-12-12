@@ -785,116 +785,9 @@ impl TuiRenderer {
                 self.working.set(Step::Writing);
             }
             Item::Reasoning { id, .. } if parent.is_none() => {
-                self.reasoning.insert(id.clone());
-                self.think_buf.clear();
-                self.thinking_since = started_ms;
-                self.thinking_text = false;
-                self.working.set(Step::Thinking);
-                let thinking = buffer.new_item();
-                self.thinking_item = Some(thinking);
-                buffer.push_in(
-                    Line::from(vec![
-                        Span::raw("  "),
-                        Span::styled("\u{1f4ad} Thinking...", DIM),
-                    ]),
-                    Fold::Full,
-                    Some(thinking),
-                );
+                self.thinking_started(id, started_ms, buffer);
             }
-            Item::ToolCall {
-                id,
-                tool,
-                arguments,
-                effect,
-                command_actions,
-                ..
-            } => {
-                // Another of the session's own calls is open: this one's
-                // header waits for its result.
-                let another_open =
-                    parent.is_none() && self.calls.values().any(|call| call.parent.is_none());
-                // The session's own lookups fold into a row, and its plan
-                // updates into the plan panel; anything else ends the row.
-                let mut group = None;
-                let mut quiet = false;
-                // The item its lines open and close with: a sub-agent's
-                // call goes with the sub-agent, a lookup with its row, any
-                // other call on its own.
-                let mut line_item = parent
-                    .and_then(|parent| self.agents.get(parent))
-                    .map(|run| run.item);
-                if parent.is_none() {
-                    self.stats.calls += 1;
-                    self.working
-                        .call_started(id, tool, arguments, command_actions);
-                    if let Some(lookups) = lookup(tool, *effect, command_actions) {
-                        let index = self.join_group(&lookups, buffer);
-                        line_item = Some(self.groups[index].row);
-                        group = Some(index);
-                        quiet = true;
-                    } else if tool == "TodoWrite" || tool == WRAP_UP {
-                        // `WrapUp` is drawn under the turn once it ends.
-                        quiet = true;
-                    } else {
-                        self.break_run(buffer);
-                        line_item = Some(buffer.new_item());
-                    }
-                }
-                self.calls.insert(
-                    id.clone(),
-                    Call {
-                        arguments: arguments.clone(),
-                        effect: *effect,
-                        parent: parent.map(str::to_string),
-                        stream_start: None,
-                        header: None,
-                        quiet,
-                        group,
-                        item: line_item,
-                    },
-                );
-                if tool == "InvokeAgent"
-                    && let Some(item) = line_item
-                {
-                    self.agents.insert(
-                        id.clone(),
-                        AgentRun {
-                            started_ms,
-                            calls: (!self.replaying).then_some(0),
-                            item,
-                        },
-                    );
-                }
-                match parent {
-                    // A sub-agent's call is in the full view only, as Claude
-                    // Code lists a sub-agent's calls when expanded; the
-                    // overlay shows the latest while it runs.
-                    Some(parent) => {
-                        if let Some(calls) = self
-                            .agents
-                            .get_mut(parent)
-                            .and_then(|run| run.calls.as_mut())
-                        {
-                            *calls += 1;
-                        }
-                        let line =
-                            crate::tool_header::build_header_line("  ", tool, arguments, *effect);
-                        buffer.push_in(line, Fold::Full, line_item);
-                    }
-                    None => {
-                        let line =
-                            crate::tool_header::build_header_line("", tool, arguments, *effect);
-                        let fold = if quiet { Fold::Full } else { Fold::Always };
-                        if another_open {
-                            if let Some(call) = self.calls.get_mut(id) {
-                                call.header = Some(line);
-                            }
-                        } else {
-                            buffer.push_in(line, fold, line_item);
-                        }
-                    }
-                }
-            }
+            Item::ToolCall { .. } => self.tool_call_started(parent, item, started_ms, buffer),
             item @ Item::ContextCompaction { .. } => {
                 if let Some(line) = protocol_text::compaction_started(item) {
                     self.break_run(buffer);
@@ -904,22 +797,7 @@ impl TuiRenderer {
             // A review: its banner, and its reviewer's calls folded under
             // it, as a sub-agent's are under its call.
             Item::EnteredReviewMode { id, review } => {
-                self.break_run(buffer);
-                let item = buffer.new_item();
-                buffer.push_in(
-                    crate::tui_context::review::banner(review),
-                    Fold::Always,
-                    Some(item),
-                );
-                self.agents.insert(
-                    id.clone(),
-                    AgentRun {
-                        started_ms,
-                        calls: Some(0),
-                        item,
-                    },
-                );
-                self.review = Some((id.clone(), review.clone()));
+                self.review_started(id, review, started_ms, buffer);
             }
             _ => {}
         }
@@ -958,33 +836,7 @@ impl TuiRenderer {
                 self.working.set(Step::Working);
             }
             Item::Reasoning { id, .. } if self.reasoning.remove(id) => {
-                if !self.think_buf.is_empty() {
-                    let rest = std::mem::take(&mut self.think_buf);
-                    self.thinking_text |= !rest.trim().is_empty();
-                    buffer.push_in(thinking_line(rest), Fold::Full, self.thinking_item);
-                }
-                // Its stub waits for what comes next. Thoughts one after
-                // another add up to one, which opens to all their text.
-                let ms = self
-                    .thinking_since
-                    .take()
-                    .zip(completed_ms)
-                    .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
-                let item = self
-                    .thinking_item
-                    .take()
-                    .unwrap_or_else(|| buffer.new_item());
-                if let Some(earlier) = &self.thought {
-                    buffer.retag(item, earlier.item);
-                }
-                let thought = self.thought.get_or_insert(Thought {
-                    ms: Some(0),
-                    text: false,
-                    item,
-                });
-                thought.ms = thought.ms.zip(ms).map(|(a, b)| a + b);
-                thought.text |= self.thinking_text;
-                self.working.set(Step::Working);
+                self.thinking_done(completed_ms, buffer);
             }
             item @ Item::ContextCompaction { .. } => {
                 if let Some(line) = protocol_text::compaction_done(item) {
@@ -994,94 +846,291 @@ impl TuiRenderer {
             }
             // The review ended: what its reviewer did, then its findings,
             // which are the turn's answer.
-            Item::ExitedReviewMode { review, .. } => {
-                let (entered, label) = self.review.take().unwrap_or_default();
-                self.break_run(buffer);
-                if let Some(run) = self.agents.remove(&entered) {
-                    let ms = run
-                        .started_ms
-                        .zip(completed_ms)
-                        .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
-                    buffer.push_in(
-                        agent_summary(run.calls, ms, false),
-                        Fold::Always,
-                        Some(run.item),
-                    );
-                }
-                let start = buffer.next_seq();
-                for line in crate::tui_context::review::findings_lines(&label, review, &self.root) {
-                    tui_output::emit_line(buffer, line);
-                }
-                self.answer = Some((start, buffer.next_seq()));
-                self.replies.push(review.clone());
-                self.review_drawn = true;
-            }
-            Item::ToolCall {
-                id,
-                tool,
-                status,
-                output,
-                detail,
-                changes,
-                ..
-            } => {
-                let mut call = self.calls.remove(id);
-                let changes_shown = self.changes_shown.remove(id);
-                let failed = *status == ToolCallStatus::Failed;
-                if parent.is_none() && tool == WRAP_UP && *status == ToolCallStatus::Completed {
-                    self.next_step = call.as_ref().map(|call| call.arguments.clone());
-                }
-                if parent.is_none() {
-                    self.working.call_ended(id);
-                    if *status == ToolCallStatus::Completed {
-                        self.stats.count_changes(changes);
-                    }
-                }
-                if let Some(index) = call.as_ref().and_then(|call| call.group) {
-                    self.leave_group(index, failed, buffer);
-                }
-                // A header held back while another call ran goes first.
-                if let Some(call) = call.as_mut()
-                    && let Some(header) = call.header.take()
-                {
-                    buffer.push_in(header, call.fold(), call.item);
-                }
-                // What happened to it, as both peers show a declined call:
-                // what the model was told says which it was.
-                if *status == ToolCallStatus::Declined {
-                    let what = detail.as_deref().unwrap_or(tool);
-                    let outcome = protocol_text::declined(output.as_deref().unwrap_or(""));
-                    // The diff, unless the approval drew it already, as when
-                    // the turn is replayed.
-                    let diff = (!changes_shown).then_some(changes.as_slice());
-                    self.break_run(buffer);
-                    declined_lines(outcome, what, diff, buffer);
-                    return;
-                }
-                // A sub-agent's results aren't shown: its answer is.
-                if parent.is_some() {
-                    return;
-                }
-                if !(failed || *status == ToolCallStatus::Completed) {
-                    return;
-                }
-                if let Some(run) = self.agents.remove(id) {
-                    let ms = run
-                        .started_ms
-                        .zip(completed_ms)
-                        .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
-                    self.break_run(buffer);
-                    buffer.push_in(
-                        agent_summary(run.calls, ms, failed),
-                        Fold::Always,
-                        Some(run.item),
-                    );
-                }
-                let output = output.as_deref().unwrap_or("");
-                self.result(tool, call, output, failed, changes_shown, buffer);
-            }
+            Item::ExitedReviewMode { review, .. } => self.review_done(review, completed_ms, buffer),
+            Item::ToolCall { .. } => self.tool_call_completed(parent, item, completed_ms, buffer),
             _ => {}
         }
+    }
+
+    /// A thought begins: its stub, and what the working line says.
+    fn thinking_started(&mut self, id: &str, started_ms: Option<i64>, buffer: &mut ScrollBuffer) {
+        self.reasoning.insert(id.to_string());
+        self.think_buf.clear();
+        self.thinking_since = started_ms;
+        self.thinking_text = false;
+        self.working.set(Step::Thinking);
+        let thinking = buffer.new_item();
+        self.thinking_item = Some(thinking);
+        buffer.push_in(
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled("\u{1f4ad} Thinking...", DIM),
+            ]),
+            Fold::Full,
+            Some(thinking),
+        );
+    }
+
+    /// A tool call begins: its bookkeeping, and its header unless another call
+    /// holds the screen.
+    fn tool_call_started(
+        &mut self,
+        parent: Option<&str>,
+        item: &Item,
+        started_ms: Option<i64>,
+        buffer: &mut ScrollBuffer,
+    ) {
+        let Item::ToolCall {
+            id,
+            tool,
+            arguments,
+            effect,
+            command_actions,
+            ..
+        } = item
+        else {
+            return;
+        };
+        // Another of the session's own calls is open: this one's
+        // header waits for its result.
+        let another_open =
+            parent.is_none() && self.calls.values().any(|call| call.parent.is_none());
+        // The session's own lookups fold into a row, and its plan
+        // updates into the plan panel; anything else ends the row.
+        let mut group = None;
+        let mut quiet = false;
+        // The item its lines open and close with: a sub-agent's
+        // call goes with the sub-agent, a lookup with its row, any
+        // other call on its own.
+        let mut line_item = parent
+            .and_then(|parent| self.agents.get(parent))
+            .map(|run| run.item);
+        if parent.is_none() {
+            self.stats.calls += 1;
+            self.working
+                .call_started(id, tool, arguments, command_actions);
+            if let Some(lookups) = lookup(tool, *effect, command_actions) {
+                let index = self.join_group(&lookups, buffer);
+                line_item = Some(self.groups[index].row);
+                group = Some(index);
+                quiet = true;
+            } else if tool == "TodoWrite" || tool == WRAP_UP {
+                // `WrapUp` is drawn under the turn once it ends.
+                quiet = true;
+            } else {
+                self.break_run(buffer);
+                line_item = Some(buffer.new_item());
+            }
+        }
+        self.calls.insert(
+            id.clone(),
+            Call {
+                arguments: arguments.clone(),
+                effect: *effect,
+                parent: parent.map(str::to_string),
+                stream_start: None,
+                header: None,
+                quiet,
+                group,
+                item: line_item,
+            },
+        );
+        if tool == "InvokeAgent"
+            && let Some(item) = line_item
+        {
+            self.agents.insert(
+                id.clone(),
+                AgentRun {
+                    started_ms,
+                    calls: (!self.replaying).then_some(0),
+                    item,
+                },
+            );
+        }
+        match parent {
+            // A sub-agent's call is in the full view only, as Claude
+            // Code lists a sub-agent's calls when expanded; the
+            // overlay shows the latest while it runs.
+            Some(parent) => {
+                if let Some(calls) = self
+                    .agents
+                    .get_mut(parent)
+                    .and_then(|run| run.calls.as_mut())
+                {
+                    *calls += 1;
+                }
+                let line = crate::tool_header::build_header_line("  ", tool, arguments, *effect);
+                buffer.push_in(line, Fold::Full, line_item);
+            }
+            None => {
+                let line = crate::tool_header::build_header_line("", tool, arguments, *effect);
+                let fold = if quiet { Fold::Full } else { Fold::Always };
+                if another_open {
+                    if let Some(call) = self.calls.get_mut(id) {
+                        call.header = Some(line);
+                    }
+                } else {
+                    buffer.push_in(line, fold, line_item);
+                }
+            }
+        }
+    }
+
+    /// A review begins: its banner, with its reviewer's calls folded under it.
+    fn review_started(
+        &mut self,
+        id: &str,
+        review: &str,
+        started_ms: Option<i64>,
+        buffer: &mut ScrollBuffer,
+    ) {
+        self.break_run(buffer);
+        let item = buffer.new_item();
+        buffer.push_in(
+            crate::tui_context::review::banner(review),
+            Fold::Always,
+            Some(item),
+        );
+        self.agents.insert(
+            id.to_string(),
+            AgentRun {
+                started_ms,
+                calls: Some(0),
+                item,
+            },
+        );
+        self.review = Some((id.to_string(), review.to_string()));
+    }
+
+    /// A thought ends: its text, and its time added to the thoughts before it.
+    fn thinking_done(&mut self, completed_ms: Option<i64>, buffer: &mut ScrollBuffer) {
+        if !self.think_buf.is_empty() {
+            let rest = std::mem::take(&mut self.think_buf);
+            self.thinking_text |= !rest.trim().is_empty();
+            buffer.push_in(thinking_line(rest), Fold::Full, self.thinking_item);
+        }
+        // Its stub waits for what comes next. Thoughts one after
+        // another add up to one, which opens to all their text.
+        let ms = self
+            .thinking_since
+            .take()
+            .zip(completed_ms)
+            .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
+        let item = self
+            .thinking_item
+            .take()
+            .unwrap_or_else(|| buffer.new_item());
+        if let Some(earlier) = &self.thought {
+            buffer.retag(item, earlier.item);
+        }
+        let thought = self.thought.get_or_insert(Thought {
+            ms: Some(0),
+            text: false,
+            item,
+        });
+        thought.ms = thought.ms.zip(ms).map(|(a, b)| a + b);
+        thought.text |= self.thinking_text;
+        self.working.set(Step::Working);
+    }
+
+    /// A review ends: what its reviewer did, then its findings.
+    fn review_done(&mut self, review: &str, completed_ms: Option<i64>, buffer: &mut ScrollBuffer) {
+        let (entered, label) = self.review.take().unwrap_or_default();
+        self.break_run(buffer);
+        if let Some(run) = self.agents.remove(&entered) {
+            let ms = run
+                .started_ms
+                .zip(completed_ms)
+                .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
+            buffer.push_in(
+                agent_summary(run.calls, ms, false),
+                Fold::Always,
+                Some(run.item),
+            );
+        }
+        let start = buffer.next_seq();
+        for line in crate::tui_context::review::findings_lines(&label, review, &self.root) {
+            tui_output::emit_line(buffer, line);
+        }
+        self.answer = Some((start, buffer.next_seq()));
+        self.replies.push(review.to_string());
+        self.review_drawn = true;
+    }
+
+    /// A tool call ends: what happened to it, and its result.
+    fn tool_call_completed(
+        &mut self,
+        parent: Option<&str>,
+        item: &Item,
+        completed_ms: Option<i64>,
+        buffer: &mut ScrollBuffer,
+    ) {
+        let Item::ToolCall {
+            id,
+            tool,
+            status,
+            output,
+            detail,
+            changes,
+            ..
+        } = item
+        else {
+            return;
+        };
+        let mut call = self.calls.remove(id);
+        let changes_shown = self.changes_shown.remove(id);
+        let failed = *status == ToolCallStatus::Failed;
+        if parent.is_none() && tool == WRAP_UP && *status == ToolCallStatus::Completed {
+            self.next_step = call.as_ref().map(|call| call.arguments.clone());
+        }
+        if parent.is_none() {
+            self.working.call_ended(id);
+            if *status == ToolCallStatus::Completed {
+                self.stats.count_changes(changes);
+            }
+        }
+        if let Some(index) = call.as_ref().and_then(|call| call.group) {
+            self.leave_group(index, failed, buffer);
+        }
+        // A header held back while another call ran goes first.
+        if let Some(call) = call.as_mut()
+            && let Some(header) = call.header.take()
+        {
+            buffer.push_in(header, call.fold(), call.item);
+        }
+        // What happened to it, as both peers show a declined call:
+        // what the model was told says which it was.
+        if *status == ToolCallStatus::Declined {
+            let what = detail.as_deref().unwrap_or(tool);
+            let outcome = protocol_text::declined(output.as_deref().unwrap_or(""));
+            // The diff, unless the approval drew it already, as when
+            // the turn is replayed.
+            let diff = (!changes_shown).then_some(changes.as_slice());
+            self.break_run(buffer);
+            declined_lines(outcome, what, diff, buffer);
+            return;
+        }
+        // A sub-agent's results aren't shown: its answer is.
+        if parent.is_some() {
+            return;
+        }
+        if !(failed || *status == ToolCallStatus::Completed) {
+            return;
+        }
+        if let Some(run) = self.agents.remove(id) {
+            let ms = run
+                .started_ms
+                .zip(completed_ms)
+                .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
+            self.break_run(buffer);
+            buffer.push_in(
+                agent_summary(run.calls, ms, failed),
+                Fold::Always,
+                Some(run.item),
+            );
+        }
+        let output = output.as_deref().unwrap_or("");
+        self.result(tool, call, output, failed, changes_shown, buffer);
     }
 
     /// A finished call's output: folded in place if it streamed, otherwise
@@ -1647,6 +1696,60 @@ fn command_output(output: &str) -> Option<CommandOutput> {
     Some(CommandOutput { code, lines })
 }
 
+/// A Read's output: its summary line, then the numbered lines, which are in
+/// the full view only.
+fn read_view(
+    output: &str,
+    summary: String,
+    highlighter: Option<&mut crate::highlight::CodeHighlighter>,
+    body: Style,
+) -> Vec<(Line<'static>, Fold)> {
+    let mut lines = vec![(
+        Line::from(vec![
+            Span::styled("  \u{2514} ", TOOL_PREFIX),
+            Span::styled(summary, DIM),
+        ]),
+        Fold::Folded,
+    )];
+    lines.extend(
+        numbered_read_lines(output, highlighter, body)
+            .into_iter()
+            .map(|l| (l, Fold::Full)),
+    );
+    lines
+}
+
+/// An Edit's or Write's diff, none of it folded; a long one keeps its head and
+/// tail around a separator.
+fn diff_view(
+    output: &str,
+    render_line: &mut impl FnMut(&str) -> Line<'static>,
+) -> Vec<(Line<'static>, Fold)> {
+    use crate::truncate::{Truncated, truncate_for_display};
+
+    let mut always = |line: &str| (render_line(line), Fold::Always);
+    match truncate_for_display(output) {
+        Truncated::Full(_) => output.lines().map(always).collect(),
+        Truncated::Split {
+            head,
+            tail,
+            hidden,
+            total,
+        } => {
+            let mut lines: Vec<_> = head.iter().map(|l| always(l)).collect();
+            lines.push((
+                Line::from(vec![Span::styled(
+                    crate::truncate::separator(hidden, total),
+                    DIM,
+                )]),
+                Fold::Always,
+            ));
+            lines.extend(tail.iter().map(|l| always(l)));
+            lines
+        }
+    }
+}
+
 /// A finished tool result as the TUI shows it, each line tagged with the
 /// view it belongs to. The renderer pushes these into the buffer, for live
 /// turns and resumed ones alike, so both look alike and Ctrl+O switches
@@ -1673,8 +1776,6 @@ pub(crate) fn tool_output_view(
     file_ext: Option<&str>,
     grep_pattern: Option<&str>,
 ) -> Vec<(Line<'static>, Fold)> {
-    use crate::truncate::{Truncated, truncate_for_display};
-
     if output.is_empty() {
         return Vec::new();
     }
@@ -1698,19 +1799,7 @@ pub(crate) fn tool_output_view(
     if name == "Read"
         && let Some(summary) = read_summary(output)
     {
-        let mut lines = vec![(
-            Line::from(vec![
-                Span::styled("  \u{2514} ", TOOL_PREFIX),
-                Span::styled(summary, DIM),
-            ]),
-            Fold::Folded,
-        )];
-        lines.extend(
-            numbered_read_lines(output, highlighter.as_mut(), body)
-                .into_iter()
-                .map(|l| (l, Fold::Full)),
-        );
-        return lines;
+        return read_view(output, summary, highlighter.as_mut(), body);
     }
 
     let mut render_line = |line: &str| -> Line<'static> {
@@ -1753,24 +1842,7 @@ pub(crate) fn tool_output_view(
     };
 
     if is_diff_tool {
-        let always = |line| (line, Fold::Always);
-        return match truncate_for_display(output) {
-            Truncated::Full(_) => output.lines().map(|l| always(render_line(l))).collect(),
-            Truncated::Split {
-                head,
-                tail,
-                hidden,
-                total,
-            } => {
-                let mut lines: Vec<_> = head.iter().map(|l| always(render_line(l))).collect();
-                lines.push(always(Line::from(vec![Span::styled(
-                    crate::truncate::separator(hidden, total),
-                    DIM,
-                )])));
-                lines.extend(tail.iter().map(|l| always(render_line(l))));
-                lines
-            }
-        };
+        return diff_view(output, &mut render_line);
     }
 
     let rendered: Vec<Line<'static>> = match command_output(output).filter(|_| name == "Bash") {

@@ -108,63 +108,8 @@ impl TuiContext {
             self.flush_paste_burst_before_modified_input();
         }
 
-        // A background agent's request, while no turn runs.
-        if matches!(self.menu, MenuContent::Approval { .. }) && self.answer_idle_approval(key).await
-        {
-            return Ok(true);
-        }
-        // The panel below the prompt, as Claude Code's subagent panel: `↓`
-        // on an empty prompt with no menu open focuses it; focused, it
-        // takes `↑`/`↓`, Enter, `x` and Esc.
-        if self.menu.is_none()
-            && !self.child_activity.panel_focused()
-            && key.code == crossterm::event::KeyCode::Down
-            && key.modifiers.is_empty()
-            && self.textarea.text().is_empty()
-            && self.history_idx.is_none()
-            && self.child_activity.focus_panel()
-        {
-            return Ok(true);
-        }
-        match self.child_activity.panel_key(key) {
-            crate::child_activity::PanelKey::NotMine => {}
-            crate::child_activity::PanelKey::Handled => return Ok(true),
-            crate::child_activity::PanelKey::Open(target) => {
-                if let Some(turn_id) = self.enter_agent(target, None).await {
-                    self.follow_first = Some(turn_id);
-                }
-                return Ok(true);
-            }
-            crate::child_activity::PanelKey::Stop(target) => {
-                self.stop_target(target).await;
-                return Ok(true);
-            }
-        }
-        if !self.menu.is_none()
-            && let Some(consumed) = self.handle_menu_key(key).await
-        {
-            return Ok(consumed);
-        }
-        // F4's focus mode: one folded row opened from the keyboard.
-        if self.menu.is_none() {
-            let (w, _) = self.term_dims();
-            let h = (self.history_area_height as usize).max(1);
-            if crate::fold_keys::handle_key(&mut self.scroll_buffer, key, w, h) {
-                return Ok(true);
-            }
-        }
-
-        // Vim insert-mode Escape: route to the textarea so it transitions to
-        // NORMAL mode. Without this short-circuit, the bare-Esc match arm
-        // below (or the inference-loop's Esc-cancels-inference handler)
-        // would consume the keystroke and the textarea would stay in INSERT,
-        // making vim mode feel broken. PR 3 of #1178; the textarea owns the
-        // "is this an insert-mode Esc that I should handle?" predicate so
-        // we never need to mirror the vim_enabled/vim_mode state outside
-        // the textarea.
-        if self.textarea.should_handle_vim_insert_escape(key) {
-            self.textarea.input(key);
-            return Ok(true);
+        if let Some(handled) = self.handle_idle_key_before_match(key).await {
+            return Ok(handled);
         }
 
         match (key.code, key.modifiers) {
@@ -185,74 +130,13 @@ impl TuiContext {
                 self.history_up();
             }
             (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-                let input = self.textarea.text().to_string();
-                let trimmed = input.trim_end();
-                // ↓ on a bare `/`-prefixed token opens the slash menu instead
-                // of scrolling history — matches CC behaviour.
-                if trimmed.starts_with('/')
-                    && !trimmed.contains(' ')
-                    && let Some(dd) = crate::composer::slash_popup::from_input(
-                        &crate::composer::slash_popup::terminal_commands(),
-                        trimmed,
-                    )
-                {
-                    self.menu = MenuContent::Slash(dd);
-                    return Ok(true);
-                }
-                self.history_down();
+                self.idle_down();
             }
             (KeyCode::Esc, _) => {
-                // #1216: Esc is the *contextual* cancel — dismiss
-                // the thing you're in. Popup-Esc is already handled
-                // upstream by `handle_menu_key`, so by the time we
-                // reach this arm there's no popup. With text in the
-                // composer it clears it; otherwise there is nothing to
-                // do. Background processes keep running: `/stop` stops
-                // them, as in Codex (6f). Esc doesn't arm quit; that's
-                // Ctrl+C's job, below.
-                //
-                // Any Esc resets the quit-arm because the user is
-                // clearly steering, not asking to exit.
-                self.quit_armed_at = None;
-                if !self.textarea.text().trim().is_empty() {
-                    self.textarea.set_text_clearing_elements("");
-                    self.history_idx = None;
-                }
+                self.idle_escape();
             }
             (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
-                // #1216: Ctrl+C is the *hard interrupt* — the Unix
-                // "abort / get me out" gesture. With text in the
-                // composer it clears it; on an empty one it arms quit
-                // on the first press and confirms on a second within
-                // QUIT_ARM_WINDOW, as in Codex and Claude Code: a single
-                // Ctrl+C never silently exits. Background processes keep
-                // running until `/stop`, or until Koda exits (6f).
-                let composer_dirty = !self.textarea.text().trim().is_empty();
-                if !composer_dirty && self.side.is_some() {
-                    // In a side conversation, Ctrl+C goes back, as in Codex.
-                    self.quit_armed_at = None;
-                    self.leave_side_requested = true;
-                } else if composer_dirty {
-                    self.quit_armed_at = None;
-                    self.textarea.set_text_clearing_elements("");
-                    self.history_idx = None;
-                } else {
-                    let now = std::time::Instant::now();
-                    let confirmed = self
-                        .quit_armed_at
-                        .map(|t| now.duration_since(t) <= QUIT_ARM_WINDOW)
-                        .unwrap_or(false);
-                    if confirmed {
-                        self.should_quit = true;
-                    } else {
-                        self.quit_armed_at = Some(now);
-                        crate::tui_output::dim_msg(
-                            &mut self.scroll_buffer,
-                            "\u{26a0}  Press Ctrl+C again within 1.5s to exit (or Ctrl+D)"
-                                .to_string(),
-                        );
-                    }
-                }
+                self.idle_ctrl_c();
             }
             (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => {
                 if self.textarea.text().to_string().trim().is_empty() {
@@ -307,90 +191,242 @@ impl TuiContext {
                 self.send_mode().await;
             }
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                let current = self.textarea.text().to_string();
-                if let Some(completed) = self.completer.complete(&current).await {
-                    // Detect @-mention completion (PR 5 of #1178). The
-                    // completer's `find_last_at_token` rule matches an `@`
-                    // at start-of-input or after whitespace, and the
-                    // returned text is `"{prefix}@{path}"` with the
-                    // mention always reaching the end (no trailing space).
-                    // When that pattern fires, insert the mention as a
-                    // codex-port named element so:
-                    //   - it renders cyan (textarea.render_lines overlays
-                    //     element ranges automatically),
-                    //   - one Backspace deletes the entire path atomically
-                    //     (textarea.delete_backward snaps to atomic
-                    //     boundaries),
-                    //   - cycling Tab presses re-create the element with
-                    //     the next match (set_text_clearing_elements +
-                    //     insert_element naturally replaces the previous
-                    //     element — no manual cleanup needed).
-                    // Falls back to the plain insert_str path for slash
-                    // commands and `/model <name>` completions.
-                    if let Some(at_pos) = crate::completer::find_last_at_token(&completed) {
-                        let (prefix, mention) = completed.split_at(at_pos);
-                        self.textarea.set_text_clearing_elements(prefix);
-                        // Defensive: place cursor at end of prefix so the
-                        // mention is appended (not inserted at the textarea's
-                        // last cursor position, which `set_text_inner` only
-                        // clamps to text length — it never moves backward to
-                        // the end on its own when the previous cursor was
-                        // already inside the new shorter prefix).
-                        self.textarea.set_cursor(prefix.len());
-                        self.textarea.insert_element(mention);
-                    } else {
-                        self.textarea.set_text_clearing_elements("");
-                        self.textarea.insert_str(&completed);
-                    }
-                    self.completer.reset();
-                }
+                self.idle_tab().await;
             }
             _ => {
-                self.history_idx = None;
-                self.completer.reset();
-                if let Some(ch) = plain_char(key) {
-                    // Non-bracketed paste-burst integration (#1186, Phase A).
-                    // For plain typed chars we ask the burst detector to
-                    // either swallow them into a buffer (when a paste-shaped
-                    // burst is in progress) or pass them through unchanged.
-                    // The buffer is committed in one shot by the timer arm
-                    // in [`TuiContext::run`] once the inter-key timeout
-                    // elapses, OR immediately when a non-Char key arrives
-                    // (handled at the top of this function via
-                    // `flush_paste_burst_before_modified_input`).
-                    use crate::composer::paste_burst::CharDecision;
-                    let now = std::time::Instant::now();
-                    match self.paste_burst.on_plain_char_no_hold(now) {
-                        Some(CharDecision::BeginBuffer { retro_chars }) => {
-                            // Retroactively grab the most recent `retro_chars`
-                            // already-inserted bytes from the textarea, hand
-                            // them back to the burst buffer, and start the
-                            // active accumulation with the current char.
-                            self.retro_grab_into_paste_burst(retro_chars, ch, now);
-                        }
-                        Some(CharDecision::BufferAppend) => {
-                            self.paste_burst.append_char_to_buffer(ch, now);
-                        }
-                        // RetainFirstChar / BeginBufferFromPending are only
-                        // returned by `on_plain_char` (the held-first-char
-                        // variant); `on_plain_char_no_hold` never produces
-                        // them. Match exhaustively for clarity.
-                        Some(CharDecision::RetainFirstChar)
-                        | Some(CharDecision::BeginBufferFromPending) => {
-                            self.textarea.input(key);
-                        }
-                        None => {
-                            // Not bursting: insert normally.
-                            self.textarea.input(key);
-                        }
-                    }
-                } else {
-                    self.textarea.input(key);
-                }
-                self.update_reactive_menu();
+                self.idle_plain_key(key);
             }
         }
         Ok(true)
+    }
+
+    /// The keys an open menu, the agent panel, folded rows and vim's insert
+    /// mode take before the general keys. `Some` when one took the key.
+    async fn handle_idle_key_before_match(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+    ) -> Option<bool> {
+        // A background agent's request, while no turn runs.
+        if matches!(self.menu, MenuContent::Approval { .. }) && self.answer_idle_approval(key).await
+        {
+            return Some(true);
+        }
+        // The panel below the prompt, as Claude Code's subagent panel: `↓`
+        // on an empty prompt with no menu open focuses it; focused, it
+        // takes `↑`/`↓`, Enter, `x` and Esc.
+        if self.menu.is_none()
+            && !self.child_activity.panel_focused()
+            && key.code == crossterm::event::KeyCode::Down
+            && key.modifiers.is_empty()
+            && self.textarea.text().is_empty()
+            && self.history_idx.is_none()
+            && self.child_activity.focus_panel()
+        {
+            return Some(true);
+        }
+        match self.child_activity.panel_key(key) {
+            crate::child_activity::PanelKey::NotMine => {}
+            crate::child_activity::PanelKey::Handled => return Some(true),
+            crate::child_activity::PanelKey::Open(target) => {
+                if let Some(turn_id) = self.enter_agent(target, None).await {
+                    self.follow_first = Some(turn_id);
+                }
+                return Some(true);
+            }
+            crate::child_activity::PanelKey::Stop(target) => {
+                self.stop_target(target).await;
+                return Some(true);
+            }
+        }
+        if !self.menu.is_none()
+            && let Some(consumed) = self.handle_menu_key(key).await
+        {
+            return Some(consumed);
+        }
+        // F4's focus mode: one folded row opened from the keyboard.
+        if self.menu.is_none() {
+            let (w, _) = self.term_dims();
+            let h = (self.history_area_height as usize).max(1);
+            if crate::fold_keys::handle_key(&mut self.scroll_buffer, key, w, h) {
+                return Some(true);
+            }
+        }
+
+        // Vim insert-mode Escape: route to the textarea so it transitions to
+        // NORMAL mode. Without this short-circuit, the bare-Esc match arm
+        // below (or the inference-loop's Esc-cancels-inference handler)
+        // would consume the keystroke and the textarea would stay in INSERT,
+        // making vim mode feel broken. PR 3 of #1178; the textarea owns the
+        // "is this an insert-mode Esc that I should handle?" predicate so
+        // we never need to mirror the vim_enabled/vim_mode state outside
+        // the textarea.
+        if self.textarea.should_handle_vim_insert_escape(key) {
+            self.textarea.input(key);
+            return Some(true);
+        }
+        None
+    }
+
+    /// `↓`: open the slash menu on a bare `/` token, else step forward in the history.
+    fn idle_down(&mut self) {
+        let input = self.textarea.text().to_string();
+        let trimmed = input.trim_end();
+        // ↓ on a bare `/`-prefixed token opens the slash menu instead
+        // of scrolling history — matches CC behaviour.
+        if trimmed.starts_with('/')
+            && !trimmed.contains(' ')
+            && let Some(dd) = crate::composer::slash_popup::from_input(
+                &crate::composer::slash_popup::terminal_commands(),
+                trimmed,
+            )
+        {
+            self.menu = MenuContent::Slash(dd);
+            return;
+        }
+        self.history_down();
+    }
+
+    /// Esc: clear the composer.
+    fn idle_escape(&mut self) {
+        // #1216: Esc is the *contextual* cancel — dismiss
+        // the thing you're in. Popup-Esc is already handled
+        // upstream by `handle_menu_key`, so by the time we
+        // reach this arm there's no popup. With text in the
+        // composer it clears it; otherwise there is nothing to
+        // do. Background processes keep running: `/stop` stops
+        // them, as in Codex (6f). Esc doesn't arm quit; that's
+        // Ctrl+C's job, below.
+        //
+        // Any Esc resets the quit-arm because the user is
+        // clearly steering, not asking to exit.
+        self.quit_armed_at = None;
+        if !self.textarea.text().trim().is_empty() {
+            self.textarea.set_text_clearing_elements("");
+            self.history_idx = None;
+        }
+    }
+
+    /// Ctrl+C: clear the composer, or go back from a side conversation, or arm quit.
+    fn idle_ctrl_c(&mut self) {
+        // #1216: Ctrl+C is the *hard interrupt* — the Unix
+        // "abort / get me out" gesture. With text in the
+        // composer it clears it; on an empty one it arms quit
+        // on the first press and confirms on a second within
+        // QUIT_ARM_WINDOW, as in Codex and Claude Code: a single
+        // Ctrl+C never silently exits. Background processes keep
+        // running until `/stop`, or until Koda exits (6f).
+        let composer_dirty = !self.textarea.text().trim().is_empty();
+        if !composer_dirty && self.side.is_some() {
+            // In a side conversation, Ctrl+C goes back, as in Codex.
+            self.quit_armed_at = None;
+            self.leave_side_requested = true;
+        } else if composer_dirty {
+            self.quit_armed_at = None;
+            self.textarea.set_text_clearing_elements("");
+            self.history_idx = None;
+        } else {
+            let now = std::time::Instant::now();
+            let confirmed = self
+                .quit_armed_at
+                .map(|t| now.duration_since(t) <= QUIT_ARM_WINDOW)
+                .unwrap_or(false);
+            if confirmed {
+                self.should_quit = true;
+            } else {
+                self.quit_armed_at = Some(now);
+                crate::tui_output::dim_msg(
+                    &mut self.scroll_buffer,
+                    "\u{26a0}  Press Ctrl+C again within 1.5s to exit (or Ctrl+D)".to_string(),
+                );
+            }
+        }
+    }
+
+    /// Tab: complete the text, an `@` mention as an element.
+    async fn idle_tab(&mut self) {
+        let current = self.textarea.text().to_string();
+        if let Some(completed) = self.completer.complete(&current).await {
+            // Detect @-mention completion (PR 5 of #1178). The
+            // completer's `find_last_at_token` rule matches an `@`
+            // at start-of-input or after whitespace, and the
+            // returned text is `"{prefix}@{path}"` with the
+            // mention always reaching the end (no trailing space).
+            // When that pattern fires, insert the mention as a
+            // codex-port named element so:
+            //   - it renders cyan (textarea.render_lines overlays
+            //     element ranges automatically),
+            //   - one Backspace deletes the entire path atomically
+            //     (textarea.delete_backward snaps to atomic
+            //     boundaries),
+            //   - cycling Tab presses re-create the element with
+            //     the next match (set_text_clearing_elements +
+            //     insert_element naturally replaces the previous
+            //     element — no manual cleanup needed).
+            // Falls back to the plain insert_str path for slash
+            // commands and `/model <name>` completions.
+            if let Some(at_pos) = crate::completer::find_last_at_token(&completed) {
+                let (prefix, mention) = completed.split_at(at_pos);
+                self.textarea.set_text_clearing_elements(prefix);
+                // Defensive: place cursor at end of prefix so the
+                // mention is appended (not inserted at the textarea's
+                // last cursor position, which `set_text_inner` only
+                // clamps to text length — it never moves backward to
+                // the end on its own when the previous cursor was
+                // already inside the new shorter prefix).
+                self.textarea.set_cursor(prefix.len());
+                self.textarea.insert_element(mention);
+            } else {
+                self.textarea.set_text_clearing_elements("");
+                self.textarea.insert_str(&completed);
+            }
+            self.completer.reset();
+        }
+    }
+
+    /// Any other key: typed into the composer, through the paste-burst detector.
+    fn idle_plain_key(&mut self, key: crossterm::event::KeyEvent) {
+        self.history_idx = None;
+        self.completer.reset();
+        if let Some(ch) = plain_char(key) {
+            // Non-bracketed paste-burst integration (#1186, Phase A).
+            // For plain typed chars we ask the burst detector to
+            // either swallow them into a buffer (when a paste-shaped
+            // burst is in progress) or pass them through unchanged.
+            // The buffer is committed in one shot by the timer arm
+            // in [`TuiContext::run`] once the inter-key timeout
+            // elapses, OR immediately when a non-Char key arrives
+            // (handled at the top of this function via
+            // `flush_paste_burst_before_modified_input`).
+            use crate::composer::paste_burst::CharDecision;
+            let now = std::time::Instant::now();
+            match self.paste_burst.on_plain_char_no_hold(now) {
+                Some(CharDecision::BeginBuffer { retro_chars }) => {
+                    // Retroactively grab the most recent `retro_chars`
+                    // already-inserted bytes from the textarea, hand
+                    // them back to the burst buffer, and start the
+                    // active accumulation with the current char.
+                    self.retro_grab_into_paste_burst(retro_chars, ch, now);
+                }
+                Some(CharDecision::BufferAppend) => {
+                    self.paste_burst.append_char_to_buffer(ch, now);
+                }
+                // RetainFirstChar / BeginBufferFromPending are only
+                // returned by `on_plain_char` (the held-first-char
+                // variant); `on_plain_char_no_hold` never produces
+                // them. Match exhaustively for clarity.
+                Some(CharDecision::RetainFirstChar)
+                | Some(CharDecision::BeginBufferFromPending) => {
+                    self.textarea.input(key);
+                }
+                None => {
+                    // Not bursting: insert normally.
+                    self.textarea.input(key);
+                }
+            }
+        } else {
+            self.textarea.input(key);
+        }
+        self.update_reactive_menu();
     }
 
     pub(crate) async fn handle_idle_enter(&mut self) -> anyhow::Result<bool> {
