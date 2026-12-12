@@ -297,7 +297,7 @@ async fn handle_panel_key(
     }
     match child_activity.panel_key(key) {
         crate::child_activity::PanelKey::NotMine => {}
-        crate::child_activity::PanelKey::Handled => return false,
+        crate::child_activity::PanelKey::Handled => return true,
         crate::child_activity::PanelKey::Open(target) => {
             let _ = cmd_tx.send(TurnCommand::OpenAgent { target }).await;
             return true;
@@ -833,5 +833,34 @@ mod slash_guard_tests {
         assert!(!is_slash_command_attempt("check /etc/hosts for the entry"));
         assert!(!is_slash_command_attempt("see https://example.com/path"));
         assert!(!is_slash_command_attempt("the ratio is 1/2"));
+    }
+}
+
+#[cfg(test)]
+mod panel_key_tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+
+    /// A key the focused sub-agent panel takes ends there: Esc that gives
+    /// the prompt its keys back mustn't go on to interrupt the turn.
+    #[tokio::test]
+    async fn a_key_the_panel_takes_is_used() {
+        let mut child_activity = crate::child_activity::ChildActivityTracker::default();
+        child_activity.agent_started("call_1", "explore");
+        assert!(child_activity.focus_panel());
+        let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+        let textarea = crate::composer::textarea::TextArea::new();
+        let key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(
+            handle_panel_key(
+                key,
+                &MenuContent::None,
+                &textarea,
+                &mut child_activity,
+                &cmd_tx
+            )
+            .await
+        );
+        assert!(!child_activity.panel_focused());
     }
 }
