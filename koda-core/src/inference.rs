@@ -409,7 +409,21 @@ async fn preflight_compact_if_needed(
         });
         return Ok(Step::Stop);
     };
-    let messages = match compacted {
+    let messages = finish_preflight_compaction(turn, compacted, messages, context_used).await?;
+    Ok(Step::Go(messages))
+}
+
+/// Carry on after the pre-flight compaction: announce its outcome and hand
+/// back the messages to send, shrunk if still over the window.
+async fn finish_preflight_compaction(
+    turn: &TurnState<'_>,
+    compacted: Result<
+        std::result::Result<crate::compact::CompactResult, crate::compact::CompactSkip>,
+    >,
+    messages: Vec<ChatMessage>,
+    context_used: usize,
+) -> Result<Vec<ChatMessage>> {
+    match compacted {
         Ok(Ok(result)) => {
             let notice = if result.no_summary {
                 Notice::Warn(format!(
@@ -474,8 +488,7 @@ async fn preflight_compact_if_needed(
             });
             shrink_if_over_window(turn, messages, context_used).await
         }
-    }?;
-    Ok(Step::Go(messages))
+    }
 }
 
 /// The status for a compaction that replaced history.
@@ -905,22 +918,8 @@ async fn collect_stream(
     project_root: &Path,
     watch_repetition: bool,
 ) -> StreamResult {
-    let mut full_text = String::new();
-    let mut tool_calls: Vec<ToolCall> = Vec::new();
-    let mut eager_results: Vec<EagerResult> = Vec::new();
-    let mut usage = TokenUsage::default();
-    let mut first_token = true;
-    let mut first_chunk_at = None;
-    // Permanent accumulator — never cleared, flows into StreamResult.
-    let mut thinking_content = String::new();
-    let mut thinking_blocks = Vec::new();
-    // True while we are inside a thinking block (between ThinkingStart and ThinkingDone).
-    let mut in_thinking_block = false;
-    let mut response_banner_shown = false;
-    let mut thinking_banner_shown = false;
+    let mut collector = StreamCollector::new(watch_repetition);
     let mut interrupted = false;
-    let mut repetition = watch_repetition.then(ReplyRepetition::new);
-    let mut repeated = None;
 
     loop {
         let chunk = tokio::select! {
@@ -932,225 +931,280 @@ async fn collect_stream(
         };
 
         if interrupted || cancel.is_cancelled() {
-            sink.emit(EngineEvent::SpinnerStop);
-            if !full_text.is_empty() {
-                sink.emit(EngineEvent::TextDone { tools_follow: None });
-            }
-            sink.emit(EngineEvent::Warn {
-                message: "Interrupted".into(),
-            });
-            return StreamResult {
-                text: full_text,
-                first_chunk_at,
-                thinking_content,
-                thinking_blocks,
-                tool_calls,
-                eager_results,
-                usage,
-                interrupted: true,
-                network_error: None,
-                repeated: None,
-            };
+            return collector.interrupted(sink);
         }
 
         let Some(chunk) = chunk else { break };
-        first_chunk_at.get_or_insert_with(Instant::now);
+        collector.first_chunk_at.get_or_insert_with(Instant::now);
 
         match chunk {
-            StreamChunk::TextDelta(delta) => {
-                if first_token {
-                    if in_thinking_block {
-                        sink.emit(EngineEvent::SpinnerStop);
-                        sink.emit(EngineEvent::ThinkingDone);
-                        in_thinking_block = false;
-                        thinking_banner_shown = true;
-                    }
-                    sink.emit(EngineEvent::SpinnerStop);
-                    first_token = false;
-                }
-
-                if !response_banner_shown && !delta.trim().is_empty() {
-                    sink.emit(EngineEvent::ResponseStart);
-                    response_banner_shown = true;
-                }
-
-                full_text.push_str(&delta);
-                sink.emit(EngineEvent::TextDelta {
-                    text: delta.clone(),
-                });
-                repeated = repetition.as_mut().and_then(|r| r.push_text(&delta));
-            }
-            StreamChunk::ThinkingBlock(block) => thinking_blocks.push(block),
-            StreamChunk::ThinkingDelta(delta) => {
-                if !thinking_banner_shown {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    sink.emit(EngineEvent::ThinkingStart);
-                    thinking_banner_shown = true;
-                }
-                in_thinking_block = true;
-                sink.emit(EngineEvent::ThinkingDelta {
-                    text: delta.clone(),
-                });
-                thinking_content.push_str(&delta);
-                repeated = repetition.as_mut().and_then(|r| r.push_reasoning(&delta));
-            }
+            StreamChunk::TextDelta(delta) => collector.on_text_delta(sink, delta),
+            StreamChunk::ThinkingBlock(block) => collector.thinking_blocks.push(block),
+            StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
-                // A single tool call finished streaming (Anthropic content_block_stop).
-                // If it's read-only and auto-approved, execute it now while
-                // subsequent tool calls are still being streamed.
-                if in_thinking_block {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    sink.emit(EngineEvent::ThinkingDone);
-                    in_thinking_block = false;
-                }
-                let args: serde_json::Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_default();
-                // A background agent's call runs in its session's mode as it
-                // is now, if that is stricter ([`crate::trust::FollowedMode`]).
-                let mode = mode();
-                let is_read_only = !tools.catalog().is_mutating_call(&tc.function_name, &args);
-                let is_auto_approved = !matches!(
-                    crate::trust::check_tool(&tc.function_name, &args, mode, Some(project_root),),
-                    crate::trust::ToolApproval::NeedsConfirmation
-                        | crate::trust::ToolApproval::Blocked
-                );
-
-                // Tools the dispatcher handles itself (sub-agents, `SendMessage`,
-                // `AskUser`) have only a stub in the registry, so they wait
-                // for the normal dispatch.
-                if is_read_only
-                    && is_auto_approved
-                    && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
-                {
-                    // Execute eagerly — read-only tools are fast (10–50ms),
-                    // the channel buffers incoming chunks while we run.
-                    tracing::debug!("Eager dispatch: {} (id={})", tc.function_name, tc.id);
-                    // Eager dispatch only fires for read-only tools (filtered
-                    // above). Bash is never read-only, so `caller_spawner=None`
-                    // is correct here — there is no Bash path to mis-tag.
-                    // With the sink, so `WebSearch` and `WebFetch` report
-                    // what their model requests used, as when dispatched
-                    // later.
-                    let started = std::time::Instant::now();
-                    // In the mode it was let through in, under that mode's
-                    // sandbox, as a call dispatched later runs.
-                    let r = tools
-                        .execute_in(
-                            &tc.function_name,
-                            &tc.arguments,
-                            Some((sink, &tc.id)),
-                            None,
-                            sink.can_ask(),
-                            mode,
-                            crate::tools::CallApproval::default(),
-                        )
-                        .await;
-                    let ran = crate::tool_dispatch::Ran {
-                        exit_code: r.exit_code,
-                        duration_ms: Some(
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                        ),
-                    };
-                    eager_results.push((
-                        tc.id.clone(),
-                        r.output,
-                        r.success,
-                        r.full_output,
-                        r.images,
-                        ran,
-                    ));
-                }
-                // Always add to tool_calls for persistence and normal flow
-                tool_calls.push(tc);
-                if let Some(r) = repetition.as_mut() {
-                    r.reset();
-                }
+                collector
+                    .on_tool_call_ready(sink, tools, &mode, project_root, tc)
+                    .await;
             }
-            StreamChunk::ToolCalls(tcs) => {
-                if in_thinking_block {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    sink.emit(EngineEvent::ThinkingDone);
-                    in_thinking_block = false;
-                }
-                sink.emit(EngineEvent::SpinnerStop);
-                // Append — some tool calls may already be in the list from ToolCallReady
-                tool_calls.extend(tcs);
-            }
+            StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
             StreamChunk::Done(u) => {
-                if in_thinking_block {
-                    sink.emit(EngineEvent::SpinnerStop);
-                    sink.emit(EngineEvent::ThinkingDone);
-                    // `in_thinking_block` not cleared — loop breaks immediately.
-                }
-                usage = u;
+                collector.on_done(sink, u);
                 break;
             }
-            StreamChunk::NetworkError(err) => {
-                // The stream failed partway. Stop rendering; the caller
-                // discards the partial response and retries or ends the turn.
-                sink.emit(EngineEvent::SpinnerStop);
-                if !full_text.is_empty() {
-                    sink.emit(EngineEvent::TextDone { tools_follow: None });
-                }
-                return StreamResult {
-                    text: full_text,
-                    first_chunk_at,
-                    thinking_content,
-                    thinking_blocks,
-                    tool_calls,
-                    eager_results,
-                    usage,
-                    interrupted: false,
-                    network_error: Some(err),
-                    repeated: None,
-                };
-            }
+            StreamChunk::NetworkError(err) => return collector.network_error(sink, err),
         }
 
-        if repeated.is_some() {
-            // Stop reading: the caller aborts the request, so a local server
-            // stops generating, and discards the reply.
-            sink.emit(EngineEvent::SpinnerStop);
-            if in_thinking_block {
-                sink.emit(EngineEvent::ThinkingDone);
-            }
-            if !full_text.is_empty() {
-                sink.emit(EngineEvent::TextDone { tools_follow: None });
-            }
-            return StreamResult {
-                text: full_text,
-                first_chunk_at,
-                thinking_content,
-                thinking_blocks,
-                tool_calls,
-                eager_results,
-                usage,
-                interrupted: false,
-                network_error: None,
-                repeated,
-            };
+        if collector.repeated.is_some() {
+            return collector.stopped_for_repetition(sink);
         }
     }
 
-    sink.emit(EngineEvent::TextDone {
-        tools_follow: Some(!tool_calls.is_empty()),
-    });
+    collector.finished(sink)
+}
 
-    if first_token {
+/// What [`collect_stream`] has gathered from the stream so far, and the
+/// banners and spinner state it has shown for it.
+struct StreamCollector {
+    full_text: String,
+    tool_calls: Vec<ToolCall>,
+    eager_results: Vec<EagerResult>,
+    usage: TokenUsage,
+    first_token: bool,
+    first_chunk_at: Option<Instant>,
+    /// Permanent accumulator — never cleared, flows into StreamResult.
+    thinking_content: String,
+    thinking_blocks: Vec<serde_json::Value>,
+    /// True while we are inside a thinking block (between ThinkingStart and ThinkingDone).
+    in_thinking_block: bool,
+    response_banner_shown: bool,
+    thinking_banner_shown: bool,
+    repetition: Option<ReplyRepetition>,
+    repeated: Option<String>,
+}
+
+impl StreamCollector {
+    fn new(watch_repetition: bool) -> Self {
+        Self {
+            full_text: String::new(),
+            tool_calls: Vec::new(),
+            eager_results: Vec::new(),
+            usage: TokenUsage::default(),
+            first_token: true,
+            first_chunk_at: None,
+            thinking_content: String::new(),
+            thinking_blocks: Vec::new(),
+            in_thinking_block: false,
+            response_banner_shown: false,
+            thinking_banner_shown: false,
+            repetition: watch_repetition.then(ReplyRepetition::new),
+            repeated: None,
+        }
+    }
+
+    fn into_result(
+        self,
+        interrupted: bool,
+        network_error: Option<String>,
+        repeated: Option<String>,
+    ) -> StreamResult {
+        StreamResult {
+            text: self.full_text,
+            first_chunk_at: self.first_chunk_at,
+            thinking_content: self.thinking_content,
+            thinking_blocks: self.thinking_blocks,
+            tool_calls: self.tool_calls,
+            eager_results: self.eager_results,
+            usage: self.usage,
+            interrupted,
+            network_error,
+            repeated,
+        }
+    }
+
+    /// The turn was cancelled: close what is showing and hand back the partial reply.
+    fn interrupted(self, sink: &dyn EngineSink) -> StreamResult {
         sink.emit(EngineEvent::SpinnerStop);
+        if !self.full_text.is_empty() {
+            sink.emit(EngineEvent::TextDone { tools_follow: None });
+        }
+        sink.emit(EngineEvent::Warn {
+            message: "Interrupted".into(),
+        });
+        self.into_result(true, None, None)
     }
 
-    StreamResult {
-        text: full_text,
-        first_chunk_at,
-        thinking_content,
-        thinking_blocks,
-        tool_calls,
-        eager_results,
-        usage,
-        interrupted: false,
-        network_error: None,
-        repeated: None,
+    /// Close the thinking block if one is open.
+    fn end_thinking_block(&mut self, sink: &dyn EngineSink) {
+        if self.in_thinking_block {
+            sink.emit(EngineEvent::SpinnerStop);
+            sink.emit(EngineEvent::ThinkingDone);
+            self.in_thinking_block = false;
+        }
+    }
+
+    fn on_text_delta(&mut self, sink: &dyn EngineSink, delta: String) {
+        if self.first_token {
+            if self.in_thinking_block {
+                sink.emit(EngineEvent::SpinnerStop);
+                sink.emit(EngineEvent::ThinkingDone);
+                self.in_thinking_block = false;
+                self.thinking_banner_shown = true;
+            }
+            sink.emit(EngineEvent::SpinnerStop);
+            self.first_token = false;
+        }
+
+        if !self.response_banner_shown && !delta.trim().is_empty() {
+            sink.emit(EngineEvent::ResponseStart);
+            self.response_banner_shown = true;
+        }
+
+        self.full_text.push_str(&delta);
+        sink.emit(EngineEvent::TextDelta {
+            text: delta.clone(),
+        });
+        self.repeated = self.repetition.as_mut().and_then(|r| r.push_text(&delta));
+    }
+
+    fn on_thinking_delta(&mut self, sink: &dyn EngineSink, delta: String) {
+        if !self.thinking_banner_shown {
+            sink.emit(EngineEvent::SpinnerStop);
+            sink.emit(EngineEvent::ThinkingStart);
+            self.thinking_banner_shown = true;
+        }
+        self.in_thinking_block = true;
+        sink.emit(EngineEvent::ThinkingDelta {
+            text: delta.clone(),
+        });
+        self.thinking_content.push_str(&delta);
+        self.repeated = self
+            .repetition
+            .as_mut()
+            .and_then(|r| r.push_reasoning(&delta));
+    }
+
+    /// A single tool call finished streaming (Anthropic content_block_stop).
+    /// If it's read-only and auto-approved, execute it now while
+    /// subsequent tool calls are still being streamed.
+    async fn on_tool_call_ready(
+        &mut self,
+        sink: &dyn EngineSink,
+        tools: &ToolRegistry,
+        mode: &impl Fn() -> TrustMode,
+        project_root: &Path,
+        tc: ToolCall,
+    ) {
+        self.end_thinking_block(sink);
+        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
+        // A background agent's call runs in its session's mode as it
+        // is now, if that is stricter ([`crate::trust::FollowedMode`]).
+        let mode = mode();
+        let is_read_only = !tools.catalog().is_mutating_call(&tc.function_name, &args);
+        let is_auto_approved = !matches!(
+            crate::trust::check_tool(&tc.function_name, &args, mode, Some(project_root),),
+            crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
+        );
+
+        // Tools the dispatcher handles itself (sub-agents, `SendMessage`,
+        // `AskUser`) have only a stub in the registry, so they wait
+        // for the normal dispatch.
+        if is_read_only
+            && is_auto_approved
+            && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
+        {
+            // Execute eagerly — read-only tools are fast (10–50ms),
+            // the channel buffers incoming chunks while we run.
+            tracing::debug!("Eager dispatch: {} (id={})", tc.function_name, tc.id);
+            // Eager dispatch only fires for read-only tools (filtered
+            // above). Bash is never read-only, so `caller_spawner=None`
+            // is correct here — there is no Bash path to mis-tag.
+            // With the sink, so `WebSearch` and `WebFetch` report
+            // what their model requests used, as when dispatched
+            // later.
+            let started = std::time::Instant::now();
+            // In the mode it was let through in, under that mode's
+            // sandbox, as a call dispatched later runs.
+            let r = tools
+                .execute_in(
+                    &tc.function_name,
+                    &tc.arguments,
+                    Some((sink, &tc.id)),
+                    None,
+                    sink.can_ask(),
+                    mode,
+                    crate::tools::CallApproval::default(),
+                )
+                .await;
+            let ran = crate::tool_dispatch::Ran {
+                exit_code: r.exit_code,
+                duration_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            };
+            self.eager_results.push((
+                tc.id.clone(),
+                r.output,
+                r.success,
+                r.full_output,
+                r.images,
+                ran,
+            ));
+        }
+        // Always add to tool_calls for persistence and normal flow
+        self.tool_calls.push(tc);
+        if let Some(r) = self.repetition.as_mut() {
+            r.reset();
+        }
+    }
+
+    fn on_tool_calls(&mut self, sink: &dyn EngineSink, tcs: Vec<ToolCall>) {
+        self.end_thinking_block(sink);
+        sink.emit(EngineEvent::SpinnerStop);
+        // Append — some tool calls may already be in the list from ToolCallReady
+        self.tool_calls.extend(tcs);
+    }
+
+    fn on_done(&mut self, sink: &dyn EngineSink, usage: TokenUsage) {
+        if self.in_thinking_block {
+            sink.emit(EngineEvent::SpinnerStop);
+            sink.emit(EngineEvent::ThinkingDone);
+            // `in_thinking_block` not cleared — the loop breaks immediately.
+        }
+        self.usage = usage;
+    }
+
+    /// The stream failed partway. Stop rendering; the caller
+    /// discards the partial response and retries or ends the turn.
+    fn network_error(self, sink: &dyn EngineSink, err: String) -> StreamResult {
+        sink.emit(EngineEvent::SpinnerStop);
+        if !self.full_text.is_empty() {
+            sink.emit(EngineEvent::TextDone { tools_follow: None });
+        }
+        self.into_result(false, Some(err), None)
+    }
+
+    /// Stop reading: the caller aborts the request, so a local server
+    /// stops generating, and discards the reply.
+    fn stopped_for_repetition(mut self, sink: &dyn EngineSink) -> StreamResult {
+        sink.emit(EngineEvent::SpinnerStop);
+        if self.in_thinking_block {
+            sink.emit(EngineEvent::ThinkingDone);
+        }
+        if !self.full_text.is_empty() {
+            sink.emit(EngineEvent::TextDone { tools_follow: None });
+        }
+        let repeated = self.repeated.take();
+        self.into_result(false, None, repeated)
+    }
+
+    fn finished(self, sink: &dyn EngineSink) -> StreamResult {
+        sink.emit(EngineEvent::TextDone {
+            tools_follow: Some(!self.tool_calls.is_empty()),
+        });
+
+        if self.first_token {
+            sink.emit(EngineEvent::SpinnerStop);
+        }
+
+        self.into_result(false, None, None)
     }
 }
 
@@ -1430,14 +1484,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     } = ctx;
     let mut cmd_rx = CommandInbox::new(cmd_rx, queued_steers);
 
-    // The prompt's images go on its stored message, so every call of this
-    // turn, every later turn and a resumed session send them, as Claude
-    // Code keeps an image in the conversation (Read v2).
-    if let Some(images) = pending_images.as_ref().filter(|images| !images.is_empty()) {
-        db.set_last_user_message_images(session_id, &serde_json::to_string(images)?)
-            .await
-            .context("couldn't store the prompt's images")?;
-    }
+    store_prompt_images(db, session_id, pending_images.as_deref()).await?;
 
     // #1108 P1b: wrap the user-facing sink with `PersistingSink` so
     // every `Info` / `ChildTaskUpdate` event lands in `session_events`
@@ -1452,21 +1499,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     );
     let sink: &dyn EngineSink = &_persisting_sink;
 
-    // Koda is built for the current Claude models: an older one runs as if
-    // it were current, once with a warning, however it was chosen.
-    if config.provider_type == crate::config::ProviderType::Anthropic
-        && let Some(message) = crate::model_effort::older_claude_notice(&config.model)
-    {
-        sink.emit(EngineEvent::Warn { message });
-    }
-
-    // `WebSearch` on a model with its own search (Claude) uses it, as
-    // Claude Code's does; the model can change between turns.
-    tools.set_web_searcher(provider.web_searcher(&config.model_settings.model));
-    // `WebFetch`'s question goes to a model call of its own, as in Claude Code.
-    tools.set_page_reader(Some(std::sync::Arc::new(
-        crate::tools::web_fetch::ModelPageReader::new(config),
-    )));
+    prepare_turn_model(config, tools, provider, sink);
 
     // #1265 item 4 PR-2: collect the per-turn ambient state into a
     // single `TurnContext` so the dispatch helpers don't each take
@@ -1530,104 +1563,168 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     // each step's `TurnState`.
     let context_correction = AtomicUsize::new(0);
 
-    // One step: what comes before the model call, the call, its reply, and
-    // the reply's tools. Each phase says whether the loop goes on, starts
-    // its next step early, or ends the turn ([`Step`]), as Codex's
-    // `run_turn` calls out to its compaction, prompt and sampling steps.
+    let step_env = StepEnv {
+        env,
+        memory_context,
+        context_notes,
+        deferred_tools,
+        context_correction: &context_correction,
+        turn_ctx: &turn_ctx,
+        tool_ctx,
+    };
     loop {
-        step!(before_step(&env, &mut st, &mut cmd_rx, stats).await?);
-        deliver_pending_input(&env, &mut cmd_rx).await?;
-        let request = request_shape(&env, &mut st);
-
-        // Build per-iteration immutable context for helpers
-        let turn = TurnState {
-            db,
-            session_id,
-            system_message: &request.system_message,
-            memory_context,
-            context_notes,
-            iteration: st.iteration,
-            config,
-            max_context_tokens: st.learned_context.unwrap_or(config.max_context_tokens),
-            context_correction: &context_correction,
-            provider,
-            tool_defs: &request.tool_defs,
-            deferred_tools,
-            own_budget,
-            paces_itself,
-            prompt_parts,
-            sink,
-            cancel: &cancel,
-        };
-
-        // Assemble context (load history, attach images, track usage)
-        let (messages, context_used) = assemble_context(&turn).await?;
-
-        // Pre-flight budget check: if context is critically high, compact first
-        let messages = step!(preflight_compact_if_needed(&turn, messages, context_used).await?);
-
-        // Stream the response (with rate limit retry)
-        sink.emit(EngineEvent::SpinnerStart {
-            message: "Thinking...".into(),
-        });
-
-        let call_started = Instant::now();
-        let call_settings = turn.call_settings();
-        let model_settings: &crate::config::ModelSettings = &call_settings;
-        let collector = step!(
-            open_stream(
-                &env,
-                &mut st,
-                &turn,
-                &messages,
-                &request,
-                model_settings,
-                call_started
-            )
-            .await?
-        );
-        let mut reply = step!(
-            read_reply(
-                &env,
-                &mut st,
-                stats,
-                &turn,
-                &messages,
-                collector,
-                &request,
-                call_started
-            )
-            .await?
-        );
-        step!(store_reply(&env, &mut st, &mut reply).await?);
-        if reply.tool_calls.is_empty() {
-            step!(
-                finish_turn(
-                    &env,
-                    &mut st,
-                    &mut cmd_rx,
-                    stats,
-                    &turn,
-                    model_settings,
-                    &reply
-                )
-                .await?
-            );
+        if let Step::Stop = run_step(&step_env, &mut st, &mut cmd_rx, stats).await? {
             return Ok(());
         }
-        step!(
-            run_tools(
-                &env,
-                &mut st,
-                &mut cmd_rx,
-                stats,
-                &turn_ctx,
-                tool_ctx,
-                &reply
-            )
-            .await?
-        );
     }
+}
+
+/// Store the prompt's images on its message.
+async fn store_prompt_images(
+    db: &Database,
+    session_id: &str,
+    pending_images: Option<&[crate::providers::ImageData]>,
+) -> Result<()> {
+    // The prompt's images go on its stored message, so every call of this
+    // turn, every later turn and a resumed session send them, as Claude
+    // Code keeps an image in the conversation (Read v2).
+    if let Some(images) = pending_images.filter(|images| !images.is_empty()) {
+        db.set_last_user_message_images(session_id, &serde_json::to_string(images)?)
+            .await
+            .context("couldn't store the prompt's images")?;
+    }
+    Ok(())
+}
+
+/// Warn about an old Claude model, and point the tools that call a model at
+/// this turn's model.
+fn prepare_turn_model(
+    config: &KodaConfig,
+    tools: &ToolRegistry,
+    provider: &dyn LlmProvider,
+    sink: &dyn EngineSink,
+) {
+    // Koda is built for the current Claude models: an older one runs as if
+    // it were current, once with a warning, however it was chosen.
+    if config.provider_type == crate::config::ProviderType::Anthropic
+        && let Some(message) = crate::model_effort::older_claude_notice(&config.model)
+    {
+        sink.emit(EngineEvent::Warn { message });
+    }
+    // `WebSearch` on a model with its own search (Claude) uses it, as
+    // Claude Code's does; the model can change between turns.
+    tools.set_web_searcher(provider.web_searcher(&config.model_settings.model));
+    // `WebFetch`'s question goes to a model call of its own, as in Claude Code.
+    tools.set_page_reader(Some(std::sync::Arc::new(
+        crate::tools::web_fetch::ModelPageReader::new(config),
+    )));
+}
+
+/// What one step of a turn's loop reads and never changes: [`LoopEnv`] and
+/// the turn's ambient state.
+struct StepEnv<'a> {
+    env: LoopEnv<'a>,
+    memory_context: Option<&'a str>,
+    context_notes: Option<&'a crate::context_notes::Expected>,
+    deferred_tools: &'a [String],
+    context_correction: &'a AtomicUsize,
+    turn_ctx: &'a crate::turn_context::TurnContext<'a>,
+    tool_ctx: crate::turn_context::ToolExecutionContext<'a>,
+}
+
+/// One step: what comes before the model call, the call, its reply, and
+/// the reply's tools. Each phase says whether the loop goes on, starts
+/// its next step early, or ends the turn ([`Step`]), as Codex's
+/// `run_turn` calls out to its compaction, prompt and sampling steps.
+/// [`Step::Stop`] ends the turn; the other two start the next step.
+async fn run_step(
+    senv: &StepEnv<'_>,
+    st: &mut LoopState,
+    cmd_rx: &mut CommandInbox<'_>,
+    stats: &mut TurnStats,
+) -> Result<Step> {
+    macro_rules! phase {
+        ($phase:expr) => {
+            match $phase {
+                Step::Go(value) => value,
+                Step::Again => return Ok(Step::Again),
+                Step::Stop => return Ok(Step::Stop),
+            }
+        };
+    }
+    let env = &senv.env;
+    let (db, session_id, config, sink) = (env.db, env.session_id, env.config, env.sink);
+    phase!(before_step(env, st, cmd_rx, stats).await?);
+    deliver_pending_input(env, cmd_rx).await?;
+    let request = request_shape(env, st);
+
+    // Build per-iteration immutable context for helpers
+    let turn = TurnState {
+        db,
+        session_id,
+        system_message: &request.system_message,
+        memory_context: senv.memory_context,
+        context_notes: senv.context_notes,
+        iteration: st.iteration,
+        config,
+        max_context_tokens: st.learned_context.unwrap_or(config.max_context_tokens),
+        context_correction: senv.context_correction,
+        provider: env.provider,
+        tool_defs: &request.tool_defs,
+        deferred_tools: senv.deferred_tools,
+        own_budget: env.own_budget,
+        paces_itself: env.paces_itself,
+        prompt_parts: env.prompt_parts,
+        sink,
+        cancel: env.cancel,
+    };
+
+    // Assemble context (load history, attach images, track usage)
+    let (messages, context_used) = assemble_context(&turn).await?;
+
+    // Pre-flight budget check: if context is critically high, compact first
+    let messages = phase!(preflight_compact_if_needed(&turn, messages, context_used).await?);
+
+    // Stream the response (with rate limit retry)
+    sink.emit(EngineEvent::SpinnerStart {
+        message: "Thinking...".into(),
+    });
+
+    let call_started = Instant::now();
+    let call_settings = turn.call_settings();
+    let model_settings: &crate::config::ModelSettings = &call_settings;
+    let collector = phase!(
+        open_stream(
+            env,
+            st,
+            &turn,
+            &messages,
+            &request,
+            model_settings,
+            call_started
+        )
+        .await?
+    );
+    let mut reply = phase!(
+        read_reply(
+            env,
+            st,
+            stats,
+            &turn,
+            &messages,
+            collector,
+            &request,
+            call_started
+        )
+        .await?
+    );
+    phase!(store_reply(env, st, &mut reply).await?);
+    if reply.tool_calls.is_empty() {
+        phase!(finish_turn(env, st, cmd_rx, stats, &turn, model_settings, &reply).await?);
+        return Ok(Step::Stop);
+    }
+    phase!(run_tools(env, st, cmd_rx, stats, senv.turn_ctx, senv.tool_ctx, &reply).await?);
+    Ok(Step::Go(()))
 }
 
 /// What a phase of a turn's step says to do next.
@@ -1639,19 +1736,6 @@ enum Step<T = ()> {
     /// The turn is over: its own warning has been said, if any.
     Stop,
 }
-
-/// Unwrap a phase's [`Step`] inside the turn's loop: its value, or the
-/// loop's `continue`, or the turn's end.
-macro_rules! step {
-    ($phase:expr) => {
-        match $phase {
-            Step::Go(value) => value,
-            Step::Again => continue,
-            Step::Stop => return Ok(()),
-        }
-    };
-}
-use step;
 
 /// What a turn's loop reads and never changes.
 #[derive(Clone, Copy)]
@@ -2031,7 +2115,6 @@ async fn open_stream(
         ..
     } = *env;
     let active_tool_defs: &[ToolDefinition] = &request.tool_defs;
-    let system_prompt_full = &request.system_prompt_full;
     // Whether this request carries images, so a rejection can say why.
     let had_images = messages
         .iter()
@@ -2059,26 +2142,36 @@ async fn open_stream(
     }
 
     // Handle cancellation during rate limit retries
-    let stream_result: Result<SseCollector> = match stream_result {
-        Ok(Some(c)) => Ok(c),
+    match stream_result {
+        Ok(Some(c)) => Ok(Step::Go(c)),
         Ok(None) => {
             sink.emit(EngineEvent::SpinnerStop);
             sink.emit(EngineEvent::Warn {
                 message: "Interrupted".into(),
             });
-            return Ok(Step::Stop);
+            Ok(Step::Stop)
         }
-        Err(e) => Err(e),
-    };
+        Err(e) => recover_from_stream_error(env, st, turn, request, had_images, e).await,
+    }
+}
 
+/// A model call that failed: recovered once from a context overflow, else
+/// the turn ends with the error.
+async fn recover_from_stream_error(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    turn: &TurnState<'_>,
+    request: &Request,
+    had_images: bool,
+    e: anyhow::Error,
+) -> Result<Step<SseCollector>> {
+    let sink = env.sink;
+    let active_tool_defs: &[ToolDefinition] = &request.tool_defs;
+    let system_prompt_full = &request.system_prompt_full;
     // Graceful recovery: if the provider returns a context-overflow error,
     // compact and retry once before giving up.
-    let SseCollector {
-        rx,
-        handle: sse_handle,
-    } = match stream_result {
-        Ok(c) => c,
-        Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ContextOverflow => {
+    match ProviderError::kind_of(&e) {
+        ProviderErrorKind::ContextOverflow => {
             let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
             if let Some(limit) = stated {
                 let floor =
@@ -2101,17 +2194,17 @@ async fn open_stream(
                 st.learned_context = Some(limit);
             }
             match try_overflow_recovery(turn, e, learned).await? {
-                Some((rx, _updated)) => rx,
+                Some((rx, _updated)) => Ok(Step::Go(rx)),
                 None => {
                     sink.emit(EngineEvent::SpinnerStop);
                     sink.emit(EngineEvent::Warn {
                         message: "Interrupted".into(),
                     });
-                    return Ok(Step::Stop);
+                    Ok(Step::Stop)
                 }
             }
         }
-        Err(e) if ProviderError::kind_of(&e) == ProviderErrorKind::ServerError => {
+        ProviderErrorKind::ServerError => {
             sink.emit(EngineEvent::SpinnerStop);
             let message = format!(
                 "Provider returned a server error: {e:#}. \
@@ -2121,9 +2214,9 @@ async fn open_stream(
             sink.emit(EngineEvent::Warn {
                 message: message.clone(),
             });
-            return Err(TurnAborted(message).into());
+            Err(TurnAborted(message).into())
         }
-        Err(e) if had_images && ProviderError::kind_of(&e) == ProviderErrorKind::ImageRejected => {
+        ProviderErrorKind::ImageRejected if had_images => {
             sink.emit(EngineEvent::SpinnerStop);
             let message = format!(
                 "⚠ This model rejected the image attachment — \
@@ -2134,16 +2227,10 @@ async fn open_stream(
             sink.emit(EngineEvent::Warn {
                 message: message.clone(),
             });
-            return Err(TurnAborted(message).into());
+            Err(TurnAborted(message).into())
         }
-        Err(e) => {
-            return Err(e).context("LLM inference failed");
-        }
-    };
-    Ok(Step::Go(SseCollector {
-        rx,
-        handle: sse_handle,
-    }))
+        _ => Err(e).context("LLM inference failed"),
+    }
 }
 
 /// The streamed reply: its usage counted and logged, an interrupted reply
@@ -2162,11 +2249,7 @@ async fn read_reply(
     let LoopEnv {
         project_root,
         config,
-        db,
-        session_id,
-        provider,
         tools,
-        prompt_parts,
         mode,
         sink,
         cancel,
@@ -2176,8 +2259,6 @@ async fn read_reply(
         mut rx,
         handle: sse_handle,
     } = collector;
-    let system_hash = &request.system_hash;
-    let tools_hash = &request.tools_hash;
     // Collect the streamed response
     // Only local models are watched for repeating replies: the peers
     // that serve Claude's and OpenAI's models don't, and Claude never
@@ -2193,6 +2274,88 @@ async fn read_reply(
         watch_repetition,
     )
     .await;
+    record_call(
+        env,
+        stats,
+        turn,
+        messages,
+        request,
+        call_started,
+        &stream_result,
+    );
+
+    if stream_result.interrupted {
+        // Kill the background HTTP reader immediately so the TCP
+        // connection closes and the server (LM Studio, vLLM, or any single-slot
+        // server) can accept the next request (#825).
+        sse_handle.abort();
+        keep_interrupted_reply(env, &stream_result).await?;
+        return Ok(Step::Stop);
+    }
+
+    // Failed stream: discard the partial response — storing it would
+    // corrupt the session. Only read-only tools run during streaming, so
+    // nothing the retry repeats has changed anything. What was shown stays
+    // on screen, with a line saying the reply starts over.
+    if let Some(err) = stream_result.network_error {
+        tracing::debug!("Discarded partial reply:\n{}", stream_result.text);
+        sse_handle.abort();
+        return retry_failed_stream(env, st, &err).await;
+    }
+    st.stream_retries = 0;
+
+    // The reply was repeating itself. Discard it, as a failed stream's
+    // reply is discarded, and ask the model to carry on without it. Read-
+    // only tools that ran during the stream changed nothing.
+    if let Some(excerpt) = stream_result.repeated {
+        sse_handle.abort();
+        tracing::debug!(
+            "Discarded repeating reply:\n{}{}",
+            stream_result.thinking_content,
+            stream_result.text
+        );
+        return nudge_after_repetition(env, st, stats, &excerpt).await;
+    }
+
+    let text = stream_result.text;
+    let thinking = stream_result.thinking_content;
+    let thinking_blocks = stream_result.thinking_blocks;
+    // Normalize tool names from model output to canonical PascalCase (#548).
+    // Models may emit lowercase or snake_case names ("list", "read_file").
+    // This runs for all providers — the canonical fast-path is a single
+    // HashMap lookup — and must happen here (not in providers) so dispatch,
+    // approval, loop guard, and persistence all see consistent
+    // canonical names.
+    let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
+    Ok(Step::Go(Reply {
+        text,
+        thinking,
+        thinking_blocks,
+        tool_calls,
+        usage: stream_result.usage,
+        eager_results: stream_result.eager_results,
+    }))
+}
+
+/// A call's usage counted and logged.
+fn record_call(
+    env: &LoopEnv<'_>,
+    stats: &mut TurnStats,
+    turn: &TurnState<'_>,
+    messages: &[ChatMessage],
+    request: &Request,
+    call_started: Instant,
+    stream_result: &StreamResult,
+) {
+    let LoopEnv {
+        config,
+        provider,
+        prompt_parts,
+        sink,
+        ..
+    } = *env;
+    let system_hash = &request.system_hash;
+    let tools_hash = &request.tools_hash;
     let estimated_tokens = estimate_tokens(messages) + estimate_tool_defs(turn.tool_defs);
     if !stream_result.interrupted
         && stream_result.network_error.is_none()
@@ -2238,151 +2401,140 @@ async fn read_reply(
     .log();
     stats.model_calls += 1;
     stats.tool_calls += stream_result.tool_calls.len();
+}
 
-    if stream_result.interrupted {
-        // Kill the background HTTP reader immediately so the TCP
-        // connection closes and the server (LM Studio, vLLM, or any single-slot
-        // server) can accept the next request (#825).
-        sse_handle.abort();
-        let has_text = !stream_result.text.is_empty();
-        let has_thinking = !stream_result.thinking_content.is_empty();
-        if has_text || has_thinking {
-            let mid = db
-                .insert_message(
-                    session_id,
-                    &Role::Assistant,
-                    if has_text {
-                        Some(stream_result.text.as_str())
-                    } else {
-                        None
-                    },
-                    None,
-                    None,
-                    None,
-                )
+/// An interrupted reply's text and thinking, kept as a message.
+async fn keep_interrupted_reply(env: &LoopEnv<'_>, stream_result: &StreamResult) -> Result<()> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        ..
+    } = *env;
+    let has_text = !stream_result.text.is_empty();
+    let has_thinking = !stream_result.thinking_content.is_empty();
+    if has_text || has_thinking {
+        let mid = db
+            .insert_message(
+                session_id,
+                &Role::Assistant,
+                if has_text {
+                    Some(stream_result.text.as_str())
+                } else {
+                    None
+                },
+                None,
+                None,
+                None,
+            )
+            .await?;
+        if has_thinking {
+            db.update_message_thinking_content(mid, &config.model, &stream_result.thinking_content)
                 .await?;
-            if has_thinking {
-                db.update_message_thinking_content(
-                    mid,
-                    &config.model,
-                    &stream_result.thinking_content,
-                )
-                .await?;
-            }
         }
-        return Ok(Step::Stop);
     }
+    Ok(())
+}
 
-    // Failed stream: discard the partial response — storing it would
-    // corrupt the session. Only read-only tools run during streaming, so
-    // nothing the retry repeats has changed anything. What was shown stays
-    // on screen, with a line saying the reply starts over.
-    if let Some(err) = stream_result.network_error {
-        tracing::debug!("Discarded partial reply:\n{}", stream_result.text);
-        sse_handle.abort();
-        if st.stream_retries < config.stream_max_retries && !stream_error_is_final(&err) {
-            let delay = rate_limit_backoff(st.stream_retries);
-            st.stream_retries += 1;
-            let stream_retries = st.stream_retries;
-            sink.emit(EngineEvent::Retry {
-                reason: RetryReason::StreamFailed,
-                attempt: st.stream_retries,
-                max_attempts: config.stream_max_retries,
-                delay_ms: delay.as_millis() as u64,
-                notice: Some(Notice::Warn(format!(
-                    "\u{23f3} Reply cut off, starting it over in {}s (retry {stream_retries}/{})...",
-                    delay.as_secs(),
-                    config.stream_max_retries
-                ))),
-            });
-            tracing::warn!(
-                "Stream failed (retry {stream_retries}/{}): {err}",
-                config.stream_max_retries
-            );
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => return Ok(Step::Again),
-                _ = cancel.cancelled() => {
-                    sink.emit(EngineEvent::Warn {
-                        message: "Interrupted".into(),
-                    });
-                    return Ok(Step::Stop);
-                }
-            }
-        }
-        let message = format!("Stream failed mid-reply — turn discarded ({err})");
-        sink.emit(EngineEvent::Warn {
-            message: message.clone(),
-        });
-        return Err(TurnAborted(message).into());
-    }
-    st.stream_retries = 0;
-
-    // The reply was repeating itself. Discard it, as a failed stream's
-    // reply is discarded, and ask the model to carry on without it. Read-
-    // only tools that ran during the stream changed nothing.
-    if let Some(excerpt) = stream_result.repeated {
-        sse_handle.abort();
-        tracing::debug!(
-            "Discarded repeating reply:\n{}{}",
-            stream_result.thinking_content,
-            stream_result.text
-        );
-        st.repeated_replies += 1;
-        let repeated_replies = st.repeated_replies;
-        let detail = format!("the reply kept repeating \"{excerpt}\"");
-        tracing::warn!(%detail, repeated_replies, "Reply repeating itself, stopped");
-        if st.repeated_replies >= MAX_REPEATED_REPLIES {
-            sink.emit(EngineEvent::LoopGuard {
-                action: LoopGuardAction::Stop,
-                notice: Some(Notice::Warn(format!(
-                    "Loop guard: {repeated_replies} replies in a row repeated \
-                     themselves, stopping. The model may not be able to do this \
-                     task; try a stronger model, or send a follow-up to continue."
-                ))),
-                detail,
-            });
-            stats.limit = Some("loop_guard");
-            return Ok(Step::Stop);
-        }
-        sink.emit(EngineEvent::LoopGuard {
-            action: LoopGuardAction::Feedback,
+/// A failed stream's reply discarded and its call retried, or the turn
+/// aborted once the retries are used up.
+async fn retry_failed_stream(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    err: &str,
+) -> Result<Step<Reply>> {
+    let LoopEnv {
+        config,
+        sink,
+        cancel,
+        ..
+    } = *env;
+    if st.stream_retries < config.stream_max_retries && !stream_error_is_final(err) {
+        let delay = rate_limit_backoff(st.stream_retries);
+        st.stream_retries += 1;
+        let stream_retries = st.stream_retries;
+        sink.emit(EngineEvent::Retry {
+            reason: RetryReason::StreamFailed,
+            attempt: st.stream_retries,
+            max_attempts: config.stream_max_retries,
+            delay_ms: delay.as_millis() as u64,
             notice: Some(Notice::Warn(format!(
-                "Stopped a reply that was repeating itself (\"{excerpt}\"). \
-                 Asking the model to continue."
+                "\u{23f3} Reply cut off, starting it over in {}s (retry {stream_retries}/{})...",
+                delay.as_secs(),
+                config.stream_max_retries
+            ))),
+        });
+        tracing::warn!(
+            "Stream failed (retry {stream_retries}/{}): {err}",
+            config.stream_max_retries
+        );
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => return Ok(Step::Again),
+            _ = cancel.cancelled() => {
+                sink.emit(EngineEvent::Warn {
+                    message: "Interrupted".into(),
+                });
+                return Ok(Step::Stop);
+            }
+        }
+    }
+    let message = format!("Stream failed mid-reply — turn discarded ({err})");
+    sink.emit(EngineEvent::Warn {
+        message: message.clone(),
+    });
+    Err(TurnAborted(message).into())
+}
+
+/// A repeating reply answered with a nudge to the model, or the turn
+/// stopped when replies keep repeating.
+async fn nudge_after_repetition(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    stats: &mut TurnStats,
+    excerpt: &str,
+) -> Result<Step<Reply>> {
+    let LoopEnv {
+        db,
+        session_id,
+        sink,
+        ..
+    } = *env;
+    st.repeated_replies += 1;
+    let repeated_replies = st.repeated_replies;
+    let detail = format!("the reply kept repeating \"{excerpt}\"");
+    tracing::warn!(%detail, repeated_replies, "Reply repeating itself, stopped");
+    if st.repeated_replies >= MAX_REPEATED_REPLIES {
+        sink.emit(EngineEvent::LoopGuard {
+            action: LoopGuardAction::Stop,
+            notice: Some(Notice::Warn(format!(
+                "Loop guard: {repeated_replies} replies in a row repeated \
+                 themselves, stopping. The model may not be able to do this \
+                 task; try a stronger model, or send a follow-up to continue."
             ))),
             detail,
         });
-        db.insert_message(
-            session_id,
-            &Role::User,
-            Some(&repeated_reply_nudge(&excerpt)),
-            None,
-            None,
-            None,
-        )
-        .await?;
-        st.iteration += 1;
-        return Ok(Step::Again);
+        stats.limit = Some("loop_guard");
+        return Ok(Step::Stop);
     }
-
-    let text = stream_result.text;
-    let thinking = stream_result.thinking_content;
-    let thinking_blocks = stream_result.thinking_blocks;
-    // Normalize tool names from model output to canonical PascalCase (#548).
-    // Models may emit lowercase or snake_case names ("list", "read_file").
-    // This runs for all providers — the canonical fast-path is a single
-    // HashMap lookup — and must happen here (not in providers) so dispatch,
-    // approval, loop guard, and persistence all see consistent
-    // canonical names.
-    let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
-    Ok(Step::Go(Reply {
-        text,
-        thinking,
-        thinking_blocks,
-        tool_calls,
-        usage: stream_result.usage,
-        eager_results: stream_result.eager_results,
-    }))
+    sink.emit(EngineEvent::LoopGuard {
+        action: LoopGuardAction::Feedback,
+        notice: Some(Notice::Warn(format!(
+            "Stopped a reply that was repeating itself (\"{excerpt}\"). \
+             Asking the model to continue."
+        ))),
+        detail,
+    });
+    db.insert_message(
+        session_id,
+        &Role::User,
+        Some(&repeated_reply_nudge(excerpt)),
+        None,
+        None,
+        None,
+    )
+    .await?;
+    st.iteration += 1;
+    Ok(Step::Again)
 }
 
 /// The reply stored, unless it came back empty after tools, which is retried
@@ -2487,19 +2639,85 @@ async fn finish_turn(
 ) -> Result<Step> {
     let LoopEnv {
         config,
-        db,
-        session_id,
         provider,
-        tools,
-        mode,
         sink,
         cancel,
-        output_schema,
         ..
     } = *env;
     let full_text = &reply.text;
     let usage = &reply.usage;
-    let active_tool_defs = turn.tool_defs;
+    if let Step::Again = check_stop_reason(env, st, stats, reply).await? {
+        return Ok(Step::Again);
+    }
+
+    // The user typed while this reply streamed. It answers them in
+    // this turn: ending here would leave the text for their next
+    // prompt, with nothing on screen to say so.
+    if !cancel.is_cancelled() && cmd_rx.has_steers() {
+        stats.limit = None;
+        st.iteration += 1;
+        return Ok(Step::Again);
+    }
+
+    judge_and_conform(env, turn, model_settings, reply).await?;
+
+    stats.final_reply = Some((full_text.len(), ends_with_question(full_text)));
+
+    // `last_prompt_tokens` (this iteration's prompt size) drives the
+    // context-window % meter: it reflects current context occupancy.
+    let last_prompt_tokens = provider.context_tokens(usage);
+
+    // Correct the heuristic context estimate with the actual
+    // prompt_tokens reported by the provider.  The estimate emitted
+    // in assemble_context() was based on chars/3.5, which consistently
+    // underreports for code, tool results, and JSON payloads.
+    // This corrective event fires once per completed turn, after all
+    // tool calls resolve, so the status bar reflects real usage.
+    //
+    // We use `last_prompt_tokens` (most recent iteration) rather than
+    // the turn's cumulative prompt tokens because the
+    // meter measures *current context-window occupancy*, not cumulative
+    // billing. Summing iterations would double-count the shared history
+    // and let the meter exceed 100% on multi-tool-call turns (#946).
+    let max_context = st.learned_context.unwrap_or(config.max_context_tokens);
+    sink.emit(EngineEvent::ContextUsage {
+        used: last_prompt_tokens as usize,
+        max: max_context,
+    });
+
+    keep_suggestion_request(env, cmd_rx, turn, model_settings, usage).await;
+
+    compact_after_turn(
+        env,
+        cmd_rx,
+        turn,
+        model_settings,
+        reply,
+        last_prompt_tokens,
+        max_context,
+    )
+    .await?;
+
+    Ok(Step::Stop)
+}
+
+/// A reply that ran out of tokens is continued; one that came back empty is
+/// warned about. [`Step::Again`] when the model is asked to continue.
+async fn check_stop_reason(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    stats: &mut TurnStats,
+    reply: &Reply,
+) -> Result<Step> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        sink,
+        ..
+    } = *env;
+    let full_text = &reply.text;
+    let usage = &reply.usage;
     if usage.stop_reason == "max_tokens" {
         // This path skips the iteration count, and headless extends
         // the cap anyway, so nothing else stops a model that always
@@ -2550,16 +2768,31 @@ async fn finish_turn(
             ),
         });
     }
+    Ok(Step::Go(()))
+}
 
-    // The user typed while this reply streamed. It answers them in
-    // this turn: ending here would leave the text for their next
-    // prompt, with nothing on screen to say so.
-    if !cancel.is_cancelled() && cmd_rx.has_steers() {
-        stats.limit = None;
-        st.iteration += 1;
-        return Ok(Step::Again);
-    }
-
+/// The goal judged and the reply held to its schema, when either applies.
+async fn judge_and_conform(
+    env: &LoopEnv<'_>,
+    turn: &TurnState<'_>,
+    model_settings: &crate::config::ModelSettings,
+    reply: &Reply,
+) -> Result<()> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        provider,
+        tools,
+        mode,
+        sink,
+        cancel,
+        output_schema,
+        ..
+    } = *env;
+    let full_text = &reply.text;
+    let usage = &reply.usage;
+    let active_tool_defs = turn.tool_defs;
     // A goal under the evaluator is judged now, as Claude Code's
     // Stop hook judges one: the turn's own request, its last reply
     // included, then the question. Not while a background command
@@ -2613,31 +2846,24 @@ async fn finish_turn(
         )
         .await?;
     }
+    Ok(())
+}
 
-    stats.final_reply = Some((full_text.len(), ends_with_question(full_text)));
-
-    // `last_prompt_tokens` (this iteration's prompt size) drives the
-    // context-window % meter: it reflects current context occupancy.
-    let last_prompt_tokens = provider.context_tokens(usage);
-
-    // Correct the heuristic context estimate with the actual
-    // prompt_tokens reported by the provider.  The estimate emitted
-    // in assemble_context() was based on chars/3.5, which consistently
-    // underreports for code, tool results, and JSON payloads.
-    // This corrective event fires once per completed turn, after all
-    // tool calls resolve, so the status bar reflects real usage.
-    //
-    // We use `last_prompt_tokens` (most recent iteration) rather than
-    // the turn's cumulative prompt tokens because the
-    // meter measures *current context-window occupancy*, not cumulative
-    // billing. Summing iterations would double-count the shared history
-    // and let the meter exceed 100% on multi-tool-call turns (#946).
-    let max_context = st.learned_context.unwrap_or(config.max_context_tokens);
-    sink.emit(EngineEvent::ContextUsage {
-        used: last_prompt_tokens as usize,
-        max: max_context,
-    });
-
+/// The turn's last request, kept for the suggested next prompt.
+async fn keep_suggestion_request(
+    env: &LoopEnv<'_>,
+    cmd_rx: &mut CommandInbox<'_>,
+    turn: &TurnState<'_>,
+    model_settings: &crate::config::ModelSettings,
+    usage: &TokenUsage,
+) {
+    let LoopEnv {
+        db,
+        session_id,
+        cancel,
+        output_schema,
+        ..
+    } = *env;
     // The turn's last request, kept for the suggested next prompt, when
     // the turn ends on a reply for the user: asked after the turn, from
     // the same messages, tools and settings, so the prompt cache covers it.
@@ -2662,7 +2888,28 @@ async fn finish_turn(
             Err(e) => tracing::debug!("no prompt suggestion: couldn't read the history: {e:#}"),
         }
     }
+}
 
+/// Compact now if the reply left the context past the after-turn threshold.
+async fn compact_after_turn(
+    env: &LoopEnv<'_>,
+    cmd_rx: &mut CommandInbox<'_>,
+    turn: &TurnState<'_>,
+    model_settings: &crate::config::ModelSettings,
+    reply: &Reply,
+    last_prompt_tokens: i64,
+    max_context: usize,
+) -> Result<()> {
+    let LoopEnv {
+        config,
+        db,
+        session_id,
+        provider,
+        sink,
+        cancel,
+        ..
+    } = *env;
+    let usage = &reply.usage;
     // Compact now if the reply left the context past the after-turn
     // threshold, as Codex does (`model_post_turn_compact_threshold_percent`):
     // inside the turn, before it ends. Off by default. A failure
@@ -2698,8 +2945,7 @@ async fn finish_turn(
             }
         }
     }
-
-    Ok(Step::Stop)
+    Ok(())
 }
 
 /// The reply's tool calls run: those run while it streamed are recorded,
@@ -2716,8 +2962,6 @@ async fn run_tools(
 ) -> Result<Step> {
     let LoopEnv {
         project_root,
-        db,
-        session_id,
         tools,
         sink,
         ..
@@ -2736,7 +2980,59 @@ async fn run_tools(
     let eager_results = &reply.eager_results;
     st.made_tool_calls = true;
 
-    // Record results from eagerly-executed tools (dispatched during streaming)
+    let eager_ids = record_eager_results(sink, turn_ctx, tool_calls, eager_results).await?;
+
+    // Filter out eagerly-executed tools from the remaining dispatch
+    let remaining_tools: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|tc| !eager_ids.contains(&tc.id))
+        .cloned()
+        .collect();
+
+    // Skill scope enforcement: reject tool calls blocked by the active scope.
+    // Blocked tools get an error result recorded without execution.
+    let remaining_tools =
+        refuse_blocked_tools(sink, turn_ctx, &st.skill_scope, remaining_tools).await?;
+
+    // Execute remaining tool calls — parallelize when possible.
+    if remaining_tools.len() > 1
+        && can_parallelize(
+            &remaining_tools,
+            mode,
+            project_root,
+            tools.notes_vault().as_deref(),
+        )
+    {
+        execute_tools_parallel(&remaining_tools, tool_ctx).await?;
+    } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
+        execute_tools_split_batch(&remaining_tools, tool_ctx, cmd_rx).await?;
+    } else if !remaining_tools.is_empty() {
+        execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
+    }
+
+    update_skill_scope(sink, tools, &mut st.skill_scope, tool_calls);
+
+    // Loop detection: consecutive identical tool calls → feedback or stop.
+    // Modeled after Gemini CLI: first detection injects a nudge message,
+    // second detection (model ignored feedback) hard-stops.
+    if let Step::Stop = apply_loop_guard(env, st, stats, tool_calls).await? {
+        return Ok(Step::Stop);
+    }
+
+    st.truncated_replies = 0;
+    st.repeated_replies = 0;
+    st.iteration += 1;
+    Ok(Step::Go(()))
+}
+
+/// What the model ran while its reply streamed, recorded. The ids of those
+/// calls.
+async fn record_eager_results(
+    sink: &dyn EngineSink,
+    turn_ctx: &crate::turn_context::TurnContext<'_>,
+    tool_calls: &[ToolCall],
+    eager_results: &[EagerResult],
+) -> Result<std::collections::HashSet<String>> {
     let eager_ids: std::collections::HashSet<String> =
         eager_results.iter().map(|(id, ..)| id.clone()).collect();
 
@@ -2768,20 +3064,21 @@ async fn run_tools(
             }
         }
     }
+    Ok(eager_ids)
+}
 
-    // Filter out eagerly-executed tools from the remaining dispatch
-    let remaining_tools: Vec<ToolCall> = tool_calls
-        .iter()
-        .filter(|tc| !eager_ids.contains(&tc.id))
-        .cloned()
-        .collect();
-
-    // Skill scope enforcement: reject tool calls blocked by the active scope.
-    // Blocked tools get an error result recorded without execution.
-    let remaining_tools = if st.skill_scope.is_active() {
+/// The calls the active skill scope allows; the others get an error result
+/// recorded without running.
+async fn refuse_blocked_tools(
+    sink: &dyn EngineSink,
+    turn_ctx: &crate::turn_context::TurnContext<'_>,
+    skill_scope: &SkillToolScope,
+    remaining_tools: Vec<ToolCall>,
+) -> Result<Vec<ToolCall>> {
+    let remaining_tools = if skill_scope.is_active() {
         let mut allowed = Vec::with_capacity(remaining_tools.len());
         for tc in remaining_tools {
-            if let Some(err_msg) = st.skill_scope.check_tool_call(&tc.function_name) {
+            if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
                 let parsed_args: serde_json::Value =
                     serde_json::from_str(&tc.arguments).unwrap_or_default();
                 sink.emit(EngineEvent::ToolCallStart {
@@ -2809,62 +3106,61 @@ async fn run_tools(
     } else {
         remaining_tools
     };
+    Ok(remaining_tools)
+}
 
-    // Execute remaining tool calls — parallelize when possible.
-    if remaining_tools.len() > 1
-        && can_parallelize(
-            &remaining_tools,
-            mode,
-            project_root,
-            tools.notes_vault().as_deref(),
-        )
-    {
-        execute_tools_parallel(&remaining_tools, tool_ctx).await?;
-    } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
-        execute_tools_split_batch(&remaining_tools, tool_ctx, cmd_rx).await?;
-    } else if !remaining_tools.is_empty() {
-        execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
+// Update skill scope: if any ActivateSkill call was made, check whether
+// the newly activated skill has allowed_tools.
+fn update_skill_scope(
+    sink: &dyn EngineSink,
+    tools: &ToolRegistry,
+    skill_scope: &mut SkillToolScope,
+    tool_calls: &[ToolCall],
+) {
+    let scope_calls: Vec<(String, serde_json::Value)> = tool_calls
+        .iter()
+        .map(|tc| {
+            let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
+            (tc.function_name.clone(), args)
+        })
+        .collect();
+    let was_active = skill_scope.is_active();
+    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry);
+    // Say so on the `ActivateSkill` call that changed the scope, as
+    // its progress.
+    let skill_call = tool_calls
+        .iter()
+        .rev()
+        .find(|tc| tc.function_name == "ActivateSkill")
+        .map(|tc| tc.id.as_str());
+    let notice = match (was_active, skill_scope.is_active()) {
+        (false, true) => Some("\u{1f512} Skill tool scope activated — tool set restricted"),
+        (true, false) => Some("\u{1f513} Skill tool scope cleared — full tool set restored"),
+        _ => None,
+    };
+    if let Some(message) = notice {
+        sink.emit_from(
+            skill_call,
+            EngineEvent::Info {
+                message: message.into(),
+            },
+        );
     }
+}
 
-    // Update skill scope: if any ActivateSkill call was made, check whether
-    // the newly activated skill has allowed_tools.
-    {
-        let scope_calls: Vec<(String, serde_json::Value)> = tool_calls
-            .iter()
-            .map(|tc| {
-                let args: serde_json::Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_default();
-                (tc.function_name.clone(), args)
-            })
-            .collect();
-        let was_active = st.skill_scope.is_active();
-        st.skill_scope
-            .update_from_tool_calls(&scope_calls, &tools.skill_registry);
-        // Say so on the `ActivateSkill` call that changed the scope, as
-        // its progress.
-        let skill_call = tool_calls
-            .iter()
-            .rev()
-            .find(|tc| tc.function_name == "ActivateSkill")
-            .map(|tc| tc.id.as_str());
-        let notice = match (was_active, st.skill_scope.is_active()) {
-            (false, true) => Some("\u{1f512} Skill tool scope activated — tool set restricted"),
-            (true, false) => Some("\u{1f513} Skill tool scope cleared — full tool set restored"),
-            _ => None,
-        };
-        if let Some(message) = notice {
-            sink.emit_from(
-                skill_call,
-                EngineEvent::Info {
-                    message: message.into(),
-                },
-            );
-        }
-    }
-
-    // Loop detection: consecutive identical tool calls → feedback or stop.
-    // Modeled after Gemini CLI: first detection injects a nudge message,
-    // second detection (model ignored feedback) hard-stops.
+/// Loop detection: consecutive identical tool calls get feedback, then stop.
+async fn apply_loop_guard(
+    env: &LoopEnv<'_>,
+    st: &mut LoopState,
+    stats: &mut TurnStats,
+    tool_calls: &[ToolCall],
+) -> Result<Step> {
+    let LoopEnv {
+        db,
+        session_id,
+        sink,
+        ..
+    } = *env;
     match st.loop_detector.record(tool_calls) {
         LoopAction::Ok => {}
         LoopAction::InjectFeedback(detail) => {
@@ -2909,10 +3205,6 @@ async fn run_tools(
             return Ok(Step::Stop);
         }
     }
-
-    st.truncated_replies = 0;
-    st.repeated_replies = 0;
-    st.iteration += 1;
     Ok(Step::Go(()))
 }
 

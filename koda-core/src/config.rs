@@ -400,100 +400,24 @@ impl KodaConfig {
         // file's `[model_providers.<id>] base_url`, which the host applies.
         let base_url = agent
             .base_url
+            .clone()
             .unwrap_or_else(|| provider_type.default_base_url().to_string());
         let model = agent
             .model
+            .clone()
             .unwrap_or_else(|| provider_type.default_model().to_string());
 
-        let mut settings = ModelSettings::defaults_for(&model, &provider_type);
-        // Agent config can override the auto-detected context window
+        let settings = Self::agent_model_settings(&agent, &model, &provider_type);
         let context_override = agent.max_context_tokens;
-        if let Some(ctx) = context_override {
-            settings.max_context_tokens = ctx;
-            tracing::info!("Context window from agent config: {ctx} tokens for {model}");
-        }
         let max_context_tokens = settings.max_context_tokens;
-        if let Some(mt) = agent.max_tokens {
-            settings.max_tokens = Some(mt);
-        }
-        if let Some(t) = agent.temperature {
-            settings.temperature = Some(t);
-        }
-        if let Some(tb) = agent.thinking_budget {
-            settings.thinking_budget = Some(tb);
-        }
-        if let Some(ref re) = agent.reasoning_effort {
-            settings.reasoning_effort = Some(re.clone());
-        }
 
         let max_iterations = agent
             .max_iterations
             .unwrap_or(crate::loop_guard::MAX_ITERATIONS_DEFAULT);
 
-        // **#1246**: derive the agent's declared trust mode from the
-        // optional `"trust"` JSON field. This is the agent's *intent*
-        // — the dispatch layer will then run it through
-        // `derive_child_trust(parent_runtime, declared)` which clamps
-        // to `min(parent, declared)` so trust can only ever narrow.
-        //
-        // An agent that names no mode takes its parent's: Auto here, and
-        // `TrustMode::clamp` keeps it at the parent's when that is less,
-        // as a Codex sub-agent inherits its thread's sandbox. The built-in
-        // `explore` and `plan` declare `"trust": "plan"`.
-        //
-        // An *unrecognized* mode falls back to Plan, the side that can't
-        // change anything, rather than failing the load; a
-        // `tracing::warn!` makes the typo discoverable.
         let trust_explicit = agent.trust.is_some();
-        let declared_trust = match agent.trust.as_deref() {
-            None => crate::trust::TrustMode::Auto,
-            Some(s) => crate::trust::TrustMode::parse(s).unwrap_or_else(|| {
-                tracing::warn!(
-                    agent = %agent.name,
-                    value = %s,
-                    "unknown trust mode in agent JSON (use \"auto\" or \"plan\"; \
-                     \"safe\" was removed in 0.8.0); falling back to Plan"
-                );
-                crate::trust::TrustMode::Plan
-            }),
-        };
-
-        // **#1250**: `write_access` is deprecated in favor of explicit
-        // `trust`. Emit a one-time-per-load warning when an agent JSON
-        // still uses `write_access: true` so users migrate.
-        //
-        // **Back-compat rule**: only apply the legacy default-deny
-        // (inject Write/Edit into disallowed_tools) when the
-        // agent JSON did NOT declare `trust` explicitly. If it did,
-        // the trust matrix (`check_tool`) is the
-        // single mechanism — we don't want an explicit `trust: "auto"`
-        // declaration to silently get Writes denied because the loader
-        // injected the old default-deny on top.
-        //
-        // The matrix:
-        //   trust set + write_access true   → trust wins, warn deprecation
-        //   trust set + write_access false  → trust wins, no warning (old default)
-        //   trust unset + write_access true → inferred trust=Auto, no default-deny
-        //   trust unset + write_access false→ inferred trust=Auto, default-deny
-        //                                     applied (pre-#1250 behavior)
-        if agent.write_access && trust_explicit {
-            tracing::warn!(
-                agent = %agent.name,
-                "`write_access: true` is deprecated; declare `trust: \"auto\"` instead"
-            );
-        }
-        let disallowed_tools = if trust_explicit {
-            // New mechanism: trust matrix is the single source of truth.
-            // Don't inject default deny; respect the JSON's `disallowed_tools`
-            // verbatim (keeps the escape-valve for behavioral constraints
-            // like blocking `InvokeAgent` on read-only agents).
-            agent.disallowed_tools
-        } else {
-            // Legacy mechanism: pre-#1250 JSONs that didn't set `trust`
-            // relied on `write_access: false` to inject Write/Edit
-            // into the deny list. Preserve that behavior.
-            Self::apply_default_deny(agent.disallowed_tools, agent.write_access)
-        };
+        let declared_trust = Self::declared_trust(&agent);
+        let disallowed_tools = Self::effective_disallowed_tools(&agent, trust_explicit);
 
         Ok(Self {
             agent_name: agent.name,
@@ -539,6 +463,101 @@ impl KodaConfig {
             memories: koda_config::MemoriesConfig::default(),
             koda_home: koda_home.map(Path::to_path_buf),
         })
+    }
+
+    /// The agent's overrides laid over the model's default settings.
+    fn agent_model_settings(
+        agent: &AgentConfig,
+        model: &str,
+        provider_type: &ProviderType,
+    ) -> ModelSettings {
+        let mut settings = ModelSettings::defaults_for(model, provider_type);
+        // Agent config can override the auto-detected context window
+        if let Some(ctx) = agent.max_context_tokens {
+            settings.max_context_tokens = ctx;
+            tracing::info!("Context window from agent config: {ctx} tokens for {model}");
+        }
+        if let Some(mt) = agent.max_tokens {
+            settings.max_tokens = Some(mt);
+        }
+        if let Some(t) = agent.temperature {
+            settings.temperature = Some(t);
+        }
+        if let Some(tb) = agent.thinking_budget {
+            settings.thinking_budget = Some(tb);
+        }
+        if let Some(ref re) = agent.reasoning_effort {
+            settings.reasoning_effort = Some(re.clone());
+        }
+        settings
+    }
+
+    // **#1246**: derive the agent's declared trust mode from the
+    // optional `"trust"` JSON field. This is the agent's *intent*
+    // — the dispatch layer will then run it through
+    // `derive_child_trust(parent_runtime, declared)` which clamps
+    // to `min(parent, declared)` so trust can only ever narrow.
+    //
+    // An agent that names no mode takes its parent's: Auto here, and
+    // `TrustMode::clamp` keeps it at the parent's when that is less,
+    // as a Codex sub-agent inherits its thread's sandbox. The built-in
+    // `explore` and `plan` declare `"trust": "plan"`.
+    //
+    // An *unrecognized* mode falls back to Plan, the side that can't
+    // change anything, rather than failing the load; a
+    // `tracing::warn!` makes the typo discoverable.
+    fn declared_trust(agent: &AgentConfig) -> crate::trust::TrustMode {
+        match agent.trust.as_deref() {
+            None => crate::trust::TrustMode::Auto,
+            Some(s) => crate::trust::TrustMode::parse(s).unwrap_or_else(|| {
+                tracing::warn!(
+                    agent = %agent.name,
+                    value = %s,
+                    "unknown trust mode in agent JSON (use \"auto\" or \"plan\"; \
+                     \"safe\" was removed in 0.8.0); falling back to Plan"
+                );
+                crate::trust::TrustMode::Plan
+            }),
+        }
+    }
+
+    // **#1250**: `write_access` is deprecated in favor of explicit
+    // `trust`. Emit a one-time-per-load warning when an agent JSON
+    // still uses `write_access: true` so users migrate.
+    //
+    // **Back-compat rule**: only apply the legacy default-deny
+    // (inject Write/Edit into disallowed_tools) when the
+    // agent JSON did NOT declare `trust` explicitly. If it did,
+    // the trust matrix (`check_tool`) is the
+    // single mechanism — we don't want an explicit `trust: "auto"`
+    // declaration to silently get Writes denied because the loader
+    // injected the old default-deny on top.
+    //
+    // The matrix:
+    //   trust set + write_access true   → trust wins, warn deprecation
+    //   trust set + write_access false  → trust wins, no warning (old default)
+    //   trust unset + write_access true → inferred trust=Auto, no default-deny
+    //   trust unset + write_access false→ inferred trust=Auto, default-deny
+    //                                     applied (pre-#1250 behavior)
+    fn effective_disallowed_tools(agent: &AgentConfig, trust_explicit: bool) -> Vec<String> {
+        if agent.write_access && trust_explicit {
+            tracing::warn!(
+                agent = %agent.name,
+                "`write_access: true` is deprecated; declare `trust: \"auto\"` instead"
+            );
+        }
+        if trust_explicit {
+            // New mechanism: trust matrix is the single source of truth.
+            // Don't inject default deny; respect the JSON's `disallowed_tools`
+            // verbatim (keeps the escape-valve for behavioral constraints
+            // like blocking `InvokeAgent` on read-only agents).
+            agent.disallowed_tools.clone()
+        } else {
+            // Legacy mechanism: pre-#1250 JSONs that didn't set `trust`
+            // relied on `write_access: false` to inject Write/Edit
+            // into the deny list. Preserve that behavior.
+            Self::apply_default_deny(agent.disallowed_tools.clone(), agent.write_access)
+        }
     }
 
     /// A named sub-agent's config: its parent's, as the session runs it now,

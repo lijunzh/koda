@@ -40,6 +40,7 @@ use koda_state::db::Role;
 use koda_state::session_store::SessionStore;
 
 use anyhow::Result;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 /// Post-execution recording: emit result event and persist to DB. Called after every successful tool execution regardless
@@ -247,6 +248,220 @@ pub(crate) struct Ran {
     pub duration_ms: Option<u64>,
 }
 
+/// What a tool call came to: its result, whether it succeeded, its full
+/// output and its images.
+type CallResult = (
+    String,
+    bool,
+    Option<String>,
+    Vec<crate::providers::ImageData>,
+);
+
+/// An `InvokeAgent` call that runs blocking: the sub-agent's report.
+async fn invoke_agent_blocking(tc: &ToolCall, tx: &ToolExecutionContext<'_>) -> CallResult {
+    let tools = tx.turn.tools;
+    // A sub-agent runs in its own trust, which the parent's mode caps.
+    //
+    // Runtime invariant: the sub-agent dispatch loop short-circuits
+    // `InvokeAgent` with a refusal (#1022 B7 revised), so this
+    // branch is only ever reached from top-level inference. There
+    // is no actual recursion at runtime.
+    //
+    // *Type*-level cycle still exists, however: `execute_one_tool`
+    // calls `execute_sub_agent`, which calls `execute_one_tool` for
+    // each of the sub-agent's *non-InvokeAgent* tool calls. The
+    // borrow checker can't prove the runtime short-circuit, so it
+    // sees a mutually-recursive `async fn` cycle and rejects the
+    // future as infinitely sized (E0733). `Box::pin` breaks the
+    // *type* cycle by erasing the future to `Pin<Box<dyn Future>>`.
+    // The heap allocation is negligible — we already pay for
+    // workspace setup, DB session, and a provider call.
+    //
+    // #1022 B10: bind the sender to `_` (drops immediately) rather
+    // than `_dummy_tx` (lives until end of scope). With the sender
+    // alive a sub-agent that hits `request_approval` would block
+    // forever on `cmd_rx.recv()`. Dropping at construction makes
+    // the channel closed from the receiver's perspective, which
+    // `request_approval` already handles — it returns `None` and
+    // the sub-agent dispatch loop maps that to a clean auto-reject
+    // tool result the model can act on. Sub-agents have no path to
+    // the user's prompt by design.
+    // The parent's policy in the turn's mode, as a Codex child takes its
+    // parent turn's sandbox: a session built for Plan and now in Auto
+    // hands on Auto's, not the read-only one it was built with.
+    let policy = tools.policy_in(tx.turn.mode).into_owned();
+    let read_cache = tools.file_read_cache();
+    let fut = sub_agent_dispatch::execute_sub_agent(
+        sub_agent_dispatch::Parent::of(tx),
+        &tc.arguments,
+        Some(read_cache),
+        // Phase 5 PR-4 of #934: hand the parent's effective policy
+        // to the child so `compose()` can stack restrictions.
+        &policy,
+        // #1108 P2a: pass the InvokeAgent tool_call_id so the
+        // narrative trace rows are folded under the parent's
+        // `InvokeAgent` tool result in the persisted transcript.
+        Some(&tc.id),
+        None,
+    );
+    match Box::pin(fut).await {
+        Ok(output) => (output, true, None, Vec::new()),
+        // **#1232 §4**: format with `{:#}` (anyhow's "alternate" Display)
+        // so the entire context chain lands in the tool result string.
+        // Pre-fix this used `{e}`, which only shows the topmost message
+        // — a sub-agent dispatch failure caused by `reqwest::send()`
+        // surfaced as `"Error invoking sub-agent: Failed to call LLM
+        // API"` while the actually-useful `"connection refused" /
+        // "timed out"` cause (added by `.context(...)` in the
+        // provider) was silently dropped. The model has nothing to
+        // act on. With `{e:#}` the chain renders as
+        // `"Failed to call LLM API: error sending request: connection
+        // refused"` and the model can self-correct (retry, switch
+        // model, ask the user to check the network, ...).
+        Err(e) => (
+            format!("Error invoking sub-agent: {e:#}"),
+            false,
+            None,
+            Vec::new(),
+        ),
+    }
+}
+
+/// A `SpawnAgent` call: forwarded as `InvokeAgent`, in the background or
+/// blocking as its arguments ask.
+async fn spawn_agent(tc: &ToolCall, tx: &ToolExecutionContext<'_>) -> CallResult {
+    let tools = tx.turn.tools;
+    // #1325 Phase 5a: SpawnAgent — codex v2 compatible peer-spawn.
+    //
+    // Same dispatch path as `InvokeAgent` but with a different
+    // surface shape: `task_name` + `message` → `agent_name` + `prompt`.
+    // Re-map the arguments before forwarding to `execute_sub_agent`
+    // so the existing dispatch logic is reused without duplication.
+    //
+    // Box::pin is required for the same mutual-recursion reason as
+    // `InvokeAgent` above — see that branch's comment.
+    // Parse first — explicit error rather than silently becoming Null
+    // and then getting a downstream "agent_name is required" error.
+    let mut parsed: serde_json::Value = match serde_json::from_str(&tc.arguments) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                format!("SpawnAgent: argument JSON is malformed: {e}"),
+                false,
+                None,
+                Vec::new(),
+            );
+        }
+    };
+    if let Some(obj) = parsed.as_object_mut() {
+        if let Some(task_name) = obj.remove("task_name") {
+            obj.insert("agent_name".to_string(), task_name);
+        }
+        if let Some(message) = obj.remove("message") {
+            obj.insert("prompt".to_string(), message);
+        }
+    }
+    let remapped = serde_json::to_string(&parsed).unwrap_or_else(|_| tc.arguments.clone());
+    let remapped_tc = crate::providers::ToolCall {
+        function_name: "InvokeAgent".to_string(),
+        arguments: remapped,
+        id: tc.id.clone(),
+        thought_signature: tc.thought_signature.clone(),
+    };
+    if runs_in_background(&remapped_tc.arguments) {
+        return match sub_agent_dispatch::start_background(tx, &remapped_tc.arguments) {
+            Ok(output) => (output, true, None, Vec::new()),
+            Err(e) => (
+                format!("Error spawning agent: {e:#}"),
+                false,
+                None,
+                Vec::new(),
+            ),
+        };
+    }
+    let policy = tools.policy_in(tx.turn.mode).into_owned();
+    let read_cache = tools.file_read_cache();
+    let fut = sub_agent_dispatch::execute_sub_agent(
+        sub_agent_dispatch::Parent::of(tx),
+        &remapped_tc.arguments,
+        Some(read_cache),
+        &policy,
+        Some(&remapped_tc.id),
+        None,
+    );
+    match Box::pin(fut).await {
+        Ok(output) => (output, true, None, Vec::new()),
+        Err(e) => (
+            format!("Error spawning agent: {e:#}"),
+            false,
+            None,
+            Vec::new(),
+        ),
+    }
+}
+
+/// A call to any other tool, run through the registry. With the exit code of
+/// the command it ran.
+async fn run_registry_tool(
+    tc: &ToolCall,
+    tx: &ToolExecutionContext<'_>,
+) -> (CallResult, Option<i32>) {
+    let TurnContext {
+        tools,
+        sink,
+        sub_agent_cache,
+        mode,
+        ..
+    } = *tx.turn;
+    let caller_spawner = tx.caller_spawner;
+    // Invalidate sub-agent cache on file mutations.
+    //
+    // Args-aware classification (#1265 PR-9): for `Bash` this
+    // means `cat foo.txt` no longer wastes a cache invalidation,
+    // while `rm foo.txt` still does.
+    let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
+    if tools.catalog().is_mutating_call(&tc.function_name, &args) {
+        sub_agent_cache.invalidate();
+    }
+    // `Bash` and `Cargo` stream their output; `WebSearch` and `WebFetch`
+    // report what their model requests used; `TodoWrite` sends the plan;
+    // `Monitor`, like the other two, needs its call's id to be named in
+    // a network question. A call run early, while the reply streams
+    // (Anthropic's), always gets the sink.
+    let streaming = if matches!(
+        tc.function_name.as_str(),
+        "Bash" | "Cargo" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite"
+    ) {
+        Some((sink, tc.id.as_str()))
+    } else {
+        None
+    };
+    // In the turn's mode: a session a person answers may be in Plan
+    // now though its tools were built for another.
+    // What the person allowed beyond the mode: this call, if it asked,
+    // and the notes vault, if they allowed it for the session.
+    let approval = crate::tools::CallApproval {
+        confirmed: tx.confirmed,
+        vault_granted: tools.notes_vault().is_some_and(|vault| {
+            tx.turn
+                .session_allows
+                .contains(&trust::notes_vault_key(&vault))
+        }),
+    };
+    let r = tools
+        .execute_in(
+            &tc.function_name,
+            &tc.arguments,
+            streaming,
+            caller_spawner,
+            sink.can_ask(),
+            mode,
+            approval,
+        )
+        .await;
+    ((r.output, r.success, r.full_output, r.images), r.exit_code)
+}
+
 /// Execute a single tool call, returning (tool_call_id, result_output,
 /// success, full output, images, how it ran).
 #[tracing::instrument(skip_all, fields(tool = %tc.function_name))]
@@ -267,16 +482,7 @@ pub(crate) async fn execute_one_tool(
         duration_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
     };
     let mut exit_code = None;
-    let TurnContext {
-        session_id,
-        tools,
-        sink,
-        sub_agent_cache,
-        mode,
-        ..
-    } = *tx.turn;
-    let caller_spawner = tx.caller_spawner;
-    let _session_id = session_id; // mirror the existing `_session_id` arg name
+    let tools = tx.turn.tools;
     // A sub-agent's loop: it can't start or message agents. Its tool list
     // leaves these out; this answers a model that calls one anyway.
     let in_sub_agent = tools.asking_agent().is_some();
@@ -302,191 +508,13 @@ pub(crate) async fn execute_one_tool(
             ),
         }
     } else if tc.function_name == "InvokeAgent" {
-        // A sub-agent runs in its own trust, which the parent's mode caps.
-        //
-        // Runtime invariant: the sub-agent dispatch loop short-circuits
-        // `InvokeAgent` with a refusal (#1022 B7 revised), so this
-        // branch is only ever reached from top-level inference. There
-        // is no actual recursion at runtime.
-        //
-        // *Type*-level cycle still exists, however: `execute_one_tool`
-        // calls `execute_sub_agent`, which calls `execute_one_tool` for
-        // each of the sub-agent's *non-InvokeAgent* tool calls. The
-        // borrow checker can't prove the runtime short-circuit, so it
-        // sees a mutually-recursive `async fn` cycle and rejects the
-        // future as infinitely sized (E0733). `Box::pin` breaks the
-        // *type* cycle by erasing the future to `Pin<Box<dyn Future>>`.
-        // The heap allocation is negligible — we already pay for
-        // workspace setup, DB session, and a provider call.
-        //
-        // #1022 B10: bind the sender to `_` (drops immediately) rather
-        // than `_dummy_tx` (lives until end of scope). With the sender
-        // alive a sub-agent that hits `request_approval` would block
-        // forever on `cmd_rx.recv()`. Dropping at construction makes
-        // the channel closed from the receiver's perspective, which
-        // `request_approval` already handles — it returns `None` and
-        // the sub-agent dispatch loop maps that to a clean auto-reject
-        // tool result the model can act on. Sub-agents have no path to
-        // the user's prompt by design.
-        // The parent's policy in the turn's mode, as a Codex child takes its
-        // parent turn's sandbox: a session built for Plan and now in Auto
-        // hands on Auto's, not the read-only one it was built with.
-        let policy = tools.policy_in(tx.turn.mode).into_owned();
-        let read_cache = tools.file_read_cache();
-        let fut = sub_agent_dispatch::execute_sub_agent(
-            sub_agent_dispatch::Parent::of(&tx),
-            &tc.arguments,
-            Some(read_cache),
-            // Phase 5 PR-4 of #934: hand the parent's effective policy
-            // to the child so `compose()` can stack restrictions.
-            &policy,
-            // #1108 P2a: pass the InvokeAgent tool_call_id so the
-            // narrative trace rows are folded under the parent's
-            // `InvokeAgent` tool result in the persisted transcript.
-            Some(&tc.id),
-            None,
-        );
-        match Box::pin(fut).await {
-            Ok(output) => (output, true, None, Vec::new()),
-            // **#1232 §4**: format with `{:#}` (anyhow's "alternate" Display)
-            // so the entire context chain lands in the tool result string.
-            // Pre-fix this used `{e}`, which only shows the topmost message
-            // — a sub-agent dispatch failure caused by `reqwest::send()`
-            // surfaced as `"Error invoking sub-agent: Failed to call LLM
-            // API"` while the actually-useful `"connection refused" /
-            // "timed out"` cause (added by `.context(...)` in the
-            // provider) was silently dropped. The model has nothing to
-            // act on. With `{e:#}` the chain renders as
-            // `"Failed to call LLM API: error sending request: connection
-            // refused"` and the model can self-correct (retry, switch
-            // model, ask the user to check the network, ...).
-            Err(e) => (
-                format!("Error invoking sub-agent: {e:#}"),
-                false,
-                None,
-                Vec::new(),
-            ),
-        }
+        invoke_agent_blocking(tc, &tx).await
     } else if tc.function_name == "SpawnAgent" {
-        // #1325 Phase 5a: SpawnAgent — codex v2 compatible peer-spawn.
-        //
-        // Same dispatch path as `InvokeAgent` but with a different
-        // surface shape: `task_name` + `message` → `agent_name` + `prompt`.
-        // Re-map the arguments before forwarding to `execute_sub_agent`
-        // so the existing dispatch logic is reused without duplication.
-        //
-        // Box::pin is required for the same mutual-recursion reason as
-        // `InvokeAgent` above — see that branch's comment.
-        // Parse first — explicit error rather than silently becoming Null
-        // and then getting a downstream "agent_name is required" error.
-        let mut parsed: serde_json::Value = match serde_json::from_str(&tc.arguments) {
-            Ok(v) => v,
-            Err(e) => {
-                return (
-                    tc.id.clone(),
-                    format!("SpawnAgent: argument JSON is malformed: {e}"),
-                    false,
-                    None,
-                    Vec::new(),
-                    ran(None),
-                );
-            }
-        };
-        if let Some(obj) = parsed.as_object_mut() {
-            if let Some(task_name) = obj.remove("task_name") {
-                obj.insert("agent_name".to_string(), task_name);
-            }
-            if let Some(message) = obj.remove("message") {
-                obj.insert("prompt".to_string(), message);
-            }
-        }
-        let remapped = serde_json::to_string(&parsed).unwrap_or_else(|_| tc.arguments.clone());
-        let remapped_tc = crate::providers::ToolCall {
-            function_name: "InvokeAgent".to_string(),
-            arguments: remapped,
-            id: tc.id.clone(),
-            thought_signature: tc.thought_signature.clone(),
-        };
-        if runs_in_background(&remapped_tc.arguments) {
-            return match sub_agent_dispatch::start_background(&tx, &remapped_tc.arguments) {
-                Ok(output) => (tc.id.clone(), output, true, None, Vec::new(), ran(None)),
-                Err(e) => (
-                    tc.id.clone(),
-                    format!("Error spawning agent: {e:#}"),
-                    false,
-                    None,
-                    Vec::new(),
-                    ran(None),
-                ),
-            };
-        }
-        let policy = tools.policy_in(tx.turn.mode).into_owned();
-        let read_cache = tools.file_read_cache();
-        let fut = sub_agent_dispatch::execute_sub_agent(
-            sub_agent_dispatch::Parent::of(&tx),
-            &remapped_tc.arguments,
-            Some(read_cache),
-            &policy,
-            Some(&remapped_tc.id),
-            None,
-        );
-        match Box::pin(fut).await {
-            Ok(output) => (output, true, None, Vec::new()),
-            Err(e) => (
-                format!("Error spawning agent: {e:#}"),
-                false,
-                None,
-                Vec::new(),
-            ),
-        }
+        spawn_agent(tc, &tx).await
     } else {
-        // Invalidate sub-agent cache on file mutations.
-        //
-        // Args-aware classification (#1265 PR-9): for `Bash` this
-        // means `cat foo.txt` no longer wastes a cache invalidation,
-        // while `rm foo.txt` still does.
-        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        if tools.catalog().is_mutating_call(&tc.function_name, &args) {
-            sub_agent_cache.invalidate();
-        }
-        // `Bash` and `Cargo` stream their output; `WebSearch` and `WebFetch`
-        // report what their model requests used; `TodoWrite` sends the plan;
-        // `Monitor`, like the other two, needs its call's id to be named in
-        // a network question. A call run early, while the reply streams
-        // (Anthropic's), always gets the sink.
-        let streaming = if matches!(
-            tc.function_name.as_str(),
-            "Bash" | "Cargo" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite"
-        ) {
-            Some((sink, tc.id.as_str()))
-        } else {
-            None
-        };
-        // In the turn's mode: a session a person answers may be in Plan
-        // now though its tools were built for another.
-        // What the person allowed beyond the mode: this call, if it asked,
-        // and the notes vault, if they allowed it for the session.
-        let approval = crate::tools::CallApproval {
-            confirmed: tx.confirmed,
-            vault_granted: tools.notes_vault().is_some_and(|vault| {
-                tx.turn
-                    .session_allows
-                    .contains(&trust::notes_vault_key(&vault))
-            }),
-        };
-        let r = tools
-            .execute_in(
-                &tc.function_name,
-                &tc.arguments,
-                streaming,
-                caller_spawner,
-                sink.can_ask(),
-                mode,
-                approval,
-            )
-            .await;
-        exit_code = r.exit_code;
-        (r.output, r.success, r.full_output, r.images)
+        let (result, code) = run_registry_tool(tc, &tx).await;
+        exit_code = code;
+        result
     };
 
     (
@@ -776,6 +804,74 @@ async fn record_stopped_after_start(tool_calls: &[ToolCall], ctx: &TurnContext<'
     Ok(())
 }
 
+/// Why a call is not run: it was answered without running (`Skip`), or the
+/// turn stopped while it waited (`Stopped`).
+enum Exit {
+    Skip,
+    Stopped,
+}
+
+/// One call of a sequential run, with what is worked out once before it runs.
+struct Call<'a, 'b> {
+    tc: &'a ToolCall,
+    args: serde_json::Value,
+    /// What an edit will change.
+    preview: Option<preview::DiffPreview>,
+    vault: Option<std::path::PathBuf>,
+    ctx: &'a TurnContext<'b>,
+}
+
+impl<'a, 'b> Call<'a, 'b> {
+    /// Parse the call, work out its preview and tell the client it started.
+    async fn start(tc: &'a ToolCall, ctx: &'a TurnContext<'b>) -> Self {
+        let parsed_args: serde_json::Value =
+            serde_json::from_str(&tc.arguments).unwrap_or_default();
+        // What an edit will change, worked out once before it runs: the
+        // client is told from the start, as Codex's `fileChange` item is,
+        // and an approval or a block shows the same.
+        let vault = ctx.tools.notes_vault();
+        let diff_preview = preview::compute_in(
+            &tc.function_name,
+            &parsed_args,
+            ctx.project_root,
+            vault.as_deref(),
+        )
+        .await;
+
+        ctx.sink.emit(EngineEvent::ToolCallStart {
+            id: tc.id.clone(),
+            name: tc.function_name.clone(),
+            args: parsed_args.clone(),
+            is_sub_agent: false,
+            preview: diff_preview.clone(),
+        });
+        Self {
+            tc,
+            args: parsed_args,
+            preview: diff_preview,
+            vault,
+            ctx,
+        }
+    }
+
+    /// Tell the client the call is blocked, and answer it as declined.
+    async fn record_blocked(&self, detail: String) -> Result<()> {
+        self.ctx.sink.emit(EngineEvent::ActionBlocked {
+            tool_call_id: self.tc.id.clone(),
+            tool_name: self.tc.function_name.clone(),
+            detail,
+            preview: self.preview.clone(),
+        });
+        record_unrun_call(
+            self.tc,
+            crate::trust::PLAN_BLOCKED_MESSAGE,
+            ToolOutcome::Declined,
+            self.ctx,
+        )
+        .await
+    }
+}
+
 /// Run tool calls one at a time (when confirmation is needed, or single call).
 pub(crate) async fn execute_tools_sequential(
     tool_calls: &[ToolCall],
@@ -783,14 +879,6 @@ pub(crate) async fn execute_tools_sequential(
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
     let ctx = tx.turn;
-    let TurnContext {
-        project_root,
-        tools,
-        sink,
-        ref cancel,
-        session_allows,
-        ..
-    } = *ctx;
     for (i, tc) in tool_calls.iter().enumerate() {
         // Each call is let through, and runs, in the mode it starts in: a
         // background agent's session may have switched to a stricter one
@@ -804,300 +892,29 @@ pub(crate) async fn execute_tools_sequential(
             ..tx
         };
         // Check for interrupt before each tool
-        if cancel.is_cancelled() {
-            sink.emit(EngineEvent::Warn {
+        if ctx.cancel.is_cancelled() {
+            ctx.sink.emit(EngineEvent::Warn {
                 message: "Interrupted".into(),
             });
             return record_stopped_calls(&tool_calls[i..], ctx).await;
         }
 
-        let parsed_args: serde_json::Value =
-            serde_json::from_str(&tc.arguments).unwrap_or_default();
-        // What an edit will change, worked out once before it runs: the
-        // client is told from the start, as Codex's `fileChange` item is,
-        // and an approval or a block shows the same.
-        let vault = tools.notes_vault();
-        let diff_preview = preview::compute_in(
-            &tc.function_name,
-            &parsed_args,
-            project_root,
-            vault.as_deref(),
-        )
-        .await;
-
-        sink.emit(EngineEvent::ToolCallStart {
-            id: tc.id.clone(),
-            name: tc.function_name.clone(),
-            args: parsed_args.clone(),
-            is_sub_agent: false,
-            preview: diff_preview.clone(),
-        });
-
-        // AskUser: pause inference, show question in TUI, wait for typed answer.
-        // Handled here (not in execute_one_tool) because it needs sink + cmd_rx.
-        if tc.function_name == "AskUser" && tools.asking_agent().is_some() {
-            record_tool_result(
-                tc,
-                SUB_AGENT_CANT_ASK,
-                false,
-                None,
-                &[],
-                Ran::default(),
-                ctx,
-            )
-            .await?;
-            continue;
-        }
-        if tc.function_name == "AskUser" {
-            let answer = handle_ask_user(sink, cmd_rx, cancel, &tc.id, &parsed_args).await;
-            let result = match answer {
-                Some(text) if !text.trim().is_empty() => text,
-                Some(_) => tools::ask_user::NO_ANSWER.into(),
-                None => return record_stopped_after_start(&tool_calls[i..], ctx).await,
-            };
-            record_tool_result(tc, &result, true, None, &[], Ran::default(), ctx).await?;
-            continue;
-        }
-
-        // Pre-flight validation: catch errors before bothering the user
-        // with an approval prompt that will inevitably fail.
-        if let Some(error) = tools::validate::validate_with_registry(
-            tools,
-            &tc.function_name,
-            &parsed_args,
-            project_root,
-        )
-        .await
-        {
-            record_tool_result(
-                tc,
-                &format!("Validation error: {error}"),
-                false,
-                None,
-                &[],
-                Ran::default(),
-                ctx,
-            )
-            .await?;
-            continue;
-        }
-
-        let mut approval = trust::check_tool_with_registry(
-            &tc.function_name,
-            &parsed_args,
-            mode,
-            Some(project_root),
-            tools,
-        );
-        // Stopping a background process Koda started is a local mutation,
-        // not the destructive `kill` it reads as: Auto doesn't ask.
-        if mode == TrustMode::Auto
-            && approval == ToolApproval::NeedsConfirmation
-            && tc.function_name == "Bash"
-            && tools::shell::signals_only_own_background(
-                &parsed_args,
-                &tools.bg_registry,
-                tx.caller_spawner,
-            )
-        {
-            approval = ToolApproval::AutoApprove;
-        }
-        // A `kill` of Koda's own processes inside a longer command can't work
-        // in the sandbox, approved or not: say how instead of asking.
-        if mode != TrustMode::Plan
-            && tc.function_name == "Bash"
-            && let Some(hint) = tools::shell::own_kill_in_longer_command(
-                &parsed_args,
-                &tools.bg_registry,
-                tx.caller_spawner,
-            )
-        {
-            record_tool_result(tc, &hint, false, None, &[], Ran::default(), ctx).await?;
-            continue;
-        }
-
-        // A yes "for this session" covers the same command or file again.
-        let effect = (approval == ToolApproval::NeedsConfirmation).then(|| {
-            crate::trust::resolve_tool_effect_with_registry(&tc.function_name, &parsed_args, tools)
-        });
-        let session_key = effect.and_then(|effect| {
-            trust::session_allow_key(
-                &tc.function_name,
-                &parsed_args,
-                effect,
-                project_root,
-                vault.as_deref(),
-            )
-        });
-        // A call that asked runs as approved once a yes covers it, which is
-        // what lets an edit land in the notes vault.
-        let asked = approval == ToolApproval::NeedsConfirmation;
-        if effect.is_some_and(|effect| {
-            session_allows.covers(
-                &tc.function_name,
-                &parsed_args,
-                effect,
-                project_root,
-                vault.as_deref(),
-            )
-        }) {
-            approval = ToolApproval::AutoApprove;
-        }
-
-        match approval {
-            ToolApproval::AutoApprove => {
-                // Execute without asking
+        let call = Call::start(tc, ctx).await;
+        let asked = match admit_call(&call, mode, tx.caller_spawner, cmd_rx).await? {
+            ControlFlow::Continue(asked) => asked,
+            ControlFlow::Break(Exit::Skip) => continue,
+            ControlFlow::Break(Exit::Stopped) => {
+                return record_stopped_after_start(&tool_calls[i..], ctx).await;
             }
-            ToolApproval::Blocked => {
-                // Plan mode: emit ActionBlocked event, let the client render it
-                let detail = tools::describe_action(&tc.function_name, &parsed_args);
-                sink.emit(EngineEvent::ActionBlocked {
-                    tool_call_id: tc.id.clone(),
-                    tool_name: tc.function_name.clone(),
-                    detail: detail.clone(),
-                    preview: diff_preview,
-                });
-                record_unrun_call(
-                    tc,
-                    crate::trust::PLAN_BLOCKED_MESSAGE,
-                    ToolOutcome::Declined,
-                    ctx,
-                )
-                .await?;
-                continue;
-            }
-            ToolApproval::NeedsConfirmation => {
-                let detail = tools::describe_action(&tc.function_name, &parsed_args);
-                let effect = effect.expect("computed for every NeedsConfirmation");
-                let command =
-                    tools::approval_command(&tc.function_name, &parsed_args, project_root);
-                let grant_root = trust::grant_root(
-                    &tc.function_name,
-                    &parsed_args,
-                    project_root,
-                    vault.as_deref(),
-                );
-
-                // A sub-agent's session asks in the main session, naming the
-                // agent, as Claude Code and Codex do; any other asks its
-                // client.
-                let decision = if let Some(agent) = tools.asking_agent() {
-                    use crate::approval_flow::AgentAnswer;
-                    let request = crate::approval_flow::AgentApproval {
-                        agent_name: agent.name.clone(),
-                        agent_id: agent.id.clone(),
-                        session_id: agent.session_id.clone(),
-                        tool_call_id: tc.id.clone(),
-                        tool_name: tc.function_name.clone(),
-                        detail,
-                        command,
-                        preview: diff_preview.clone(),
-                        effect,
-                        allow_for_session: session_key.is_some(),
-                        grant_root,
-                    };
-                    let approver = tools.approver();
-                    match crate::approval_flow::ask_for_agent(
-                        approver.as_ref(),
-                        &agent,
-                        request,
-                        cancel,
-                    )
-                    .await
-                    {
-                        AgentAnswer::Decided(decision) => Some(decision),
-                        AgentAnswer::Stopped => None,
-                        AgentAnswer::Nobody => {
-                            let result = crate::approval_flow::nobody_to_ask(&tc.function_name);
-                            record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
-                            continue;
-                        }
-                    }
-                } else {
-                    request_approval(
-                        sink,
-                        cmd_rx,
-                        cancel,
-                        &tc.id,
-                        &tc.function_name,
-                        &detail,
-                        command,
-                        diff_preview.clone(),
-                        effect,
-                        session_key.is_some(),
-                        grant_root,
-                    )
-                    .await
-                };
-                match decision {
-                    Some(ApprovalDecision::Approve) => {}
-                    Some(ApprovalDecision::ApproveForSession) => {
-                        if let Some(key) = session_key {
-                            session_allows.insert(key);
-                        }
-                    }
-                    Some(ApprovalDecision::Reject) => {
-                        record_unrun_call(
-                            tc,
-                            "User rejected this action.",
-                            ToolOutcome::Declined,
-                            ctx,
-                        )
-                        .await?;
-                        continue;
-                    }
-                    Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
-                        let result = format!("User rejected this action with feedback: {feedback}");
-                        record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
-                        continue;
-                    }
-                    Some(ApprovalDecision::RejectAuto { reason }) => {
-                        // #1022 B15: distinct from Reject so the model knows
-                        // there's no human in the loop — it should adapt its
-                        // plan to the structural constraint, not ask for
-                        // clarification.
-                        let result = format!("[auto-rejected: {reason}]");
-                        record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
-                        continue;
-                    }
-                    // Asking stopped the turn (a sub-agent's: only its own)
-                    // and said `None`.
-                    Some(ApprovalDecision::Cancel) | None => {
-                        return record_stopped_after_start(&tool_calls[i..], ctx).await;
-                    }
-                }
-            }
-        }
+        };
 
         // A background agent's session may have switched to a stricter mode
         // while the call waited for its answer: it runs in that mode, and
         // isn't run at all if that mode refuses it, whatever the answer.
         let answered_turn;
-        let tx = match ctx.follows.map(crate::trust::FollowedMode::now) {
-            Some(now) if asked && now < mode => {
-                let approval = trust::check_tool_with_registry(
-                    &tc.function_name,
-                    &parsed_args,
-                    now,
-                    Some(project_root),
-                    tools,
-                );
-                if approval == ToolApproval::Blocked {
-                    sink.emit(EngineEvent::ActionBlocked {
-                        tool_call_id: tc.id.clone(),
-                        tool_name: tc.function_name.clone(),
-                        detail: tools::describe_action(&tc.function_name, &parsed_args),
-                        preview: diff_preview,
-                    });
-                    record_unrun_call(
-                        tc,
-                        crate::trust::PLAN_BLOCKED_MESSAGE,
-                        ToolOutcome::Declined,
-                        ctx,
-                    )
-                    .await?;
-                    continue;
-                }
+        let tx = match stricter_mode_after_wait(&call, asked, mode).await? {
+            ControlFlow::Break(()) => continue,
+            ControlFlow::Continue(Some(now)) => {
                 answered_turn = TurnContext {
                     mode: now,
                     ..call_turn.clone()
@@ -1107,34 +924,395 @@ pub(crate) async fn execute_tools_sequential(
                     ..tx
                 }
             }
-            _ => tx,
+            ControlFlow::Continue(None) => tx,
         };
         let tx = if asked { tx.confirmed() } else { tx };
-        let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
-            match crate::inference_helpers::finish_unless_cancelled(
-                execute_one_tool(tc, tx),
-                cancel,
-            )
-            .await
+        if !execute_and_record(tc, tx, ctx).await? {
+            return record_stopped_after_start(&tool_calls[i..], ctx).await;
+        }
+    }
+    Ok(())
+}
+
+/// Let a call through before it runs: AskUser answered, the call validated,
+/// and approved by the mode, the session's allows or the person. Continues
+/// with whether the call asked.
+async fn admit_call(
+    call: &Call<'_, '_>,
+    mode: TrustMode,
+    caller_spawner: Option<u32>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit, bool>> {
+    let Call {
+        tc,
+        args: parsed_args,
+        vault,
+        ctx,
+        ..
+    } = call;
+    let TurnContext {
+        project_root,
+        tools,
+        session_allows,
+        ..
+    } = **ctx;
+    if let ControlFlow::Break(exit) = answer_ask_user(call, cmd_rx).await? {
+        return Ok(ControlFlow::Break(exit));
+    }
+    if let ControlFlow::Break(exit) = validate_call(call).await? {
+        return Ok(ControlFlow::Break(exit));
+    }
+
+    let mut approval = approval_in_mode(call, mode, caller_spawner);
+    // A `kill` of Koda's own processes inside a longer command can't work
+    // in the sandbox, approved or not: say how instead of asking.
+    if mode != TrustMode::Plan
+        && tc.function_name == "Bash"
+        && let Some(hint) = tools::shell::own_kill_in_longer_command(
+            parsed_args,
+            &tools.bg_registry,
+            caller_spawner,
+        )
+    {
+        record_tool_result(tc, &hint, false, None, &[], Ran::default(), ctx).await?;
+        return Ok(ControlFlow::Break(Exit::Skip));
+    }
+
+    // A yes "for this session" covers the same command or file again.
+    let effect = (approval == ToolApproval::NeedsConfirmation).then(|| {
+        crate::trust::resolve_tool_effect_with_registry(&tc.function_name, parsed_args, tools)
+    });
+    let session_key = effect.and_then(|effect| {
+        trust::session_allow_key(
+            &tc.function_name,
+            parsed_args,
+            effect,
+            project_root,
+            vault.as_deref(),
+        )
+    });
+    // A call that asked runs as approved once a yes covers it, which is
+    // what lets an edit land in the notes vault.
+    let asked = approval == ToolApproval::NeedsConfirmation;
+    if effect.is_some_and(|effect| {
+        session_allows.covers(
+            &tc.function_name,
+            parsed_args,
+            effect,
+            project_root,
+            vault.as_deref(),
+        )
+    }) {
+        approval = ToolApproval::AutoApprove;
+    }
+
+    match approval {
+        ToolApproval::AutoApprove => {
+            // Execute without asking
+        }
+        ToolApproval::Blocked => {
+            // Plan mode: emit ActionBlocked event, let the client render it
+            let detail = tools::describe_action(&tc.function_name, parsed_args);
+            call.record_blocked(detail).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+        ToolApproval::NeedsConfirmation => {
+            let effect = effect.expect("computed for every NeedsConfirmation");
+            if let ControlFlow::Break(exit) =
+                confirm_call(call, effect, session_key, cmd_rx).await?
             {
-                Some(outcome) => outcome,
-                None => return record_stopped_after_start(&tool_calls[i..], ctx).await,
+                return Ok(ControlFlow::Break(exit));
             }
-        } else {
-            execute_one_tool(tc, tx).await
-        };
+        }
+    }
+    Ok(ControlFlow::Continue(asked))
+}
+
+/// AskUser: pause inference, show question in TUI, wait for typed answer.
+/// Handled here (not in execute_one_tool) because it needs sink + cmd_rx.
+/// Continues for any other tool.
+async fn answer_ask_user(
+    call: &Call<'_, '_>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit>> {
+    let Call {
+        tc,
+        args: parsed_args,
+        ctx,
+        ..
+    } = call;
+    if tc.function_name == "AskUser" && ctx.tools.asking_agent().is_some() {
         record_tool_result(
             tc,
-            &result,
-            success,
-            full_output.as_deref(),
-            &images,
-            ran,
+            SUB_AGENT_CANT_ASK,
+            false,
+            None,
+            &[],
+            Ran::default(),
             ctx,
         )
         .await?;
+        return Ok(ControlFlow::Break(Exit::Skip));
     }
-    Ok(())
+    if tc.function_name == "AskUser" {
+        let answer = handle_ask_user(ctx.sink, cmd_rx, &ctx.cancel, &tc.id, parsed_args).await;
+        let result = match answer {
+            Some(text) if !text.trim().is_empty() => text,
+            Some(_) => tools::ask_user::NO_ANSWER.into(),
+            None => return Ok(ControlFlow::Break(Exit::Stopped)),
+        };
+        record_tool_result(tc, &result, true, None, &[], Ran::default(), ctx).await?;
+        return Ok(ControlFlow::Break(Exit::Skip));
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// Pre-flight validation: catch errors before bothering the user
+/// with an approval prompt that will inevitably fail.
+async fn validate_call(call: &Call<'_, '_>) -> Result<ControlFlow<Exit>> {
+    let Call {
+        tc,
+        args: parsed_args,
+        ctx,
+        ..
+    } = call;
+    if let Some(error) = tools::validate::validate_with_registry(
+        ctx.tools,
+        &tc.function_name,
+        parsed_args,
+        ctx.project_root,
+    )
+    .await
+    {
+        record_tool_result(
+            tc,
+            &format!("Validation error: {error}"),
+            false,
+            None,
+            &[],
+            Ran::default(),
+            ctx,
+        )
+        .await?;
+        return Ok(ControlFlow::Break(Exit::Skip));
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// What `mode` makes of a call, before any yes from the session or the person.
+fn approval_in_mode(
+    call: &Call<'_, '_>,
+    mode: TrustMode,
+    caller_spawner: Option<u32>,
+) -> ToolApproval {
+    let tc = call.tc;
+    let tools = call.ctx.tools;
+    let mut approval = trust::check_tool_with_registry(
+        &tc.function_name,
+        &call.args,
+        mode,
+        Some(call.ctx.project_root),
+        tools,
+    );
+    // Stopping a background process Koda started is a local mutation,
+    // not the destructive `kill` it reads as: Auto doesn't ask.
+    if mode == TrustMode::Auto
+        && approval == ToolApproval::NeedsConfirmation
+        && tc.function_name == "Bash"
+        && tools::shell::signals_only_own_background(&call.args, &tools.bg_registry, caller_spawner)
+    {
+        approval = ToolApproval::AutoApprove;
+    }
+    approval
+}
+
+/// Ask for the call's approval, and act on the answer: continues when it
+/// may run.
+async fn confirm_call(
+    call: &Call<'_, '_>,
+    effect: tools::ToolEffect,
+    session_key: Option<String>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit>> {
+    let decision = match ask_decision(call, effect, session_key.is_some(), cmd_rx).await? {
+        ControlFlow::Continue(decision) => decision,
+        ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
+    };
+    let tc = call.tc;
+    let ctx = call.ctx;
+    match decision {
+        Some(ApprovalDecision::Approve) => {}
+        Some(ApprovalDecision::ApproveForSession) => {
+            if let Some(key) = session_key {
+                ctx.session_allows.insert(key);
+            }
+        }
+        Some(ApprovalDecision::Reject) => {
+            record_unrun_call(tc, "User rejected this action.", ToolOutcome::Declined, ctx).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+        Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
+            let result = format!("User rejected this action with feedback: {feedback}");
+            record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+        Some(ApprovalDecision::RejectAuto { reason }) => {
+            // #1022 B15: distinct from Reject so the model knows
+            // there's no human in the loop — it should adapt its
+            // plan to the structural constraint, not ask for
+            // clarification.
+            let result = format!("[auto-rejected: {reason}]");
+            record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+        // Asking stopped the turn (a sub-agent's: only its own)
+        // and said `None`.
+        Some(ApprovalDecision::Cancel) | None => {
+            return Ok(ControlFlow::Break(Exit::Stopped));
+        }
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// The answer to a call's approval question; none when asking stopped the
+/// turn. Breaks when there was nobody to ask, which answers the call.
+async fn ask_decision(
+    call: &Call<'_, '_>,
+    effect: tools::ToolEffect,
+    allow_for_session: bool,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit, Option<ApprovalDecision>>> {
+    let Call {
+        tc,
+        args: parsed_args,
+        preview: diff_preview,
+        vault,
+        ctx,
+    } = call;
+    let TurnContext {
+        project_root,
+        tools,
+        sink,
+        ref cancel,
+        ..
+    } = **ctx;
+    let detail = tools::describe_action(&tc.function_name, parsed_args);
+    let command = tools::approval_command(&tc.function_name, parsed_args, project_root);
+    let grant_root = trust::grant_root(
+        &tc.function_name,
+        parsed_args,
+        project_root,
+        vault.as_deref(),
+    );
+
+    // A sub-agent's session asks in the main session, naming the
+    // agent, as Claude Code and Codex do; any other asks its
+    // client.
+    let decision = if let Some(agent) = tools.asking_agent() {
+        use crate::approval_flow::AgentAnswer;
+        let request = crate::approval_flow::AgentApproval {
+            agent_name: agent.name.clone(),
+            agent_id: agent.id.clone(),
+            session_id: agent.session_id.clone(),
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.function_name.clone(),
+            detail,
+            command,
+            preview: diff_preview.clone(),
+            effect,
+            allow_for_session,
+            grant_root,
+        };
+        let approver = tools.approver();
+        match crate::approval_flow::ask_for_agent(approver.as_ref(), &agent, request, cancel).await
+        {
+            AgentAnswer::Decided(decision) => Some(decision),
+            AgentAnswer::Stopped => None,
+            AgentAnswer::Nobody => {
+                let result = crate::approval_flow::nobody_to_ask(&tc.function_name);
+                record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
+                return Ok(ControlFlow::Break(Exit::Skip));
+            }
+        }
+    } else {
+        request_approval(
+            sink,
+            cmd_rx,
+            cancel,
+            &tc.id,
+            &tc.function_name,
+            &detail,
+            command,
+            diff_preview.clone(),
+            effect,
+            allow_for_session,
+            grant_root,
+        )
+        .await
+    };
+    Ok(ControlFlow::Continue(decision))
+}
+
+/// The stricter mode a background agent's session switched to while the
+/// call waited for its answer, when that mode applies; breaks when it
+/// refuses the call, which is answered as blocked.
+async fn stricter_mode_after_wait(
+    call: &Call<'_, '_>,
+    asked: bool,
+    mode: TrustMode,
+) -> Result<ControlFlow<(), Option<TrustMode>>> {
+    let Some(now) = call.ctx.follows.map(crate::trust::FollowedMode::now) else {
+        return Ok(ControlFlow::Continue(None));
+    };
+    if !(asked && now < mode) {
+        return Ok(ControlFlow::Continue(None));
+    }
+    let approval = trust::check_tool_with_registry(
+        &call.tc.function_name,
+        &call.args,
+        now,
+        Some(call.ctx.project_root),
+        call.ctx.tools,
+    );
+    if approval == ToolApproval::Blocked {
+        let detail = tools::describe_action(&call.tc.function_name, &call.args);
+        call.record_blocked(detail).await?;
+        return Ok(ControlFlow::Break(()));
+    }
+    Ok(ControlFlow::Continue(Some(now)))
+}
+
+/// Run an admitted call and answer it. `false` when the turn stopped while
+/// it ran.
+async fn execute_and_record(
+    tc: &ToolCall,
+    tx: ToolExecutionContext<'_>,
+    ctx: &TurnContext<'_>,
+) -> Result<bool> {
+    let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
+        match crate::inference_helpers::finish_unless_cancelled(
+            execute_one_tool(tc, tx),
+            &ctx.cancel,
+        )
+        .await
+        {
+            Some(outcome) => outcome,
+            None => return Ok(false),
+        }
+    } else {
+        execute_one_tool(tc, tx).await
+    };
+    record_tool_result(
+        tc,
+        &result,
+        success,
+        full_output.as_deref(),
+        &images,
+        ran,
+        ctx,
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Wait for a parallel batch. When every call in it is one a cancel may
