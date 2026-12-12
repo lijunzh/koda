@@ -267,40 +267,11 @@ pub async fn run_shell_command(
             if outside_sandbox {
                 Egress::Unsandboxed
             } else {
-                let loopback = koda_sandbox::Loopback {
-                    serve: loopback_socket(proxy_port),
-                    ..bg.loopback().await
-                };
-                Egress::Sandboxed {
-                    proxy_port,
-                    socks5_port,
-                    loopback,
-                }
+                background_egress(bg, proxy_port, socks5_port).await
             },
             caller_spawner,
         )?;
-        let asked = args["timeout"].as_u64();
-        match bg.time_limit() {
-            // Nobody attends the session: the command gets a time limit, as
-            // Claude Code's do in `claude -p`.
-            Some(default) => {
-                let limit = asked
-                    .map_or(default, std::time::Duration::from_secs)
-                    .min(MAX_BACKGROUND_LIMIT);
-                bg.set_limit(pid, limit);
-                msg.push_str(&format!(
-                    "\nTime limit: {}, then Koda stops it and tells you. Pass a longer \
-                     `timeout` (in seconds, at most {}) with `background` if it needs more.",
-                    duration_words(limit),
-                    duration_words(MAX_BACKGROUND_LIMIT),
-                ));
-            }
-            _ if asked.is_some() => msg.push_str(
-                "\nThe timeout was ignored: a background command runs until it \
-                 exits, is killed, or the session ends.",
-            ),
-            _ => {}
-        }
+        note_background_limit(bg, pid, args["timeout"].as_u64(), &mut msg);
         if let Some(output) = terminal {
             let output = output.read(FIRST_OUTPUT_WAIT).await;
             let status = settled_status(bg, pid, output.closed).await;
@@ -323,6 +294,105 @@ pub async fn run_shell_command(
         return Ok(done);
     }
 
+    let timeout_secs = foreground_timeout_secs(args, policy);
+
+    let egress = if outside_sandbox {
+        Egress::Unsandboxed
+    } else {
+        Egress::Sandboxed {
+            proxy_port,
+            socks5_port,
+            loopback: bg.loopback().await,
+        }
+    };
+    let mut child = spawn_foreground(&spawned, project_root, trust, policy, egress)?;
+    // Nothing here listens for a cancel, so a turn that's given up on drops
+    // this call. The command mustn't carry on with nobody watching it.
+    let mut group = ProcessGroup::of(&child);
+
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let mut captured = Captured::default();
+    let sink_info = sink.map(|(s, id)| (s, id.to_string()));
+    let result = read_until_exit(
+        &mut child,
+        stdout,
+        stderr,
+        &mut captured,
+        max_lines,
+        &sink_info,
+        timeout_secs,
+    )
+    .await;
+
+    match result {
+        Ok(Ok(status)) => {
+            let left_running = adopt_left_running(&mut group, bg, command, caller_spawner).await;
+            let exit_code = status.code().unwrap_or(-1);
+
+            annotate_sandbox_denials(outside_sandbox, exit_code, command, &mut captured, sink);
+            Ok(foreground_output(
+                exit_code,
+                &captured,
+                left_running,
+                policy,
+            ))
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Ok(kill_timed_out(&mut group, &mut child, timeout_secs, args, command).await),
+    }
+}
+
+/// Surface kernel-sandbox denials to the model, in the stderr it will see.
+fn annotate_sandbox_denials(
+    outside_sandbox: bool,
+    exit_code: i32,
+    command: &str,
+    captured: &mut Captured,
+    sink: Option<(&dyn EngineSink, &str)>,
+) {
+    // Phase 1 of #934: surface kernel-sandbox denials to the model.
+    // The kernel makes the syscall fail with EACCES/EPERM and the
+    // child shell prints a libc error to stderr; parse those lines
+    // into structured violations and append a CC-style block.
+    // Always-on (informational only — doesn't change exit codes or
+    // change which lines we already collected).
+    // A command run outside the sandbox can't hit a sandbox denial;
+    // an "Operation not permitted" there is the OS's own. Nor can one
+    // run where no sandbox backend exists (every command asks, and
+    // runs unsandboxed).
+    if !outside_sandbox && crate::sandbox::is_available() {
+        // Whoever can approve: a sub-agent asks in the main session,
+        // as Codex's child inherits its approval policy; a run whose
+        // client answers approvals itself (headless) can't. With no
+        // sink to ask (tests), keep the usual hint.
+        let approvable = sink.is_none_or(|(sink, _)| sink.can_ask());
+        annotate_violations(exit_code, command, &mut captured.stderr_lines, approvable);
+    }
+}
+
+/// Stop a command that ran past its timeout, and say so.
+async fn kill_timed_out(
+    group: &mut ProcessGroup,
+    child: &mut tokio::process::Child,
+    timeout_secs: u64,
+    args: &Value,
+    command: &str,
+) -> ShellOutput {
+    // Timeout — kill the command and all it started.
+    group.kill();
+    let _ = child.kill().await;
+    let msg = timeout_message(timeout_secs, args["timeout"].as_u64(), command);
+    ShellOutput {
+        summary: msg.clone(),
+        full_output: Some(msg),
+        success: false,
+        exit_code: None,
+    }
+}
+
+/// How long a foreground command may run.
+fn foreground_timeout_secs(args: &Value, policy: &koda_sandbox::SandboxPolicy) -> u64 {
     // Phase 5 PR-3 of #934: timeout precedence is
     //   1. explicit `timeout` arg (model-supplied per-call)
     //   2. `policy.limits.wall_time_secs` (per-agent default)
@@ -330,68 +400,114 @@ pub async fn run_shell_command(
     // Hard ceiling `MAX_TIMEOUT_SECS` clamps all three — keeps the
     // DoS protection that the LLM can't widen its own deadline by
     // asking for a 1-hour run.
-    let timeout_secs = args["timeout"]
+    args["timeout"]
         .as_u64()
         .or(policy.limits.wall_time_secs)
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
-        .min(MAX_TIMEOUT_SECS);
+        .min(MAX_TIMEOUT_SECS)
+}
 
+/// The egress of a background command: the proxy ports, and the loopback
+/// socket it serves where there is one.
+async fn background_egress(
+    bg: &BgRegistry,
+    proxy_port: Option<u16>,
+    socks5_port: Option<u16>,
+) -> Egress {
+    let loopback = koda_sandbox::Loopback {
+        serve: loopback_socket(proxy_port),
+        ..bg.loopback().await
+    };
+    Egress::Sandboxed {
+        proxy_port,
+        socks5_port,
+        loopback,
+    }
+}
+
+/// Tell the model what limit a background command runs under: a time limit
+/// when nobody attends the session, or that its `timeout` was ignored.
+fn note_background_limit(bg: &BgRegistry, pid: u32, asked: Option<u64>, msg: &mut String) {
+    match bg.time_limit() {
+        // Nobody attends the session: the command gets a time limit, as
+        // Claude Code's do in `claude -p`.
+        Some(default) => {
+            let limit = asked
+                .map_or(default, std::time::Duration::from_secs)
+                .min(MAX_BACKGROUND_LIMIT);
+            bg.set_limit(pid, limit);
+            msg.push_str(&format!(
+                "\nTime limit: {}, then Koda stops it and tells you. Pass a longer \
+                 `timeout` (in seconds, at most {}) with `background` if it needs more.",
+                duration_words(limit),
+                duration_words(MAX_BACKGROUND_LIMIT),
+            ));
+        }
+        _ if asked.is_some() => msg.push_str(
+            "\nThe timeout was ignored: a background command runs until it \
+             exits, is killed, or the session ends.",
+        ),
+        _ => {}
+    }
+}
+
+/// Spawn a foreground command with piped output in its own process group.
+fn spawn_foreground(
+    spawned: &str,
+    project_root: &Path,
+    trust: &crate::trust::TrustMode,
+    policy: &koda_sandbox::SandboxPolicy,
+    egress: Egress,
+) -> Result<tokio::process::Child> {
     // Spawn via sandbox wrapper (enforced for all trust modes).
     // Phase 5 PR-2 of #934: policy is now threaded in from the
     // ToolRegistry (set via [`ToolRegistry::with_sandbox_policy`] in
     // sub-agent dispatch; defaults to `strict_default()` for the main
     // agent). PR-3 will start populating the policy with non-default
     // values via [`crate::sandbox::policy_for_agent`].
-    let mut cmd = command_for(
-        &spawned,
-        project_root,
-        trust,
-        policy,
-        if outside_sandbox {
-            Egress::Unsandboxed
-        } else {
-            Egress::Sandboxed {
-                proxy_port,
-                socks5_port,
-                loopback: bg.loopback().await,
-            }
-        },
-    )?;
+    let mut cmd = command_for(spawned, project_root, trust, policy, egress)?;
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     process_group::isolate(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("Failed to execute command: {e}"))?;
-    // Nothing here listens for a cancel, so a turn that's given up on drops
-    // this call. The command mustn't carry on with nobody watching it.
-    let mut group = ProcessGroup::of(&child);
+    cmd.spawn()
+        .map_err(|e| anyhow::anyhow!("Failed to execute command: {e}"))
+}
 
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+/// What a foreground command wrote, as far as it was collected.
+#[derive(Default)]
+struct Captured {
+    stdout_lines: Vec<String>,
+    stderr_lines: Vec<String>,
+    uncaptured: usize,
+}
 
-    let mut stdout_lines: Vec<String> = Vec::new();
-    let mut stderr_lines: Vec<String> = Vec::new();
-    let mut uncaptured: usize = 0;
-
+/// Read the command's stdout and stderr until it exits, within `timeout_secs`.
+async fn read_until_exit(
+    child: &mut tokio::process::Child,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    captured: &mut Captured,
+    max_lines: usize,
+    sink_info: &Option<(&dyn EngineSink, String)>,
+    timeout_secs: u64,
+) -> Result<Result<std::process::ExitStatus>, tokio::time::error::Elapsed> {
     // Read stdout and stderr concurrently, streaming lines as they arrive.
     // Lines are always streamed to the TUI, but collection into Vec stops
     // once max_lines or MAX_COLLECT_BYTES is reached (OOM protection).
-    let sink_info = sink.map(|(s, id)| (s, id.to_string()));
     // One deadline for both: a command can close its output and keep running.
     // The call ends when the shell does, not when its pipes close: a process
     // it started with `&` may hold them open for as long as it runs (Codex
     // likewise returns from a command that's still going).
-    let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
         let reading = read_streams(
             stdout,
             stderr,
-            &mut stdout_lines,
-            &mut stderr_lines,
+            &mut captured.stdout_lines,
+            &mut captured.stderr_lines,
             max_lines,
-            &mut uncaptured,
-            &sink_info,
+            &mut captured.uncaptured,
+            sink_info,
         );
         tokio::pin!(reading);
         tokio::select! {
@@ -410,76 +526,60 @@ pub async fn run_shell_command(
             }
         }
     })
-    .await;
+    .await
+}
 
-    match result {
-        Ok(Ok(status)) => {
-            // Processes the command left running in its group are Koda's now,
-            // as in Codex: checked and stopped by Koda, reachable through the
-            // sandbox, stopped when the session ends.
-            let left_running = match group.take() {
-                Some(leader) if still_running_after(leader, EXIT_GRACE).await => Some(leader),
-                _ => None,
-            };
-            if let Some(leader) = left_running {
-                bg.adopt(leader, command.to_string(), caller_spawner);
-            }
-            let exit_code = status.code().unwrap_or(-1);
+/// Processes the command left running in its group are Koda's now, as in
+/// Codex: checked and stopped by Koda, reachable through the sandbox,
+/// stopped when the session ends. Returns the group's leader when one is.
+async fn adopt_left_running(
+    group: &mut ProcessGroup,
+    bg: &BgRegistry,
+    command: &str,
+    caller_spawner: Option<u32>,
+) -> Option<u32> {
+    let left_running = match group.take() {
+        Some(leader) if still_running_after(leader, EXIT_GRACE).await => Some(leader),
+        _ => None,
+    };
+    if let Some(leader) = left_running {
+        bg.adopt(leader, command.to_string(), caller_spawner);
+    }
+    left_running
+}
 
-            // Phase 1 of #934: surface kernel-sandbox denials to the model.
-            // The kernel makes the syscall fail with EACCES/EPERM and the
-            // child shell prints a libc error to stderr; parse those lines
-            // into structured violations and append a CC-style block.
-            // Always-on (informational only — doesn't change exit codes or
-            // change which lines we already collected).
-            // A command run outside the sandbox can't hit a sandbox denial;
-            // an "Operation not permitted" there is the OS's own. Nor can one
-            // run where no sandbox backend exists (every command asks, and
-            // runs unsandboxed).
-            if !outside_sandbox && crate::sandbox::is_available() {
-                // Whoever can approve: a sub-agent asks in the main session,
-                // as Codex's child inherits its approval policy; a run whose
-                // client answers approvals itself (headless) can't. With no
-                // sink to ask (tests), keep the usual hint.
-                let approvable = sink.is_none_or(|(sink, _)| sink.can_ask());
-                annotate_violations(exit_code, command, &mut stderr_lines, approvable);
-            }
+/// The result of a foreground command that ran to its exit.
+fn foreground_output(
+    exit_code: i32,
+    captured: &Captured,
+    left_running: Option<u32>,
+    policy: &koda_sandbox::SandboxPolicy,
+) -> ShellOutput {
+    let Captured {
+        stdout_lines,
+        stderr_lines,
+        uncaptured,
+    } = captured;
+    let mut summary = format_summary(exit_code, stdout_lines, stderr_lines, *uncaptured);
+    if let Some(leader) = left_running {
+        summary.push_str(&left_running_note(leader));
+    }
+    // Phase 5 PR-8 of #934: thread the policy-supplied output cap
+    // into format_full_output. `None` keeps the historical 2 MB
+    // default so today's behavior is byte-identical until a
+    // future PR populates `policy.limits.max_output_bytes`.
+    let max_bytes = policy
+        .limits
+        .max_output_bytes
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+        .unwrap_or(DEFAULT_MAX_FULL_OUTPUT_BYTES);
+    let full = format_full_output(exit_code, stdout_lines, stderr_lines, max_bytes);
 
-            let mut summary = format_summary(exit_code, &stdout_lines, &stderr_lines, uncaptured);
-            if let Some(leader) = left_running {
-                summary.push_str(&left_running_note(leader));
-            }
-            // Phase 5 PR-8 of #934: thread the policy-supplied output cap
-            // into format_full_output. `None` keeps the historical 2 MB
-            // default so today's behavior is byte-identical until a
-            // future PR populates `policy.limits.max_output_bytes`.
-            let max_bytes = policy
-                .limits
-                .max_output_bytes
-                .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
-                .unwrap_or(DEFAULT_MAX_FULL_OUTPUT_BYTES);
-            let full = format_full_output(exit_code, &stdout_lines, &stderr_lines, max_bytes);
-
-            Ok(ShellOutput {
-                summary,
-                full_output: Some(full),
-                success: exit_code == 0,
-                exit_code: Some(exit_code),
-            })
-        }
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            // Timeout — kill the command and all it started.
-            group.kill();
-            let _ = child.kill().await;
-            let msg = timeout_message(timeout_secs, args["timeout"].as_u64(), command);
-            Ok(ShellOutput {
-                summary: msg.clone(),
-                full_output: Some(msg),
-                success: false,
-                exit_code: None,
-            })
-        }
+    ShellOutput {
+        summary,
+        full_output: Some(full),
+        success: exit_code == 0,
+        exit_code: Some(exit_code),
     }
 }
 
@@ -833,6 +933,18 @@ fn spawn_background(
             .drain(reader)
             .map_err(|e| anyhow::anyhow!("Failed to read its output: {e}"))?;
     }
+    let message = background_started_message(command, pid, caller_spawner, in_terminal);
+    Ok((message, pid, in_terminal.then_some(output)))
+}
+
+/// What the model is told about a background command it just started, for
+/// one with a terminal or one with plain output pipes.
+fn background_started_message(
+    command: &str,
+    pid: u32,
+    caller_spawner: Option<u32>,
+    in_terminal: bool,
+) -> String {
     // The session tells the model when its own commands exit; a
     // sub-agent's are stopped when it ends.
     let told = if caller_spawner.is_none() {
@@ -842,22 +954,17 @@ fn spawn_background(
         ""
     };
     if in_terminal {
-        return Ok((
-            format!(
-                "Background process started with a terminal.\n  PID:     {pid}\n  \
-                 Command: {command}\n\
-                 Type into it with WriteStdin{{pid: {pid}, chars: \"...\"}}: end a line with \
-                 \"\\n\", and \"\\u0003\" is Ctrl+C. WriteStdin with no chars waits for more \
-                 output.\n{told}To stop:  Bash{{command: \"kill {pid}\"}}\n\
-                 Note: process will be stopped automatically when the session ends."
-            ),
-            pid,
-            Some(output),
-        ));
+        return format!(
+            "Background process started with a terminal.\n  PID:     {pid}\n  \
+             Command: {command}\n\
+             Type into it with WriteStdin{{pid: {pid}, chars: \"...\"}}: end a line with \
+             \"\\n\", and \"\\u0003\" is Ctrl+C. WriteStdin with no chars waits for more \
+             output.\n{told}To stop:  Bash{{command: \"kill {pid}\"}}\n\
+             Note: process will be stopped automatically when the session ends."
+        );
     }
-    Ok((
-        format!(
-            "Background process started.\n  PID:     {pid}\n  Command: {command}\n  \
+    format!(
+        "Background process started.\n  PID:     {pid}\n  Command: {command}\n  \
          Output:  read what it printed since the last read (stdout and stderr) with \
          WriteStdin{{pid: {pid}}}\n\
          {told}Still running?  Bash{{command: \"kill -0 {pid}\"}}\n\
@@ -865,10 +972,7 @@ fn spawn_background(
          Send either on its own, not chained with other commands, and Koda \
          checks or stops the process itself.\n\
          Note: process will be stopped automatically when the session ends."
-        ),
-        pid,
-        None,
-    ))
+    )
 }
 
 /// Start `Monitor`'s command: a background command in the sandbox, as

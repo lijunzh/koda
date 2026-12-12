@@ -347,6 +347,15 @@ impl Database {
     /// before they add, since a file from before versions were kept may be
     /// at any point along the way.
     async fn baseline(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        Self::baseline_sessions_and_messages(conn).await?;
+        Self::baseline_message_columns(conn).await?;
+        Self::baseline_auxiliary_tables(conn).await?;
+        Self::baseline_turn_records_and_goals(conn).await?;
+        Ok(())
+    }
+
+    /// Version 1, part 1: the `sessions` and `messages` tables.
+    async fn baseline_sessions_and_messages(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -390,7 +399,11 @@ impl Database {
         )
         .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
 
+    /// Version 1, part 2: columns older databases lack, and the `messages` indexes.
+    async fn baseline_message_columns(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         // Older databases predate this column.
         let has_thinking_blocks: Option<(String,)> = sqlx::query_as(
             "SELECT name FROM pragma_table_info('messages') WHERE name = 'thinking_blocks'",
@@ -451,7 +464,11 @@ impl Database {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_messages_role_id ON messages(role, id DESC);")
             .execute(&mut *conn)
             .await?;
+        Ok(())
+    }
 
+    /// Version 1, part 3: metadata, key-value, input history and event tables.
+    async fn baseline_auxiliary_tables(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         // Session-scoped key-value metadata (e.g. todo list).
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS session_metadata (
@@ -528,7 +545,11 @@ impl Database {
         )
         .execute(&mut *conn)
         .await?;
+        Ok(())
+    }
 
+    /// Version 1, part 4: turn records and the session goal.
+    async fn baseline_turn_records_and_goals(conn: &mut sqlx::SqliteConnection) -> Result<()> {
         // Turn records (6h): each turn as a client saw it, written by the
         // client host and replayed when the session is resumed or read.
         sqlx::query(
@@ -553,7 +574,6 @@ impl Database {
 
         // A session's goal (Codex's `thread_goals`).
         Self::migrate_goals(conn).await?;
-
         Ok(())
     }
 }

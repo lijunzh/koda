@@ -81,6 +81,10 @@ pub enum ProviderType {
 
 impl ProviderType {
     /// Consolidated provider metadata.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a per-provider metadata table: one flat match arm of constants per provider, which splitting would only scatter"
+    )]
     pub fn meta(&self) -> ProviderMeta {
         match self {
             Self::OpenAI => ProviderMeta {

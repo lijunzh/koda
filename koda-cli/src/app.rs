@@ -619,23 +619,387 @@ pub(crate) async fn run() -> Result<()> {
         std::process::exit(1);
     }
 
-    // A one-shot run is `koda exec`, as in Codex. `koda` alone opens the TUI.
-    // Each subcommand takes the flags that apply to it, as Codex's do; a
-    // flag given before `exec` carries over to it, and one given before a
-    // subcommand that can't use it is refused rather than ignored.
-    let mut mcp_cli = None;
-    let mut serving: Option<ServeArgs> = None;
-    let mut session = std::mem::take(&mut cli.session);
-    let mut flags = std::mem::take(&mut cli.flags);
+    let mut inv = parse_invocation(&mut cli)?;
+    refuse_host_flags(&inv);
+    // Read before anything starts, so a bad path stops the run first.
+    let tui_images = koda_tui::input::load_images(&inv.tui_images)?;
+    let (run_overrides, oss_plan) = apply_config_overrides(&mut cli, &inv)?;
+
+    // Resolve project root
+    let project_root_given = inv.flags.project_root.is_some();
+    let project_root = resolve_project_root(&mut inv.flags)?;
+
+    // A first run is one with no config directory yet. Ask before anything
+    // below creates it: the log database and the session database both live
+    // there, so asking after them (as Koda did since #693) never found a
+    // first run and onboarding never opened.
+    let first_run = onboarding::is_first_run();
+
+    // The config file, with this run's `-c` values and flags: a broken file
+    // or an unknown `-c` key stops the start here, before any terminal
+    // setup.
+    let user_config = koda_tui::user_config::file()?
+        .load()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Logs go to the log database, and to `<log_dir>/koda.log` when the
+    // config file sets `log_dir`, as Codex's do (see `logging`).
+    let config_dir = koda_config::config_dir()?;
+    let log_dir = user_config
+        .config
+        .log_dir
+        .as_deref()
+        .map(|dir| crate::logging::resolve_log_dir(dir, &config_dir));
+    let _logging = crate::logging::init(&config_dir, log_dir).await?;
+    // A panic in `koda serve` or `koda exec` goes into the log, as one in
+    // the TUI does: a release build aborts on it, and a server the TUI
+    // started has nowhere to print it.
+    if inv.serving.is_some() || inv.headless_run.is_some() {
+        koda_tui::panic_log::install();
+    }
+
+    let worktree = open_worktree(
+        &mut inv,
+        &project_root,
+        project_root_given,
+        run_overrides,
+        &config_dir,
+    )
+    .await?;
+    let project_root = match &worktree {
+        Some(worktree) => worktree.checkout.cwd.clone(),
+        None => project_root,
+    };
+
+    tracing::info!("Koda starting. Project root: {:?}", project_root);
+
+    // `koda mcp`: the stored servers, through a host, then exit.
+    if let Some(mcp) = inv.mcp_cli {
+        return mcp.run(project_root).await;
+    }
+
+    // `koda archive` and `koda unarchive`: one request to the host the TUI
+    // would use, then exit.
+    if let Some((target, unarchive)) = inv.archiving {
+        let backend = tui_backend(&inv.session, run_overrides, &config_dir)?;
+        return archive_session(&backend, &project_root, &config_dir, &target, unarchive).await;
+    }
+
+    // `koda serve`: on stdio, stdout is the protocol, so warnings go to
+    // stderr, as `koda exec --json`'s do; on a socket, clients come and go
+    // until a signal stops it.
+    if let Some(serve) = inv.serving.take() {
+        return serve_command(serve, project_root, config_dir, _logging).await;
+    }
+
+    let oss_server = start_oss_server(&oss_plan, &mut inv.session, &config_dir).await?;
+
+    // The model choice goes to `session/start`, as Codex's TUI passes its
+    // model to `thread/start`; the host resolves an alias (`claude-haiku`
+    // picks Anthropic) and fills in the rest from the saved choice.
+    let named = tui_app::Named {
+        provider: inv.session.provider.take(),
+        base_url: inv.session.base_url.take(),
+        model: inv.session.model.take(),
+    };
+
+    let launch = Launch {
+        project_root,
+        project_root_given,
+        resume: inv.resume.take(),
+        fork: inv.fork,
+        pick_session: inv.pick_session,
+        worktree,
+        oss_server,
+        named,
+    };
+    if let Some(run) = inv.headless_run.take() {
+        return run_exec(launch, run, _logging).await;
+    }
+
+    // Interactive mode: full REPL experience
+    let version_check = koda_tui::updates::spawn_version_check();
+
+    // Onboarding asks which provider to use, so a start that already chose
+    // one skips it, as Codex shows only the screens its resolved setup still
+    // needs: `--provider`, `--base-url` (the host takes the provider from
+    // the address) or `-c model_provider`; a model alias picks one too,
+    // which the TUI learns once the session opens. A model id alone doesn't
+    // say which provider.
+    let first_run = first_run
+        && launch.named.provider.is_none()
+        && launch.named.base_url.is_none()
+        && user_config.flag_value("model_provider").is_none();
+
+    // after the flags, so a bad one is reported first, and before a session
+    // is created for nothing.
+    if !atty_is_terminal() {
+        eprintln!("{STDIN_NOT_A_TERMINAL}");
+        std::process::exit(1);
+    }
+
+    let backend = tui_backend(&inv.session, run_overrides, &config_dir)?;
+    run_tui(
+        launch,
+        inv.tui_prompt.take(),
+        tui_images,
+        backend,
+        first_run,
+        version_check,
+    )
+    .await
+}
+
+/// What the command line asks for, once each subcommand has taken the flags
+/// that apply to it.
+struct Invocation {
+    session: SessionFlags,
+    flags: ConfigFlags,
+    resume: Option<koda_tui::session_id::Resume>,
+    fork: bool,
+    pick_session: bool,
+    /// The TUI's start: its first prompt and images.
+    tui_prompt: Option<String>,
+    tui_images: Vec<PathBuf>,
+    mcp_cli: Option<crate::mcp_cmd::McpCli>,
+    serving: Option<ServeArgs>,
+    /// `koda archive` or `koda unarchive`: the session, and which of the two.
+    archiving: Option<(String, bool)>,
+    headless_run: Option<headless::Run>,
+}
+
+impl Invocation {
+    fn exec(&mut self, args: ExecArgs, root_images: Vec<PathBuf>) -> Result<headless::Run> {
+        match args {
+            ExecArgs {
+                command: Some(ExecCommand::Resume(r)),
+                ..
+            } => self.exec_resume(r, root_images),
+            ExecArgs {
+                command: Some(ExecCommand::Fork(f)),
+                ..
+            } => self.exec_fork(f, root_images),
+            args => self.exec_plain(args, root_images),
+        }
+    }
+
+    fn exec_resume(
+        &mut self,
+        mut r: ExecResumeArgs,
+        root_images: Vec<PathBuf>,
+    ) -> Result<headless::Run> {
+        let Self {
+            session,
+            flags,
+            resume,
+            ..
+        } = self;
+        r.session.inherit(session);
+        r.flags.inherit(flags);
+        refuse_resume_flag(&r.session, "koda exec resume");
+        let (which, prompt) = r.which.resolve()?;
+        let Some(which) = which else {
+            anyhow::bail!("koda exec resume needs a session id, or --last");
+        };
+        *resume = Some(which);
+        *session = std::mem::take(&mut r.session);
+        *flags = std::mem::take(&mut r.flags);
+        let mut output = r.output;
+        if output.images.is_empty() {
+            output.images = root_images;
+        }
+        exec_run(prompt, r.json, r.json_deltas, output)
+    }
+
+    fn exec_fork(
+        &mut self,
+        mut f: ExecForkArgs,
+        root_images: Vec<PathBuf>,
+    ) -> Result<headless::Run> {
+        let Self {
+            session,
+            flags,
+            resume,
+            fork,
+            ..
+        } = self;
+        f.session.inherit(session);
+        f.flags.inherit(flags);
+        refuse_resume_flag(&f.session, "koda exec fork");
+        *fork = true;
+        *resume = Some(koda_tui::session_id::Resume::Id(f.session_id));
+        *session = std::mem::take(&mut f.session);
+        *flags = std::mem::take(&mut f.flags);
+        let mut output = f.output;
+        if output.images.is_empty() {
+            output.images = root_images;
+        }
+        match f.prompt {
+            // Only the fork, as `codex exec fork` without a prompt.
+            None => {
+                if !output.images.is_empty() || output.output_last_message.is_some() {
+                    anyhow::bail!("koda exec fork takes --image and -o only with a prompt");
+                }
+                Ok(exec_fork_only(f.json))
+            }
+            prompt => exec_run(prompt, f.json, f.json_deltas, output),
+        }
+    }
+
+    fn exec_plain(
+        &mut self,
+        mut args: ExecArgs,
+        root_images: Vec<PathBuf>,
+    ) -> Result<headless::Run> {
+        let Self {
+            session,
+            flags,
+            resume,
+            ..
+        } = self;
+        args.session.inherit(session);
+        args.flags.inherit(flags);
+        *session = std::mem::take(&mut args.session);
+        *flags = std::mem::take(&mut args.flags);
+        *resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
+        let mut output = args.output;
+        if output.images.is_empty() {
+            output.images = root_images;
+        }
+        exec_run(args.prompt, args.json, args.json_deltas, output)
+    }
+
+    fn tui_session(&mut self, command: Command, root_images: Vec<PathBuf>) -> Result<()> {
+        let Self {
+            session,
+            flags,
+            resume,
+            fork,
+            pick_session,
+            tui_prompt,
+            tui_images,
+            ..
+        } = self;
+        let mut r = match command {
+            Command::Resume(r) => r,
+            Command::Fork(r) => {
+                *fork = true;
+                r
+            }
+            _ => unreachable!("matched above"),
+        };
+        r.session.inherit(session);
+        r.flags.inherit(flags);
+        refuse_resume_flag(&r.session, if *fork { "koda fork" } else { "koda resume" });
+        let (which, prompt) = r.which.resolve()?;
+        *pick_session = which.is_none();
+        *resume = which;
+        *tui_prompt = prompt.or(tui_prompt.take());
+        *session = std::mem::take(&mut r.session);
+        *flags = std::mem::take(&mut r.flags);
+        *tui_images = if r.images.is_empty() {
+            root_images
+        } else {
+            r.images
+        };
+        Ok(())
+    }
+
+    fn serve(&mut self, mut args: ServeArgs) {
+        let Self {
+            session,
+            flags,
+            serving,
+            tui_prompt,
+            ..
+        } = self;
+        if let Some(error) = serve_refusal(&args, session, tui_prompt.is_some()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+        args.flags.inherit(flags);
+        *flags = std::mem::take(&mut args.flags);
+        *serving = Some(args);
+    }
+
+    fn mcp(&mut self, mcp: crate::mcp_cmd::McpCli) {
+        let Self {
+            session,
+            flags,
+            mcp_cli,
+            tui_prompt,
+            ..
+        } = self;
+        if let Some(error) = mcp_refusal(session, flags, tui_prompt.is_some()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+        *mcp_cli = Some(mcp);
+    }
+
+    fn archive(&mut self, command: Command) {
+        let Self {
+            session,
+            flags,
+            archiving,
+            tui_prompt,
+            ..
+        } = self;
+        let (args, unarchive) = match command {
+            Command::Archive(args) => (args, false),
+            Command::Unarchive(args) => (args, true),
+            _ => unreachable!("matched above"),
+        };
+        let name = if unarchive { "unarchive" } else { "archive" };
+        if let Some(error) = archive_refusal(name, session, flags, tui_prompt.is_some()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+        // Where the host is, given before the subcommand or after it.
+        session.no_daemon |= args.no_daemon;
+        if args.remote.is_some() {
+            session.remote = args.remote;
+        }
+        if session.no_daemon && session.remote.is_some() {
+            eprintln!("error: give --no-daemon or --remote, not both");
+            std::process::exit(2);
+        }
+        *archiving = Some((args.target, unarchive));
+    }
+
+    fn plain(&mut self, cli: &Cli, root_images: Vec<PathBuf>) {
+        let Self {
+            session,
+            resume,
+            tui_images,
+            ..
+        } = self;
+        if cli.prompt.is_some() || cli.output_format.is_some() {
+            eprintln!("{ONE_SHOT_REMOVED}");
+            std::process::exit(2);
+        }
+        *resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
+        *tui_images = root_images;
+    }
+}
+
+/// Which command the line names, and what each takes from the flags given
+/// before it.
+fn parse_invocation(cli: &mut Cli) -> Result<Invocation> {
+    let mut inv = Invocation {
+        session: std::mem::take(&mut cli.session),
+        flags: std::mem::take(&mut cli.flags),
+        resume: None,
+        fork: false,
+        pick_session: false,
+        tui_prompt: cli.positional_prompt.take(),
+        tui_images: Vec::new(),
+        mcp_cli: None,
+        serving: None,
+        archiving: None,
+        headless_run: None,
+    };
     let root_images = std::mem::take(&mut cli.images);
-    // The TUI's start: which session, its first prompt and images, and
-    // whether to open the session list first (`koda resume` alone).
-    let mut tui_prompt = cli.positional_prompt.take();
-    let mut tui_images = Vec::new();
-    let mut pick_session = false;
-    let mut fork = false;
-    // `koda archive` or `koda unarchive`: the session, and which of the two.
-    let mut archiving: Option<(String, bool)> = None;
     if matches!(
         cli.command,
         Some(Command::Serve(_) | Command::Mcp(_) | Command::Archive(_) | Command::Unarchive(_))
@@ -644,144 +1008,24 @@ pub(crate) async fn run() -> Result<()> {
         eprintln!("error: --image goes with a prompt: koda, koda resume or koda exec");
         std::process::exit(2);
     }
-    let mut resume = None;
-    let headless_run = match cli.command.take() {
-        Some(Command::Exec(args)) => match *args {
-            ExecArgs {
-                command: Some(ExecCommand::Resume(mut r)),
-                ..
-            } => {
-                r.session.inherit(&session);
-                r.flags.inherit(&flags);
-                refuse_resume_flag(&r.session, "koda exec resume");
-                let (which, prompt) = r.which.resolve()?;
-                let Some(which) = which else {
-                    anyhow::bail!("koda exec resume needs a session id, or --last");
-                };
-                resume = Some(which);
-                session = std::mem::take(&mut r.session);
-                flags = std::mem::take(&mut r.flags);
-                let mut output = r.output;
-                if output.images.is_empty() {
-                    output.images = root_images;
-                }
-                Some(exec_run(prompt, r.json, r.json_deltas, output)?)
-            }
-            ExecArgs {
-                command: Some(ExecCommand::Fork(mut f)),
-                ..
-            } => {
-                f.session.inherit(&session);
-                f.flags.inherit(&flags);
-                refuse_resume_flag(&f.session, "koda exec fork");
-                fork = true;
-                resume = Some(koda_tui::session_id::Resume::Id(f.session_id));
-                session = std::mem::take(&mut f.session);
-                flags = std::mem::take(&mut f.flags);
-                let mut output = f.output;
-                if output.images.is_empty() {
-                    output.images = root_images;
-                }
-                Some(match f.prompt {
-                    // Only the fork, as `codex exec fork` without a prompt.
-                    None => {
-                        if !output.images.is_empty() || output.output_last_message.is_some() {
-                            anyhow::bail!("koda exec fork takes --image and -o only with a prompt");
-                        }
-                        exec_fork_only(f.json)
-                    }
-                    prompt => exec_run(prompt, f.json, f.json_deltas, output)?,
-                })
-            }
-            mut args => {
-                args.session.inherit(&session);
-                args.flags.inherit(&flags);
-                session = std::mem::take(&mut args.session);
-                flags = std::mem::take(&mut args.flags);
-                resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
-                let mut output = args.output;
-                if output.images.is_empty() {
-                    output.images = root_images;
-                }
-                Some(exec_run(args.prompt, args.json, args.json_deltas, output)?)
-            }
-        },
+    match cli.command.take() {
+        Some(Command::Exec(args)) => inv.headless_run = Some(inv.exec(*args, root_images)?),
         Some(command @ (Command::Resume(_) | Command::Fork(_))) => {
-            let mut r = match command {
-                Command::Resume(r) => r,
-                Command::Fork(r) => {
-                    fork = true;
-                    r
-                }
-                _ => unreachable!("matched above"),
-            };
-            r.session.inherit(&session);
-            r.flags.inherit(&flags);
-            refuse_resume_flag(&r.session, if fork { "koda fork" } else { "koda resume" });
-            let (which, prompt) = r.which.resolve()?;
-            pick_session = which.is_none();
-            resume = which;
-            tui_prompt = prompt.or(tui_prompt);
-            session = std::mem::take(&mut r.session);
-            flags = std::mem::take(&mut r.flags);
-            tui_images = if r.images.is_empty() {
-                root_images
-            } else {
-                r.images
-            };
-            None
+            inv.tui_session(command, root_images)?
         }
-        Some(Command::Serve(mut args)) => {
-            if let Some(error) = serve_refusal(&args, &session, tui_prompt.is_some()) {
-                eprintln!("error: {error}");
-                std::process::exit(2);
-            }
-            args.flags.inherit(&flags);
-            flags = std::mem::take(&mut args.flags);
-            serving = Some(args);
-            None
-        }
-        Some(Command::Mcp(mcp)) => {
-            if let Some(error) = mcp_refusal(&session, &flags, tui_prompt.is_some()) {
-                eprintln!("error: {error}");
-                std::process::exit(2);
-            }
-            mcp_cli = Some(mcp);
-            None
-        }
-        Some(command @ (Command::Archive(_) | Command::Unarchive(_))) => {
-            let (args, unarchive) = match command {
-                Command::Archive(args) => (args, false),
-                Command::Unarchive(args) => (args, true),
-                _ => unreachable!("matched above"),
-            };
-            let name = if unarchive { "unarchive" } else { "archive" };
-            if let Some(error) = archive_refusal(name, &session, &flags, tui_prompt.is_some()) {
-                eprintln!("error: {error}");
-                std::process::exit(2);
-            }
-            // Where the host is, given before the subcommand or after it.
-            session.no_daemon |= args.no_daemon;
-            if args.remote.is_some() {
-                session.remote = args.remote;
-            }
-            if session.no_daemon && session.remote.is_some() {
-                eprintln!("error: give --no-daemon or --remote, not both");
-                std::process::exit(2);
-            }
-            archiving = Some((args.target, unarchive));
-            None
-        }
-        _ => {
-            if cli.prompt.is_some() || cli.output_format.is_some() {
-                eprintln!("{ONE_SHOT_REMOVED}");
-                std::process::exit(2);
-            }
-            resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
-            tui_images = root_images;
-            None
-        }
-    };
+        Some(Command::Serve(args)) => inv.serve(args),
+        Some(Command::Mcp(mcp)) => inv.mcp(mcp),
+        Some(command @ (Command::Archive(_) | Command::Unarchive(_))) => inv.archive(command),
+        _ => inv.plain(cli, root_images),
+    }
+    Ok(inv)
+}
+
+/// Refuse the host flags a `koda exec` can't use, and a `--remote` that
+/// isn't a socket.
+fn refuse_host_flags(inv: &Invocation) {
+    let session = &inv.session;
+    let headless_run = &inv.headless_run;
     // `koda exec` keeps its host in its own process, as Codex's does.
     if headless_run.is_some() && (session.no_daemon || session.remote.is_some()) {
         eprintln!(
@@ -796,16 +1040,22 @@ pub(crate) async fn run() -> Result<()> {
         eprintln!("error: --remote {remote}: expected unix://PATH");
         std::process::exit(2);
     }
-    // Read before anything starts, so a bad path stops the run first.
-    let tui_images = koda_tui::input::load_images(&tui_images)?;
+}
 
+/// The `-c` values and flags of this run, set for the config loader; whether
+/// there were any; and the `--oss` plan, if asked for.
+fn apply_config_overrides(
+    cli: &mut Cli,
+    inv: &Invocation,
+) -> Result<(bool, Option<(koda_oss::Plan, bool)>)> {
+    let (flags, session) = (&inv.flags, &inv.session);
     // Every flag but the model choice is a config value for this run, as
     // Codex's flags are: after `-c`, so a flag wins over a `-c` value.
     let mut overrides = std::mem::take(&mut cli.config);
     for arg in &flags.mcp_config {
         overrides.extend(koda_config::mcp_config_overrides(arg).map_err(anyhow::Error::msg)?);
     }
-    overrides.extend(flag_overrides(&flags));
+    overrides.extend(flag_overrides(flags));
 
     // `--oss`: pick the local provider and model now, so the model's effort
     // joins this run's config values before they're fixed.
@@ -845,7 +1095,7 @@ pub(crate) async fn run() -> Result<()> {
     // A run with `-c` values (or flags that are ones) keeps its host in this
     // process, as Codex's TUI does: the shared server's config is its own.
     let run_overrides = !overrides.is_empty();
-    if run_overrides && serving.as_ref().is_some_and(|serve| serve.start) {
+    if run_overrides && inv.serving.as_ref().is_some_and(|serve| serve.start) {
         eprintln!(
             "error: koda serve --start starts the shared server with the config file, as koda \
              does; -c and the config flags don't reach it"
@@ -853,44 +1103,29 @@ pub(crate) async fn run() -> Result<()> {
         std::process::exit(2);
     }
     koda_tui::user_config::set_overrides(overrides);
+    Ok((run_overrides, oss_plan))
+}
 
-    // Resolve project root
-    let project_root_given = flags.project_root.is_some();
+/// The project root: `--project-root` or the working directory, made absolute.
+fn resolve_project_root(flags: &mut ConfigFlags) -> Result<PathBuf> {
     let project_root = flags
         .project_root
         .take()
         .unwrap_or_else(|| std::env::current_dir().expect("Failed to get current directory"));
-    let project_root = std::fs::canonicalize(&project_root)?;
+    Ok(std::fs::canonicalize(&project_root)?)
+}
 
-    // A first run is one with no config directory yet. Ask before anything
-    // below creates it: the log database and the session database both live
-    // there, so asking after them (as Koda did since #693) never found a
-    // first run and onboarding never opened.
-    let first_run = onboarding::is_first_run();
-
-    // The config file, with this run's `-c` values and flags: a broken file
-    // or an unknown `-c` key stops the start here, before any terminal
-    // setup.
-    let user_config = koda_tui::user_config::file()?
-        .load()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    // Logs go to the log database, and to `<log_dir>/koda.log` when the
-    // config file sets `log_dir`, as Codex's do (see `logging`).
-    let config_dir = koda_config::config_dir()?;
-    let log_dir = user_config
-        .config
-        .log_dir
-        .as_deref()
-        .map(|dir| crate::logging::resolve_log_dir(dir, &config_dir));
-    let _logging = crate::logging::init(&config_dir, log_dir).await?;
-    // A panic in `koda serve` or `koda exec` goes into the log, as one in
-    // the TUI does: a release build aborts on it, and a server the TUI
-    // started has nowhere to print it.
-    if serving.is_some() || headless_run.is_some() {
-        koda_tui::panic_log::install();
-    }
-
+/// The `--worktree` checkout this run works in, if it asked for one.
+async fn open_worktree(
+    inv: &mut Invocation,
+    project_root: &Path,
+    project_root_given: bool,
+    run_overrides: bool,
+    config_dir: &Path,
+) -> Result<Option<WorktreeSession>> {
+    let session = &inv.session;
+    let resume = &mut inv.resume;
+    let (pick_session, fork) = (inv.pick_session, inv.fork);
     // `--worktree`: a new session, or a fork of one (`koda fork <id>
     // --worktree`), in a new checkout, as Codex's flag is for new sessions
     // and explicit forks only.
@@ -910,16 +1145,16 @@ pub(crate) async fn run() -> Result<()> {
                 eprintln!("error: koda fork --worktree needs a session id");
                 std::process::exit(2);
             };
-            let backend = tui_backend(&session, run_overrides, &config_dir)?;
-            let (id, root) = fork_source(&backend, &config_dir, typed, &project_root).await?;
-            resume = Some(koda_tui::session_id::Resume::Id(id));
+            let backend = tui_backend(session, run_overrides, config_dir)?;
+            let (id, root) = fork_source(&backend, config_dir, typed, project_root).await?;
+            *resume = Some(koda_tui::session_id::Resume::Id(id));
             if project_root_given {
-                project_root.clone()
+                project_root.to_path_buf()
             } else {
                 root
             }
         } else {
-            project_root.clone()
+            project_root.to_path_buf()
         };
         let checkout = koda_git::worktree::create(&config_dir.join("worktrees"), &source)
             .map_err(|e| anyhow::anyhow!("--worktree: {e}"))?;
@@ -933,78 +1168,69 @@ pub(crate) async fn run() -> Result<()> {
     } else {
         None
     };
-    let project_root = match &worktree {
-        Some(worktree) => worktree.checkout.cwd.clone(),
-        None => project_root,
+    Ok(worktree)
+}
+
+/// `koda serve`: on stdio, stdout is the protocol, so warnings go to
+/// stderr, as `koda exec --json`'s do; on a socket, clients come and go
+/// until a signal stops it.
+async fn serve_command(
+    serve: ServeArgs,
+    project_root: PathBuf,
+    config_dir: PathBuf,
+    logging: crate::logging::Logging,
+) -> Result<()> {
+    let args = koda_client::stdio::ServeArgs {
+        config_file: koda_tui::user_config::file()?,
+        project_root,
+        home: config_dir.clone(),
     };
-
-    tracing::info!("Koda starting. Project root: {:?}", project_root);
-
-    // `koda mcp`: the stored servers, through a host, then exit.
-    if let Some(mcp) = mcp_cli {
-        return mcp.run(project_root).await;
-    }
-
-    // `koda archive` and `koda unarchive`: one request to the host the TUI
-    // would use, then exit.
-    if let Some((target, unarchive)) = archiving {
-        let backend = tui_backend(&session, run_overrides, &config_dir)?;
-        return archive_session(&backend, &project_root, &config_dir, &target, unarchive).await;
-    }
-
-    // `koda serve`: on stdio, stdout is the protocol, so warnings go to
-    // stderr, as `koda exec --json`'s do; on a socket, clients come and go
-    // until a signal stops it.
-    if let Some(serve) = serving {
-        let args = koda_client::stdio::ServeArgs {
-            config_file: koda_tui::user_config::file()?,
-            project_root,
-            home: config_dir.clone(),
-        };
-        let served = match listen_at(&serve, &config_dir).map_err(anyhow::Error::msg)? {
-            Listen::Stdio => koda_client::stdio::serve(
+    let served = match listen_at(&serve, &config_dir).map_err(anyhow::Error::msg)? {
+        Listen::Stdio => {
+            koda_client::stdio::serve(args, tokio::io::stdin(), tokio::io::stdout(), stop_signal())
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Listen::Unix(socket) if serve.stop => stop_server(&socket).await,
+        Listen::Unix(socket) if serve.start => {
+            let ready = start_server(&socket, &args.project_root, &serve).await;
+            crate::logging::flush().await;
+            drop(logging);
+            std::process::exit(if ready { 0 } else { 1 });
+        }
+        Listen::Unix(socket) => {
+            eprintln!("Koda is listening at {}", socket.display());
+            koda_client::socket::serve(
                 args,
-                tokio::io::stdin(),
-                tokio::io::stdout(),
+                socket,
+                serve.idle_exit_secs.map(std::time::Duration::from_secs),
                 stop_signal(),
             )
             .await
-            .map_err(|e| e.to_string()),
-            Listen::Unix(socket) if serve.stop => stop_server(&socket).await,
-            Listen::Unix(socket) if serve.start => {
-                let ready = start_server(&socket, &args.project_root, &serve).await;
-                crate::logging::flush().await;
-                drop(_logging);
-                std::process::exit(if ready { 0 } else { 1 });
-            }
-            Listen::Unix(socket) => {
-                eprintln!("Koda is listening at {}", socket.display());
-                koda_client::socket::serve(
-                    args,
-                    socket,
-                    serve.idle_exit_secs.map(std::time::Duration::from_secs),
-                    stop_signal(),
-                )
-                .await
-                .map_err(|e| e.to_string())
-            }
-        };
-        crate::logging::flush().await;
-        drop(_logging);
-        // `exit`, since a client may hold stdin open after a signal, and
-        // Tokio's stdin reader would keep the process waiting for it.
-        match served {
-            Ok(()) => std::process::exit(0),
-            Err(e) => {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            .map_err(|e| e.to_string())
+        }
+    };
+    crate::logging::flush().await;
+    drop(logging);
+    // `exit`, since a client may hold stdin open after a signal, and
+    // Tokio's stdin reader would keep the process waiting for it.
+    match served {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
         }
     }
+}
 
-    // `--oss`: start the model's server on llama.cpp (or join the one
-    // running) before the session opens, and point the session at it. It
-    // is stopped when Koda exits, unless another `koda --oss` still uses it.
+/// `--oss`: start the model's server on llama.cpp (or join the one
+/// running) before the session opens, and point the session at it. It
+/// is stopped when Koda exits, unless another `koda --oss` still uses it.
+async fn start_oss_server(
+    oss_plan: &Option<(koda_oss::Plan, bool)>,
+    session: &mut SessionFlags,
+    config_dir: &Path,
+) -> Result<Option<koda_oss::Server>> {
     let mut oss_server: Option<koda_oss::Server> = None;
     if let Some((plan, check_gpu)) = &oss_plan {
         if let Some(model) = &plan.model {
@@ -1015,7 +1241,7 @@ pub(crate) async fn run() -> Result<()> {
             if let Some(line) = koda_oss::download_notice(model, home.as_deref()) {
                 eprintln!("{line}");
             }
-            let server = koda_oss::Server::start(model, &config_dir, *check_gpu).await?;
+            let server = koda_oss::Server::start(model, config_dir, *check_gpu).await?;
             session.base_url = Some(server.base_url());
             // The llama-cpp provider sends `KODA_API_KEY` to the server.
             koda_config::runtime_env::set("KODA_API_KEY", server.api_key());
@@ -1028,87 +1254,94 @@ pub(crate) async fn run() -> Result<()> {
         }
         session.provider = Some(plan.provider.provider_id().to_string());
     }
+    Ok(oss_server)
+}
 
-    // The model choice goes to `session/start`, as Codex's TUI passes its
-    // model to `thread/start`; the host resolves an alias (`claude-haiku`
-    // picks Anthropic) and fills in the rest from the saved choice.
-    let named = tui_app::Named {
-        provider: session.provider.take(),
-        base_url: session.base_url.take(),
-        model: session.model.take(),
-    };
+/// What a run needs once its flags are resolved, whichever way it ends.
+struct Launch {
+    project_root: PathBuf,
+    project_root_given: bool,
+    resume: Option<koda_tui::session_id::Resume>,
+    fork: bool,
+    pick_session: bool,
+    worktree: Option<WorktreeSession>,
+    /// Held until the run ends: dropping it stops the server.
+    oss_server: Option<koda_oss::Server>,
+    named: tui_app::Named,
+}
 
-    // Headless mode: skip onboarding, banner, version check
-    if let Some(mut run) = headless_run {
-        run.named = headless::Named {
-            provider: named.provider,
-            base_url: named.base_url,
-            model: named.model,
-        };
-        // An unknown id stops the run before its turn (`session_id`). A new
-        // session is the host's to create.
-        let on_session = worktree.as_ref().map(WorktreeSession::binder);
-        // A fork opens in its source's folder unless the run names one: its
-        // new checkout (`--worktree`), or `--project-root`.
-        let fork_cwd =
-            (fork && (worktree.is_some() || project_root_given)).then(|| project_root.clone());
-        let exit_code =
-            headless::run_headless(project_root, resume, fork, fork_cwd, run, on_session).await?;
-        if let Some(worktree) = &worktree {
-            worktree.kept_notice();
-        }
-        // `exit` below runs no destructors, so leave the --oss server here.
-        if let Some(server) = oss_server.take() {
-            server.release();
-        }
-        // `exit` runs no destructors: store the queued lines first, the last
-        // of which say how the run ended, and write out the file's.
-        crate::logging::flush().await;
-        drop(_logging);
-        std::process::exit(exit_code);
-    }
-
-    // Interactive mode: full REPL experience
-    let version_check = koda_tui::updates::spawn_version_check();
-
-    // Onboarding asks which provider to use, so a start that already chose
-    // one skips it, as Codex shows only the screens its resolved setup still
-    // needs: `--provider`, `--base-url` (the host takes the provider from
-    // the address) or `-c model_provider`; a model alias picks one too,
-    // which the TUI learns once the session opens. A model id alone doesn't
-    // say which provider.
-    let first_run = first_run
-        && named.provider.is_none()
-        && named.base_url.is_none()
-        && user_config.flag_value("model_provider").is_none();
-
-    // The TUI needs a terminal; a piped prompt is `koda exec`'s. Checked
-    // after the flags, so a bad one is reported first, and before a session
-    // is created for nothing.
-    if !atty_is_terminal() {
-        eprintln!("{STDIN_NOT_A_TERMINAL}");
-        std::process::exit(1);
-    }
-
-    // Run the main event loop
-    let backend = tui_backend(&session, run_overrides, &config_dir)?;
-    let ran = tui_app::run(
+/// `koda exec`: skip onboarding, banner and version check, run the prompt,
+/// and exit with its code.
+async fn run_exec(
+    launch: Launch,
+    mut run: headless::Run,
+    logging: crate::logging::Logging,
+) -> Result<()> {
+    let Launch {
         project_root,
+        project_root_given,
+        resume,
+        fork,
+        worktree,
+        mut oss_server,
         named,
+        ..
+    } = launch;
+    run.named = headless::Named {
+        provider: named.provider,
+        base_url: named.base_url,
+        model: named.model,
+    };
+    // An unknown id stops the run before its turn (`session_id`). A new
+    // session is the host's to create.
+    let on_session = worktree.as_ref().map(WorktreeSession::binder);
+    // A fork opens in its source's folder unless the run names one: its
+    // new checkout (`--worktree`), or `--project-root`.
+    let fork_cwd =
+        (fork && (worktree.is_some() || project_root_given)).then(|| project_root.clone());
+    let exit_code =
+        headless::run_headless(project_root, resume, fork, fork_cwd, run, on_session).await?;
+    if let Some(worktree) = &worktree {
+        worktree.kept_notice();
+    }
+    // `exit` below runs no destructors, so leave the --oss server here.
+    if let Some(server) = oss_server.take() {
+        server.release();
+    }
+    // `exit` runs no destructors: store the queued lines first, the last
+    // of which say how the run ended, and write out the file's.
+    crate::logging::flush().await;
+    drop(logging);
+    std::process::exit(exit_code);
+}
+
+/// The interactive session: the full REPL experience.
+async fn run_tui(
+    launch: Launch,
+    tui_prompt: Option<String>,
+    tui_images: Vec<koda_tui::input::ImageData>,
+    backend: koda_tui::backend::Backend,
+    first_run: bool,
+    version_check: tokio::task::JoinHandle<Option<String>>,
+) -> Result<()> {
+    // Run the main event loop
+    let ran = tui_app::run(
+        launch.project_root,
+        launch.named,
         koda_tui::tui_app::Start {
-            resume,
+            resume: launch.resume,
             prompt: tui_prompt,
             images: tui_images,
-            pick_session,
-            fork,
-            on_session: worktree.as_ref().map(WorktreeSession::binder),
+            pick_session: launch.pick_session,
+            fork: launch.fork,
+            on_session: launch.worktree.as_ref().map(WorktreeSession::binder),
             backend,
         },
         version_check,
         first_run,
     )
     .await;
-    if let Some(worktree) = &worktree {
+    if let Some(worktree) = &launch.worktree {
         worktree.kept_notice();
     }
     ran

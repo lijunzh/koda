@@ -32,7 +32,7 @@ use koda_client::protocol::item::{
 use koda_client::protocol::mcp::{McpServerStartupState, McpServerStatusUpdatedNotification};
 use koda_client::protocol::server::ExecSummary;
 use koda_client::protocol::session::{
-    ApprovalPolicy, SessionForkParams, SessionResumeParams, SessionStartParams, TokenUsage,
+    ApprovalPolicy, Session, SessionForkParams, SessionResumeParams, SessionStartParams, TokenUsage,
 };
 use koda_client::protocol::turn::{
     PlanStep, Turn, TurnInterruptParams, TurnStartParams, TurnStatus, Usage, UserInput,
@@ -100,23 +100,7 @@ pub async fn run_headless(
     run: Run,
     on_session: Option<koda_tui::tui_app::SessionHook>,
 ) -> Result<i32> {
-    // `@path` mentions go to the host, which reads them; dragged-in images
-    // are loaded here.
-    let processed = input::process_input(&run.prompt);
-    let user_message = processed.prompt.clone();
-    // What follows the text: mentioned paths, then images.
-    let attached: Vec<UserInput> = processed
-        .mentions
-        .iter()
-        .map(UserInput::mention)
-        .chain(
-            run.images
-                .iter()
-                .cloned()
-                .chain(processed.images)
-                .map(|image| UserInput::image(&image.media_type, &image.base64)),
-        )
-        .collect();
+    let (user_message, attached) = prompt_inputs(&run);
 
     let mut client = InProcessClient::start(StartArgs {
         config_file: koda_tui::user_config::file()?,
@@ -130,16 +114,111 @@ pub async fn run_headless(
     })
     .await?;
     let mut view = View::new(run.output);
+    let opened = open_session(&client, &run, resume, fork, fork_cwd).await?;
+    let session_id = opened.id;
+    view.session = session_id.clone();
+    if let Some(on_session) = on_session {
+        on_session(&session_id);
+    }
+    // `koda exec fork` without a prompt: the fork is all there is to do.
+    if fork && run.prompt.is_empty() {
+        while let Some(message) = client.try_next_event() {
+            view.before_turn(&message);
+        }
+        if let Output::Text = run.output {
+            println!("{session_id}");
+        }
+        client.shutdown().await;
+        return Ok(0);
+    }
+    // An open session always says what it runs.
+    let model = opened.model.unwrap_or_default();
+    let provider = opened.model_provider.unwrap_or_default();
+    // What starting the session said: `session/started`, and the context
+    // window Koda assumed when the server didn't report one.
+    while let Some(message) = client.try_next_event() {
+        view.before_turn(&message);
+    }
+
+    // From here a Ctrl+C asks the turn to stop instead of killing Koda.
+    let ctrl_c = CtrlC::listen()?;
+    let started = Instant::now();
+    // `/goal <objective>` sets the session's goal instead of sending a
+    // message, and the run follows the goal's turns until it's no longer
+    // active, as `claude -p "/goal …"` runs the loop to completion.
+    let goal = goal_objective(&run.prompt);
+    let first_turn = match goal {
+        Some(objective) => {
+            set_goal(&client, &session_id, objective).await?;
+            None
+        }
+        None => Some(start_turn(&client, &session_id, &run, user_message, attached).await?),
+    };
+    let completed = TurnLoop {
+        requests: client.request_handle(),
+        client: &mut client,
+        view: &mut view,
+        session_id: &session_id,
+        output: run.output,
+        ctrl_c,
+        interrupted: false,
+        // The turn a Ctrl+C stops: this run's, then each one the session
+        // starts for its goal or its background commands. `None` while
+        // waiting.
+        running: first_turn.map(|turn| turn.id),
+        last: None,
+        // Whether the goal set above is still being worked on.
+        goal_active: goal.is_some(),
+    }
+    .run()
+    .await?;
+    let label = SessionLabel {
+        id: &session_id,
+        provider: &provider,
+        model: &model,
+    };
+    finish_run(client, view, &run, completed, started, label).await
+}
+
+/// The prompt's text and what follows it: mentioned paths, then images.
+/// `@path` mentions go to the host, which reads them; dragged-in images are
+/// loaded here.
+fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
+    let processed = input::process_input(&run.prompt);
+    let user_message = processed.prompt.clone();
+    let attached: Vec<UserInput> = processed
+        .mentions
+        .iter()
+        .map(UserInput::mention)
+        .chain(
+            run.images
+                .iter()
+                .cloned()
+                .chain(processed.images)
+                .map(|image| UserInput::image(&image.media_type, &image.base64)),
+        )
+        .collect();
+    (user_message, attached)
+}
+
+/// The session the run works in: a fork, a resumed one, or a new one.
+async fn open_session(
+    client: &InProcessClient,
+    run: &Run,
+    resume: Option<koda_tui::session_id::Resume>,
+    fork: bool,
+    fork_cwd: Option<PathBuf>,
+) -> Result<Session> {
     // A mistyped id (once, a llama-server pid) stops here, before the turn.
     let resume = match &resume {
-        Some(resume) => Some(koda_tui::session_id::resolve_target(&client, resume).await?),
+        Some(resume) => Some(koda_tui::session_id::resolve_target(client, resume).await?),
         None => None,
     };
 
     // A provider goes by its id; `--provider` takes its name too.
     let provider = match run.named.provider.as_deref() {
         Some(typed) => Some(
-            koda_tui::providers::Providers::fetch(&client)
+            koda_tui::providers::Providers::fetch(client)
                 .await
                 .id_for(typed),
         ),
@@ -193,173 +272,205 @@ pub async fn run_headless(
                 .session
         }
     };
-    let session_id = opened.id;
-    view.session = session_id.clone();
-    if let Some(on_session) = on_session {
-        on_session(&session_id);
-    }
-    // `koda exec fork` without a prompt: the fork is all there is to do.
-    if fork && run.prompt.is_empty() {
-        while let Some(message) = client.try_next_event() {
-            view.before_turn(&message);
-        }
-        if let Output::Text = run.output {
-            println!("{session_id}");
-        }
-        client.shutdown().await;
-        return Ok(0);
-    }
-    // An open session always says what it runs.
-    let model = opened.model.unwrap_or_default();
-    let provider = opened.model_provider.unwrap_or_default();
-    // What starting the session said: `session/started`, and the context
-    // window Koda assumed when the server didn't report one.
-    while let Some(message) = client.try_next_event() {
-        view.before_turn(&message);
-    }
+    Ok(opened)
+}
 
-    // From here a Ctrl+C asks the turn to stop instead of killing Koda.
-    let mut ctrl_c = CtrlC::listen()?;
-    let started = Instant::now();
-    // `/goal <objective>` sets the session's goal instead of sending a
-    // message, and the run follows the goal's turns until it's no longer
-    // active, as `claude -p "/goal …"` runs the loop to completion.
-    let goal = goal_objective(&run.prompt);
-    let first_turn = match goal {
-        Some(objective) => {
-            set_goal(&client, &session_id, objective).await?;
-            None
-        }
-        None => Some(
-            client
-                .request::<methods::TurnStart>(TurnStartParams {
-                    session_id: session_id.clone(),
-                    input: std::iter::once(UserInput::text(user_message))
-                        .chain(attached)
-                        .collect(),
-                    client_user_message_id: None,
-                    mode: None,
-                    output_schema: run.output_schema.clone(),
-                })
-                .await?
-                .turn,
-        ),
-    };
-    let requests = client.request_handle();
-    let mut interrupt = None;
-    // The turn a Ctrl+C stops: this run's, then each one the session starts
-    // for its goal or its background commands. `None` while waiting.
-    let mut running = first_turn.map(|turn| turn.id);
-    let mut last: Option<Turn> = None;
-    // Whether the goal set above is still being worked on.
-    let mut goal_active = goal.is_some();
-    let completed: Turn = loop {
-        tokio::select! {
-            message = client.next_event() => match message {
-                Some(message) => {
-                    // The session's own: a sub-agent's turn, in its own
-                    // session, isn't the one a Ctrl+C stops.
-                    if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) =
-                        &message
-                        && started.session_id == session_id
-                    {
-                        running = Some(started.turn.id.clone());
-                    }
-                    let goal_ended = match &message {
-                        ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
-                            if update.session_id == session_id =>
-                        {
-                            goal_active = update.goal.status == GoalStatus::Active;
-                            !goal_active
+/// Send the run's prompt as the session's first turn.
+async fn start_turn(
+    client: &InProcessClient,
+    session_id: &str,
+    run: &Run,
+    user_message: String,
+    attached: Vec<UserInput>,
+) -> Result<Turn> {
+    Ok(client
+        .request::<methods::TurnStart>(TurnStartParams {
+            session_id: session_id.to_string(),
+            input: std::iter::once(UserInput::text(user_message))
+                .chain(attached)
+                .collect(),
+            client_user_message_id: None,
+            mode: None,
+            output_schema: run.output_schema.clone(),
+        })
+        .await?
+        .turn)
+}
+
+/// The run's wait for its turn to end: what the host sends, and Ctrl+C.
+struct TurnLoop<'a> {
+    client: &'a mut InProcessClient,
+    view: &'a mut View,
+    session_id: &'a str,
+    output: Output,
+    ctrl_c: CtrlC,
+    requests: koda_client::RequestHandle,
+    /// Whether a Ctrl+C already asked the turn to stop.
+    interrupted: bool,
+    running: Option<String>,
+    last: Option<Turn>,
+    goal_active: bool,
+}
+
+impl TurnLoop<'_> {
+    /// Wait until the turn that ends the run completes.
+    async fn run(mut self) -> Result<Turn> {
+        loop {
+            tokio::select! {
+                message = self.client.next_event() => match message {
+                    Some(message) => {
+                        if let Some(done) = self.on_event(message).await? {
+                            return Ok(done);
                         }
-                        // Koda stopped starting the goal's turns: nobody is
-                        // here to send the next message, so the run ends.
-                        ServerEvent::Notification(ServerNotification::SessionGoalHeld(held))
-                            if held.session_id == session_id =>
-                        {
-                            goal_active = false;
-                            true
-                        }
-                        _ => false,
-                    };
-                    let Some(done) = view.protocol(message) else {
-                        // A goal stopped between turns (blocked, its budget
-                        // used up) starts no turn: stop waiting for one,
-                        // unless background commands still will.
-                        if goal_ended && running.is_none() && last.is_some() {
-                            let listed = background(&client, &session_id).await?;
-                            if !listed.waiting {
-                                break last.take().context("no turn to end the run with")?;
-                            }
-                        }
-                        continue;
-                    };
-                    running = None;
-                    if interrupt.is_some() {
-                        break done;
                     }
-                    // As `claude -p` does, the run stays open while the
-                    // goal is active, or the model's background commands
-                    // run: each exit, or its time limit, starts a turn that
-                    // tells the model.
-                    //
-                    // Whether a goal goes on is the host's call, as in the
-                    // TUI, whatever the turn's status: a turn
-                    // `turn_token_budget` stopped leaves it active, and the
-                    // host starts the next turn, as Hermes and Codex go on
-                    // after a turn cut short by a limit. A failed turn
-                    // blocks it, and that update ends the run. The stream
-                    // says so in order; asking the host for the goal here
-                    // could answer from a later turn (the next turn had
-                    // already completed the goal), and the run ended on
-                    // this one.
-                    if goal_active {
-                        last = Some(done);
-                        continue;
+                    None => anyhow::bail!("Koda's host stopped during the turn"),
+                },
+                () = self.ctrl_c.recv(), if !self.interrupted => {
+                    if let Some(done) = self.on_ctrl_c()? {
+                        return Ok(done);
                     }
-                    if done.status != TurnStatus::Completed {
-                        break done;
-                    }
-                    let listed = background(&client, &session_id).await?;
-                    if !listed.waiting {
-                        break done;
-                    }
-                    if let Output::Text = run.output {
-                        let work: Vec<String> = listed
-                            .agents
-                            .iter()
-                            .map(|a| format!("agent {} ({})", a.agent_id, a.agent_name))
-                            .chain(listed.data.iter().map(|t| t.command.clone()))
-                            .collect();
-                        eprintln!(
-                            "\x1b[2mWaiting for background work to finish: {}\x1b[0m",
-                            work.join(", ")
-                        );
-                    }
-                    last = Some(done);
                 }
-                None => anyhow::bail!("Koda's host stopped during the turn"),
-            },
-            () = ctrl_c.recv(), if interrupt.is_none() => {
-                eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
-                // Waiting between turns: stop waiting. The background
-                // commands stop with the session.
-                let Some(turn_id) = running.clone() else {
-                    break last.take().context("no turn to end the run with")?;
-                };
-                // Answered once the turn has stopped. The turn bounds its
-                // own wind-down, so this can't hang the run.
-                let requests = requests.clone();
-                let params = TurnInterruptParams {
-                    session_id: session_id.clone(),
-                    turn_id,
-                };
-                interrupt = Some(tokio::spawn(async move {
-                    requests.request::<methods::TurnInterrupt>(params).await
-                }));
             }
         }
-    };
+    }
+
+    /// Whether `message` ends the goal; tracks the turn a Ctrl+C would stop
+    /// and whether the goal is still active.
+    fn track(&mut self, message: &ServerEvent) -> bool {
+        // The session's own: a sub-agent's turn, in its own
+        // session, isn't the one a Ctrl+C stops.
+        if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) = message
+            && started.session_id == self.session_id
+        {
+            self.running = Some(started.turn.id.clone());
+        }
+        match message {
+            ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
+                if update.session_id == self.session_id =>
+            {
+                self.goal_active = update.goal.status == GoalStatus::Active;
+                !self.goal_active
+            }
+            // Koda stopped starting the goal's turns: nobody is
+            // here to send the next message, so the run ends.
+            ServerEvent::Notification(ServerNotification::SessionGoalHeld(held))
+                if held.session_id == self.session_id =>
+            {
+                self.goal_active = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// One thing the host sent: the turn that ends the run, if this is it.
+    async fn on_event(&mut self, message: ServerEvent) -> Result<Option<Turn>> {
+        let goal_ended = self.track(&message);
+        let Some(done) = self.view.protocol(message) else {
+            // A goal stopped between turns (blocked, its budget
+            // used up) starts no turn: stop waiting for one,
+            // unless background commands still will.
+            if goal_ended && self.running.is_none() && self.last.is_some() {
+                let listed = background(self.client, self.session_id).await?;
+                if !listed.waiting {
+                    return Ok(Some(
+                        self.last.take().context("no turn to end the run with")?,
+                    ));
+                }
+            }
+            return Ok(None);
+        };
+        self.running = None;
+        if self.interrupted {
+            return Ok(Some(done));
+        }
+        self.after_turn(done).await
+    }
+
+    /// A turn completed: the run ends with it, or waits for the next.
+    async fn after_turn(&mut self, done: Turn) -> Result<Option<Turn>> {
+        // As `claude -p` does, the run stays open while the
+        // goal is active, or the model's background commands
+        // run: each exit, or its time limit, starts a turn that
+        // tells the model.
+        //
+        // Whether a goal goes on is the host's call, as in the
+        // TUI, whatever the turn's status: a turn
+        // `turn_token_budget` stopped leaves it active, and the
+        // host starts the next turn, as Hermes and Codex go on
+        // after a turn cut short by a limit. A failed turn
+        // blocks it, and that update ends the run. The stream
+        // says so in order; asking the host for the goal here
+        // could answer from a later turn (the next turn had
+        // already completed the goal), and the run ended on
+        // this one.
+        if self.goal_active {
+            self.last = Some(done);
+            return Ok(None);
+        }
+        if done.status != TurnStatus::Completed {
+            return Ok(Some(done));
+        }
+        let listed = background(self.client, self.session_id).await?;
+        if !listed.waiting {
+            return Ok(Some(done));
+        }
+        if let Output::Text = self.output {
+            let work: Vec<String> = listed
+                .agents
+                .iter()
+                .map(|a| format!("agent {} ({})", a.agent_id, a.agent_name))
+                .chain(listed.data.iter().map(|t| t.command.clone()))
+                .collect();
+            eprintln!(
+                "\x1b[2mWaiting for background work to finish: {}\x1b[0m",
+                work.join(", ")
+            );
+        }
+        self.last = Some(done);
+        Ok(None)
+    }
+
+    /// Ctrl+C: stop the running turn, or the wait between turns.
+    fn on_ctrl_c(&mut self) -> Result<Option<Turn>> {
+        eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
+        // Waiting between turns: stop waiting. The background
+        // commands stop with the session.
+        let Some(turn_id) = self.running.clone() else {
+            return Ok(Some(
+                self.last.take().context("no turn to end the run with")?,
+            ));
+        };
+        // Answered once the turn has stopped. The turn bounds its
+        // own wind-down, so this can't hang the run.
+        let requests = self.requests.clone();
+        let params = TurnInterruptParams {
+            session_id: self.session_id.to_string(),
+            turn_id,
+        };
+        tokio::spawn(async move { requests.request::<methods::TurnInterrupt>(params).await });
+        self.interrupted = true;
+        Ok(None)
+    }
+}
+
+/// Which session the run used, for its summary.
+struct SessionLabel<'a> {
+    id: &'a str,
+    provider: &'a str,
+    model: &'a str,
+}
+
+/// Everything after the turn: the last message, the output schema check, the
+/// summary, and the exit code.
+async fn finish_run(
+    mut client: InProcessClient,
+    mut view: View,
+    run: &Run,
+    completed: Turn,
+    started: Instant,
+    label: SessionLabel<'_>,
+) -> Result<i32> {
     // What the host sent before it answered the last check, such as the
     // goal's final update, still belongs to the run.
     while let Some(message) = client.try_next_event() {
@@ -401,9 +512,9 @@ pub async fn run_headless(
         // so it holds for failed and cancelled turns too.
         let outcome = RunOutcome {
             result: &result,
-            session_id: &session_id,
-            provider: &provider,
-            model: &model,
+            session_id: label.id,
+            provider: label.provider,
+            model: label.model,
             elapsed_ms,
             stats: &view.stats,
         };
@@ -734,8 +845,15 @@ impl View {
     /// The text output. The streamed reply goes to stdout; everything else
     /// to stderr.
     fn render(&mut self, message: &ServerEvent) {
-        let notification = match message {
-            ServerEvent::Request(ServerRequest::ToolCallApproval { params, .. }) => {
+        match message {
+            ServerEvent::Request(request) => self.render_request(request),
+            ServerEvent::Notification(notification) => self.render_notification(notification),
+        }
+    }
+
+    fn render_request(&mut self, request: &ServerRequest) {
+        match request {
+            ServerRequest::ToolCallApproval { params, .. } => {
                 self.asked.insert(params.item_id.clone());
                 // Koda refuses these itself when nobody is there to ask.
                 if params.effect == ToolEffect::Destructive {
@@ -744,26 +862,25 @@ impl View {
                         params.tool, params.detail
                     );
                 }
-                return;
             }
-            ServerEvent::Request(ServerRequest::UserInput { params, .. }) => {
+            ServerRequest::UserInput { params, .. } => {
                 eprintln!(
                     "[koda] AskUser (no interactive session): {}",
                     params.question
                 );
-                return;
             }
-            ServerEvent::Request(ServerRequest::LoopCap { .. }) => return,
+            ServerRequest::LoopCap { .. } => {}
             // The host declines these itself when nobody is there to ask.
-            ServerEvent::Request(ServerRequest::McpServerElicitation { params, .. }) => {
+            ServerRequest::McpServerElicitation { params, .. } => {
                 eprintln!(
                     "[koda] {} asked for input (no interactive session): {}",
                     params.server_name, params.message
                 );
-                return;
             }
-            ServerEvent::Notification(notification) => notification,
-        };
+        }
+    }
+
+    fn render_notification(&mut self, notification: &ServerNotification) {
         match notification {
             ServerNotification::AgentMessageDelta(delta) if self.own(&delta.session_id) => {
                 self.reply_chars += delta.delta.chars().count();
@@ -779,75 +896,8 @@ impl View {
                 }
             }
             ServerNotification::ItemCompleted(done) if !self.own(&done.session_id) => {}
-            ServerNotification::ItemStarted(started) => {
-                let indent = "  ";
-                match &started.item {
-                    Item::Reasoning { .. } => {
-                        eprintln!("\x1b[90m  \u{1f4ad} thinking...\x1b[0m");
-                    }
-                    Item::ToolCall {
-                        id,
-                        tool,
-                        arguments,
-                        ..
-                    } => {
-                        eprintln!("\x1b[36m{indent}\u{26a1} {tool}\x1b[0m");
-                        if tool == "InvokeAgent"
-                            && let Some(agent) = arguments["agent_name"].as_str()
-                        {
-                            self.agents.insert(id.clone(), (agent.to_string(), indent));
-                        }
-                    }
-                    item @ Item::ContextCompaction { .. } => {
-                        if let Some(line) = protocol_text::compaction_started(item) {
-                            notice(line);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ServerNotification::ItemCompleted(done) => match &done.item {
-                Item::AgentMessage { .. } => println!(),
-                item @ Item::ContextCompaction { .. } => {
-                    if let Some(line) = protocol_text::compaction_done(item) {
-                        notice(line);
-                    }
-                }
-                Item::ToolCall {
-                    id,
-                    tool,
-                    status,
-                    output,
-                    detail,
-                    changes,
-                    ..
-                } => match status {
-                    ToolCallStatus::Completed | ToolCallStatus::Failed => {
-                        if *status == ToolCallStatus::Completed {
-                            self.name_agent(id);
-                        }
-                        self.agents.remove(id);
-                        let mark = if *status == ToolCallStatus::Completed {
-                            "\x1b[32m  \u{2713}"
-                        } else {
-                            "\x1b[31m  \u{2717}"
-                        };
-                        eprintln!("{mark} {tool}\x1b[0m");
-                        print_output(output.as_deref().unwrap_or(""));
-                    }
-                    // Blocked without asking: what it would have done.
-                    ToolCallStatus::Declined if !self.asked.contains(id) => {
-                        if let Some(detail) = detail {
-                            eprintln!("\x1b[33m  \u{1f50d} Would execute: {detail}\x1b[0m");
-                        }
-                        for change in changes {
-                            print_change(change);
-                        }
-                    }
-                    _ => {}
-                },
-                _ => {}
-            },
+            ServerNotification::ItemStarted(started) => self.render_item_started(&started.item),
+            ServerNotification::ItemCompleted(done) => self.render_item_completed(&done.item),
             ServerNotification::ToolCallOutputDelta(delta) => {
                 let line = delta.delta.trim_end_matches('\n');
                 match delta.stream {
@@ -876,35 +926,9 @@ impl View {
             }
             ServerNotification::Warning(w) => notice((Tone::Warn, w.message.clone())),
             ServerNotification::McpServerStatusUpdated(update) => mcp_unavailable(update),
-            // The goal's state and the evaluator's checks, as the TUI shows
-            // them.
-            ServerNotification::SessionGoalUpdated(update) => {
-                let status = match update.goal.status {
-                    GoalStatus::Active => "active",
-                    GoalStatus::Paused => "paused",
-                    GoalStatus::Blocked => "blocked",
-                    GoalStatus::BudgetLimited => "budget used up",
-                    GoalStatus::Complete => "complete",
-                };
-                eprintln!("\x1b[2mGoal ({status}): {}\x1b[0m", update.goal.objective);
-            }
-            ServerNotification::SessionGoalHeld(held) => notice((
-                Tone::Warn,
-                format!(
-                    "Goal on hold: {} turns in a row called no tool, so Koda stopped.",
-                    held.turns
-                ),
-            )),
-            ServerNotification::SessionGoalJudged(judged) => {
-                use koda_client::protocol::goal::GoalVerdict;
-                let verdict = match judged.verdict {
-                    GoalVerdict::Met => "met",
-                    GoalVerdict::NotYet => "not met yet",
-                    GoalVerdict::Impossible => "impossible",
-                };
-                let reason = judged.reason.as_deref().unwrap_or_default();
-                eprintln!("\x1b[2mGoal check: {verdict}. {reason}\x1b[0m");
-            }
+            ServerNotification::SessionGoalUpdated(_)
+            | ServerNotification::SessionGoalHeld(_)
+            | ServerNotification::SessionGoalJudged(_) => render_goal(notification),
             // A retry's notice says what happened and when Koda tries again.
             ServerNotification::Error(e) if e.will_retry => {
                 notice((Tone::Warn, e.error.message.clone()));
@@ -929,22 +953,131 @@ impl View {
             ServerNotification::TurnCompleted(done)
                 if done.turn.status == TurnStatus::Completed =>
             {
-                let tokens = match done.turn.usage.as_ref().map(|u| u.output_tokens) {
-                    Some(tokens) if tokens > 0 => tokens,
-                    _ => (self.reply_chars / 4) as u64,
-                };
-                let secs = done.turn.duration_ms.unwrap_or(0) as f64 / 1000.0;
-                let rate = if secs > 0.0 {
-                    tokens as f64 / secs
-                } else {
-                    0.0
-                };
-                eprintln!(
-                    "\x1b[90m  {tokens} tokens \u{00b7} {secs:.1}s \u{00b7} {rate:.0} t/s\x1b[0m"
-                );
+                self.render_turn_footer(&done.turn);
             }
             _ => {}
         }
+    }
+
+    fn render_item_started(&mut self, item: &Item) {
+        let indent = "  ";
+        match item {
+            Item::Reasoning { .. } => {
+                eprintln!("\x1b[90m  \u{1f4ad} thinking...\x1b[0m");
+            }
+            Item::ToolCall {
+                id,
+                tool,
+                arguments,
+                ..
+            } => {
+                eprintln!("\x1b[36m{indent}\u{26a1} {tool}\x1b[0m");
+                if tool == "InvokeAgent"
+                    && let Some(agent) = arguments["agent_name"].as_str()
+                {
+                    self.agents.insert(id.clone(), (agent.to_string(), indent));
+                }
+            }
+            item @ Item::ContextCompaction { .. } => {
+                if let Some(line) = protocol_text::compaction_started(item) {
+                    notice(line);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_item_completed(&mut self, item: &Item) {
+        match item {
+            Item::AgentMessage { .. } => println!(),
+            item @ Item::ContextCompaction { .. } => {
+                if let Some(line) = protocol_text::compaction_done(item) {
+                    notice(line);
+                }
+            }
+            Item::ToolCall {
+                id,
+                tool,
+                status,
+                output,
+                detail,
+                changes,
+                ..
+            } => match status {
+                ToolCallStatus::Completed | ToolCallStatus::Failed => {
+                    if *status == ToolCallStatus::Completed {
+                        self.name_agent(id);
+                    }
+                    self.agents.remove(id);
+                    let mark = if *status == ToolCallStatus::Completed {
+                        "\x1b[32m  \u{2713}"
+                    } else {
+                        "\x1b[31m  \u{2717}"
+                    };
+                    eprintln!("{mark} {tool}\x1b[0m");
+                    print_output(output.as_deref().unwrap_or(""));
+                }
+                // Blocked without asking: what it would have done.
+                ToolCallStatus::Declined if !self.asked.contains(id) => {
+                    if let Some(detail) = detail {
+                        eprintln!("\x1b[33m  \u{1f50d} Would execute: {detail}\x1b[0m");
+                    }
+                    for change in changes {
+                        print_change(change);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn render_turn_footer(&self, turn: &Turn) {
+        let tokens = match turn.usage.as_ref().map(|u| u.output_tokens) {
+            Some(tokens) if tokens > 0 => tokens,
+            _ => (self.reply_chars / 4) as u64,
+        };
+        let secs = turn.duration_ms.unwrap_or(0) as f64 / 1000.0;
+        let rate = if secs > 0.0 {
+            tokens as f64 / secs
+        } else {
+            0.0
+        };
+        eprintln!("\x1b[90m  {tokens} tokens \u{00b7} {secs:.1}s \u{00b7} {rate:.0} t/s\x1b[0m");
+    }
+}
+
+/// The goal's state and the evaluator's checks, as the TUI shows them.
+fn render_goal(notification: &ServerNotification) {
+    match notification {
+        ServerNotification::SessionGoalUpdated(update) => {
+            let status = match update.goal.status {
+                GoalStatus::Active => "active",
+                GoalStatus::Paused => "paused",
+                GoalStatus::Blocked => "blocked",
+                GoalStatus::BudgetLimited => "budget used up",
+                GoalStatus::Complete => "complete",
+            };
+            eprintln!("\x1b[2mGoal ({status}): {}\x1b[0m", update.goal.objective);
+        }
+        ServerNotification::SessionGoalHeld(held) => notice((
+            Tone::Warn,
+            format!(
+                "Goal on hold: {} turns in a row called no tool, so Koda stopped.",
+                held.turns
+            ),
+        )),
+        ServerNotification::SessionGoalJudged(judged) => {
+            use koda_client::protocol::goal::GoalVerdict;
+            let verdict = match judged.verdict {
+                GoalVerdict::Met => "met",
+                GoalVerdict::NotYet => "not met yet",
+                GoalVerdict::Impossible => "impossible",
+            };
+            let reason = judged.reason.as_deref().unwrap_or_default();
+            eprintln!("\x1b[2mGoal check: {verdict}. {reason}\x1b[0m");
+        }
+        _ => {}
     }
 }
 

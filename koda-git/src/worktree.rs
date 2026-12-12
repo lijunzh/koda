@@ -94,62 +94,11 @@ pub fn create(root: &Path, source_cwd: &Path) -> io::Result<ManagedWorktree> {
     .map_err(|e| io::Error::other(format!("the repository has no commit to start from: {e}")))?;
 
     let checkout = allocate(root, &name)?;
-    let added = adding_lock(root).and_then(|_lock| {
-        run(
-            &source_root,
-            Operation::WorkingTree,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                OsStr::new("--detach"),
-                OsStr::new("--no-checkout"),
-                checkout.as_os_str(),
-                OsStr::new(&head_sha),
-            ],
-        )
-    });
-    if let Err(e) = added {
+    if let Err(e) = add_detached_checkout(root, &source_root, &checkout, &head_sha) {
         remove_empty_bucket(&checkout);
         return Err(e);
     }
-    // Only the new worktree's config: the source's settings stay as they
-    // are, and `core.worktree` holds the files where they belong even when
-    // per-worktree config is off.
-    let populated = stdout(
-        &checkout,
-        Operation::Metadata,
-        [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "config.worktree",
-        ],
-    )
-    .and_then(|config| {
-        run(
-            &checkout,
-            Operation::Metadata,
-            [
-                OsStr::new("config"),
-                OsStr::new("--file"),
-                OsStr::new(&config),
-                OsStr::new("core.worktree"),
-                checkout.as_os_str(),
-            ],
-        )?;
-        run(
-            &checkout,
-            Operation::WorkingTree,
-            [
-                OsStr::new("--work-tree=."),
-                OsStr::new("reset"),
-                OsStr::new("--hard"),
-                OsStr::new("--no-recurse-submodules"),
-                OsStr::new(&head_sha),
-            ],
-        )
-    });
-    if let Err(e) = populated {
+    if let Err(e) = populate_checkout(&checkout, &head_sha) {
         roll_back(&source_root, &checkout);
         return Err(e);
     }
@@ -170,6 +119,74 @@ pub fn create(root: &Path, source_cwd: &Path) -> io::Result<ManagedWorktree> {
         source_root,
         head_sha,
     })
+}
+
+/// `git worktree add` of `head_sha` at `checkout`, without a checkout, under
+/// the adding lock.
+fn add_detached_checkout(
+    root: &Path,
+    source_root: &Path,
+    checkout: &Path,
+    head_sha: &str,
+) -> io::Result<()> {
+    adding_lock(root)
+        .and_then(|_lock| {
+            run(
+                source_root,
+                Operation::WorkingTree,
+                [
+                    OsStr::new("worktree"),
+                    OsStr::new("add"),
+                    OsStr::new("--detach"),
+                    OsStr::new("--no-checkout"),
+                    checkout.as_os_str(),
+                    OsStr::new(head_sha),
+                ],
+            )
+        })
+        .map(drop)
+}
+
+/// Point the new worktree's config at `checkout` and fill it from `head_sha`.
+fn populate_checkout(checkout: &Path, head_sha: &str) -> io::Result<()> {
+    // Only the new worktree's config: the source's settings stay as they
+    // are, and `core.worktree` holds the files where they belong even when
+    // per-worktree config is off.
+    stdout(
+        checkout,
+        Operation::Metadata,
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ],
+    )
+    .and_then(|config| {
+        run(
+            checkout,
+            Operation::Metadata,
+            [
+                OsStr::new("config"),
+                OsStr::new("--file"),
+                OsStr::new(&config),
+                OsStr::new("core.worktree"),
+                checkout.as_os_str(),
+            ],
+        )?;
+        run(
+            checkout,
+            Operation::WorkingTree,
+            [
+                OsStr::new("--work-tree=."),
+                OsStr::new("reset"),
+                OsStr::new("--hard"),
+                OsStr::new("--no-recurse-submodules"),
+                OsStr::new(head_sha),
+            ],
+        )
+    })
+    .map(drop)
 }
 
 /// Record `session_id` as the session working in `checkout`. Binding the

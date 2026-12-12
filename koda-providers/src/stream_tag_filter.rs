@@ -317,159 +317,175 @@ impl StreamTagFilter {
         let mut output = Vec::new();
 
         loop {
-            match self.state {
+            let progressed = match self.state {
                 FilterState::InBlock { close_tag, action } => {
-                    if let Some(end_pos) = self.buffer.find(close_tag) {
-                        // Found the close tag — extract content and transition
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
-                        )]
-                        let content = self.buffer[..end_pos].to_string();
-                        #[expect(
-                            clippy::string_slice,
-                            reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
-                        )]
-                        let rest = self.buffer[end_pos + close_tag.len()..].to_string();
-                        self.buffer = rest;
-                        self.state = FilterState::Normal;
-                        if action == TagAction::Thinking {
-                            // A reply reasons once, at its start.
-                            self.think.open = false;
-                            self.think.stale_close = false;
-                        }
-
-                        match action {
-                            TagAction::Thinking if !content.is_empty() => {
-                                output.push(StreamChunk::ThinkingDelta(content));
-                            }
-                            TagAction::Suppress => {
-                                self.warn_suppressed();
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    } else {
-                        // Still accumulating — emit safe content, hold back
-                        // enough bytes in case the close tag spans chunks.
-                        let hold = close_tag.len();
-                        let safe_len = floor_char_boundary(
-                            &self.buffer,
-                            self.buffer.len().saturating_sub(hold),
-                        );
-                        if safe_len > 0 {
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                            )]
-                            let safe = self.buffer[..safe_len].to_string();
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                            )]
-                            let rest = self.buffer[safe_len..].to_string();
-                            self.buffer = rest;
-                            if action == TagAction::Thinking {
-                                output.push(StreamChunk::ThinkingDelta(safe));
-                            }
-                            // Suppress action: drop the content silently
-                        }
-                        break;
-                    }
+                    self.step_in_block(close_tag, action, &mut output)
                 }
-                FilterState::Normal => {
-                    let (found, literal_open_first) = find_earliest_match(&self.buffer, self.think);
-                    if literal_open_first {
-                        self.think.stale_close = false;
-                    }
-                    match found {
-                        EarliestMatch::OpenTag { pos, pair_idx } => {
-                            let pair = &TAG_PAIRS[pair_idx];
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
-                            )]
-                            let before = self.buffer[..pos].to_string();
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
-                            )]
-                            let rest = self.buffer[pos + pair.open.len()..].to_string();
-                            self.buffer = rest;
-                            self.state = FilterState::InBlock {
-                                close_tag: pair.close,
-                                action: pair.action,
-                            };
-                            self.emit_text(&mut output, before);
-                            continue;
-                        }
-                        EarliestMatch::StaleClose {
-                            pos,
-                            close_len,
-                            thinking,
-                        } => {
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
-                            )]
-                            let before = self.buffer[..pos].to_string();
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
-                            )]
-                            let rest = self.buffer[pos + close_len..].to_string();
-                            self.buffer = rest;
-                            if thinking {
-                                self.think.open = false;
-                                self.think.stale_close = false;
-                            }
-                            self.emit_text(&mut output, before);
-                            continue;
-                        }
-                        EarliestMatch::SpecialToken { pos, token_len } => {
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
-                            )]
-                            let before = self.buffer[..pos].to_string();
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
-                            )]
-                            let rest = self.buffer[pos + token_len..].to_string();
-                            self.buffer = rest;
-                            self.emit_text(&mut output, before);
-                            continue;
-                        }
-                        EarliestMatch::None => {
-                            // Nothing found — emit safe content, hold back for
-                            // potential tag spanning the chunk boundary.
-                            let safe_len = floor_char_boundary(
-                                &self.buffer,
-                                self.buffer.len().saturating_sub(MAX_TAG_LEN),
-                            );
-                            if safe_len > 0 {
-                                #[expect(
-                                    clippy::string_slice,
-                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                                )]
-                                let safe = self.buffer[..safe_len].to_string();
-                                #[expect(
-                                    clippy::string_slice,
-                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                                )]
-                                let rest = self.buffer[safe_len..].to_string();
-                                self.buffer = rest;
-                                self.emit_text(&mut output, safe);
-                            }
-                            break;
-                        }
-                    }
-                }
+                FilterState::Normal => self.step_normal(&mut output),
+            };
+            if !progressed {
+                break;
             }
         }
 
         output
+    }
+
+    /// One step inside a tagged block: leave it at its close tag, or emit
+    /// what is safe to. Returns whether the buffer may hold more to process.
+    fn step_in_block(
+        &mut self,
+        close_tag: &'static str,
+        action: TagAction,
+        output: &mut Vec<StreamChunk>,
+    ) -> bool {
+        if let Some(end_pos) = self.buffer.find(close_tag) {
+            // Found the close tag — extract content and transition
+            #[expect(
+                clippy::string_slice,
+                reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
+            )]
+            let content = self.buffer[..end_pos].to_string();
+            #[expect(
+                clippy::string_slice,
+                reason = "end_pos comes from buffer.find(close_tag), so it and end_pos + close_tag.len() are char boundaries"
+            )]
+            let rest = self.buffer[end_pos + close_tag.len()..].to_string();
+            self.buffer = rest;
+            self.state = FilterState::Normal;
+            if action == TagAction::Thinking {
+                // A reply reasons once, at its start.
+                self.think.open = false;
+                self.think.stale_close = false;
+            }
+
+            match action {
+                TagAction::Thinking if !content.is_empty() => {
+                    output.push(StreamChunk::ThinkingDelta(content));
+                }
+                TagAction::Suppress => {
+                    self.warn_suppressed();
+                }
+                _ => {}
+            }
+            true
+        } else {
+            // Still accumulating — emit safe content, hold back
+            // enough bytes in case the close tag spans chunks.
+            let hold = close_tag.len();
+            let safe_len =
+                floor_char_boundary(&self.buffer, self.buffer.len().saturating_sub(hold));
+            if safe_len > 0 {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                )]
+                let safe = self.buffer[..safe_len].to_string();
+                #[expect(
+                    clippy::string_slice,
+                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                )]
+                let rest = self.buffer[safe_len..].to_string();
+                self.buffer = rest;
+                if action == TagAction::Thinking {
+                    output.push(StreamChunk::ThinkingDelta(safe));
+                }
+                // Suppress action: drop the content silently
+            }
+            false
+        }
+    }
+
+    /// One step outside any block: cut out the earliest tag or token, or emit
+    /// what is safe to. Returns whether the buffer may hold more to process.
+    fn step_normal(&mut self, output: &mut Vec<StreamChunk>) -> bool {
+        let (found, literal_open_first) = find_earliest_match(&self.buffer, self.think);
+        if literal_open_first {
+            self.think.stale_close = false;
+        }
+        match found {
+            EarliestMatch::OpenTag { pos, pair_idx } => {
+                let pair = &TAG_PAIRS[pair_idx];
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
+                )]
+                let before = self.buffer[..pos].to_string();
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(pair.open), so it and pos + pair.open.len() are char boundaries"
+                )]
+                let rest = self.buffer[pos + pair.open.len()..].to_string();
+                self.buffer = rest;
+                self.state = FilterState::InBlock {
+                    close_tag: pair.close,
+                    action: pair.action,
+                };
+                self.emit_text(output, before);
+                true
+            }
+            EarliestMatch::StaleClose {
+                pos,
+                close_len,
+                thinking,
+            } => {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
+                )]
+                let before = self.buffer[..pos].to_string();
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(pair.close), so it and pos + close_len are char boundaries"
+                )]
+                let rest = self.buffer[pos + close_len..].to_string();
+                self.buffer = rest;
+                if thinking {
+                    self.think.open = false;
+                    self.think.stale_close = false;
+                }
+                self.emit_text(output, before);
+                true
+            }
+            EarliestMatch::SpecialToken { pos, token_len } => {
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
+                )]
+                let before = self.buffer[..pos].to_string();
+                #[expect(
+                    clippy::string_slice,
+                    reason = "pos comes from buffer.find(token), so it and pos + token_len are char boundaries"
+                )]
+                let rest = self.buffer[pos + token_len..].to_string();
+                self.buffer = rest;
+                self.emit_text(output, before);
+                true
+            }
+            EarliestMatch::None => {
+                // Nothing found — emit safe content, hold back for
+                // potential tag spanning the chunk boundary.
+                let safe_len = floor_char_boundary(
+                    &self.buffer,
+                    self.buffer.len().saturating_sub(MAX_TAG_LEN),
+                );
+                if safe_len > 0 {
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                    )]
+                    let safe = self.buffer[..safe_len].to_string();
+                    #[expect(
+                        clippy::string_slice,
+                        reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
+                    )]
+                    let rest = self.buffer[safe_len..].to_string();
+                    self.buffer = rest;
+                    self.emit_text(output, safe);
+                }
+                false
+            }
+        }
     }
 
     fn warn_suppressed(&mut self) {
