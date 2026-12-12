@@ -321,7 +321,7 @@ pub(crate) async fn open(
     context: SessionContext,
     resume: Option<String>,
     policy: ApprovalPolicy,
-    mut choice: crate::settings::ModelChoice,
+    choice: crate::settings::ModelChoice,
     origin: koda_state::session_store::SessionOrigin,
 ) -> Result<OpenSession, ErrorObject> {
     let SessionContext {
@@ -339,338 +339,63 @@ pub(crate) async fn open(
     } = context;
 
     let resumed = resume.is_some();
-    // Whether a resumed session runs on its own model (set below).
-    let mut own_model = false;
-    let loaded = crate::config_file::load(&context_file)?;
-    // A new session starts in the file's mode (with `--mode` over it), else
-    // the host's.
-    if let Some(file_mode) = crate::config_file::mode(&loaded) {
-        config.trust = file_mode;
-    }
-    // A resumed session keeps its own provider, endpoint, model choice and
-    // mode unless the client names others, as Codex's `thread/resume` does.
-    let mut mode = config.trust;
-    // The session's writer lock, held while it is open (taken below for a
-    // new one).
-    let mut writer = None;
-    if let Some(id) = &resume {
-        // By its full id, as Codex's `thread/resume` takes one: a client
-        // matches a shorter one over `session/list`.
-        let stored = db
-            .get_session(id)
-            .await
-            .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?
-            .ok_or_else(|| {
-                ErrorObject::new(
-                    codes::INVALID_PARAMS,
-                    format!("no session '{id}'. Run `koda` and type /sessions to list them."),
-                )
-            })?;
-        // Before anything is written: one process writes a session at a
-        // time, as Codex's `thread/resume` takes the thread's writer lock.
-        writer = Some(take_writer(&db, id).await?);
-        // A provider the client doesn't name is the session's own, with its
-        // endpoint, whether or not it names a model; `koda exec resume
-        // --model` once fell back to the host's provider.
-        // The session's own model, unless the client names another: then
-        // its stored effort, which was chosen for that model, stays behind.
-        own_model = choice.model.is_none();
-        if choice.provider.is_none() {
-            choice.provider = stored.provider;
-            choice.base_url = choice.base_url.or(stored.base_url);
-            choice.model = choice.model.or(stored.model);
-        }
-        if let Some(saved) = stored
-            .mode
-            .as_deref()
-            .and_then(koda_core::trust::TrustMode::parse)
-        {
-            mode = saved;
-        }
-    }
-    // A new session takes the saved choice where the client named nothing,
-    // as a Codex thread starts from `config.toml`'s defaults.
-    let saved = crate::config_file::values(&loaded);
-    if !resumed {
-        choice = crate::settings::with_saved(choice, &saved);
-    }
-    let alias = crate::settings::apply_start(&mut config, &choice, &saved.model_providers).await?;
-    crate::settings::detect_model(&mut config).await;
-    // The file's effort, window, retries and timeouts, now that the
-    // provider is known, before the provider is asked for its window.
-    crate::config_file::apply_settings(&mut config, &loaded);
-    // A resumed session keeps the effort it last ran with, as Codex's
-    // `thread/resume` applies the thread's stored effort with its model,
-    // unless the client names another model or the run its own effort.
-    if let Some(id) = resume.as_deref().filter(|_| own_model)
-        && loaded.flag_value("model_reasoning_effort").is_none()
-        && let Some(stored) = stored_effort(&db, id).await
-    {
-        config.model_settings.reasoning_effort = stored;
-    }
-    // The run's effort and thinking budget were asked for the model the run
-    // starts with, so its first session refuses one that model doesn't take,
-    // as Codex refuses an effort asked for a model. A later session on
-    // another model (`/provider`, `/new`) has them corrected at request
-    // time, as Codex falls back when a switch lands on a model without it.
-    if !run_checked.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        crate::settings::check_run_reasoning(&config, &loaded)?;
-    }
-
-    // Ask the provider for the model's window first. A guess is said once
-    // the session has started.
-    let probe = koda_core::providers::create_provider(&config.provider_settings());
-    let source = config.query_and_apply_capabilities(probe.as_ref()).await;
-    let notice = config.assumed_context_notice(source);
-
-    let id = match resume {
-        Some(id) => id,
-        None => db
-            .create_session_from(&config.agent_name, &project_root, &origin)
-            .await
-            .map_err(|e| internal(format!("couldn't create the session: {e:#}")))?,
-    };
-    let writer = match writer {
-        Some(writer) => writer,
-        None => match take_writer(&db, &id).await {
-            Ok(writer) => writer,
-            Err(e) => {
-                let _ = db.delete_session(&id).await;
-                return Err(e);
-            }
-        },
-    };
-    db.set_session_model(
-        &id,
-        &config.provider_type.to_string(),
-        &config.base_url,
-        alias.unwrap_or(&config.model),
+    let (mode, writer, alias) = resolve_config(
+        &mut config,
+        &context_file,
+        &db,
+        &run_checked,
+        resume.as_deref(),
+        choice,
     )
-    .await
-    .map_err(|e| internal(format!("couldn't record the session's model: {e:#}")))?;
-    store_effort(&db, &id, &config).await?;
+    .await?;
+
+    let (probe, notice) = probe_window(&mut config).await;
+
+    let (id, writer) =
+        claim_session(&db, resume, writer, &config, &project_root, &origin, alias).await?;
 
     // Every session's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
     // is for a session a person answers.
     let interactive = policy != ApprovalPolicy::Never;
-    let agent = KodaAgent::new(&config, project_root, interactive)
-        .await
-        .map_err(|e| internal(format!("couldn't build the agent: {e:#}")))?;
-    // Nobody attends the session: its background commands get a time
-    // limit, as Claude Code's do in `claude -p`, so a client that waits for
-    // them (`koda exec`) isn't held forever by a server left running.
-    if !interactive {
-        agent
-            .tools
-            .bg_registry
-            .set_time_limit(config.background_time_limit);
-    }
-    let agent = Arc::new(agent);
+    let agent = build_agent(&config, project_root, interactive).await?;
     let history = crate::history::HistoryWriter::spawn(db.clone(), id.clone());
     let mut session = KodaSession::new(id.clone(), agent, db, &config, mode).await;
     // A resumed session already has its title.
     session.title_set = resumed;
 
-    // Its MCP servers start in the background; opening waits only for the
-    // required ones, and fails when one of them does, as Codex's does.
-    let mcp = session.mcp();
-    let servers = crate::mcp::configured(&context_file)?;
-    let on_status = crate::mcp::status_fn(&id, &events);
-    if let Err(e) = session.start_mcp(servers, Some(on_status)).await {
-        if let Some(mcp) = &mcp {
-            mcp.write().await.shutdown().await;
-        }
-        if !resumed {
-            let _ = session.db.delete_session(&id).await;
-        }
-        return Err(internal(format!("{e:#}")));
-    }
+    let mcp = start_mcp(&mut session, &context_file, &events, &id, resumed).await?;
 
-    let stored = session
-        .db
-        .get_session(&id)
-        .await
-        .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?
-        .ok_or_else(|| internal(format!("session {id} isn't stored")))?;
-    // Open, and doing nothing yet.
-    statuses
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id.clone(), koda_protocol::session::SessionStatus::Idle);
-    let settings = crate::settings::report(&config, alias, mode);
-    let mcp_tools = match session.agent.tools.mcp_manager() {
-        Some(mgr) => koda_core::tools::catalog::mcp_definitions_from(
-            &*mgr.read().await,
-            &config.allowed_tools,
-            &config.disallowed_tools,
-        ),
-        None => Vec::new(),
-    };
-    let described = Session {
-        status: Some(koda_protocol::session::SessionStatus::Idle),
-        settings: Some(Box::new(settings.clone())),
-        model: Some(config.model.clone()),
-        model_provider: Some(config.provider_type.meta().name.to_string()),
-        context_window: Some(config.max_context_tokens as u64),
-        mode: Some(mode),
-        tools: Some(
-            session
-                .agent
-                .turn_tool_defs(&config, mcp_tools)
-                .iter()
-                .map(|tool| tool.name.clone())
-                .collect(),
-        ),
-        git_info: koda_git::info(&session.agent.project_root)
-            .await
-            .map(|info| koda_protocol::session::GitInfo {
-                sha: info.sha,
-                branch: info.branch,
-                origin_url: info.origin_url,
-            }),
-        instruction_sources: Some(
-            koda_core::memory::instruction_sources_in(
-                &session.agent.project_root,
-                config.koda_home.as_deref(),
-            )
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect(),
-        ),
-        ..describe(&stored)
-    };
-    let _ = events.send(Outgoing::Notification(ServerNotification::SessionStarted(
-        SessionStartedNotification {
-            session: described.clone(),
-            koda_version: env!("CARGO_PKG_VERSION").to_string(),
-        },
-    )));
-    // A Claude model pinned while its line has moved on.
-    let pinned_older = (config.provider_type == koda_core::config::ProviderType::Anthropic)
-        .then(|| koda_core::model_alias::pinned_older_notice(&config.model))
-        .flatten();
-    for message in notice.into_iter().chain(pinned_older) {
-        let _ = events.send(Outgoing::Notification(ServerNotification::Warning(
-            WarningNotification {
-                session_id: Some(id.clone()),
-                message,
-            },
-        )));
-    }
+    let stored = stored_session(&session, &id).await?;
+    mark_idle(&statuses, &id);
+    let (described, settings) =
+        announce_open(&session, &config, (alias, mode), &stored, &events, notice).await;
 
     // A resumed session's counts go on from what its stored calls used,
     // as Codex restores a thread's. Input tokens count cached ones, by the
     // provider's rule, as live calls do.
     let mut projector =
         EventProjector::with_request_ids(&id, request_ids).with_agent(Arc::clone(&session.agent));
-    let restored_usage = if resumed {
-        let stored = session
-            .db
-            .session_usage_by_agent(&id)
-            .await
-            .map_err(|e| internal(format!("couldn't read the session's usage: {e:#}")))?;
-        // Its own latest call: how full its context was when it stopped.
-        let last = session
-            .db
-            .last_call_usage(&id)
-            .await
-            .map_err(|e| internal(format!("couldn't read the session's usage: {e:#}")))?
-            .map(|usage| {
-                let call = koda_core::providers::TokenUsage {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    cache_read_tokens: usage.cache_read_tokens,
-                    cache_creation_tokens: usage.cache_creation_tokens,
-                    thinking_tokens: usage.thinking_tokens,
-                    stop_reason: String::new(),
-                };
-                crate::events::breakdown_of(&koda_core::engine::UsageTotals::of_call(
-                    probe.as_ref(),
-                    &call,
-                ))
-            });
-        (!stored.is_empty()).then(|| {
-            let by_agent = stored
-                .iter()
-                .map(|(agent, usage)| {
-                    let call = koda_core::providers::TokenUsage {
-                        prompt_tokens: usage.prompt_tokens,
-                        completion_tokens: usage.completion_tokens,
-                        cache_read_tokens: usage.cache_read_tokens,
-                        cache_creation_tokens: usage.cache_creation_tokens,
-                        thinking_tokens: usage.thinking_tokens,
-                        stop_reason: String::new(),
-                    };
-                    let totals = koda_core::engine::UsageTotals {
-                        api_calls: usage.api_calls,
-                        ..koda_core::engine::UsageTotals::of_call(probe.as_ref(), &call)
-                    };
-                    (agent.clone(), crate::events::usage_of(&totals))
-                })
-                .collect();
-            projector.restore_usage(by_agent, Some(config.max_context_tokens as u64), last)
-        })
-    } else {
-        None
-    };
+    let restored_usage = restored_usage(
+        resumed,
+        &session,
+        probe.as_ref(),
+        &mut projector,
+        config.max_context_tokens as u64,
+    )
+    .await?;
 
     let (commands_tx, commands) = mpsc::unbounded_channel();
-    let (engine_tx, engine_rx) = mpsc::channel(32);
-    let sink = Arc::new(HostSink {
-        session_id: id.clone(),
+    let (sink, engine_tx, engine_rx) = new_sink(
+        &id,
         events,
         open_requests,
-        statuses: Arc::clone(&statuses),
-        history: Some(history),
-        // Koda answers itself only when nobody is there to ask.
-        answers: (policy == ApprovalPolicy::Never).then(|| engine_tx.clone()),
-        notices: engine_tx.clone(),
-        state: Mutex::new(SinkState {
-            projector,
-            prompt: None,
-            steers: VecDeque::new(),
-            kinds: HashMap::new(),
-            pending_end: None,
-            learned_window: None,
-            goal_turn: crate::goal::TurnActivity::default(),
-            goal_budget: None,
-            elicitations: HashMap::new(),
-            agent_approvals: HashMap::new(),
-            live_turn: None,
-            settings: None,
-            last_plan: None,
-            last_diff: None,
-            last_background: None,
-            turn_running: false,
-            status: koda_protocol::session::SessionStatus::Idle,
-            cut: false,
-            going_on: false,
-            used_before: None,
-            used: None,
-            children: HashMap::new(),
-        }),
-    });
-    // Sub-agents ask the client through the sink too.
-    session.agent.tools.set_approver(Arc::new(HostApprover {
-        sink: Arc::downgrade(&sink),
-        config_file: Some(context_file.clone()),
-    }));
-    // Background agents' token usage reaches the session through it too.
-    let session_sink: Arc<dyn EngineSink> = sink.clone();
-    session
-        .agent
-        .tools
-        .set_session_sink(Arc::downgrade(&session_sink));
-    // The session's MCP servers ask the client for input through the sink.
-    if let Some(mcp) = session.mcp() {
-        mcp.read().await.set_elicitor(Arc::new(HostElicitor {
-            sink: Arc::downgrade(&sink),
-        }));
-    }
-    // Sub-agents' status goes out as it changes, not only between the
-    // turn's model calls.
-    session.attach_event_sink(Arc::clone(&sink) as Arc<dyn EngineSink>);
+        statuses,
+        history,
+        policy,
+        projector,
+    );
+    wire_sink(&mut session, &sink, &context_file).await;
     // Only where a suggestion is asked for does a turn keep its request.
     session.keeps_suggestion_request = suggests_prompts(&origin, &stored);
     sink.set_settings(settings);
@@ -715,6 +440,508 @@ pub(crate) async fn open(
         },
         restored_usage,
     })
+}
+
+/// Ask the provider for the model's window first. A guess is said once the
+/// session has started.
+async fn probe_window(
+    config: &mut KodaConfig,
+) -> (Box<dyn koda_core::providers::LlmProvider>, Option<String>) {
+    let probe = koda_core::providers::create_provider(&config.provider_settings());
+    let source = config.query_and_apply_capabilities(probe.as_ref()).await;
+    let notice = config.assumed_context_notice(source);
+    (probe, notice)
+}
+
+/// Open, and doing nothing yet.
+fn mark_idle(statuses: &Mutex<HashMap<String, koda_protocol::session::SessionStatus>>, id: &str) {
+    statuses
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id.to_string(), koda_protocol::session::SessionStatus::Idle);
+}
+
+/// The session's sink and the channel the engine's commands go through.
+fn new_sink(
+    id: &str,
+    events: mpsc::UnboundedSender<Outgoing>,
+    open_requests: OpenRequests,
+    statuses: Arc<Mutex<HashMap<String, koda_protocol::session::SessionStatus>>>,
+    history: crate::history::HistoryWriter,
+    policy: ApprovalPolicy,
+    projector: EventProjector,
+) -> (
+    Arc<HostSink>,
+    mpsc::Sender<EngineCommand>,
+    mpsc::Receiver<EngineCommand>,
+) {
+    let (engine_tx, engine_rx) = mpsc::channel(32);
+    let sink = Arc::new(HostSink {
+        session_id: id.to_string(),
+        events,
+        open_requests,
+        statuses,
+        history: Some(history),
+        // Koda answers itself only when nobody is there to ask.
+        answers: (policy == ApprovalPolicy::Never).then(|| engine_tx.clone()),
+        notices: engine_tx.clone(),
+        state: Mutex::new(fresh_sink_state(projector)),
+    });
+    (sink, engine_tx, engine_rx)
+}
+
+/// Describe the session as opened, and say it has started.
+async fn announce_open(
+    session: &KodaSession,
+    config: &KodaConfig,
+    (alias, mode): (Option<&str>, koda_core::trust::TrustMode),
+    stored: &koda_state::session_store::SessionInfo,
+    events: &mpsc::UnboundedSender<Outgoing>,
+    notice: Option<String>,
+) -> (Session, koda_protocol::session::SessionSettings) {
+    let settings = crate::settings::report(config, alias, mode);
+    let mut described = describe_open(session, config, mode, stored).await;
+    described.settings = Some(Box::new(settings.clone()));
+    announce_start(events, &described, notice, config);
+    (described, settings)
+}
+
+/// The session's stored row.
+async fn stored_session(
+    session: &KodaSession,
+    id: &str,
+) -> Result<koda_state::session_store::SessionInfo, ErrorObject> {
+    session
+        .db
+        .get_session(id)
+        .await
+        .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?
+        .ok_or_else(|| internal(format!("session {id} isn't stored")))
+}
+
+/// A resumed session's counts go on from what its stored calls used.
+async fn restored_usage(
+    resumed: bool,
+    session: &KodaSession,
+    probe: &dyn koda_core::providers::LlmProvider,
+    projector: &mut EventProjector,
+    max_context_tokens: u64,
+) -> Result<Option<koda_protocol::session::TokenUsage>, ErrorObject> {
+    if !resumed {
+        return Ok(None);
+    }
+    restore_usage(
+        &session.db,
+        &session.id,
+        probe,
+        projector,
+        max_context_tokens,
+    )
+    .await
+}
+
+/// Settle the config a session opens with: the file's mode and the client's
+/// choice over the host's, a resumed session's own over both. With the mode,
+/// the writer lock a resume takes, and the alias the model was named by.
+async fn resolve_config(
+    config: &mut KodaConfig,
+    context_file: &koda_config::ConfigFile,
+    db: &Database,
+    run_checked: &std::sync::atomic::AtomicBool,
+    resume: Option<&str>,
+    mut choice: crate::settings::ModelChoice,
+) -> Result<
+    (
+        koda_core::trust::TrustMode,
+        Option<koda_state::writer_lock::WriterLockGuard>,
+        Option<&'static str>,
+    ),
+    ErrorObject,
+> {
+    // Whether a resumed session runs on its own model (set below).
+    let mut own_model = false;
+    let loaded = crate::config_file::load(context_file)?;
+    // A new session starts in the file's mode (with `--mode` over it), else
+    // the host's.
+    if let Some(file_mode) = crate::config_file::mode(&loaded) {
+        config.trust = file_mode;
+    }
+    // A resumed session keeps its own provider, endpoint, model choice and
+    // mode unless the client names others, as Codex's `thread/resume` does.
+    let mut mode = config.trust;
+    // The session's writer lock, held while it is open (taken below for a
+    // new one).
+    let mut writer = None;
+    if let Some(id) = resume {
+        let (taken, own) = resume_stored(db, id, &mut choice, &mut mode).await?;
+        writer = Some(taken);
+        own_model = own;
+    }
+    // A new session takes the saved choice where the client named nothing,
+    // as a Codex thread starts from `config.toml`'s defaults.
+    let alias = apply_choice(config, choice, &loaded, resume, own_model, db, run_checked).await?;
+    Ok((mode, writer, alias))
+}
+
+/// The stored session `id` a resume opens: its writer lock, and whether it
+/// runs on its own model. `choice` and `mode` take what it stored where the
+/// client named nothing.
+async fn resume_stored(
+    db: &Database,
+    id: &str,
+    choice: &mut crate::settings::ModelChoice,
+    mode: &mut koda_core::trust::TrustMode,
+) -> Result<(koda_state::writer_lock::WriterLockGuard, bool), ErrorObject> {
+    // By its full id, as Codex's `thread/resume` takes one: a client
+    // matches a shorter one over `session/list`.
+    let stored = db
+        .get_session(id)
+        .await
+        .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?
+        .ok_or_else(|| {
+            ErrorObject::new(
+                codes::INVALID_PARAMS,
+                format!("no session '{id}'. Run `koda` and type /sessions to list them."),
+            )
+        })?;
+    // Before anything is written: one process writes a session at a
+    // time, as Codex's `thread/resume` takes the thread's writer lock.
+    let writer = take_writer(db, id).await?;
+    // A provider the client doesn't name is the session's own, with its
+    // endpoint, whether or not it names a model; `koda exec resume
+    // --model` once fell back to the host's provider.
+    // The session's own model, unless the client names another: then
+    // its stored effort, which was chosen for that model, stays behind.
+    let own_model = choice.model.is_none();
+    if choice.provider.is_none() {
+        choice.provider = stored.provider;
+        choice.base_url = choice.base_url.take().or(stored.base_url);
+        choice.model = choice.model.take().or(stored.model);
+    }
+    if let Some(saved) = stored
+        .mode
+        .as_deref()
+        .and_then(koda_core::trust::TrustMode::parse)
+    {
+        *mode = saved;
+    }
+    Ok((writer, own_model))
+}
+
+/// The model choice applied to `config`: the saved defaults for a new
+/// session, the file's settings, and a resumed session's stored effort.
+/// The alias the model was chosen by, if any, comes back.
+async fn apply_choice(
+    config: &mut KodaConfig,
+    mut choice: crate::settings::ModelChoice,
+    loaded: &koda_config::Loaded,
+    resume: Option<&str>,
+    own_model: bool,
+    db: &Database,
+    run_checked: &std::sync::atomic::AtomicBool,
+) -> Result<Option<&'static str>, ErrorObject> {
+    let resumed = resume.is_some();
+    let saved = crate::config_file::values(loaded);
+    if !resumed {
+        choice = crate::settings::with_saved(choice, &saved);
+    }
+    let alias = crate::settings::apply_start(config, &choice, &saved.model_providers).await?;
+    crate::settings::detect_model(config).await;
+    // The file's effort, window, retries and timeouts, now that the
+    // provider is known, before the provider is asked for its window.
+    crate::config_file::apply_settings(config, loaded);
+    // A resumed session keeps the effort it last ran with, as Codex's
+    // `thread/resume` applies the thread's stored effort with its model,
+    // unless the client names another model or the run its own effort.
+    if let Some(id) = resume.filter(|_| own_model)
+        && loaded.flag_value("model_reasoning_effort").is_none()
+        && let Some(stored) = stored_effort(db, id).await
+    {
+        config.model_settings.reasoning_effort = stored;
+    }
+    // The run's effort and thinking budget were asked for the model the run
+    // starts with, so its first session refuses one that model doesn't take,
+    // as Codex refuses an effort asked for a model. A later session on
+    // another model (`/provider`, `/new`) has them corrected at request
+    // time, as Codex falls back when a switch lands on a model without it.
+    if !run_checked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::settings::check_run_reasoning(config, loaded)?;
+    }
+    Ok(alias)
+}
+
+/// The session's id (the stored one, or a new one) and its writer lock,
+/// with the model it runs on recorded.
+async fn claim_session(
+    db: &Database,
+    resume: Option<String>,
+    writer: Option<koda_state::writer_lock::WriterLockGuard>,
+    config: &KodaConfig,
+    project_root: &std::path::Path,
+    origin: &koda_state::session_store::SessionOrigin,
+    alias: Option<&str>,
+) -> Result<(String, koda_state::writer_lock::WriterLockGuard), ErrorObject> {
+    let id = match resume {
+        Some(id) => id,
+        None => db
+            .create_session_from(&config.agent_name, project_root, origin)
+            .await
+            .map_err(|e| internal(format!("couldn't create the session: {e:#}")))?,
+    };
+    let writer = match writer {
+        Some(writer) => writer,
+        None => match take_writer(db, &id).await {
+            Ok(writer) => writer,
+            Err(e) => {
+                let _ = db.delete_session(&id).await;
+                return Err(e);
+            }
+        },
+    };
+    db.set_session_model(
+        &id,
+        &config.provider_type.to_string(),
+        &config.base_url,
+        alias.unwrap_or(&config.model),
+    )
+    .await
+    .map_err(|e| internal(format!("couldn't record the session's model: {e:#}")))?;
+    store_effort(db, &id, config).await?;
+    Ok((id, writer))
+}
+
+/// The host's agent for a session, built for `project_root`.
+async fn build_agent(
+    config: &KodaConfig,
+    project_root: PathBuf,
+    interactive: bool,
+) -> Result<Arc<KodaAgent>, ErrorObject> {
+    let agent = KodaAgent::new(config, project_root, interactive)
+        .await
+        .map_err(|e| internal(format!("couldn't build the agent: {e:#}")))?;
+    // Nobody attends the session: its background commands get a time
+    // limit, as Claude Code's do in `claude -p`, so a client that waits for
+    // them (`koda exec`) isn't held forever by a server left running.
+    if !interactive {
+        agent
+            .tools
+            .bg_registry
+            .set_time_limit(config.background_time_limit);
+    }
+    Ok(Arc::new(agent))
+}
+
+/// Start the session's MCP servers in the background; opening waits only
+/// for the required ones, and fails when one of them does, as Codex's does.
+async fn start_mcp(
+    session: &mut KodaSession,
+    context_file: &koda_config::ConfigFile,
+    events: &mpsc::UnboundedSender<Outgoing>,
+    id: &str,
+    resumed: bool,
+) -> Result<Option<SharedMcpManager>, ErrorObject> {
+    let mcp = session.mcp();
+    let servers = crate::mcp::configured(context_file)?;
+    let on_status = crate::mcp::status_fn(id, events);
+    if let Err(e) = session.start_mcp(servers, Some(on_status)).await {
+        if let Some(mcp) = &mcp {
+            mcp.write().await.shutdown().await;
+        }
+        if !resumed {
+            let _ = session.db.delete_session(id).await;
+        }
+        return Err(internal(format!("{e:#}")));
+    }
+    Ok(mcp)
+}
+
+/// A resumed session's counts go on from what its stored calls used, as
+/// Codex restores a thread's. Input tokens count cached ones, by the
+/// provider's rule, as live calls do.
+async fn restore_usage(
+    db: &Database,
+    id: &str,
+    probe: &dyn koda_core::providers::LlmProvider,
+    projector: &mut EventProjector,
+    window: u64,
+) -> Result<Option<koda_protocol::session::TokenUsage>, ErrorObject> {
+    let stored = db
+        .session_usage_by_agent(id)
+        .await
+        .map_err(|e| internal(format!("couldn't read the session's usage: {e:#}")))?;
+    // Its own latest call: how full its context was when it stopped.
+    let last = db
+        .last_call_usage(id)
+        .await
+        .map_err(|e| internal(format!("couldn't read the session's usage: {e:#}")))?
+        .map(|usage| {
+            let call = koda_core::providers::TokenUsage {
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                cache_creation_tokens: usage.cache_creation_tokens,
+                thinking_tokens: usage.thinking_tokens,
+                stop_reason: String::new(),
+            };
+            crate::events::breakdown_of(&koda_core::engine::UsageTotals::of_call(probe, &call))
+        });
+    Ok((!stored.is_empty()).then(|| {
+        let by_agent = stored
+            .iter()
+            .map(|(agent, usage)| {
+                let call = koda_core::providers::TokenUsage {
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    cache_read_tokens: usage.cache_read_tokens,
+                    cache_creation_tokens: usage.cache_creation_tokens,
+                    thinking_tokens: usage.thinking_tokens,
+                    stop_reason: String::new(),
+                };
+                let totals = koda_core::engine::UsageTotals {
+                    api_calls: usage.api_calls,
+                    ..koda_core::engine::UsageTotals::of_call(probe, &call)
+                };
+                (agent.clone(), crate::events::usage_of(&totals))
+            })
+            .collect();
+        projector.restore_usage(by_agent, Some(window), last)
+    }))
+}
+
+/// The session as the client first sees it: its model, tools, folder's git
+/// state and instruction files, over what is stored.
+async fn describe_open(
+    session: &KodaSession,
+    config: &KodaConfig,
+    mode: koda_core::trust::TrustMode,
+    stored: &koda_state::session_store::SessionInfo,
+) -> Session {
+    let mcp_tools = match session.agent.tools.mcp_manager() {
+        Some(mgr) => koda_core::tools::catalog::mcp_definitions_from(
+            &*mgr.read().await,
+            &config.allowed_tools,
+            &config.disallowed_tools,
+        ),
+        None => Vec::new(),
+    };
+    Session {
+        status: Some(koda_protocol::session::SessionStatus::Idle),
+        model: Some(config.model.clone()),
+        model_provider: Some(config.provider_type.meta().name.to_string()),
+        context_window: Some(config.max_context_tokens as u64),
+        mode: Some(mode),
+        tools: Some(
+            session
+                .agent
+                .turn_tool_defs(config, mcp_tools)
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect(),
+        ),
+        git_info: koda_git::info(&session.agent.project_root)
+            .await
+            .map(|info| koda_protocol::session::GitInfo {
+                sha: info.sha,
+                branch: info.branch,
+                origin_url: info.origin_url,
+            }),
+        instruction_sources: Some(
+            koda_core::memory::instruction_sources_in(
+                &session.agent.project_root,
+                config.koda_home.as_deref(),
+            )
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+        ),
+        ..describe(stored)
+    }
+}
+
+/// Tell the client the session has started, and what it should know of its
+/// model: a guessed window, or a Claude model pinned while its line has
+/// moved on.
+fn announce_start(
+    events: &mpsc::UnboundedSender<Outgoing>,
+    described: &Session,
+    notice: Option<String>,
+    config: &KodaConfig,
+) {
+    let id = &described.id;
+    let _ = events.send(Outgoing::Notification(ServerNotification::SessionStarted(
+        SessionStartedNotification {
+            session: described.clone(),
+            koda_version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+    )));
+    // A Claude model pinned while its line has moved on.
+    let pinned_older = (config.provider_type == koda_core::config::ProviderType::Anthropic)
+        .then(|| koda_core::model_alias::pinned_older_notice(&config.model))
+        .flatten();
+    for message in notice.into_iter().chain(pinned_older) {
+        let _ = events.send(Outgoing::Notification(ServerNotification::Warning(
+            WarningNotification {
+                session_id: Some(id.clone()),
+                message,
+            },
+        )));
+    }
+}
+
+/// The state of a session's sink before its first turn.
+fn fresh_sink_state(projector: EventProjector) -> SinkState {
+    SinkState {
+        projector,
+        prompt: None,
+        steers: VecDeque::new(),
+        kinds: HashMap::new(),
+        pending_end: None,
+        learned_window: None,
+        goal_turn: crate::goal::TurnActivity::default(),
+        goal_budget: None,
+        elicitations: HashMap::new(),
+        agent_approvals: HashMap::new(),
+        live_turn: None,
+        settings: None,
+        last_plan: None,
+        last_diff: None,
+        last_background: None,
+        turn_running: false,
+        status: koda_protocol::session::SessionStatus::Idle,
+        cut: false,
+        going_on: false,
+        used_before: None,
+        used: None,
+        children: HashMap::new(),
+    }
+}
+
+/// Hand the session's agent, MCP servers and event stream the sink.
+async fn wire_sink(
+    session: &mut KodaSession,
+    sink: &Arc<HostSink>,
+    config_file: &koda_config::ConfigFile,
+) {
+    // Sub-agents ask the client through the sink too.
+    session.agent.tools.set_approver(Arc::new(HostApprover {
+        sink: Arc::downgrade(sink),
+        config_file: Some(config_file.clone()),
+    }));
+    // Background agents' token usage reaches the session through it too.
+    let session_sink: Arc<dyn EngineSink> = sink.clone();
+    session
+        .agent
+        .tools
+        .set_session_sink(Arc::downgrade(&session_sink));
+    // The session's MCP servers ask the client for input through the sink.
+    if let Some(mcp) = session.mcp() {
+        mcp.read().await.set_elicitor(Arc::new(HostElicitor {
+            sink: Arc::downgrade(sink),
+        }));
+    }
+    // Sub-agents' status goes out as it changes, not only between the
+    // turn's model calls.
+    session.attach_event_sink(Arc::clone(sink) as Arc<dyn EngineSink>);
 }
 
 /// The task that owns one session.
@@ -848,6 +1075,141 @@ impl SessionTask {
         self.sink.flush_history().await;
     }
 
+    /// Run one command that arrived between turns. `None` once the session
+    /// is to stop.
+    async fn run_command(&mut self, command: SessionCommand) -> Option<Next> {
+        match command {
+            SessionCommand::StartTurn { params, reply } => Some(self.turn(params, reply).await),
+            SessionCommand::StartReview { params, reply } => Some(self.review(params, reply).await),
+            SessionCommand::Compact { reply } => Some(self.compact(reply).await),
+            SessionCommand::ReadContext { reply } => {
+                self.read_context(reply).await;
+                Some(Next::Idle)
+            }
+            SessionCommand::Rewind {
+                before_turn_id,
+                reply,
+            } => {
+                self.rewind_and_tell(&before_turn_id, reply).await;
+                Some(Next::Idle)
+            }
+            // A stop for the turn that has just ended, which ended as
+            // the user stopped it: it still hands the session back, so
+            // a goal waits for the user, as it does when the stop is
+            // read first. Which of the two was read first is chance.
+            SessionCommand::Interrupt { params, reply } => {
+                let latest = self.sink.live_turn().map(|live| live.turn().id);
+                if latest.as_deref() == Some(params.turn_id.as_str()) {
+                    self.held = true;
+                }
+                let _ = reply.send(Err(invalid("no active turn to interrupt")));
+                Some(Next::Idle)
+            }
+            SessionCommand::Steer { reply, .. } => {
+                let _ = reply.send(Err(invalid("no active turn to steer")));
+                Some(Next::Idle)
+            }
+            SessionCommand::Respond { id, result } => {
+                // Only an MCP server's request outlives a turn.
+                if self.sink.answer(&id, result).is_some() {
+                    tracing::debug!("an answer to request {id} arrived after its turn");
+                }
+                Some(Next::Idle)
+            }
+            SessionCommand::ReloadMcp { done } => {
+                self.reload_mcp_now().await;
+                drop(done);
+                Some(Next::Idle)
+            }
+            SessionCommand::AutoCompactLimit { limit } => {
+                self.config.auto_compact_token_limit = limit;
+                Some(Next::Idle)
+            }
+            SessionCommand::FlushHistory { done } => {
+                self.sink.flush_history().await;
+                let _ = done.send(self.sink.live_turn());
+                Some(Next::Idle)
+            }
+            SessionCommand::ChildTurn { child, done } => {
+                let _ = done.send(self.sink.child_turn(&child).await);
+                Some(Next::Idle)
+            }
+            #[cfg(test)]
+            SessionCommand::Panic => panic!("a test's panic"),
+            SessionCommand::Join { token, reply } => {
+                let joined = join(&self.sink, &self.session.db, &self.session.id, token).await;
+                let _ = reply.send(joined);
+                Some(Next::Idle)
+            }
+            SessionCommand::Named { name, done } => {
+                self.session.title_set = true;
+                let stored = self
+                    .session
+                    .db
+                    .set_session_title(&self.session.id, &name)
+                    .await;
+                let _ = done.send(stored.map_err(|e| format!("{e:#}")));
+                Some(Next::Idle)
+            }
+            SessionCommand::UpdateSettings { params, reply } => {
+                self.update_settings_and_answer(params, reply).await;
+                Some(Next::Idle)
+            }
+            SessionCommand::Goal { request, reply } => {
+                self.goal_request(request, reply).await;
+                Some(Next::Idle)
+            }
+            SessionCommand::Shutdown { done, carry_over } => {
+                self.closing.extend(done);
+                self.carry_over |= carry_over;
+                None
+            }
+        }
+    }
+
+    /// Answer a read of the context with what the session measures now.
+    async fn read_context(&mut self, reply: oneshot::Sender<Answer>) {
+        let measured = self.session.context_breakdown(&self.config).await;
+        let _ = reply.send(match measured {
+            Ok(measured) => context_answer(self.sink.context(Some(measured))),
+            Err(e) => Err(internal(format!("couldn't measure the context: {e:#}"))),
+        });
+    }
+
+    /// Rewind to before the turn, and answer.
+    async fn rewind_and_tell(&mut self, before_turn_id: &str, reply: oneshot::Sender<Answer>) {
+        let done = self.rewind(before_turn_id).await;
+        let reverted = done.is_ok();
+        let _ = reply
+            .send(done.and_then(|()| to_json(koda_protocol::session::SessionRevertResponse {})));
+        // After the answer, to every client of the session, as
+        // Codex sends `thread/reverted`.
+        if reverted {
+            self.sink.notify(ServerNotification::SessionReverted(
+                koda_protocol::session::SessionRevertedNotification {
+                    session_id: self.session.id.clone(),
+                },
+            ));
+        }
+    }
+
+    /// Apply a settings update, and answer.
+    async fn update_settings_and_answer(
+        &mut self,
+        params: SessionSettingsUpdateParams,
+        reply: oneshot::Sender<Answer>,
+    ) {
+        match self.update_settings(params).await {
+            Ok(()) => {
+                let _ = reply.send(to_json(SessionSettingsUpdateResponse {}));
+                self.report_settings();
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
     async fn serve(&mut self) {
         loop {
             let command = match self.waiting.take() {
@@ -873,118 +1235,8 @@ impl SessionTask {
                     }
                 }
             };
-            let next = match command {
-                SessionCommand::StartTurn { params, reply } => self.turn(params, reply).await,
-                SessionCommand::StartReview { params, reply } => self.review(params, reply).await,
-                SessionCommand::Compact { reply } => self.compact(reply).await,
-                SessionCommand::ReadContext { reply } => {
-                    let measured = self.session.context_breakdown(&self.config).await;
-                    let _ = reply.send(match measured {
-                        Ok(measured) => context_answer(self.sink.context(Some(measured))),
-                        Err(e) => Err(internal(format!("couldn't measure the context: {e:#}"))),
-                    });
-                    Next::Idle
-                }
-                SessionCommand::Rewind {
-                    before_turn_id,
-                    reply,
-                } => {
-                    let done = self.rewind(&before_turn_id).await;
-                    let reverted = done.is_ok();
-                    let _ =
-                        reply.send(done.and_then(|()| {
-                            to_json(koda_protocol::session::SessionRevertResponse {})
-                        }));
-                    // After the answer, to every client of the session, as
-                    // Codex sends `thread/reverted`.
-                    if reverted {
-                        self.sink.notify(ServerNotification::SessionReverted(
-                            koda_protocol::session::SessionRevertedNotification {
-                                session_id: self.session.id.clone(),
-                            },
-                        ));
-                    }
-                    Next::Idle
-                }
-                // A stop for the turn that has just ended, which ended as
-                // the user stopped it: it still hands the session back, so
-                // a goal waits for the user, as it does when the stop is
-                // read first. Which of the two was read first is chance.
-                SessionCommand::Interrupt { params, reply } => {
-                    let latest = self.sink.live_turn().map(|live| live.turn().id);
-                    if latest.as_deref() == Some(params.turn_id.as_str()) {
-                        self.held = true;
-                    }
-                    let _ = reply.send(Err(invalid("no active turn to interrupt")));
-                    Next::Idle
-                }
-                SessionCommand::Steer { reply, .. } => {
-                    let _ = reply.send(Err(invalid("no active turn to steer")));
-                    Next::Idle
-                }
-                SessionCommand::Respond { id, result } => {
-                    // Only an MCP server's request outlives a turn.
-                    if self.sink.answer(&id, result).is_some() {
-                        tracing::debug!("an answer to request {id} arrived after its turn");
-                    }
-                    Next::Idle
-                }
-                SessionCommand::ReloadMcp { done } => {
-                    self.reload_mcp_now().await;
-                    drop(done);
-                    Next::Idle
-                }
-                SessionCommand::AutoCompactLimit { limit } => {
-                    self.config.auto_compact_token_limit = limit;
-                    Next::Idle
-                }
-                SessionCommand::FlushHistory { done } => {
-                    self.sink.flush_history().await;
-                    let _ = done.send(self.sink.live_turn());
-                    Next::Idle
-                }
-                SessionCommand::ChildTurn { child, done } => {
-                    let _ = done.send(self.sink.child_turn(&child).await);
-                    Next::Idle
-                }
-                #[cfg(test)]
-                SessionCommand::Panic => panic!("a test's panic"),
-                SessionCommand::Join { token, reply } => {
-                    let joined = join(&self.sink, &self.session.db, &self.session.id, token).await;
-                    let _ = reply.send(joined);
-                    Next::Idle
-                }
-                SessionCommand::Named { name, done } => {
-                    self.session.title_set = true;
-                    let stored = self
-                        .session
-                        .db
-                        .set_session_title(&self.session.id, &name)
-                        .await;
-                    let _ = done.send(stored.map_err(|e| format!("{e:#}")));
-                    Next::Idle
-                }
-                SessionCommand::UpdateSettings { params, reply } => {
-                    match self.update_settings(params).await {
-                        Ok(()) => {
-                            let _ = reply.send(to_json(SessionSettingsUpdateResponse {}));
-                            self.report_settings();
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                        }
-                    }
-                    Next::Idle
-                }
-                SessionCommand::Goal { request, reply } => {
-                    self.goal_request(request, reply).await;
-                    Next::Idle
-                }
-                SessionCommand::Shutdown { done, carry_over } => {
-                    self.closing.extend(done);
-                    self.carry_over |= carry_over;
-                    return;
-                }
+            let Some(next) = self.run_command(command).await else {
+                return;
             };
             // A command answered between a goal's turns, such as a client
             // asking for the goal or the turn list, goes first; then the
@@ -1403,6 +1655,14 @@ impl SessionTask {
         if !matches!(work, Work::Prompt(_)) {
             self.mark_turn_start(&turn_id, None).await;
         }
+        let plan = self.plan_turn(&work).await;
+        let cancel = self.session.cancel_token().child_token();
+        let ended = self.drive_turn(&turn_id, work, &plan, &cancel).await;
+        self.settle_turn(&turn_id, &plan, ended, &cancel).await
+    }
+
+    /// What kind of turn `work` is, and the goal as it starts.
+    async fn plan_turn(&self, work: &Work) -> TurnPlan {
         // A compaction and a review aren't the model's turn on the
         // conversation: neither takes steering text, as Codex's refuse it,
         // nor counts toward the goal.
@@ -1412,11 +1672,6 @@ impl SessionTask {
             _ => None,
         };
         let steerable = unsteerable.is_none();
-        let compacting = matches!(work, Work::Compact);
-        // The goal as the turn starts, whose turns are counted toward it.
-        let automatic = matches!(work, Work::Goal);
-        // Only a turn the user started lifts an interrupt's hold on the goal.
-        let users = matches!(work, Work::Prompt(_));
         let goal_before = if steerable && self.config.goals {
             self.session
                 .db
@@ -1433,14 +1688,27 @@ impl SessionTask {
             .filter(|goal| goal.status == koda_core::goal::GoalStatus::Active)
             .and_then(crate::goal::BudgetWatch::new);
         self.sink.begin_goal_turn(budget);
-        let cancel = self.session.cancel_token().child_token();
-        // `session/compact/start` during the turn: it stops, and the
-        // compaction runs once it has.
-        let mut compact_next: Option<oneshot::Sender<Answer>> = None;
-        let mut interrupts = Vec::new();
-        // Told when the session has closed ([`SessionTask::run`]).
-        let mut closing: Vec<oneshot::Sender<()>> = Vec::new();
-        let mut keep_running = true;
+        TurnPlan {
+            unsteerable,
+            steerable,
+            compacting: matches!(work, Work::Compact),
+            // The goal as the turn starts, whose turns are counted toward it.
+            automatic: matches!(work, Work::Goal),
+            // Only a turn the user started lifts an interrupt's hold on the goal.
+            users: matches!(work, Work::Prompt(_)),
+            goal_before,
+        }
+    }
+
+    /// Run the turn's work, answering the client's commands meanwhile,
+    /// until it has ended for good.
+    async fn drive_turn(
+        &mut self,
+        turn_id: &str,
+        work: Work,
+        plan: &TurnPlan,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> TurnEnded {
         let Self {
             session,
             config,
@@ -1452,227 +1720,53 @@ impl SessionTask {
             reload_mcp,
             auto_compact_limit,
             strikes,
-            held,
-            check,
-            checkin,
-            turns,
-            suggests_prompts,
-            suggesting,
-            closing: closed,
             carry_over,
             ..
         } = self;
         // For `session/name/set` during the turn, which holds the session.
         let (db, session_id) = (session.db.clone(), session.id.clone());
+        let mut live = TurnLive {
+            turn_id,
+            cancel,
+            unsteerable: plan.unsteerable,
+            compacting: plan.compacting,
+            config,
+            sink,
+            engine_tx,
+            db: &db,
+            session_id: &session_id,
+            pending_settings,
+            reload_mcp,
+            auto_compact_limit,
+            strikes,
+            carry_over,
+            // `session/compact/start` during the turn: it stops, and the
+            // compaction runs once it has.
+            compact_next: None,
+            interrupts: Vec::new(),
+            // Told when the session has closed ([`SessionTask::run`]).
+            closing: Vec::new(),
+            keep_running: true,
+        };
         let mut work = Some(work);
         let result = loop {
             let result = {
-                // The turn's error, if it returned one, as text.
-                let mut turn: std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
-                > = match work.take() {
-                    Some(Work::Compact) => {
-                        let run = session.compact_as(
-                            turn_id.clone(),
-                            config,
-                            sink.as_ref(),
-                            Some(cancel.clone()),
-                        );
-                        Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
-                    }
-                    Some(Work::Review { target, reviewer }) => {
-                        let run = session.review_as(
-                            turn_id.clone(),
-                            config,
-                            *reviewer,
-                            target,
-                            sink.as_ref(),
-                            Some(cancel.clone()),
-                        );
-                        Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
-                    }
-                    // A prompt's turn, the goal's, one for background exits, or
-                    // (the second time round) this turn going on with steering
-                    // text that came as it ended.
-                    started => {
-                        let images = match started {
-                            Some(Work::Prompt(images)) => images,
-                            _ => None,
-                        };
-                        let run = session.run_turn_as(
-                            turn_id.clone(),
-                            config,
-                            images,
-                            sink.as_ref(),
-                            engine_rx,
-                            Some(cancel.clone()),
-                        );
-                        Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
-                    }
-                };
+                let mut turn = start_work(
+                    session,
+                    turn_id,
+                    config,
+                    work.take(),
+                    sink,
+                    engine_rx,
+                    cancel,
+                );
                 loop {
                     tokio::select! {
-                                        result = &mut turn => break result,
-                                        command = commands.recv(), if keep_running => match command {
-                                            Some(SessionCommand::StartTurn { reply, .. } | SessionCommand::StartReview { reply, .. }) => {
-                                                let _ = reply.send(Err(invalid("a turn is already running")));
-                                            }
-                                            Some(SessionCommand::Interrupt { params, reply }) => {
-                                                if params.turn_id == turn_id {
-                                                    cancel.cancel();
-                                                    interrupts.push(reply);
-                                                } else {
-                                                    let _ = reply.send(Err(invalid(format!(
-                                                        "expected active turn id {} but found {turn_id}",
-                                                        params.turn_id
-                                                    ))));
-                                                }
-                                            }
-                                            Some(SessionCommand::Steer { params, reply }) => {
-                                                if let Some(why) = unsteerable {
-                                                    let _ = reply.send(Err(invalid(why)));
-                                                    continue;
-                                                }
-                                                if params.expected_turn_id != turn_id {
-                                                    let _ = reply.send(Err(invalid(format!(
-                                                        "expected active turn id {} but found {turn_id}",
-                                                        params.expected_turn_id
-                                                    ))));
-                                                    continue;
-                                                }
-                                                // Steering reaches the model as text.
-                                                if params
-                                                    .input
-                                                    .iter()
-                                                    .any(|part| !matches!(part, UserInput::Text { .. }))
-                                                {
-                                                    let _ = reply.send(Err(ErrorObject::new(
-                                                        codes::INVALID_PARAMS,
-                                                        "turn/steer takes text parts only; send images, mentions \
-                                                         and skills with turn/start",
-                                                    )));
-                                                    continue;
-                                                }
-                                                let text = koda_protocol::turn::text_of(&params.input);
-                                                // `try_send`: the turn isn't polled while this arm
-                                                // runs, so waiting for room could wait forever.
-                                                let queued = engine_tx.try_send(EngineCommand::QueueNext { text });
-                                                if queued.is_ok() {
-                                                    sink.queue_steer(params.client_user_message_id);
-                                                }
-                                                let _ = reply.send(match queued {
-                                                    Ok(()) => to_json(TurnSteerResponse {
-                                                        turn_id: turn_id.clone(),
-                                                    }),
-                                                    Err(_) => Err(internal("the turn's input is full; try again")),
-                                                });
-                                            }
-                                            // Replaces the running turn, a review's too,
-                                            // as Codex's `thread/compact/start` does.
-                                            Some(SessionCommand::Compact { reply }) => {
-                                                if compacting || compact_next.is_some() {
-                                                    let _ = reply.send(Err(invalid("a compaction is already running")));
-                                                } else {
-                                                    cancel.cancel();
-                                                    compact_next = Some(reply);
-                                                }
-                                            }
-                                            Some(SessionCommand::Rewind { reply, .. }) => {
-                                                let _ = reply.send(Err(invalid(
-                                                    "a turn is running; stop it before rewinding",
-                                                )));
-                                            }
-                                            // The turn holds the session: as its latest call measured it.
-                                            Some(SessionCommand::ReadContext { reply }) => {
-                                                let _ = reply.send(context_answer(sink.context(None)));
-                                            }
-                                            Some(SessionCommand::Respond { id, result }) => {
-                                                if let Some(command) = sink.answer(&id, result)
-                                                    && engine_tx.try_send(command).is_err()
-                                                {
-                                                    tracing::warn!("the turn's input is full; an answer was lost");
-                                                }
-                                            }
-                                            // Checked now, applied once the turn has ended.
-                                            Some(SessionCommand::UpdateSettings { params, reply }) => {
-                                                let checked = crate::settings::check_update(
-                                                    config,
-                                                    params.model.as_deref(),
-                                                    params.effort.as_deref(),
-                                                )
-                    ;
-                                                match checked {
-                                                    Ok(_) => {
-                                                        pending_settings.push(params);
-                                                        let _ = reply.send(to_json(SessionSettingsUpdateResponse {}));
-                                                    }
-                                                    Err(error) => {
-                                                        let _ = reply.send(Err(error));
-                                                    }
-                                                }
-                                            }
-                                            // Answered now. A new objective is told to the turn
-                                            // at its next step; a pause or clear lets it end.
-                                            Some(SessionCommand::Goal { request, reply }) => {
-                                                if !matches!(request, GoalRequest::Get) {
-                                                    strikes.reset();
-                                                }
-                                                if let Some(set) =
-                                                    goal_request(&db, &session_id, sink, request, reply, config.max_goal_token_budget).await
-                                                    && set.objective_changed
-                                                    && set.goal.status == koda_core::goal::GoalStatus::Active
-                                                {
-                                                    let text = koda_core::goal::objective_updated_message(&set.goal);
-                                                    if engine_tx.try_send(EngineCommand::Notice { text }).is_err() {
-                                                        tracing::warn!("the turn's input is full; the new objective waits for the next turn");
-                                                    }
-                                                }
-                                            }
-                                            // The running turn keeps its servers.
-                                            Some(SessionCommand::ReloadMcp { done }) => {
-                                                *reload_mcp = true;
-                                                drop(done);
-                                            }
-                                            Some(SessionCommand::AutoCompactLimit { limit }) => {
-                                                *auto_compact_limit = Some(limit);
-                                            }
-                                            // The writer runs on a task of its own, so the turn
-                                            // only pauses while its queued records are stored.
-                                            Some(SessionCommand::FlushHistory { done }) => {
-                                                sink.flush_history().await;
-                                                let _ = done.send(sink.live_turn());
-                                            }
-                                            // As briefly: only the sub-agent's own
-                                            // writer is waited for.
-                                            Some(SessionCommand::ChildTurn { child, done }) => {
-                                                let _ = done.send(sink.child_turn(&child).await);
-                                            }
-                                            #[cfg(test)]
-                                            Some(SessionCommand::Panic) => panic!("a test's panic"),
-                                            // The turn pauses only while its stored turns are
-                                            // read; the joiner then follows it from here.
-                                            Some(SessionCommand::Join { token, reply }) => {
-                                                let _ = reply.send(join(sink, &db, &session_id, token).await);
-                                            }
-                                            // This turn's prompt has titled the session already.
-                                            Some(SessionCommand::Named { name, done }) => {
-                                                let stored = db.set_session_title(&session_id, &name).await;
-                                                let _ = done.send(stored.map_err(|e| format!("{e:#}")));
-                                            }
-                                            // Told to stop, or the host is gone: stop the turn and
-                                            // let it wind down. It bounds that itself.
-                                            Some(SessionCommand::Shutdown { done, carry_over: keep }) => {
-                                                cancel.cancel();
-                                                keep_running = false;
-                                                closing.extend(done);
-                                                *carry_over |= keep;
-                                            }
-                                            None => {
-                                                cancel.cancel();
-                                                keep_running = false;
-                                            }
-                                        },
-                                    }
+                        result = &mut turn => break result,
+                        command = commands.recv(), if live.keep_running => {
+                            live.on_command(command).await;
+                        }
+                    }
                 }
             };
             // Steering text the engine never took. Koda answered each
@@ -1685,10 +1779,10 @@ impl SessionTask {
             let left = session.take_queued_steers(engine_rx);
             let goes_on = !left.is_empty()
                 && result.is_ok()
-                && steerable
-                && keep_running
-                && compact_next.is_none()
-                && interrupts.is_empty()
+                && plan.steerable
+                && live.keep_running
+                && live.compact_next.is_none()
+                && live.interrupts.is_empty()
                 && !cancel.is_cancelled()
                 && sink.go_on();
             if !goes_on {
@@ -1709,86 +1803,416 @@ impl SessionTask {
                 }
             }
         };
+        TurnEnded {
+            result,
+            interrupts: live.interrupts,
+            compact_next: live.compact_next,
+            closing: live.closing,
+            keep_running: live.keep_running,
+        }
+    }
+
+    /// Everything after the turn's work has ended: tell the client, then
+    /// settle the suggestion, the goal and the session's next step.
+    async fn settle_turn(
+        &mut self,
+        turn_id: &str,
+        plan: &TurnPlan,
+        ended: TurnEnded,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Next {
+        let TurnEnded {
+            result,
+            interrupts,
+            compact_next,
+            closing,
+            keep_running,
+        } = ended;
         let error = result.err().inspect(|e| {
             tracing::warn!("turn {turn_id} ended with an error: {e}");
         });
         let failed = error.is_some();
-        sink.end_turn(error).await;
-        turns.turn_ended();
+        self.sink.end_turn(error).await;
+        self.turns.turn_ended();
         // The user's next prompt, suggested as Claude Code's are: asked
         // after `turn/completed`, so the turn doesn't wait for it.
-        let request = session.take_suggestion_request();
+        let request = self.session.take_suggestion_request();
         if let Some(request) = request
-            && users
-            && *suggests_prompts
-            && config.prompt_suggestions
+            && plan.users
+            && self.suggests_prompts
+            && self.config.prompt_suggestions
             && !failed
             && interrupts.is_empty()
             && !cancel.is_cancelled()
         {
-            *suggesting = Some(suggestion::ask(
+            self.suggesting = Some(suggestion::ask(
                 request,
-                config,
-                sink.clone(),
-                session_id.clone(),
-                turn_id.clone(),
+                &self.config,
+                self.sink.clone(),
+                self.session.id.clone(),
+                turn_id.to_string(),
             ));
         }
         // What the turn did counts toward the session's goal.
-        if steerable && config.goals {
-            let activity = sink.take_goal_turn();
-            *check = activity.check.clone();
-            match crate::goal::after_turn(
-                &db,
-                &session_id,
-                goal_before.as_ref(),
-                automatic,
-                &activity,
-                strikes,
-            )
-            .await
-            {
-                Ok(Some(goal)) => sink.goal_updated(Some(turn_id.clone()), &goal),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("couldn't count the turn toward the goal: {e:#}"),
-            }
-            // Turns that only answer, as Claude Code stops a goal loop that
-            // makes no tool call: the goal stays, and waits for the user.
-            if let Some(turns) = strikes.take_stalled() {
-                *held = true;
-                sink.notify(ServerNotification::SessionGoalHeld(
-                    koda_protocol::goal::SessionGoalHeldNotification {
-                        session_id: session_id.clone(),
-                        turn_id: turn_id.clone(),
-                        turns: u32::from(turns),
-                    },
-                ));
-            }
+        if plan.steerable && self.config.goals {
+            self.count_toward_goal(turn_id, plan).await;
         }
         // An interrupt hands the session back to the user: the goal stays
         // as it is, and goes on after the next turn they start. A turn Koda
         // started for a background exit leaves the hold as it was.
         if !interrupts.is_empty() {
-            *held = true;
-        } else if users {
-            *held = false;
-            checkin.user_turn();
+            self.held = true;
+        } else if plan.users {
+            self.held = false;
+            self.checkin.user_turn();
         }
         for reply in interrupts {
             let _ = reply.send(to_json(TurnInterruptResponse {}));
         }
         // A window the server stated in an overflow error holds for the
         // session's next turns too.
-        if let Some(tokens) = sink.take_learned_window() {
-            config.max_context_tokens = tokens;
-            config.model_settings.max_context_tokens = tokens;
+        if let Some(tokens) = self.sink.take_learned_window() {
+            self.config.max_context_tokens = tokens;
+            self.config.model_settings.max_context_tokens = tokens;
         }
         // Told once the session's background agents have stopped too.
-        closed.extend(closing);
+        self.closing.extend(closing);
         match compact_next {
             _ if !keep_running => Next::Stop,
             Some(reply) => Next::Compact(reply),
             None => Next::Idle,
+        }
+    }
+
+    /// Count what the turn did toward the session's goal.
+    async fn count_toward_goal(&mut self, turn_id: &str, plan: &TurnPlan) {
+        let session_id = self.session.id.clone();
+        let activity = self.sink.take_goal_turn();
+        self.check = activity.check.clone();
+        match crate::goal::after_turn(
+            &self.session.db,
+            &session_id,
+            plan.goal_before.as_ref(),
+            plan.automatic,
+            &activity,
+            &mut self.strikes,
+        )
+        .await
+        {
+            Ok(Some(goal)) => self.sink.goal_updated(Some(turn_id.to_string()), &goal),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("couldn't count the turn toward the goal: {e:#}"),
+        }
+        // Turns that only answer, as Claude Code stops a goal loop that
+        // makes no tool call: the goal stays, and waits for the user.
+        if let Some(turns) = self.strikes.take_stalled() {
+            self.held = true;
+            self.sink.notify(ServerNotification::SessionGoalHeld(
+                koda_protocol::goal::SessionGoalHeldNotification {
+                    session_id,
+                    turn_id: turn_id.to_string(),
+                    turns: u32::from(turns),
+                },
+            ));
+        }
+    }
+}
+
+/// What kind of turn is running, worked out as it starts.
+struct TurnPlan {
+    /// Why the turn takes no steering text, if it doesn't.
+    unsteerable: Option<&'static str>,
+    steerable: bool,
+    compacting: bool,
+    automatic: bool,
+    users: bool,
+    goal_before: Option<koda_core::goal::Goal>,
+}
+
+/// How a turn ended, and what the client asked of the session during it.
+struct TurnEnded {
+    /// The turn's error, if it returned one, as text.
+    result: Result<(), String>,
+    interrupts: Vec<oneshot::Sender<Answer>>,
+    compact_next: Option<oneshot::Sender<Answer>>,
+    closing: Vec<oneshot::Sender<()>>,
+    keep_running: bool,
+}
+
+/// The parts of the session a running turn's commands reach, which the
+/// turn itself doesn't hold, and what they ask for.
+struct TurnLive<'a> {
+    turn_id: &'a str,
+    cancel: &'a tokio_util::sync::CancellationToken,
+    unsteerable: Option<&'static str>,
+    compacting: bool,
+    config: &'a KodaConfig,
+    sink: &'a Arc<HostSink>,
+    engine_tx: &'a mpsc::Sender<EngineCommand>,
+    db: &'a Database,
+    session_id: &'a str,
+    pending_settings: &'a mut Vec<SessionSettingsUpdateParams>,
+    reload_mcp: &'a mut bool,
+    auto_compact_limit: &'a mut Option<Option<usize>>,
+    strikes: &'a mut crate::goal::Strikes,
+    carry_over: &'a mut bool,
+    compact_next: Option<oneshot::Sender<Answer>>,
+    interrupts: Vec<oneshot::Sender<Answer>>,
+    closing: Vec<oneshot::Sender<()>>,
+    keep_running: bool,
+}
+
+impl TurnLive<'_> {
+    /// Check a settings update now, to apply once the turn has ended.
+    fn queue_settings(
+        &mut self,
+        params: SessionSettingsUpdateParams,
+        reply: oneshot::Sender<Answer>,
+    ) {
+        let checked = crate::settings::check_update(
+            self.config,
+            params.model.as_deref(),
+            params.effort.as_deref(),
+        );
+        match checked {
+            Ok(_) => {
+                self.pending_settings.push(params);
+                let _ = reply.send(to_json(SessionSettingsUpdateResponse {}));
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+
+    /// Answer one command that arrived during the turn. `None` is the host
+    /// gone.
+    async fn on_command(&mut self, command: Option<SessionCommand>) {
+        let TurnLive {
+            turn_id,
+            cancel,
+            compacting,
+            sink,
+            engine_tx,
+            db,
+            session_id,
+            ..
+        } = *self;
+        match command {
+            Some(
+                SessionCommand::StartTurn { reply, .. } | SessionCommand::StartReview { reply, .. },
+            ) => {
+                let _ = reply.send(Err(invalid("a turn is already running")));
+            }
+            Some(SessionCommand::Interrupt { params, reply }) => {
+                if params.turn_id == turn_id {
+                    cancel.cancel();
+                    self.interrupts.push(reply);
+                } else {
+                    let _ = reply.send(Err(invalid(format!(
+                        "expected active turn id {} but found {turn_id}",
+                        params.turn_id
+                    ))));
+                }
+            }
+            Some(SessionCommand::Steer { params, reply }) => self.steer(&params, reply),
+            // Replaces the running turn, a review's too,
+            // as Codex's `thread/compact/start` does.
+            Some(SessionCommand::Compact { reply }) => {
+                if compacting || self.compact_next.is_some() {
+                    let _ = reply.send(Err(invalid("a compaction is already running")));
+                } else {
+                    cancel.cancel();
+                    self.compact_next = Some(reply);
+                }
+            }
+            Some(SessionCommand::Rewind { reply, .. }) => {
+                let _ = reply.send(Err(invalid("a turn is running; stop it before rewinding")));
+            }
+            // The turn holds the session: as its latest call measured it.
+            Some(SessionCommand::ReadContext { reply }) => {
+                let _ = reply.send(context_answer(sink.context(None)));
+            }
+            Some(SessionCommand::Respond { id, result }) => {
+                if let Some(command) = sink.answer(&id, result)
+                    && engine_tx.try_send(command).is_err()
+                {
+                    tracing::warn!("the turn's input is full; an answer was lost");
+                }
+            }
+            // Checked now, applied once the turn has ended.
+            Some(SessionCommand::UpdateSettings { params, reply }) => {
+                self.queue_settings(params, reply);
+            }
+            // Answered now. A new objective is told to the turn
+            // at its next step; a pause or clear lets it end.
+            Some(SessionCommand::Goal { request, reply }) => self.goal(request, reply).await,
+            // The running turn keeps its servers.
+            Some(SessionCommand::ReloadMcp { done }) => {
+                *self.reload_mcp = true;
+                drop(done);
+            }
+            Some(SessionCommand::AutoCompactLimit { limit }) => {
+                *self.auto_compact_limit = Some(limit);
+            }
+            // The writer runs on a task of its own, so the turn
+            // only pauses while its queued records are stored.
+            Some(SessionCommand::FlushHistory { done }) => {
+                sink.flush_history().await;
+                let _ = done.send(sink.live_turn());
+            }
+            // As briefly: only the sub-agent's own
+            // writer is waited for.
+            Some(SessionCommand::ChildTurn { child, done }) => {
+                let _ = done.send(sink.child_turn(&child).await);
+            }
+            #[cfg(test)]
+            Some(SessionCommand::Panic) => panic!("a test's panic"),
+            // The turn pauses only while its stored turns are
+            // read; the joiner then follows it from here.
+            Some(SessionCommand::Join { token, reply }) => {
+                let _ = reply.send(join(sink, db, session_id, token).await);
+            }
+            // This turn's prompt has titled the session already.
+            Some(SessionCommand::Named { name, done }) => {
+                let stored = db.set_session_title(session_id, &name).await;
+                let _ = done.send(stored.map_err(|e| format!("{e:#}")));
+            }
+            // Told to stop, or the host is gone: stop the turn and
+            // let it wind down. It bounds that itself.
+            Some(SessionCommand::Shutdown {
+                done,
+                carry_over: keep,
+            }) => {
+                cancel.cancel();
+                self.keep_running = false;
+                self.closing.extend(done);
+                *self.carry_over |= keep;
+            }
+            None => {
+                cancel.cancel();
+                self.keep_running = false;
+            }
+        }
+    }
+}
+
+impl TurnLive<'_> {
+    /// Queue steering text for the turn, if the request fits it.
+    fn steer(&self, params: &koda_protocol::turn::TurnSteerParams, reply: oneshot::Sender<Answer>) {
+        if let Some(why) = self.unsteerable {
+            let _ = reply.send(Err(invalid(why)));
+            return;
+        }
+        if params.expected_turn_id != self.turn_id {
+            let _ = reply.send(Err(invalid(format!(
+                "expected active turn id {} but found {}",
+                params.expected_turn_id, self.turn_id
+            ))));
+            return;
+        }
+        // Steering reaches the model as text.
+        if params
+            .input
+            .iter()
+            .any(|part| !matches!(part, UserInput::Text { .. }))
+        {
+            let _ = reply.send(Err(ErrorObject::new(
+                codes::INVALID_PARAMS,
+                "turn/steer takes text parts only; send images, mentions \
+                     and skills with turn/start",
+            )));
+            return;
+        }
+        let text = koda_protocol::turn::text_of(&params.input);
+        // `try_send`: the turn isn't polled while this arm
+        // runs, so waiting for room could wait forever.
+        let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });
+        if queued.is_ok() {
+            self.sink.queue_steer(params.client_user_message_id.clone());
+        }
+        let _ = reply.send(match queued {
+            Ok(()) => to_json(TurnSteerResponse {
+                turn_id: self.turn_id.to_string(),
+            }),
+            Err(_) => Err(internal("the turn's input is full; try again")),
+        });
+    }
+
+    /// Answer a goal request, and tell the turn of a new objective.
+    async fn goal(&mut self, request: GoalRequest, reply: oneshot::Sender<Answer>) {
+        if !matches!(request, GoalRequest::Get) {
+            self.strikes.reset();
+        }
+        if let Some(set) = goal_request(
+            self.db,
+            self.session_id,
+            self.sink,
+            request,
+            reply,
+            self.config.max_goal_token_budget,
+        )
+        .await
+            && set.objective_changed
+            && set.goal.status == koda_core::goal::GoalStatus::Active
+        {
+            let text = koda_core::goal::objective_updated_message(&set.goal);
+            if self
+                .engine_tx
+                .try_send(EngineCommand::Notice { text })
+                .is_err()
+            {
+                tracing::warn!(
+                    "the turn's input is full; the new objective waits for the next turn"
+                );
+            }
+        }
+    }
+}
+
+/// The work of a turn, ready to run: its future.
+fn start_work<'a>(
+    session: &'a mut KodaSession,
+    turn_id: &str,
+    config: &'a KodaConfig,
+    work: Option<Work>,
+    sink: &'a HostSink,
+    engine_rx: &'a mut mpsc::Receiver<EngineCommand>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    match work {
+        Some(Work::Compact) => {
+            let run = session.compact_as(turn_id.to_string(), config, sink, Some(cancel.clone()));
+            Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
+        }
+        Some(Work::Review { target, reviewer }) => {
+            let run = session.review_as(
+                turn_id.to_string(),
+                config,
+                *reviewer,
+                target,
+                sink,
+                Some(cancel.clone()),
+            );
+            Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
+        }
+        // A prompt's turn, the goal's, one for background exits, or
+        // (the second time round) this turn going on with steering
+        // text that came as it ended.
+        started => {
+            let images = match started {
+                Some(Work::Prompt(images)) => images,
+                _ => None,
+            };
+            let run = session.run_turn_as(
+                turn_id.to_string(),
+                config,
+                images,
+                sink,
+                engine_rx,
+                Some(cancel.clone()),
+            );
+            Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
         }
     }
 }

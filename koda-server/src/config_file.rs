@@ -14,10 +14,10 @@ use std::path::Path;
 use koda_config::{ConfigError, ConfigFile, Edit, Loaded};
 use koda_core::config::KodaConfig;
 use koda_protocol::config::{
-    ConfigBatchWriteParams, ConfigLayer, ConfigLayerMetadata, ConfigLayerSource, ConfigReadParams,
-    ConfigReadResponse, ConfigWarningNotification, ConfigWriteErrorCode, ConfigWriteResponse, KEYS,
-    KodaConfigValues, ModelProviderConfigValue, OverriddenMetadata, PROVIDERS_KEY,
-    SandboxConfigValue, TuiConfigValue, WriteStatus,
+    ConfigBatchWriteParams, ConfigEdit, ConfigLayer, ConfigLayerMetadata, ConfigLayerSource,
+    ConfigReadParams, ConfigReadResponse, ConfigWarningNotification, ConfigWriteErrorCode,
+    ConfigWriteResponse, KEYS, KodaConfigValues, ModelProviderConfigValue, OverriddenMetadata,
+    PROVIDERS_KEY, SandboxConfigValue, TuiConfigValue, WriteStatus,
 };
 use koda_protocol::mcp::{McpServerConfigValue, SERVERS_KEY};
 use koda_protocol::rpc::{ErrorObject, codes};
@@ -367,29 +367,57 @@ pub(crate) fn write(
     file: &ConfigFile,
     params: ConfigBatchWriteParams,
 ) -> Result<ConfigWriteResponse, ErrorObject> {
-    let invalid =
-        |message: String| write_error(ConfigWriteErrorCode::ConfigValidationError, message);
+    let edits = check_edits(file, params.edits)?;
+    let saved = file
+        .edit(params.expected_version.as_deref(), &edits)
+        .map_err(|e| match e {
+            ConfigError::VersionConflict { .. } => {
+                write_error(ConfigWriteErrorCode::ConfigVersionConflict, e.to_string())
+            }
+            ConfigError::Edit(message) => validation_error(message),
+            ConfigError::UnknownKey(key) => unknown_key(&key),
+            other => internal(format!("couldn't save the config: {other}")),
+        })?;
+    // Hosts allowed or refused for good reach every session running now.
+    if edits
+        .iter()
+        .any(|edit| edit.key_path.starts_with("sandbox.network"))
+    {
+        remember_hosts(&saved);
+    }
+    let (status, overridden_metadata) = overridden_status(&saved, &edits);
+    Ok(ConfigWriteResponse {
+        status,
+        version: saved.version.clone(),
+        file_path: file.path().display().to_string(),
+        config: values(&saved),
+        overridden_metadata,
+    })
+}
+
+/// Check each edit of a batch, and the model choice they make as a whole.
+fn check_edits(file: &ConfigFile, edits_in: Vec<ConfigEdit>) -> Result<Vec<Edit>, ErrorObject> {
     let current = load(file)?;
     let mut model = current.config.model.clone();
     let mut model_provider = current.config.model_provider.clone();
     let mut edits = Vec::new();
-    for edit in params.edits {
+    for edit in edits_in {
         let key_path = edit.key_path;
         let value = if let Some(name) = crate::mcp::server_key(&key_path) {
             match crate::mcp::check_edit(name, edit.value)? {
                 Some(server) => serde_json::to_value(crate::mcp::to_value(&server))
-                    .map_err(|e| invalid(format!("{key_path}: {e}")))?,
+                    .map_err(|e| validation_error(format!("{key_path}: {e}")))?,
                 None => Value::Null,
             }
         } else if let Some((id, field)) = provider_key(&key_path) {
             crate::settings::provider(id)?;
             if field == "base_url" {
-                string_or_null(&key_path, edit.value).map_err(invalid)?
+                string_or_null(&key_path, edit.value).map_err(validation_error)?
             } else {
                 edit.value
             }
         } else if key_path == "model" || key_path == "model_provider" {
-            let value = string_or_null(&key_path, edit.value).map_err(invalid)?;
+            let value = string_or_null(&key_path, edit.value).map_err(validation_error)?;
             let slot = if key_path == "model" {
                 &mut model
             } else {
@@ -400,9 +428,9 @@ pub(crate) fn write(
         } else if key_path == "notes_vault" {
             // A path that resolves, so a typo fails here rather than at the
             // next session; whether the folder exists is checked then.
-            let value = string_or_null(&key_path, edit.value).map_err(invalid)?;
+            let value = string_or_null(&key_path, edit.value).map_err(validation_error)?;
             if let Some(text) = value.as_str() {
-                koda_config::resolve_notes_vault(text).map_err(invalid)?;
+                koda_config::resolve_notes_vault(text).map_err(validation_error)?;
             }
             value
         } else if KEYS.contains(&key_path.as_str())
@@ -413,12 +441,12 @@ pub(crate) fn write(
             if key_path == "model_auto_compact_token_limit"
                 && !(edit.value.is_null() || edit.value.as_u64().is_some_and(|n| n > 0))
             {
-                return Err(invalid(
+                return Err(validation_error(
                     "model_auto_compact_token_limit must be a positive number of tokens, or null for Koda's own (85% of the window)".into(),
                 ));
             }
             if key_path == "model_context_window" && edit.value.as_u64() == Some(0) {
-                return Err(invalid(
+                return Err(validation_error(
                     "model_context_window must be a positive number of tokens".into(),
                 ));
             }
@@ -436,23 +464,11 @@ pub(crate) fn write(
             crate::settings::check_model(model, ptype)?;
         }
     }
-    let saved = file
-        .edit(params.expected_version.as_deref(), &edits)
-        .map_err(|e| match e {
-            ConfigError::VersionConflict { .. } => {
-                write_error(ConfigWriteErrorCode::ConfigVersionConflict, e.to_string())
-            }
-            ConfigError::Edit(message) => invalid(message),
-            ConfigError::UnknownKey(key) => unknown_key(&key),
-            other => internal(format!("couldn't save the config: {other}")),
-        })?;
-    // Hosts allowed or refused for good reach every session running now.
-    if edits
-        .iter()
-        .any(|edit| edit.key_path.starts_with("sandbox.network"))
-    {
-        remember_hosts(&saved);
-    }
+    Ok(edits)
+}
+
+/// Whether a `-c` value for a written key wins over what was saved.
+fn overridden_status(saved: &Loaded, edits: &[Edit]) -> (WriteStatus, Option<OverriddenMetadata>) {
     // A `-c` value for a written key wins until Koda restarts, as Codex
     // reports with `okOverridden`.
     let flagged = saved.flag_key_paths();
@@ -461,26 +477,23 @@ pub(crate) fn write(
             *flag == &edit.key_path || flag.starts_with(&format!("{}.", edit.key_path))
         })
     });
-    let (status, overridden_metadata) = match overridden {
+    match overridden {
         Some(flag) => (
             WriteStatus::OkOverridden,
             Some(OverriddenMetadata {
                 message: format!(
                     "Saved, but `-c {flag}` given to this run wins over it until Koda restarts."
                 ),
-                overriding_layer: flags_layer(&saved),
-                effective_value: flag_value(&saved, flag),
+                overriding_layer: flags_layer(saved),
+                effective_value: flag_value(saved, flag),
             }),
         ),
         None => (WriteStatus::Ok, None),
-    };
-    Ok(ConfigWriteResponse {
-        status,
-        version: saved.version.clone(),
-        file_path: file.path().display().to_string(),
-        config: values(&saved),
-        overridden_metadata,
-    })
+    }
+}
+
+fn validation_error(message: String) -> ErrorObject {
+    write_error(ConfigWriteErrorCode::ConfigValidationError, message)
 }
 
 /// `[sandbox.network.domains]` as `saved` has it, for every session in the

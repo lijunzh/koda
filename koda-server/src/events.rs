@@ -496,115 +496,20 @@ impl EventProjector {
             | EngineEvent::TurnSummary { .. }
             | EngineEvent::TurnEnd { .. }
                 if parent.is_some() => {}
-            EngineEvent::TurnStart { turn_id } => {
-                self.turn_id = Some(turn_id.clone());
-                let started_at = now_ms() / 1000;
-                self.turn_started_at = Some(started_at);
-                self.usage = None;
-                self.turn_diff = TurnDiff::new();
-                out.push(notification(ServerNotification::TurnStarted(
-                    TurnStartedNotification {
-                        session_id: self.session_id.clone(),
-                        turn: Turn {
-                            id: turn_id,
-                            status: TurnStatus::InProgress,
-                            error: None,
-                            usage: None,
-                            duration_ms: None,
-                            started_at: Some(started_at),
-                            completed_at: None,
-                            items: Vec::new(),
-                        },
-                    },
-                )));
-            }
+            EngineEvent::TurnStart { turn_id } => self.turn_started(&mut out, turn_id),
             EngineEvent::TurnSummary {
                 usage, elapsed_ms, ..
             } => self.usage = Some((usage_of(&usage), elapsed_ms)),
-            EngineEvent::TurnEnd { turn_id, reason } => {
-                self.close_all(&mut out);
-                let (status, error) = match reason {
-                    TurnEndReason::Complete => (TurnStatus::Completed, None),
-                    TurnEndReason::Cancelled => (TurnStatus::Interrupted, None),
-                    TurnEndReason::Error { message } => (
-                        TurnStatus::Failed,
-                        Some(TurnError {
-                            message,
-                            code: None,
-                        }),
-                    ),
-                    TurnEndReason::BudgetSpent { message } => (
-                        TurnStatus::Failed,
-                        Some(TurnError {
-                            message,
-                            code: Some(koda_protocol::turn::TurnErrorCode::TokenBudgetSpent),
-                        }),
-                    ),
-                    // A reason added later reads as a failure until mapped.
-                    _ => (TurnStatus::Failed, None),
-                };
-                let (usage, duration_ms) = match self.usage.take() {
-                    Some((usage, ms)) => (Some(usage), Some(ms)),
-                    None => (None, None),
-                };
-                // The turn's whole diff once more as it completes, as Codex.
-                if status == TurnStatus::Completed
-                    && let Some(diff) = self.turn_diff.diff()
-                {
-                    out.push(self.turn_diff_updated(diff.to_string()));
-                }
-                out.push(notification(ServerNotification::TurnCompleted(
-                    TurnCompletedNotification {
-                        session_id: self.session_id.clone(),
-                        turn: Turn {
-                            id: turn_id,
-                            status,
-                            error,
-                            usage,
-                            duration_ms,
-                            started_at: self.turn_started_at.take(),
-                            completed_at: Some(now_ms() / 1000),
-                            items: Vec::new(),
-                        },
-                    },
-                )));
-                self.turn_id = None;
-            }
+            EngineEvent::TurnEnd { turn_id, reason } => self.turn_ended(&mut out, turn_id, reason),
 
-            EngineEvent::TextDelta { text } => {
-                if text.is_empty() {
-                    return out;
-                }
-                let item_id = self.open_text(&mut out, &parent, TextKind::Message);
-                let open = self.message.get_mut(&parent).expect("just opened");
-                open.text.push_str(&text);
-                out.push(notification(ServerNotification::AgentMessageDelta(
-                    self.text_delta(item_id, text),
-                )));
-            }
-            // Text in a response that also asked for tools was a note on the
-            // way; in one that didn't, the answer.
+            EngineEvent::TextDelta { text } => self.message_delta(&mut out, &parent, text),
             EngineEvent::TextDone { tools_follow } => {
-                let phase = tools_follow.map(|tools| {
-                    if tools {
-                        MessagePhase::Commentary
-                    } else {
-                        MessagePhase::FinalAnswer
-                    }
-                });
-                self.close_text(&mut out, &parent, TextKind::Message, phase)
+                self.text_done(&mut out, &parent, tools_follow)
             }
             EngineEvent::ThinkingStart => {
                 self.open_text(&mut out, &parent, TextKind::Reasoning);
             }
-            EngineEvent::ThinkingDelta { text } => {
-                let item_id = self.open_text(&mut out, &parent, TextKind::Reasoning);
-                let open = self.reasoning.get_mut(&parent).expect("just opened");
-                open.text.push_str(&text);
-                out.push(notification(ServerNotification::ReasoningTextDelta(
-                    self.text_delta(item_id, text),
-                )));
-            }
+            EngineEvent::ThinkingDelta { text } => self.reasoning_delta(&mut out, &parent, text),
             EngineEvent::ThinkingDone => {
                 self.close_text(&mut out, &parent, TextKind::Reasoning, None)
             }
@@ -615,387 +520,47 @@ impl EventProjector {
                 args,
                 preview,
                 ..
-            } => {
-                // Text before a call is finished when the call starts: a note
-                // on the way.
-                self.close_text(&mut out, &parent, TextKind::Reasoning, None);
-                let commentary = Some(MessagePhase::Commentary);
-                self.close_text(&mut out, &parent, TextKind::Message, commentary);
-                let effect = self.effect_of_call(&name, &args);
-                // An edit's changes from its start, asked about or not, as
-                // Codex's `fileChange` item carries them.
-                let changes = changes_of(preview.as_ref());
-                // A sub-agent's edits are its own, as a Codex sub-agent's
-                // are its thread's.
-                let applied = if parent.is_none() && edits_files(&name) {
-                    self.applied_of(preview.as_ref())
-                } else {
-                    None
-                };
-                let item = Item::ToolCall {
-                    id: id.clone(),
-                    command_actions: command_actions(&name, &args),
-                    title: crate::tool_summary::title(&name, &args),
-                    tool: name.clone(),
-                    arguments: args.clone(),
-                    effect: Some(effect),
-                    kind: Some(ToolKind::of(&name)),
-                    status: ToolCallStatus::InProgress,
-                    output: None,
-                    exit_code: None,
-                    duration_ms: None,
-                    detail: None,
-                    changes: changes.clone(),
-                    progress: Vec::new(),
-                    receiver_session_ids: Vec::new(),
-                };
-                self.calls.insert(
-                    id,
-                    OpenCall {
-                        tool: name,
-                        arguments: args,
-                        effect,
-                        parent: parent.clone(),
-                        detail: None,
-                        changes,
-                        progress: Vec::new(),
-                        applied,
-                        deltas: 0,
-                    },
-                );
-                out.push(self.item_started(item));
-            }
+            } => self.tool_call_started(&mut out, &parent, id, name, args, preview),
             EngineEvent::ToolOutputLine {
                 id,
                 line,
                 is_stderr,
-            } => {
-                // As much as Codex sends of a call's output: the model reads
-                // its own copy, and a client drawing a flood of lines falls
-                // behind and is dropped.
-                if let Some(call) = self.calls.get_mut(&id) {
-                    call.deltas += 1;
-                    if call.deltas > MAX_OUTPUT_DELTAS {
-                        return out;
-                    }
-                }
-                let mut line = line;
-                if line.len() > MAX_DELTA_BYTES {
-                    let mut end = MAX_DELTA_BYTES;
-                    while !line.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    line.truncate(end);
-                    line.push('\u{2026}');
-                }
-                out.push(notification(ServerNotification::ToolCallOutputDelta(
-                    ToolCallOutputDeltaNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        item_id: id,
-                        delta: format!("{line}\n"),
-                        stream: if is_stderr {
-                            OutputStream::Stderr
-                        } else {
-                            OutputStream::Stdout
-                        },
-                    },
-                )));
-            }
-            EngineEvent::ToolCallResult {
-                id,
-                name,
-                output,
-                outcome,
-                exit_code,
-                duration_ms,
-            } => {
-                self.agent_names.remove(&id);
-                let receiver_session_ids = self.agent_sessions.remove(&id).unwrap_or_default();
-                let call = self.calls.remove(&id);
-                let (tool, arguments, effect, call_parent, detail, changes, progress, applied) =
-                    match call {
-                        Some(c) => (
-                            c.tool,
-                            c.arguments,
-                            Some(c.effect),
-                            c.parent,
-                            c.detail,
-                            c.changes,
-                            c.progress,
-                            c.applied,
-                        ),
-                        None => (
-                            name,
-                            Value::Null,
-                            None,
-                            parent,
-                            None,
-                            Vec::new(),
-                            Vec::new(),
-                            None,
-                        ),
-                    };
-                let tracked =
-                    call_parent.is_none() && outcome == ToolOutcome::Success && edits_files(&tool);
-                let item = Item::ToolCall {
-                    id,
-                    kind: Some(ToolKind::of(&tool)),
-                    command_actions: command_actions(&tool, &arguments),
-                    title: crate::tool_summary::title(&tool, &arguments),
-                    tool,
-                    arguments,
-                    effect,
-                    status: status_of(outcome),
-                    output: Some(output),
-                    exit_code,
-                    duration_ms,
-                    detail,
-                    changes,
-                    progress,
-                    receiver_session_ids,
-                };
-                out.push(self.item_completed(item));
-                if tracked {
-                    self.track_edit(&mut out, applied);
-                }
-            }
+            } => self.tool_output_line(&mut out, id, line, is_stderr),
+            EngineEvent::ToolCallResult { .. } => self.tool_call_result(&mut out, &parent, event),
             EngineEvent::ActionBlocked {
                 tool_call_id,
                 detail,
                 preview,
                 ..
             } => self.note_detail(&tool_call_id, detail, preview.as_ref()),
-            EngineEvent::ApprovalRequest {
-                id,
-                tool_call_id,
-                tool_name,
-                detail,
-                command,
-                preview,
-                effect,
-                allow_for_session,
-                grant_root,
-            } => {
-                let changes = changes_of(preview.as_ref());
-                if let Some(call) = self.calls.get_mut(&tool_call_id) {
-                    call.detail = Some(detail.clone());
-                    call.changes = changes.clone();
-                }
-                let request_id = self.request_id(id);
-                out.push(Outgoing::Request(ServerRequest::ToolCallApproval {
-                    id: request_id,
-                    params: with_command(
-                        ToolCallApprovalParams {
-                            session_id: self.session_id.clone(),
-                            turn_id: self.turn(),
-                            item_id: tool_call_id,
-                            tool: tool_name,
-                            detail,
-                            changes,
-                            effect: effect_of(effect),
-                            allow_for_session,
-                            agent: None,
-                            command: None,
-                            cwd: None,
-                            reason: None,
-                            outside_sandbox: false,
-                            background: false,
-                            session_prefix: None,
-                            grant_root: grant_root_of(allow_for_session, grant_root),
-                            network_approval_context: None,
-                            proposed_network_policy_amendments: Vec::new(),
-                        },
-                        command,
-                    ),
-                }));
-            }
+            EngineEvent::ApprovalRequest { .. } => self.approval_requested(&mut out, event),
             EngineEvent::AskUserRequest {
                 id,
                 tool_call_id,
                 question,
                 options,
-            } => {
-                let request_id = self.request_id(id);
-                out.push(Outgoing::Request(ServerRequest::UserInput {
-                    id: request_id,
-                    params: UserInputParams {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        item_id: tool_call_id,
-                        question,
-                        options,
-                    },
-                }));
-            }
+            } => self.ask_user_requested(&mut out, id, tool_call_id, question, options),
             EngineEvent::LoopCapReached {
                 id,
                 cap,
                 recent_tools,
-            } => {
-                let request_id = self.request_id(id);
-                out.push(Outgoing::Request(ServerRequest::LoopCap {
-                    id: request_id,
-                    params: LoopCapParams {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        cap,
-                        recent_tools,
-                    },
-                }));
-            }
+            } => self.loop_cap_reached(&mut out, id, cap, recent_tools),
 
-            EngineEvent::GoalUpdated { goal } => {
-                out.push(notification(ServerNotification::SessionGoalUpdated(
-                    koda_protocol::goal::SessionGoalUpdatedNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn_id.clone(),
-                        goal: crate::goal::to_wire(&goal),
-                    },
-                )));
-            }
-            EngineEvent::BackgroundExited { exits } => {
-                use koda_protocol::background::{
-                    BackgroundTerminalExit, BackgroundTerminalsExitedNotification,
-                };
-                out.push(notification(
-                    ServerNotification::SessionBackgroundTerminalsExited(
-                        BackgroundTerminalsExitedNotification {
-                            session_id: self.session_id.clone(),
-                            turn_id: self.turn(),
-                            data: exits
-                                .into_iter()
-                                .map(|(pid, command, exit_code)| BackgroundTerminalExit {
-                                    process_id: pid.to_string(),
-                                    command,
-                                    exit_code,
-                                })
-                                .collect(),
-                        },
-                    ),
-                ));
-            }
+            EngineEvent::GoalUpdated { goal } => self.goal_updated(&mut out, goal),
+            EngineEvent::BackgroundExited { exits } => self.background_exited(&mut out, exits),
             EngineEvent::GoalJudged { verdict, reason } => {
-                out.push(notification(ServerNotification::SessionGoalJudged(
-                    koda_protocol::goal::SessionGoalJudgedNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        verdict,
-                        reason,
-                    },
-                )));
+                self.goal_judged(&mut out, verdict, reason)
             }
-            EngineEvent::TodoUpdate { items, .. } => {
-                out.push(notification(ServerNotification::TurnPlanUpdated(
-                    TurnPlanUpdatedNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        plan: items
-                            .into_iter()
-                            .map(|item| PlanStep {
-                                step: item.content,
-                                status: match item.status {
-                                    koda_core::tools::todo::TodoStatus::Pending => {
-                                        PlanStepStatus::Pending
-                                    }
-                                    koda_core::tools::todo::TodoStatus::InProgress => {
-                                        PlanStepStatus::InProgress
-                                    }
-                                    koda_core::tools::todo::TodoStatus::Completed => {
-                                        PlanStepStatus::Completed
-                                    }
-                                },
-                            })
-                            .collect(),
-                    },
-                )));
-            }
+            EngineEvent::TodoUpdate { items, .. } => self.plan_updated(&mut out, items),
             EngineEvent::Compaction {
                 trigger, status, ..
             } => self.compaction(&mut out, trigger, status),
-            EngineEvent::Retry {
-                reason,
-                attempt,
-                max_attempts,
-                delay_ms,
-                notice,
-            } => {
-                // What was shown of a failed reply is gone; its item ends.
-                if reason == RetryReason::StreamFailed {
-                    self.close_text(&mut out, &parent, TextKind::Reasoning, None);
-                    self.close_text(&mut out, &parent, TextKind::Message, None);
-                }
-                let message = match notice {
-                    Some(Notice::Info(text) | Notice::Warn(text)) => text,
-                    None => format!("model call failed (attempt {attempt} of {max_attempts})"),
-                };
-                out.push(notification(ServerNotification::Error(ErrorNotification {
-                    session_id: self.session_id.clone(),
-                    turn_id: self.turn_id.clone(),
-                    error: TurnError {
-                        message,
-                        code: None,
-                    },
-                    will_retry: true,
-                    retry: Some(Retry {
-                        reason,
-                        attempt,
-                        max_attempts,
-                        delay_ms,
-                    }),
-                })));
-            }
+            EngineEvent::Retry { .. } => self.retrying(&mut out, &parent, event),
             EngineEvent::LoopGuard { action, detail, .. } => {
-                out.push(notification(ServerNotification::TurnLoopGuard(
-                    TurnLoopGuardNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        action,
-                        detail,
-                    },
-                )));
+                self.loop_guard(&mut out, action, detail)
             }
-            // A notice about a call: its sub-agent's, or a skill's scope.
-            EngineEvent::Info { message } => {
-                if let Some(item_id) = parent {
-                    let message = message.trim().to_string();
-                    if let Some(call) = self.calls.get_mut(&item_id) {
-                        call.progress.push(message.clone());
-                    }
-                    out.push(notification(ServerNotification::ToolCallProgress(
-                        ToolCallProgressNotification {
-                            session_id: self.session_id.clone(),
-                            turn_id: self.turn(),
-                            item_id,
-                            message,
-                        },
-                    )));
-                }
-            }
-            // Sent once a call has returned, as Codex sends its token count:
-            // only then does the provider say what it used.
-            EngineEvent::ModelUsage { usage } => {
-                let call = breakdown_of(&usage);
-                add(&mut self.tokens.total, &call);
-                let agent = self.agent_of(parent.as_deref());
-                add_usage(
-                    self.tokens.by_agent.entry(agent).or_default(),
-                    &usage_of(&UsageTotals {
-                        api_calls: 1,
-                        ..usage
-                    }),
-                );
-                if parent.is_none() {
-                    self.tokens.last = call;
-                }
-                out.push(notification(ServerNotification::SessionTokenUsageUpdated(
-                    SessionTokenUsageUpdatedNotification {
-                        session_id: self.session_id.clone(),
-                        turn_id: self.turn(),
-                        token_usage: self.tokens.clone(),
-                    },
-                )));
-            }
+            EngineEvent::Info { message } => self.info(&mut out, parent, message),
+            EngineEvent::ModelUsage { usage } => self.model_usage(&mut out, parent, usage),
             // Koda's own count before a call isn't sent; the window is.
             EngineEvent::ContextUsage { max, .. } if parent.is_none() => {
                 self.tokens.model_context_window = Some(max as u64);
@@ -1004,58 +569,18 @@ impl EventProjector {
             EngineEvent::ContextBreakdown { breakdown } if parent.is_none() => {
                 self.context = Some(breakdown);
             }
-            // The first count after a measure is of the request measured:
-            // it calibrates the estimates. Its reply is what came since.
             EngineEvent::ContextCounted {
                 input_tokens,
                 output_tokens,
-            } if parent.is_none() => {
-                if let Some(context) = &mut self.context {
-                    if context.categories.since_last_update == 0 {
-                        context.settle();
-                        if let Some(ratio) =
-                            koda_core::context_usage::calibration(input_tokens, context.used)
-                        {
-                            self.calibration = Some(ratio);
-                        }
-                    }
-                    context.categories.since_last_update += output_tokens;
-                }
-                self.last_counted = Some(input_tokens);
-            }
-            EngineEvent::Warn { message } => {
-                out.push(notification(ServerNotification::Warning(
-                    WarningNotification {
-                        session_id: Some(self.session_id.clone()),
-                        message,
-                    },
-                )));
-            }
-            EngineEvent::Error { message } => {
-                out.push(notification(ServerNotification::Error(ErrorNotification {
-                    session_id: self.session_id.clone(),
-                    turn_id: self.turn_id.clone(),
-                    error: TurnError {
-                        message,
-                        code: None,
-                    },
-                    will_retry: false,
-                    retry: None,
-                })));
-            }
+            } if parent.is_none() => self.context_counted(input_tokens, output_tokens),
+            EngineEvent::Warn { message } => self.warning(&mut out, message),
+            EngineEvent::Error { message } => self.error_reported(&mut out, message),
 
-            // A review's start and end: items that start and complete at
-            // once, as Codex's do. The reviewer's items have the first as
-            // their parent.
             EngineEvent::ReviewEntered { id, review } => {
-                let item = Item::EnteredReviewMode { id, review };
-                out.push(self.item_started(item.clone()));
-                out.push(self.item_completed(item));
+                self.review_item(&mut out, Item::EnteredReviewMode { id, review })
             }
             EngineEvent::ReviewExited { id, review } => {
-                let item = Item::ExitedReviewMode { id, review };
-                out.push(self.item_started(item.clone()));
-                out.push(self.item_completed(item));
+                self.review_item(&mut out, Item::ExitedReviewMode { id, review })
             }
 
             // Not sent: whose usage a sub-agent's model calls are.
@@ -1070,6 +595,592 @@ impl EventProjector {
             _ => {}
         }
         out
+    }
+
+    fn turn_started(&mut self, out: &mut Vec<Outgoing>, turn_id: String) {
+        self.turn_id = Some(turn_id.clone());
+        let started_at = now_ms() / 1000;
+        self.turn_started_at = Some(started_at);
+        self.usage = None;
+        self.turn_diff = TurnDiff::new();
+        out.push(notification(ServerNotification::TurnStarted(
+            TurnStartedNotification {
+                session_id: self.session_id.clone(),
+                turn: Turn {
+                    id: turn_id,
+                    status: TurnStatus::InProgress,
+                    error: None,
+                    usage: None,
+                    duration_ms: None,
+                    started_at: Some(started_at),
+                    completed_at: None,
+                    items: Vec::new(),
+                },
+            },
+        )));
+    }
+
+    fn turn_ended(&mut self, out: &mut Vec<Outgoing>, turn_id: String, reason: TurnEndReason) {
+        self.close_all(out);
+        let (status, error) = match reason {
+            TurnEndReason::Complete => (TurnStatus::Completed, None),
+            TurnEndReason::Cancelled => (TurnStatus::Interrupted, None),
+            TurnEndReason::Error { message } => (
+                TurnStatus::Failed,
+                Some(TurnError {
+                    message,
+                    code: None,
+                }),
+            ),
+            TurnEndReason::BudgetSpent { message } => (
+                TurnStatus::Failed,
+                Some(TurnError {
+                    message,
+                    code: Some(koda_protocol::turn::TurnErrorCode::TokenBudgetSpent),
+                }),
+            ),
+            // A reason added later reads as a failure until mapped.
+            _ => (TurnStatus::Failed, None),
+        };
+        let (usage, duration_ms) = match self.usage.take() {
+            Some((usage, ms)) => (Some(usage), Some(ms)),
+            None => (None, None),
+        };
+        // The turn's whole diff once more as it completes, as Codex.
+        if status == TurnStatus::Completed
+            && let Some(diff) = self.turn_diff.diff()
+        {
+            out.push(self.turn_diff_updated(diff.to_string()));
+        }
+        out.push(notification(ServerNotification::TurnCompleted(
+            TurnCompletedNotification {
+                session_id: self.session_id.clone(),
+                turn: Turn {
+                    id: turn_id,
+                    status,
+                    error,
+                    usage,
+                    duration_ms,
+                    started_at: self.turn_started_at.take(),
+                    completed_at: Some(now_ms() / 1000),
+                    items: Vec::new(),
+                },
+            },
+        )));
+        self.turn_id = None;
+    }
+
+    fn message_delta(&mut self, out: &mut Vec<Outgoing>, parent: &Option<String>, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        let item_id = self.open_text(out, parent, TextKind::Message);
+        let open = self.message.get_mut(parent).expect("just opened");
+        open.text.push_str(&text);
+        out.push(notification(ServerNotification::AgentMessageDelta(
+            self.text_delta(item_id, text),
+        )));
+    }
+
+    // Text in a response that also asked for tools was a note on the
+    // way; in one that didn't, the answer.
+    fn text_done(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        parent: &Option<String>,
+        tools_follow: Option<bool>,
+    ) {
+        let phase = tools_follow.map(|tools| {
+            if tools {
+                MessagePhase::Commentary
+            } else {
+                MessagePhase::FinalAnswer
+            }
+        });
+        self.close_text(out, parent, TextKind::Message, phase)
+    }
+
+    fn reasoning_delta(&mut self, out: &mut Vec<Outgoing>, parent: &Option<String>, text: String) {
+        let item_id = self.open_text(out, parent, TextKind::Reasoning);
+        let open = self.reasoning.get_mut(parent).expect("just opened");
+        open.text.push_str(&text);
+        out.push(notification(ServerNotification::ReasoningTextDelta(
+            self.text_delta(item_id, text),
+        )));
+    }
+
+    fn tool_call_started(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        parent: &Option<String>,
+        id: String,
+        name: String,
+        args: Value,
+        preview: Option<DiffPreview>,
+    ) {
+        // Text before a call is finished when the call starts: a note
+        // on the way.
+        self.close_text(out, parent, TextKind::Reasoning, None);
+        let commentary = Some(MessagePhase::Commentary);
+        self.close_text(out, parent, TextKind::Message, commentary);
+        let effect = self.effect_of_call(&name, &args);
+        // An edit's changes from its start, asked about or not, as
+        // Codex's `fileChange` item carries them.
+        let changes = changes_of(preview.as_ref());
+        // A sub-agent's edits are its own, as a Codex sub-agent's
+        // are its thread's.
+        let applied = if parent.is_none() && edits_files(&name) {
+            self.applied_of(preview.as_ref())
+        } else {
+            None
+        };
+        let item = Item::ToolCall {
+            id: id.clone(),
+            command_actions: command_actions(&name, &args),
+            title: crate::tool_summary::title(&name, &args),
+            tool: name.clone(),
+            arguments: args.clone(),
+            effect: Some(effect),
+            kind: Some(ToolKind::of(&name)),
+            status: ToolCallStatus::InProgress,
+            output: None,
+            exit_code: None,
+            duration_ms: None,
+            detail: None,
+            changes: changes.clone(),
+            progress: Vec::new(),
+            receiver_session_ids: Vec::new(),
+        };
+        self.calls.insert(
+            id,
+            OpenCall {
+                tool: name,
+                arguments: args,
+                effect,
+                parent: parent.clone(),
+                detail: None,
+                changes,
+                progress: Vec::new(),
+                applied,
+                deltas: 0,
+            },
+        );
+        out.push(self.item_started(item));
+    }
+
+    fn tool_output_line(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        id: String,
+        line: String,
+        is_stderr: bool,
+    ) {
+        // As much as Codex sends of a call's output: the model reads
+        // its own copy, and a client drawing a flood of lines falls
+        // behind and is dropped.
+        if let Some(call) = self.calls.get_mut(&id) {
+            call.deltas += 1;
+            if call.deltas > MAX_OUTPUT_DELTAS {
+                return;
+            }
+        }
+        let mut line = line;
+        if line.len() > MAX_DELTA_BYTES {
+            let mut end = MAX_DELTA_BYTES;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+            line.push('\u{2026}');
+        }
+        out.push(notification(ServerNotification::ToolCallOutputDelta(
+            ToolCallOutputDeltaNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                item_id: id,
+                delta: format!("{line}\n"),
+                stream: if is_stderr {
+                    OutputStream::Stderr
+                } else {
+                    OutputStream::Stdout
+                },
+            },
+        )));
+    }
+
+    /// `event` is an [`EngineEvent::ToolCallResult`].
+    fn tool_call_result(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        parent: &Option<String>,
+        event: EngineEvent,
+    ) {
+        let EngineEvent::ToolCallResult {
+            id,
+            name,
+            output,
+            outcome,
+            exit_code,
+            duration_ms,
+        } = event
+        else {
+            return;
+        };
+        self.agent_names.remove(&id);
+        let receiver_session_ids = self.agent_sessions.remove(&id).unwrap_or_default();
+        let call = self.calls.remove(&id);
+        let (tool, arguments, effect, call_parent, detail, changes, progress, applied) = match call
+        {
+            Some(c) => (
+                c.tool,
+                c.arguments,
+                Some(c.effect),
+                c.parent,
+                c.detail,
+                c.changes,
+                c.progress,
+                c.applied,
+            ),
+            None => (
+                name,
+                Value::Null,
+                None,
+                parent.clone(),
+                None,
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+        };
+        let tracked =
+            call_parent.is_none() && outcome == ToolOutcome::Success && edits_files(&tool);
+        let item = Item::ToolCall {
+            id,
+            kind: Some(ToolKind::of(&tool)),
+            command_actions: command_actions(&tool, &arguments),
+            title: crate::tool_summary::title(&tool, &arguments),
+            tool,
+            arguments,
+            effect,
+            status: status_of(outcome),
+            output: Some(output),
+            exit_code,
+            duration_ms,
+            detail,
+            changes,
+            progress,
+            receiver_session_ids,
+        };
+        out.push(self.item_completed(item));
+        if tracked {
+            self.track_edit(out, applied);
+        }
+    }
+
+    /// `event` is an [`EngineEvent::ApprovalRequest`].
+    fn approval_requested(&mut self, out: &mut Vec<Outgoing>, event: EngineEvent) {
+        let EngineEvent::ApprovalRequest {
+            id,
+            tool_call_id,
+            tool_name,
+            detail,
+            command,
+            preview,
+            effect,
+            allow_for_session,
+            grant_root,
+        } = event
+        else {
+            return;
+        };
+        let changes = changes_of(preview.as_ref());
+        if let Some(call) = self.calls.get_mut(&tool_call_id) {
+            call.detail = Some(detail.clone());
+            call.changes = changes.clone();
+        }
+        let request_id = self.request_id(id);
+        out.push(Outgoing::Request(ServerRequest::ToolCallApproval {
+            id: request_id,
+            params: with_command(
+                ToolCallApprovalParams {
+                    session_id: self.session_id.clone(),
+                    turn_id: self.turn(),
+                    item_id: tool_call_id,
+                    tool: tool_name,
+                    detail,
+                    changes,
+                    effect: effect_of(effect),
+                    allow_for_session,
+                    agent: None,
+                    command: None,
+                    cwd: None,
+                    reason: None,
+                    outside_sandbox: false,
+                    background: false,
+                    session_prefix: None,
+                    grant_root: grant_root_of(allow_for_session, grant_root),
+                    network_approval_context: None,
+                    proposed_network_policy_amendments: Vec::new(),
+                },
+                command,
+            ),
+        }));
+    }
+
+    fn ask_user_requested(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        id: String,
+        tool_call_id: String,
+        question: String,
+        options: Vec<String>,
+    ) {
+        let request_id = self.request_id(id);
+        out.push(Outgoing::Request(ServerRequest::UserInput {
+            id: request_id,
+            params: UserInputParams {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                item_id: tool_call_id,
+                question,
+                options,
+            },
+        }));
+    }
+
+    fn loop_cap_reached(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        id: String,
+        cap: u32,
+        recent_tools: Vec<String>,
+    ) {
+        let request_id = self.request_id(id);
+        out.push(Outgoing::Request(ServerRequest::LoopCap {
+            id: request_id,
+            params: LoopCapParams {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                cap,
+                recent_tools,
+            },
+        }));
+    }
+
+    fn goal_updated(&self, out: &mut Vec<Outgoing>, goal: koda_core::goal::Goal) {
+        out.push(notification(ServerNotification::SessionGoalUpdated(
+            koda_protocol::goal::SessionGoalUpdatedNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn_id.clone(),
+                goal: crate::goal::to_wire(&goal),
+            },
+        )));
+    }
+
+    fn background_exited(&self, out: &mut Vec<Outgoing>, exits: Vec<(u32, String, Option<i32>)>) {
+        use koda_protocol::background::{
+            BackgroundTerminalExit, BackgroundTerminalsExitedNotification,
+        };
+        out.push(notification(
+            ServerNotification::SessionBackgroundTerminalsExited(
+                BackgroundTerminalsExitedNotification {
+                    session_id: self.session_id.clone(),
+                    turn_id: self.turn(),
+                    data: exits
+                        .into_iter()
+                        .map(|(pid, command, exit_code)| BackgroundTerminalExit {
+                            process_id: pid.to_string(),
+                            command,
+                            exit_code,
+                        })
+                        .collect(),
+                },
+            ),
+        ));
+    }
+
+    fn goal_judged(
+        &self,
+        out: &mut Vec<Outgoing>,
+        verdict: koda_protocol::goal::GoalVerdict,
+        reason: Option<String>,
+    ) {
+        out.push(notification(ServerNotification::SessionGoalJudged(
+            koda_protocol::goal::SessionGoalJudgedNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                verdict,
+                reason,
+            },
+        )));
+    }
+
+    fn plan_updated(&self, out: &mut Vec<Outgoing>, items: Vec<koda_core::tools::todo::TodoItem>) {
+        out.push(notification(ServerNotification::TurnPlanUpdated(
+            TurnPlanUpdatedNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                plan: items
+                    .into_iter()
+                    .map(|item| PlanStep {
+                        step: item.content,
+                        status: match item.status {
+                            koda_core::tools::todo::TodoStatus::Pending => PlanStepStatus::Pending,
+                            koda_core::tools::todo::TodoStatus::InProgress => {
+                                PlanStepStatus::InProgress
+                            }
+                            koda_core::tools::todo::TodoStatus::Completed => {
+                                PlanStepStatus::Completed
+                            }
+                        },
+                    })
+                    .collect(),
+            },
+        )));
+    }
+
+    /// `event` is an [`EngineEvent::Retry`].
+    fn retrying(&mut self, out: &mut Vec<Outgoing>, parent: &Option<String>, event: EngineEvent) {
+        let EngineEvent::Retry {
+            reason,
+            attempt,
+            max_attempts,
+            delay_ms,
+            notice,
+        } = event
+        else {
+            return;
+        };
+        // What was shown of a failed reply is gone; its item ends.
+        if reason == RetryReason::StreamFailed {
+            self.close_text(out, parent, TextKind::Reasoning, None);
+            self.close_text(out, parent, TextKind::Message, None);
+        }
+        let message = match notice {
+            Some(Notice::Info(text) | Notice::Warn(text)) => text,
+            None => format!("model call failed (attempt {attempt} of {max_attempts})"),
+        };
+        out.push(notification(ServerNotification::Error(ErrorNotification {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            error: TurnError {
+                message,
+                code: None,
+            },
+            will_retry: true,
+            retry: Some(Retry {
+                reason,
+                attempt,
+                max_attempts,
+                delay_ms,
+            }),
+        })));
+    }
+
+    fn loop_guard(
+        &self,
+        out: &mut Vec<Outgoing>,
+        action: koda_protocol::turn::LoopGuardAction,
+        detail: String,
+    ) {
+        out.push(notification(ServerNotification::TurnLoopGuard(
+            TurnLoopGuardNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                action,
+                detail,
+            },
+        )));
+    }
+
+    // A notice about a call: its sub-agent's, or a skill's scope.
+    fn info(&mut self, out: &mut Vec<Outgoing>, parent: Option<String>, message: String) {
+        if let Some(item_id) = parent {
+            let message = message.trim().to_string();
+            if let Some(call) = self.calls.get_mut(&item_id) {
+                call.progress.push(message.clone());
+            }
+            out.push(notification(ServerNotification::ToolCallProgress(
+                ToolCallProgressNotification {
+                    session_id: self.session_id.clone(),
+                    turn_id: self.turn(),
+                    item_id,
+                    message,
+                },
+            )));
+        }
+    }
+
+    // Sent once a call has returned, as Codex sends its token count:
+    // only then does the provider say what it used.
+    fn model_usage(&mut self, out: &mut Vec<Outgoing>, parent: Option<String>, usage: UsageTotals) {
+        let call = breakdown_of(&usage);
+        add(&mut self.tokens.total, &call);
+        let agent = self.agent_of(parent.as_deref());
+        add_usage(
+            self.tokens.by_agent.entry(agent).or_default(),
+            &usage_of(&UsageTotals {
+                api_calls: 1,
+                ..usage
+            }),
+        );
+        if parent.is_none() {
+            self.tokens.last = call;
+        }
+        out.push(notification(ServerNotification::SessionTokenUsageUpdated(
+            SessionTokenUsageUpdatedNotification {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn(),
+                token_usage: self.tokens.clone(),
+            },
+        )));
+    }
+
+    // The first count after a measure is of the request measured:
+    // it calibrates the estimates. Its reply is what came since.
+    fn context_counted(&mut self, input_tokens: u64, output_tokens: u64) {
+        if let Some(context) = &mut self.context {
+            if context.categories.since_last_update == 0 {
+                context.settle();
+                if let Some(ratio) =
+                    koda_core::context_usage::calibration(input_tokens, context.used)
+                {
+                    self.calibration = Some(ratio);
+                }
+            }
+            context.categories.since_last_update += output_tokens;
+        }
+        self.last_counted = Some(input_tokens);
+    }
+
+    fn warning(&self, out: &mut Vec<Outgoing>, message: String) {
+        out.push(notification(ServerNotification::Warning(
+            WarningNotification {
+                session_id: Some(self.session_id.clone()),
+                message,
+            },
+        )));
+    }
+
+    fn error_reported(&self, out: &mut Vec<Outgoing>, message: String) {
+        out.push(notification(ServerNotification::Error(ErrorNotification {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            error: TurnError {
+                message,
+                code: None,
+            },
+            will_retry: false,
+            retry: None,
+        })));
+    }
+
+    // A review's start and end: items that start and complete at
+    // once, as Codex's do. The reviewer's items have the first as
+    // their parent.
+    fn review_item(&mut self, out: &mut Vec<Outgoing>, item: Item) {
+        out.push(self.item_started(item.clone()));
+        out.push(self.item_completed(item));
     }
 
     fn turn(&self) -> String {
