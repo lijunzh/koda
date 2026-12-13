@@ -20,6 +20,7 @@ import {
   type FinishedTask,
   modeLabel,
   runningTasks,
+  stopTask,
   type Task,
   tasksOf,
   update,
@@ -140,6 +141,39 @@ describe('background tasks', () => {
       'a-stop': 'Stopped',
     });
     expect(calls).toEqual([]);
+  });
+
+  it("takes a command's exit that comes after the list dropped it", () => {
+    // The exit is sent with the turn that tells the model, which can trail
+    // the server's look at its list.
+    const s = 'session-late-exit';
+    const changed = (data: object[]) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/changed',
+      params: { sessionId: s, data, waiting: false, agents: [] },
+    });
+    const exited = (processId: string, exitCode?: number) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/exited',
+      params: { sessionId: s, turnId: 't', data: [{ processId, command: processId, ...(exitCode === undefined ? {} : { exitCode }) }] },
+    });
+    const command = (processId: string) => ({ processId, command: processId, cwd: '/p', osPid: 1, startedAt: 1000 });
+    applyMessages(s, [changed([command('fails'), command('signal'), command('passes'), command('stopped')])], 1000);
+    stopTask(s, tasksOf(s).running[3]);
+    applyMessages(s, [changed([])], 3000);
+    expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])).toEqual([
+      ['fails', '2s'],
+      ['signal', '2s'],
+      ['passes', '2s'],
+      ['stopped', 'Stopped'],
+    ]);
+    applyMessages(s, [exited('fails', 3), exited('signal'), exited('passes', 0), exited('stopped', 1)], 4000);
+    expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])).toEqual([
+      ['fails', 'Failed'],
+      ['signal', 'Failed'],
+      ['passes', '2s'],
+      ['stopped', 'Stopped'],
+    ]);
   });
 
   it("reads commands and agents from the server's list", () => {

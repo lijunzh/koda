@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Rewinding a fork to a turn it copied from its source no longer empties the fork.** A turn's start was stored as the id of the session's last message, and a fork copies the turn records while its copied messages get new ids: `/rewind` in a fork (`session/revert`) to any turn that came from the source took every message out of the fork, since 0.7.8. The earlier turns still showed, and the model was sent none of them; the source was untouched. A turn's start is now a place in the session's own history (how many messages it held), which a copy keeps, as Codex's `thread/revert` cuts a thread's own rollout before the turn. Turns that 0.9.2 or earlier ran can no longer be rewound, in any session: their stored starts are ids, which are wrong in every fork those versions made.
+
+## [0.9.2] - 2026-12-12
+
+### Fixed
+
 - **An MCP server that connects or drops mid-session no longer makes a Claude model read the whole conversation again.** The API's search tool joined the tool list only once a server had connected, the three tools that list and read MCP resources were sent up front, and the system prompt's MCP sections were rebuilt each turn; any of them changed the start of the request and lost the prompt cache for every message. With a server configured, the resource tools are now found through tool search like the servers' own, so the tools sent up front stay the same; the system prompt keeps the MCP sections the conversation began with, and a change follows your next prompt in a note, as Codex appends its added and removed tool namespaces. The first server configured in a session that began with none still adds the search tool once, and on other models a server's tools still join the tool list.
 
 - **Switching to Plan and back no longer makes the model read the whole conversation again, as it doesn't in Codex or Claude Code.** Plan's note was added to the system prompt on the way in and taken out on the way out; a prompt cache reuses only an identical start of a request, so both changes lost the cache for every message, on a provider and on a local server alike. The note is now a message after your prompt, and a second one says Plan ended, as Codex appends its mode's instructions and Claude Code a message on entry and on exit.

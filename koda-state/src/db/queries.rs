@@ -1644,14 +1644,14 @@ impl SessionStore for Database {
         &self,
         session_id: &str,
     ) -> Result<crate::session_store::MessageBoundary> {
-        let (last_message_id, compacted): (i64, i64) = sqlx::query_as(
-            "SELECT COALESCE(MAX(id), 0), COUNT(compacted_at) FROM messages WHERE session_id = ?",
+        let (messages, compacted): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(compacted_at) FROM messages WHERE session_id = ?",
         )
         .bind(session_id)
         .fetch_one(&self.pool)
         .await?;
         Ok(crate::session_store::MessageBoundary {
-            last_message_id,
+            messages,
             compacted,
         })
     }
@@ -1663,11 +1663,14 @@ impl SessionStore for Database {
         boundary: crate::session_store::MessageBoundary,
     ) -> Result<()> {
         let mut tx = self.pool.begin_immediate().await?;
-        let (compacted,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(compacted_at) FROM messages WHERE session_id = ? AND id <= ?",
+        // The last of the messages the session held then, counted from its
+        // first: 0 when it held none.
+        let (last, compacted): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(MAX(id), 0), COUNT(compacted_at) FROM \
+               (SELECT id, compacted_at FROM messages WHERE session_id = ? ORDER BY id LIMIT ?)",
         )
         .bind(session_id)
-        .bind(boundary.last_message_id)
+        .bind(boundary.messages)
         .fetch_one(&mut *tx)
         .await?;
         anyhow::ensure!(
@@ -1686,7 +1689,7 @@ impl SessionStore for Database {
         };
         sqlx::query("DELETE FROM messages WHERE session_id = ? AND id > ?")
             .bind(session_id)
-            .bind(boundary.last_message_id)
+            .bind(last)
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM turn_records WHERE session_id = ? AND id >= ?")
