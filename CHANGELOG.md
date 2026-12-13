@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rewinding a fork to a turn it copied from its source no longer empties the fork.** A turn's start was stored as the id of the session's last message, and a fork copies the turn records while its copied messages get new ids: `/rewind` in a fork (`session/revert`) to any turn that came from the source took every message out of the fork, since 0.7.8. The earlier turns still showed, and the model was sent none of them; the source was untouched. A turn's start is now a place in the session's own history (how many messages it held), which a copy keeps, as Codex's `thread/revert` cuts a thread's own rollout before the turn. Turns that 0.9.2 or earlier ran can no longer be rewound, in any session: their stored starts are ids, which are wrong in every fork those versions made.
+
 ## [0.9.2] - 2026-12-12
 
 ### Fixed

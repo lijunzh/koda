@@ -291,8 +291,9 @@ comes back to the input box, to edit and send again.
 
 Files those turns changed stay as they are, as Codex's leaves them;
 use git to undo the changes. A rewind is refused while a turn runs, for a
-turn from before Koda recorded where turns start (sessions before 0.7.8),
-and across a compaction, whose summary replaced the history it would bring
+turn Koda 0.9.2 or earlier ran (before 0.7.8 it didn't record where turns
+start, and until 0.9.2 it recorded it in a way that a fork broke), and
+across a compaction, whose summary replaced the history it would bring
 back. Over the protocol it is `session/revert`, Codex's `thread/revert`, with
 the first turn to take out; every client of the session then hears
 `session/reverted` (Codex's `thread/reverted`) and reads it again. In the

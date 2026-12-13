@@ -1157,7 +1157,7 @@ impl SessionTask {
             let known = records.iter().any(|r| r.turn_id == before_turn_id);
             return Err(invalid(if known {
                 format!(
-                    "turn {before_turn_id} is from before Koda recorded where turns start, so it can't be rewound"
+                    "turn {before_turn_id} is from Koda 0.9.2 or earlier, whose turns can't be rewound"
                 )
             } else {
                 format!("no turn {before_turn_id} in this session")

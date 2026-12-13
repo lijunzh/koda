@@ -2790,7 +2790,7 @@ async fn a_rewind_drops_a_turn_and_what_followed() {
     insert_complete_assistant(&db, &session, Some("one"), None).await;
 
     let before_two = db.message_boundary(&session).await.unwrap();
-    assert_eq!(before_two.last_message_id, 2);
+    assert_eq!(before_two.messages, 2);
     db.append_turn_records(&session, &[record("t2", REWIND_KIND), record("t2", "turn")])
         .await
         .unwrap();
@@ -2844,6 +2844,90 @@ async fn a_rewind_across_a_compaction_is_refused() {
     db.compact_session(&session, "summary", 1).await.unwrap();
     let error = db.rewind(&session, "t2", boundary).await.unwrap_err();
     assert!(error.to_string().contains("compacted"), "{error}");
+}
+
+/// A fork's copied turns rewind as the source's do: where a turn starts is
+/// a place in the session's own history, which the copy keeps, though its
+/// messages have new ids. The source is untouched.
+#[tokio::test]
+async fn a_fork_rewinds_to_a_turn_it_copied() {
+    use crate::session_store::{MessageBoundary, REWIND_KIND, TurnRecord};
+    let (db, tmp) = setup().await;
+    // Another session's messages fall among the source's, as they do in a
+    // store that many sessions write to.
+    let other = db.create_session("default", tmp.path()).await.unwrap();
+    let src = db.create_session("default", tmp.path()).await.unwrap();
+    for (turn, prompt, reply) in [("t1", "first", "one"), ("t2", "second", "two")] {
+        db.insert_message(&other, &Role::User, Some("elsewhere"), None, None, None)
+            .await
+            .unwrap();
+        let start = db.message_boundary(&src).await.unwrap();
+        let record = |kind: &str, payload: String| TurnRecord {
+            turn_id: turn.into(),
+            kind: kind.into(),
+            payload,
+        };
+        // As the host stores a turn's start: the boundary is the payload.
+        let start = serde_json::to_string(&start).unwrap();
+        db.append_turn_records(
+            &src,
+            &[record(REWIND_KIND, start), record("turn", "{}".into())],
+        )
+        .await
+        .unwrap();
+        db.insert_message(&src, &Role::User, Some(prompt), None, None, None)
+            .await
+            .unwrap();
+        insert_complete_assistant(&db, &src, Some(reply), None).await;
+    }
+    let fork = db
+        .fork_session(&src, "Fork", tmp.path(), &Default::default())
+        .await
+        .unwrap();
+
+    // The start of the copied second turn, as the fork holds it.
+    let start: MessageBoundary = db
+        .load_turn_records(&fork)
+        .await
+        .unwrap()
+        .iter()
+        .find(|r| r.turn_id == "t2" && r.kind == REWIND_KIND)
+        .map(|r| serde_json::from_str(&r.payload).unwrap())
+        .unwrap();
+    db.rewind(&fork, "t2", start).await.unwrap();
+
+    let texts = |messages: Vec<Message>| -> Vec<String> {
+        messages.into_iter().filter_map(|m| m.content).collect()
+    };
+    assert_eq!(
+        texts(db.load_all_messages(&fork).await.unwrap()),
+        ["first", "one"],
+        "the fork lost what came before the turn"
+    );
+    let turns: Vec<String> = db
+        .load_turn_records(&fork)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.turn_id)
+        .collect();
+    assert_eq!(turns, ["t1", "t1"]);
+    assert_eq!(
+        texts(db.load_all_messages(&src).await.unwrap()),
+        ["first", "one", "second", "two"]
+    );
+    assert_eq!(db.load_turn_records(&src).await.unwrap().len(), 4);
+    assert_eq!(db.load_all_messages(&other).await.unwrap().len(), 2);
+}
+
+/// A turn start that 0.9.2 or earlier stored names a message id, which a
+/// fork's copy made wrong: it isn't read as a place in the history.
+#[test]
+fn a_turn_start_stored_as_a_message_id_is_not_a_boundary() {
+    let stored = r#"{"lastMessageId":4,"compacted":0}"#;
+    let read = serde_json::from_str::<crate::session_store::MessageBoundary>(stored);
+    let error = read.unwrap_err().to_string();
+    assert!(error.contains("missing field `messages`"), "{error}");
 }
 
 // ── Searching sessions ──────────────────────────────────────────────────
