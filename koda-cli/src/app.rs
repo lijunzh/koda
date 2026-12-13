@@ -731,6 +731,7 @@ pub(crate) async fn run() -> Result<()> {
         && launch.named.base_url.is_none()
         && user_config.flag_value("model_provider").is_none();
 
+    // The TUI needs a terminal; a piped prompt is `koda exec`'s. Checked
     // after the flags, so a bad one is reported first, and before a session
     // is created for nothing.
     if !atty_is_terminal() {

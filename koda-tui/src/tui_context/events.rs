@@ -395,7 +395,7 @@ impl TuiContext {
             // The buffer is committed in one shot by the timer arm
             // in [`TuiContext::run`] once the inter-key timeout
             // elapses, OR immediately when a non-Char key arrives
-            // (handled at the top of this function via
+            // (handled at the top of `handle_idle_key` via
             // `flush_paste_burst_before_modified_input`).
             use crate::composer::paste_burst::CharDecision;
             let now = std::time::Instant::now();
