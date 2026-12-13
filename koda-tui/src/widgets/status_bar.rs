@@ -110,9 +110,10 @@ impl<'a> StatusBar<'a> {
         self.sandbox_available = available;
         self
     }
+}
 
-    /// The trust mode's badge: icon and upper-case label, bold.
-    fn mode_badge(&self) -> Span<'static> {
+impl Widget for StatusBar<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
         // **#1232 §8a**: trust mode is the single most-safety-relevant
         // piece of state in the entire UI — the user must never be
         // unsure which mode they're in. Pre-fix the bar showed the
@@ -147,51 +148,6 @@ impl<'a> StatusBar<'a> {
             mode_style = mode_style.bg(bg);
         }
         let mode_label_upper = self.mode_label.to_ascii_uppercase();
-        Span::styled(format!(" {mode_icon} {mode_label_upper} "), mode_style)
-    }
-
-    /// The model's name, cut to fit.
-    fn model_display(&self) -> String {
-        // Truncate long model names to keep status bar readable
-        if self.model.len() > 32 {
-            #[expect(
-                clippy::string_slice,
-                reason = "floor_char_boundary returns a char boundary"
-            )]
-            let head = &self.model[..self.model.floor_char_boundary(31)];
-            format!("{head}…")
-        } else {
-            self.model.to_string()
-        }
-    }
-
-    /// The sandbox indicator and its divider; nothing when the host's
-    /// sandbox state is unknown.
-    fn sandbox_segment(&self) -> Vec<Span<'static>> {
-        let Some(available) = self.sandbox_available else {
-            return Vec::new();
-        };
-        let mut spans = Vec::new();
-        let (icon, label, color) = if available {
-            ("\u{1f6e1}", "sandboxed", Color::Green)
-        } else {
-            ("\u{26a0}", "unsandboxed", Color::Yellow)
-        };
-        spans.push(Span::styled(
-            "\u{2502}",
-            Style::default().fg(Color::Rgb(60, 60, 60)),
-        ));
-        spans.push(Span::styled(
-            format!(" {icon} {label} "),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
-        spans
-    }
-}
-
-impl Widget for StatusBar<'_> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let mode_badge = self.mode_badge();
 
         let ctx_color = if self.context_left <= 10 {
             Color::Red
@@ -201,7 +157,17 @@ impl Widget for StatusBar<'_> {
             Color::DarkGray
         };
 
-        let model_display = self.model_display();
+        // Truncate long model names to keep status bar readable
+        let model_display = if self.model.len() > 32 {
+            #[expect(
+                clippy::string_slice,
+                reason = "floor_char_boundary returns a char boundary"
+            )]
+            let head = &self.model[..self.model.floor_char_boundary(31)];
+            format!("{head}…")
+        } else {
+            self.model.to_string()
+        };
 
         let mut spans = vec![];
 
@@ -211,7 +177,10 @@ impl Widget for StatusBar<'_> {
         // color, so eye-anchoring it leftmost matches user attention.
         // Model is second; context bar last because it's the widest
         // segment and naturally tail-anchors the always-on cluster.
-        spans.push(mode_badge);
+        spans.extend([Span::styled(
+            format!(" {mode_icon} {mode_label_upper} "),
+            mode_style,
+        )]);
 
         // Sandbox indicator (#860 visibility companion). Sits right
         // after the trust badge because the two pieces of state are
@@ -226,7 +195,21 @@ impl Widget for StatusBar<'_> {
         // user color schemes). Green → healthy, yellow → attention.
         // We deliberately don't go red for unsandboxed: it's a
         // legitimate state (every change asks), not an error.
-        spans.extend(self.sandbox_segment());
+        if let Some(available) = self.sandbox_available {
+            let (icon, label, color) = if available {
+                ("\u{1f6e1}", "sandboxed", Color::Green)
+            } else {
+                ("\u{26a0}", "unsandboxed", Color::Yellow)
+            };
+            spans.push(Span::styled(
+                "\u{2502}",
+                Style::default().fg(Color::Rgb(60, 60, 60)),
+            ));
+            spans.push(Span::styled(
+                format!(" {icon} {label} "),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
+        }
 
         spans.extend([
             Span::styled("\u{2502}", Style::default().fg(Color::Rgb(60, 60, 60))),

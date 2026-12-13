@@ -54,6 +54,7 @@ impl Exp {
 use Exp::{Ask, Block, Contained, Run, Sandboxed};
 
 /// `(action, tool, args, Auto, Plan)`.
+#[expect(clippy::too_many_lines, reason = "a table: one row for each action")]
 fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
     vec![
         // Read-only tools run everywhere. Path scoping of a read outside the

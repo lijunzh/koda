@@ -156,23 +156,6 @@ pub fn build_system_prompt(
     // in the prompt was ~1,472 tokens (~37% of the prompt) of pure
     // redundancy. See #925 for the investigation.
 
-    push_sub_agents_section(&mut prompt, env);
-
-    push_skills_section(&mut prompt, skill_registry);
-
-    // Memory paths
-    prompt.push_str(MEMORY_HEADING);
-    prompt.push_str(
-        "\n\
-         Instructions: `AGENTS.md` in each folder from the git root down (`CLAUDE.md` \
-         where a folder has none), plus a global `AGENTS.md` in Koda's config directory.\n",
-    );
-
-    prompt
-}
-
-/// The sub-agents the model may delegate to, or the note that there are none.
-fn push_sub_agents_section(prompt: &mut String, env: &EnvironmentInfo<'_>) {
     // Sub-agents — dynamic listing with descriptions
     //
     // Discovery uses the 3-tier source resolution from
@@ -213,10 +196,7 @@ fn push_sub_agents_section(prompt: &mut String, env: &EnvironmentInfo<'_>) {
              Do not use the InvokeAgent tool.\n",
         );
     }
-}
 
-/// The live `## Skills` listing.
-fn push_skills_section(prompt: &mut String, skill_registry: &SkillRegistry) {
     // Skills — live listing so the model sees every skill upfront, no ListSkills call needed.
     let skills = skill_registry.list();
     if skills.is_empty() {
@@ -263,6 +243,16 @@ fn push_skills_section(prompt: &mut String, skill_registry: &SkillRegistry) {
              `ListSkills` searches for one not listed here.\n",
         );
     }
+
+    // Memory paths
+    prompt.push_str(MEMORY_HEADING);
+    prompt.push_str(
+        "\n\
+         Instructions: `AGENTS.md` in each folder from the git root down (`CLAUDE.md` \
+         where a folder has none), plus a global `AGENTS.md` in Koda's config directory.\n",
+    );
+
+    prompt
 }
 
 /// What opens the first user message: the instruction files' block, `None`

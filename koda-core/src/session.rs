@@ -778,34 +778,6 @@ impl KodaSession {
         ))
     }
 
-    /// The tools set up for the turn's model.
-    fn configure_tools(&self, config: &KodaConfig) {
-        // Read returns images and PDFs only to a model that takes them.
-        let takes = config.input_modalities();
-        self.agent
-            .tools
-            .set_takes_images(takes.contains(&koda_config::InputModality::Image));
-        self.agent
-            .tools
-            .set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
-        self.agent.tools.set_shell_search(config.shell_search);
-        self.agent.tools.set_notes_vault(config.notes_vault.clone());
-    }
-
-    /// Wait for the MCP servers still starting.
-    async fn wait_for_mcp_startup(&self, turn_cancel: Option<&CancellationToken>) {
-        // The turn's tools include every server's: wait for those still
-        // starting, as Codex's tool listing does. Each startup has its own
-        // time limit; stopping the turn stops the wait.
-        if let Some(mgr) = self.mcp() {
-            let stop = turn_cancel.cloned().unwrap_or_else(|| self.cancel_token());
-            tokio::select! {
-                () = crate::mcp::McpManager::wait_for_startup(&mgr, None) => {}
-                () = stop.cancelled() => {}
-            }
-        }
-    }
-
     /// [`Self::run_turn`] with the caller's turn id, for a host that names
     /// the turn before it starts (`turn/start` answers with it).
     #[tracing::instrument(name = "turn", skip_all, fields(session_id = %self.id, turn_id = %turn_id))]
@@ -821,7 +793,16 @@ impl KodaSession {
         sink.emit(crate::engine::EngineEvent::TurnStart {
             turn_id: turn_id.clone(),
         });
-        self.configure_tools(config);
+        // Read returns images and PDFs only to a model that takes them.
+        let takes = config.input_modalities();
+        self.agent
+            .tools
+            .set_takes_images(takes.contains(&koda_config::InputModality::Image));
+        self.agent
+            .tools
+            .set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
+        self.agent.tools.set_shell_search(config.shell_search);
+        self.agent.tools.set_notes_vault(config.notes_vault.clone());
         let started = std::time::Instant::now();
         let meter = crate::engine::sink::TurnMeter::with_budget(sink, config.turn_token_budget);
         let sink: &dyn EngineSink = &meter;
@@ -833,7 +814,16 @@ impl KodaSession {
         // built and the agent is wrapped in `Arc`. Composing here picks up
         // both the initial-connect case and any mid-session `/mcp add`
         // hot-reloads automatically (#922).
-        self.wait_for_mcp_startup(turn_cancel.as_ref()).await;
+        // The turn's tools include every server's: wait for those still
+        // starting, as Codex's tool listing does. Each startup has its own
+        // time limit; stopping the turn stops the wait.
+        if let Some(mgr) = self.mcp() {
+            let stop = turn_cancel.clone().unwrap_or_else(|| self.cancel_token());
+            tokio::select! {
+                () = crate::mcp::McpManager::wait_for_startup(&mgr, None) => {}
+                () = stop.cancelled() => {}
+            }
+        }
         let TurnRequest {
             system_prompt,
             deferred_tools,

@@ -73,7 +73,24 @@ pub async fn handle_slash_command(
         }
 
         "/diff" => {
-            handle_diff_command(buffer, arg, pending_command);
+            match arg {
+                Some("review") => {
+                    let diff = get_git_diff();
+                    *pending_command = Some(format!(
+                        "Review these uncommitted changes. Point out bugs, \
+                         improvements, and concerns:\n\n```diff\n{diff}\n```"
+                    ));
+                }
+                Some("commit") => {
+                    let diff = get_git_diff();
+                    *pending_command = Some(format!(
+                        "Write a conventional commit message for these changes. \
+                         Use the format: type: description\n\nInclude a body with \
+                         bullet points for each logical change.\n\n```diff\n{diff}\n```"
+                    ));
+                }
+                _ => crate::tui_wizards::handle_diff(buffer),
+            }
             SlashAction::Continue
         }
 
@@ -97,7 +114,22 @@ pub async fn handle_slash_command(
         }
 
         "/focus" => {
-            handle_focus_command(buffer, arg, client).await;
+            // Claude Code's focus view: a finished turn as its prompt, one
+            // line and its answer. Kept for the next session too.
+            let on = match arg {
+                Some("on") => true,
+                Some("off") => false,
+                _ => !buffer.turns_folded(),
+            };
+            buffer.set_turns_folded(on);
+            let mode = on.then_some(koda_config::ViewMode::Focus);
+            crate::tui_context::settings::save_view_mode(client, mode).await;
+            let text = if on {
+                "Focus view on: a finished turn shows as one line between its prompt and answer. /focus again to turn it off."
+            } else {
+                "Focus view off."
+            };
+            tui_output::dim_msg(buffer, text.into());
             SlashAction::Continue
         }
 
@@ -123,7 +155,23 @@ pub async fn handle_slash_command(
         }
 
         "/resume" => {
-            handle_resume_command(buffer, session, client, arg, mode, renderer).await;
+            match arg {
+                Some(sub) if sub.starts_with("delete ") => {
+                    let id = sub.strip_prefix("delete ").unwrap().trim().to_string();
+                    handle_delete_session(buffer, session, client, &id).await;
+                }
+                Some(sub) if sub.starts_with("resume ") => {
+                    let id = sub.strip_prefix("resume ").unwrap().trim().to_string();
+                    handle_resume_session(buffer, session, client, &id, mode, renderer).await;
+                }
+                // Bare ID shorthand: /resume <hex-id>
+                Some(id)
+                    if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') =>
+                {
+                    handle_resume_session(buffer, session, client, id, mode, renderer).await;
+                }
+                _ => {} // no-op: session list is opened by the TUI context
+            }
             SlashAction::Continue
         }
 
@@ -159,82 +207,6 @@ pub async fn handle_slash_command(
             tui_output::warn_msg(buffer, format!("Unknown command: {cmd}. Try /help."));
             SlashAction::Continue
         }
-    }
-}
-
-/// `/diff`: show the diff, or have the model review or describe it.
-fn handle_diff_command(
-    buffer: &mut ScrollBuffer,
-    arg: Option<&str>,
-    pending_command: &mut Option<String>,
-) {
-    match arg {
-        Some("review") => {
-            let diff = get_git_diff();
-            *pending_command = Some(format!(
-                "Review these uncommitted changes. Point out bugs, \
-                 improvements, and concerns:\n\n```diff\n{diff}\n```"
-            ));
-        }
-        Some("commit") => {
-            let diff = get_git_diff();
-            *pending_command = Some(format!(
-                "Write a conventional commit message for these changes. \
-                 Use the format: type: description\n\nInclude a body with \
-                 bullet points for each logical change.\n\n```diff\n{diff}\n```"
-            ));
-        }
-        _ => crate::tui_wizards::handle_diff(buffer),
-    }
-}
-
-/// `/focus`: fold finished turns, as Claude Code's focus view.
-async fn handle_focus_command(
-    buffer: &mut ScrollBuffer,
-    arg: Option<&str>,
-    client: &koda_client::InProcessClient,
-) {
-    // Claude Code's focus view: a finished turn as its prompt, one
-    // line and its answer. Kept for the next session too.
-    let on = match arg {
-        Some("on") => true,
-        Some("off") => false,
-        _ => !buffer.turns_folded(),
-    };
-    buffer.set_turns_folded(on);
-    let mode = on.then_some(koda_config::ViewMode::Focus);
-    crate::tui_context::settings::save_view_mode(client, mode).await;
-    let text = if on {
-        "Focus view on: a finished turn shows as one line between its prompt and answer. /focus again to turn it off."
-    } else {
-        "Focus view off."
-    };
-    tui_output::dim_msg(buffer, text.into());
-}
-
-/// `/resume delete <id>`, `/resume resume <id>` or `/resume <id>`.
-async fn handle_resume_command(
-    buffer: &mut ScrollBuffer,
-    session: &mut TuiSession,
-    client: &koda_client::InProcessClient,
-    arg: Option<&str>,
-    mode: (&mut TrustMode, &SandboxState),
-    renderer: &mut TuiRenderer,
-) {
-    match arg {
-        Some(sub) if sub.starts_with("delete ") => {
-            let id = sub.strip_prefix("delete ").unwrap().trim().to_string();
-            handle_delete_session(buffer, session, client, &id).await;
-        }
-        Some(sub) if sub.starts_with("resume ") => {
-            let id = sub.strip_prefix("resume ").unwrap().trim().to_string();
-            handle_resume_session(buffer, session, client, &id, mode, renderer).await;
-        }
-        // Bare ID shorthand: /resume <hex-id>
-        Some(id) if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => {
-            handle_resume_session(buffer, session, client, id, mode, renderer).await;
-        }
-        _ => {} // no-op: session list is opened by the TUI context
     }
 }
 

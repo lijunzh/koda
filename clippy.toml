@@ -1,0 +1,2 @@
+# Function length, in code lines (clippy's `too_many_lines`; its default is 100).
+too-many-lines-threshold = 150

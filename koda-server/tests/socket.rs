@@ -2681,6 +2681,10 @@ fn refusal(error: Value) -> (i64, String) {
 /// `session/unarchive`, which answers with the session, tells every
 /// connection, and doesn't open it: the next `session/resume` does.
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in order: archive, list, read, fork, unarchive, resume"
+)]
 async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
     use koda_state::session_store::{SessionOrigin, SessionStore, source};
     let server = model(vec![text("Kept.")]).await;

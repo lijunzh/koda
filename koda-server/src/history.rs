@@ -452,141 +452,135 @@ async fn rebuild(db: &dyn SessionStore, session_id: &str) -> Result<Vec<Turn>> {
 }
 
 fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>>) -> Vec<Turn> {
-    let mut rebuild = Rebuild::default();
-    for msg in messages {
-        match msg.role {
-            // The system prompt and compaction summaries.
-            Role::System => {}
-            Role::User => rebuild.user_row(msg),
-            Role::Assistant => rebuild.assistant_row(msg),
-            Role::Tool => rebuild.tool_row(msg, progress),
-        }
-    }
-    rebuild.finish()
-}
-
-/// The turns [`rebuild_from`] has made so far, and what it needs to read on.
-#[derive(Default)]
-struct Rebuild {
-    turns: Vec<Turn>,
-    /// Calls started and not yet completed, by id: name and arguments.
-    open: HashMap<String, (String, Value)>,
-    /// Whether the last row leaves a turn mid-way: a user row then is
-    /// steering text, not a new prompt.
-    mid_turn: bool,
-}
-
-impl Rebuild {
-    fn push(&mut self, item: Item) {
-        if let Some(turn) = self.turns.last_mut() {
+    let mut turns: Vec<Turn> = Vec::new();
+    let push = |turns: &mut Vec<Turn>, item: Item| {
+        if let Some(turn) = turns.last_mut() {
             turn.items.push(TurnItem {
                 item,
                 started_at_ms: None,
                 completed_at_ms: None,
             });
         }
-    }
+    };
+    // Calls started and not yet completed, by id: name and arguments.
+    let mut open: HashMap<String, (String, Value)> = HashMap::new();
+    // Whether the last row leaves a turn mid-way: a user row then is
+    // steering text, not a new prompt.
+    let mut mid_turn = false;
 
-    fn user_row(&mut self, msg: &Message) {
-        if msg.tool_call_id.is_some() {
-            return;
+    for msg in messages {
+        match msg.role {
+            // The system prompt and compaction summaries.
+            Role::System => {}
+            Role::User => {
+                if msg.tool_call_id.is_some() {
+                    continue;
+                }
+                if !mid_turn || turns.is_empty() {
+                    turns.push(Turn {
+                        id: format!("turn-m{}", msg.id),
+                        status: TurnStatus::Completed,
+                        error: None,
+                        usage: None,
+                        duration_ms: None,
+                        started_at: None,
+                        completed_at: None,
+                        items: Vec::new(),
+                    });
+                }
+                push(
+                    &mut turns,
+                    Item::UserMessage {
+                        id: format!("user-m{}", msg.id),
+                        content: vec![koda_protocol::turn::UserInput::text(
+                            msg.content.clone().unwrap_or_default(),
+                        )],
+                        client_user_message_ids: Vec::new(),
+                    },
+                );
+                mid_turn = false;
+            }
+            Role::Assistant => {
+                if let Some(thinking) = msg.thinking_content.as_deref()
+                    && !thinking.is_empty()
+                {
+                    push(
+                        &mut turns,
+                        Item::Reasoning {
+                            id: format!("reasoning-m{}", msg.id),
+                            text: thinking.to_string(),
+                        },
+                    );
+                }
+                if let Some(text) = msg.content.as_deref()
+                    && !text.is_empty()
+                {
+                    push(
+                        &mut turns,
+                        Item::AgentMessage {
+                            id: format!("message-m{}", msg.id),
+                            text: text.to_string(),
+                            phase: None,
+                        },
+                    );
+                }
+                let calls: Vec<ToolCall> = msg
+                    .tool_calls
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .unwrap_or_default();
+                mid_turn = !calls.is_empty();
+                for call in calls {
+                    let arguments = serde_json::from_str(&call.arguments).unwrap_or_default();
+                    open.insert(call.id, (call.function_name, arguments));
+                }
+            }
+            Role::Tool => {
+                mid_turn = true;
+                let Some(id) = msg.tool_call_id.clone() else {
+                    continue;
+                };
+                let (tool, arguments) = open.remove(&id).unwrap_or_default();
+                let output = msg.content.clone().unwrap_or_default();
+                push(
+                    &mut turns,
+                    Item::ToolCall {
+                        status: status_of(&output),
+                        progress: progress.remove(&id).unwrap_or_default(),
+                        id,
+                        // Known from the tool's name, unlike its effect.
+                        kind: Some(koda_protocol::item::ToolKind::of(&tool)),
+                        // Read from the command, as it was live.
+                        command_actions: crate::events::command_actions(&tool, &arguments),
+                        title: crate::tool_summary::title(&tool, &arguments),
+                        tool,
+                        arguments,
+                        // Not stored with sessions from before turns were.
+                        effect: None,
+                        output: Some(output),
+                        detail: None,
+                        changes: Vec::new(),
+                        exit_code: None,
+                        duration_ms: None,
+                        receiver_session_ids: Vec::new(),
+                    },
+                );
+            }
         }
-        if !self.mid_turn || self.turns.is_empty() {
-            self.turns.push(Turn {
-                id: format!("turn-m{}", msg.id),
-                status: TurnStatus::Completed,
-                error: None,
-                usage: None,
-                duration_ms: None,
-                started_at: None,
-                completed_at: None,
-                items: Vec::new(),
-            });
-        }
-        self.push(Item::UserMessage {
-            id: format!("user-m{}", msg.id),
-            content: vec![koda_protocol::turn::UserInput::text(
-                msg.content.clone().unwrap_or_default(),
-            )],
-            client_user_message_ids: Vec::new(),
-        });
-        self.mid_turn = false;
     }
-
-    fn assistant_row(&mut self, msg: &Message) {
-        if let Some(thinking) = msg.thinking_content.as_deref()
-            && !thinking.is_empty()
-        {
-            self.push(Item::Reasoning {
-                id: format!("reasoning-m{}", msg.id),
-                text: thinking.to_string(),
-            });
-        }
-        if let Some(text) = msg.content.as_deref()
-            && !text.is_empty()
-        {
-            self.push(Item::AgentMessage {
-                id: format!("message-m{}", msg.id),
-                text: text.to_string(),
-                phase: None,
-            });
-        }
-        let calls: Vec<ToolCall> = msg
-            .tool_calls
-            .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
-        self.mid_turn = !calls.is_empty();
-        for call in calls {
-            let arguments = serde_json::from_str(&call.arguments).unwrap_or_default();
-            self.open.insert(call.id, (call.function_name, arguments));
-        }
+    // A turn left mid-way, or one whose question has no reply yet: the host
+    // stopped before the model answered, as when it's killed in the middle
+    // of a turn before the turn's own records were stored.
+    if let Some(last) = turns.last_mut()
+        && (mid_turn
+            || matches!(
+                last.items.last().map(|i| &i.item),
+                Some(Item::UserMessage { .. })
+            ))
+    {
+        last.status = TurnStatus::Interrupted;
     }
-
-    fn tool_row(&mut self, msg: &Message, progress: &mut HashMap<String, Vec<String>>) {
-        self.mid_turn = true;
-        let Some(id) = msg.tool_call_id.clone() else {
-            return;
-        };
-        let (tool, arguments) = self.open.remove(&id).unwrap_or_default();
-        let output = msg.content.clone().unwrap_or_default();
-        self.push(Item::ToolCall {
-            status: status_of(&output),
-            progress: progress.remove(&id).unwrap_or_default(),
-            id,
-            // Known from the tool's name, unlike its effect.
-            kind: Some(koda_protocol::item::ToolKind::of(&tool)),
-            // Read from the command, as it was live.
-            command_actions: crate::events::command_actions(&tool, &arguments),
-            title: crate::tool_summary::title(&tool, &arguments),
-            tool,
-            arguments,
-            // Not stored with sessions from before turns were.
-            effect: None,
-            output: Some(output),
-            detail: None,
-            changes: Vec::new(),
-            exit_code: None,
-            duration_ms: None,
-            receiver_session_ids: Vec::new(),
-        });
-    }
-
-    fn finish(mut self) -> Vec<Turn> {
-        // A turn left mid-way, or one whose question has no reply yet: the host
-        // stopped before the model answered, as when it's killed in the middle
-        // of a turn before the turn's own records were stored.
-        if let Some(last) = self.turns.last_mut()
-            && (self.mid_turn
-                || matches!(
-                    last.items.last().map(|i| &i.item),
-                    Some(Item::UserMessage { .. })
-                ))
-        {
-            last.status = TurnStatus::Interrupted;
-        }
-        self.turns
-    }
+    turns
 }
 
 /// The notices stored for each call. A sub-agent's stored trace also names

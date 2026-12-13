@@ -1424,23 +1424,43 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
     while i < chars.len() {
         let (b, c) = chars[i];
         if in_sq && in_ansi_c && c == '\\' {
-            push_lexed(&mut out, &chars[i..chars.len().min(i + 2)], Lex::Quoted);
+            out.extend(
+                chars[i..chars.len().min(i + 2)]
+                    .iter()
+                    .map(|&(b, c)| (b, c, Lex::Quoted)),
+            );
             i += 2;
             continue;
         }
         if in_sq {
-            out.push((b, c, quoted_kind(c, '\'', &mut in_sq)));
+            let kind = if c == '\'' {
+                in_sq = false;
+                Lex::Code
+            } else {
+                Lex::Quoted
+            };
+            out.push((b, c, kind));
             i += 1;
             continue;
         }
         if c == '\\' {
             // Escapes the next character, including a newline (continuation).
-            push_lexed(&mut out, &chars[i..chars.len().min(i + 2)], Lex::Escaped);
+            out.extend(
+                chars[i..chars.len().min(i + 2)]
+                    .iter()
+                    .map(|&(b, c)| (b, c, Lex::Escaped)),
+            );
             i += 2;
             continue;
         }
         if in_dq {
-            out.push((b, c, quoted_kind(c, '"', &mut in_dq)));
+            let kind = if c == '"' {
+                in_dq = false;
+                Lex::Code
+            } else {
+                Lex::Quoted
+            };
+            out.push((b, c, kind));
             i += 1;
             continue;
         }
@@ -1450,19 +1470,26 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
                 in_ansi_c = matches!(out.last(), Some((_, '$', Lex::Code)));
             }
             '"' => in_dq = true,
-            '#' if comment_can_start(&out) => {
-                i = push_comment(&mut out, &chars, i);
+            '#' if match out.last() {
+                None | Some((_, _, Lex::Heredoc)) => true,
+                Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
+            } =>
+            {
+                while i < chars.len() && chars[i].1 != '\n' {
+                    out.push((chars[i].0, chars[i].1, Lex::Comment));
+                    i += 1;
+                }
                 continue;
             }
             '(' if chars.get(i + 1).is_some_and(|&(_, n)| n == '(') => {
                 arithmetic += 1;
-                push_lexed(&mut out, &chars[i..i + 2], Lex::Code);
+                out.extend(chars[i..i + 2].iter().map(|&(b, c)| (b, c, Lex::Code)));
                 i += 2;
                 continue;
             }
             ')' if arithmetic > 0 && chars.get(i + 1).is_some_and(|&(_, n)| n == ')') => {
                 arithmetic -= 1;
-                push_lexed(&mut out, &chars[i..i + 2], Lex::Code);
+                out.extend(chars[i..i + 2].iter().map(|&(b, c)| (b, c, Lex::Code)));
                 i += 2;
                 continue;
             }
@@ -1482,21 +1509,48 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             '<' if chars.get(i + 1).is_some_and(|&(_, n)| n == '<') => {
                 // Herestring `<<<`: step past all three so the trailing
                 // `<<` isn't read as a heredoc.
-                push_lexed(&mut out, &chars[i..i + 3], Lex::Code);
+                out.extend(chars[i..i + 3].iter().map(|&(b, c)| (b, c, Lex::Code)));
                 i += 3;
                 continue;
             }
             '\n' if !pending_heredocs.is_empty() => {
                 out.push((b, c, Lex::Code));
                 i += 1;
-                i = read_heredoc_bodies(
-                    command,
-                    &chars,
-                    i,
-                    pending_heredocs.drain(..),
-                    &mut out,
-                    &mut heredocs,
-                );
+                // The bodies follow in order, each ending at a line that is
+                // exactly its delimiter (or at the end of the command).
+                for (delimiter, strip_tabs, quoted) in pending_heredocs.drain(..) {
+                    let at = |k: usize| chars.get(k).map_or(command.len(), |&(b, _)| b);
+                    let mut heredoc = Heredoc {
+                        body: at(i)..command.len(),
+                        quoted,
+                        terminated: false,
+                    };
+                    while i < chars.len() {
+                        let line_start = i;
+                        while i < chars.len() && chars[i].1 != '\n' {
+                            i += 1;
+                        }
+                        let line: String = chars[line_start..i].iter().map(|&(_, c)| c).collect();
+                        i = chars.len().min(i + 1);
+                        out.extend(
+                            chars[line_start..i]
+                                .iter()
+                                .map(|&(b, c)| (b, c, Lex::Heredoc)),
+                        );
+                        let line = line.strip_suffix('\r').unwrap_or(&line);
+                        let line = if strip_tabs {
+                            line.trim_start_matches('\t')
+                        } else {
+                            line
+                        };
+                        if line == delimiter {
+                            heredoc.body.end = at(line_start);
+                            heredoc.terminated = true;
+                            break;
+                        }
+                    }
+                    heredocs.push(heredoc);
+                }
                 continue;
             }
             _ => {}
@@ -1505,86 +1559,6 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
         i += 1;
     }
     (out, heredocs)
-}
-
-/// The class of `c` inside a quote closed by `close`; the closing quote is
-/// code and ends the quote by clearing `open`.
-fn quoted_kind(c: char, close: char, open: &mut bool) -> Lex {
-    if c == close {
-        *open = false;
-        Lex::Code
-    } else {
-        Lex::Quoted
-    }
-}
-
-/// An unquoted `#` after `out` starts a comment: at the start, after a
-/// heredoc body, or after a word break.
-fn comment_can_start(out: &[(usize, char, Lex)]) -> bool {
-    match out.last() {
-        None | Some((_, _, Lex::Heredoc)) => true,
-        Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
-    }
-}
-
-/// Classify the comment that starts at char index `i` as `Lex::Comment`, up
-/// to but not including the newline. Returns the index after it.
-fn push_comment(out: &mut Vec<(usize, char, Lex)>, chars: &[(usize, char)], mut i: usize) -> usize {
-    while i < chars.len() && chars[i].1 != '\n' {
-        out.push((chars[i].0, chars[i].1, Lex::Comment));
-        i += 1;
-    }
-    i
-}
-
-/// Append `run` to `out`, every char classified as `kind`.
-fn push_lexed(out: &mut Vec<(usize, char, Lex)>, run: &[(usize, char)], kind: Lex) {
-    out.extend(run.iter().map(|&(b, c)| (b, c, kind)));
-}
-
-/// Read the bodies of the heredocs opened on the line that ended just before
-/// char index `i`, marking them in `out` and recording each in `heredocs`.
-/// Returns the index after the last body.
-fn read_heredoc_bodies(
-    command: &str,
-    chars: &[(usize, char)],
-    mut i: usize,
-    pending: impl Iterator<Item = (String, bool, bool)>,
-    out: &mut Vec<(usize, char, Lex)>,
-    heredocs: &mut Vec<Heredoc>,
-) -> usize {
-    // The bodies follow in order, each ending at a line that is exactly its
-    // delimiter (or at the end of the command).
-    for (delimiter, strip_tabs, quoted) in pending {
-        let at = |k: usize| chars.get(k).map_or(command.len(), |&(b, _)| b);
-        let mut heredoc = Heredoc {
-            body: at(i)..command.len(),
-            quoted,
-            terminated: false,
-        };
-        while i < chars.len() {
-            let line_start = i;
-            while i < chars.len() && chars[i].1 != '\n' {
-                i += 1;
-            }
-            let line: String = chars[line_start..i].iter().map(|&(_, c)| c).collect();
-            i = chars.len().min(i + 1);
-            push_lexed(out, &chars[line_start..i], Lex::Heredoc);
-            let line = line.strip_suffix('\r').unwrap_or(&line);
-            let line = if strip_tabs {
-                line.trim_start_matches('\t')
-            } else {
-                line
-            };
-            if line == delimiter {
-                heredoc.body.end = at(line_start);
-                heredoc.terminated = true;
-                break;
-            }
-        }
-        heredocs.push(heredoc);
-    }
-    i
 }
 
 /// Parse the delimiter word after `<<`: `EOF`, `-EOF`, `'EOF'`, `"EOF"`,

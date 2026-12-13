@@ -271,9 +271,6 @@ pub(crate) fn spawn(args: HostArgs) -> (mpsc::Sender<HostCommand>, JoinHandle<()
     (tx, tokio::spawn(run(host, rx, ended_rx)))
 }
 
-/// A request no step has answered yet, with the way to answer it.
-type Unanswered = (ClientRequest, oneshot::Sender<Answer>);
-
 struct Host {
     /// The host itself, for what it hands a session that outlives the
     /// request that opened it ([`session_archive::HostArchive`]).
@@ -502,6 +499,10 @@ impl Host {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each request the host answers; the match is exhaustive, so a new request doesn't compile until it has an arm"
+    )]
     async fn handle(
         &self,
         request: rpc::Request,
@@ -515,9 +516,43 @@ impl Host {
                 return;
             }
         };
-        let request = match request {
+        let (session_id, command) = match request {
             ClientRequest::Initialize { params, .. } => {
-                self.initialize_and_warn(params.client_info, reply);
+                let answer = self.initialize(params.client_info);
+                let initialized = answer.is_ok();
+                let _ = reply.send(answer);
+                // After the answer, as Codex sends its config warnings.
+                if initialized {
+                    let warnings = std::mem::take(
+                        &mut *self
+                            .config_warnings
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner),
+                    );
+                    for warning in warnings {
+                        let _ = self.context.events.send(Outgoing::Notification(
+                            koda_protocol::ServerNotification::ConfigWarning(warning),
+                        ));
+                    }
+                    // A Claude model Anthropic has released that this Koda
+                    // doesn't support yet, said once, when the Models API
+                    // answers (it needs a key; without one, nothing).
+                    let events = self.context.events.clone();
+                    tokio::spawn(async move {
+                        if let Some(ids) = koda_core::model_alias::ensure_live_claude_ids().await {
+                            for message in koda_core::model_alias::new_model_notices(ids) {
+                                let _ = events.send(Outgoing::Notification(
+                                    koda_protocol::ServerNotification::Warning(
+                                        koda_protocol::server::WarningNotification {
+                                            session_id: None,
+                                            message,
+                                        },
+                                    ),
+                                ));
+                            }
+                        }
+                    });
+                }
                 return;
             }
             _ if self.client.get().is_none() => {
@@ -537,53 +572,90 @@ impl Host {
                 );
                 return;
             }
+            // Codex's `thread/resume`: the stored session, with its turns.
+            // One the server has open is joined before it gets here.
             ClientRequest::SessionResume { params, .. } => {
-                self.resume_session(params, reply, client).await;
+                let origin = self.origin(client.as_deref(), false);
+                let koda_protocol::session::SessionResumeParams {
+                    session_id,
+                    approval_policy,
+                    model_provider,
+                    base_url,
+                    model,
+                    cwd,
+                    config,
+                } = params;
+                if let Err(archived) = self.refuse_archived(&session_id).await {
+                    let _ = reply.send(Err(archived));
+                    return;
+                }
+                if let Err(owned) = self.refuse_sub_agent(&session_id).await {
+                    let _ = reply.send(Err(owned));
+                    return;
+                }
+                // Without a folder, the session's own, as Codex's
+                // `thread/resume` falls back to the thread's stored cwd: a
+                // client that resumes by id (the desktop app) gets the
+                // session where it was, not the server's folder.
+                let cwd = match cwd {
+                    Some(cwd) => Some(cwd),
+                    None => match self.stored_folder(&session_id).await {
+                        Ok(folder) => folder,
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                            return;
+                        }
+                    },
+                };
+                let start = SessionStartParams {
+                    approval_policy,
+                    model_provider,
+                    base_url,
+                    model,
+                    cwd,
+                    config,
+                    ephemeral: None,
+                    worktree: None,
+                };
+                let resumed = self
+                    .start_session(Some(session_id), start, origin)
+                    .await
+                    .map(|started| koda_protocol::session::SessionResumeResponse {
+                        session: started.session,
+                    });
+                let _ = reply.send(resumed.and_then(to_json));
                 return;
             }
-            other => other,
-        };
-        let Some((request, reply)) = self.answer_settings_request(request, reply).await else {
-            return;
-        };
-        let Some((request, reply)) = self.answer_environment_request(request, reply).await else {
-            return;
-        };
-        let Some((request, reply)) = self.answer_connection_request(request, reply).await else {
-            return;
-        };
-        let Some((request, reply)) = self
-            .answer_stored_session_request(request, reply, client.as_deref())
-            .await
-        else {
-            return;
-        };
-        let Some((session_id, command)) = Self::session_command(request, reply) else {
-            return;
-        };
-        self.to_session(&session_id, command).await;
-    }
-
-    /// Answer a request about models, keys, config or MCP servers; any other is handed back.
-    async fn answer_settings_request(
-        &self,
-        request: ClientRequest,
-        reply: oneshot::Sender<Answer>,
-    ) -> Option<Unanswered> {
-        match request {
             ClientRequest::ModelList { params, .. } => {
                 let answer = crate::settings::list_models(&self.context.config, params).await;
                 let _ = reply.send(answer.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::ConfigRead { params, .. } => {
                 let read = crate::config_file::read(&self.context.config_file, &params);
                 let _ = reply.send(read.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::ConfigBatchWrite { params, .. } => {
-                self.batch_write_config(params, reply).await;
-                None
+                let limit_written = params
+                    .edits
+                    .iter()
+                    .any(|edit| edit.key_path == "model_auto_compact_token_limit");
+                let written = crate::config_file::write(&self.context.config_file, params);
+                // The auto-compact limit holds for open sessions too, as the
+                // app's Context card sets it: now when idle, else once the
+                // turn has ended.
+                if written.is_ok()
+                    && limit_written
+                    && let Ok(loaded) = crate::config_file::load(&self.context.config_file)
+                {
+                    let limit = crate::config_file::auto_compact_limit(&loaded.config);
+                    for session in self.sessions.lock().await.values() {
+                        let _ = session.send(SessionCommand::AutoCompactLimit { limit });
+                    }
+                }
+                let _ = reply.send(written.and_then(to_json));
+                return;
             }
             ClientRequest::ModelProviderApiKeySet { params, .. } => {
                 let set = crate::settings::set_api_key(
@@ -596,7 +668,7 @@ impl Host {
                     reply.send(set.and_then(|()| {
                         to_json(koda_protocol::config::ModelProviderApiKeyResponse {})
                     }));
-                None
+                return;
             }
             ClientRequest::ModelProviderApiKeyRemove { params, .. } => {
                 let removed =
@@ -605,11 +677,11 @@ impl Host {
                     reply.send(removed.and_then(|()| {
                         to_json(koda_protocol::config::ModelProviderApiKeyResponse {})
                     }));
-                None
+                return;
             }
             ClientRequest::WebSearchApiKeyRead { .. } => {
                 let _ = reply.send(to_json(crate::settings::web_search_key()));
-                None
+                return;
             }
             ClientRequest::WebSearchApiKeySet { params, .. } => {
                 let set =
@@ -617,7 +689,7 @@ impl Host {
                 let _ = reply.send(
                     set.and_then(|()| to_json(koda_protocol::config::WebSearchApiKeyResponse {})),
                 );
-                None
+                return;
             }
             ClientRequest::WebSearchApiKeyRemove { .. } => {
                 let removed = crate::settings::remove_web_search_key(&self.context.db).await;
@@ -625,19 +697,68 @@ impl Host {
                     removed
                         .and_then(|()| to_json(koda_protocol::config::WebSearchApiKeyResponse {})),
                 );
-                None
+                return;
             }
             ClientRequest::McpServerStatusList { params, .. } => {
                 let _ = reply.send(self.mcp_status(params).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::McpServerRefresh { .. } => {
-                self.refresh_mcp(reply).await;
-                None
+                // Each open session takes the stored servers now when idle,
+                // or once its turn has ended. Answered once the idle ones
+                // have, so a list that follows shows the change.
+                let mut taken = Vec::new();
+                for session in self.sessions.lock().await.values() {
+                    let (done, rx) = oneshot::channel();
+                    if session.send(SessionCommand::ReloadMcp { done }).is_ok() {
+                        taken.push(rx);
+                    }
+                }
+                for rx in taken {
+                    let _ = tokio::time::timeout(SESSION_STOP, rx).await;
+                }
+                let _ = reply.send(to_json(koda_protocol::mcp::McpServerRefreshResponse {}));
+                return;
             }
             ClientRequest::McpServerOauthLogin { params, .. } => {
-                self.oauth_login(params, reply).await;
-                None
+                let login =
+                    crate::mcp::oauth_login(&self.context.config_file, &params.name, params.scopes)
+                        .await;
+                let login = match login {
+                    Ok(login) => login,
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = reply.send(to_json(koda_protocol::mcp::McpServerOauthLoginResponse {
+                    authorization_url: login.authorization_url.clone(),
+                }));
+                // The browser comes back later: then the tokens are stored,
+                // the client is told, and open sessions reconnect.
+                let events = self.context.events.clone();
+                let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
+                let name = params.name;
+                tokio::spawn(async move {
+                    let result = login.wait().await;
+                    let success = result.is_ok();
+                    let _ = events.send(Outgoing::Notification(
+                        koda_protocol::ServerNotification::McpServerOauthLoginCompleted(
+                            koda_protocol::mcp::McpServerOauthLoginCompletedNotification {
+                                name,
+                                success,
+                                error: result.err().map(|e| format!("{e:#}")),
+                            },
+                        ),
+                    ));
+                    if success {
+                        for session in sessions {
+                            let (done, _rx) = oneshot::channel();
+                            let _ = session.send(SessionCommand::ReloadMcp { done });
+                        }
+                    }
+                });
+                return;
             }
             ClientRequest::McpServerOauthLogout { params, .. } => {
                 let removed = koda_core::mcp::oauth::logout(&params.name)
@@ -645,58 +766,47 @@ impl Host {
                 let _ = reply.send(removed.and_then(|removed| {
                     to_json(koda_protocol::mcp::McpServerOauthLogoutResponse { removed })
                 }));
-                None
+                return;
             }
             ClientRequest::ModelProviderList { .. } => {
                 let _ = reply.send(to_json(crate::settings::list_providers(
                     &self.context.config,
                 )));
-                None
+                return;
             }
-            other => Some((other, reply)),
-        }
-    }
-
-    /// Answer a request about background work, skills or git; any other is handed back.
-    async fn answer_environment_request(
-        &self,
-        request: ClientRequest,
-        reply: oneshot::Sender<Answer>,
-    ) -> Option<Unanswered> {
-        match request {
             ClientRequest::SessionBackgroundTerminalsList { params, .. } => {
                 let listed = self
                     .agent(&params.session_id)
                     .map(|agent| crate::background::list(&agent));
                 let _ = reply.send(listed.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionBackgroundTerminalsTerminate { params, .. } => {
                 let stopped = self
                     .agent(&params.session_id)
                     .and_then(|agent| crate::background::terminate(&agent, &params.process_id));
                 let _ = reply.send(stopped.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionBackgroundTerminalsClean { params, .. } => {
                 let cleaned = self
                     .agent(&params.session_id)
                     .map(|agent| crate::background::clean(&agent));
                 let _ = reply.send(cleaned.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::AgentList { params, .. } => {
                 let listed = self
                     .agent(&params.session_id)
                     .map(|agent| crate::background::list_agents(&agent));
                 let _ = reply.send(listed.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SkillsList { params, .. } => {
                 let listed =
                     crate::skills::list(params, &self.context.project_root, self.koda_home());
                 let _ = reply.send(to_json(listed));
-                None
+                return;
             }
             ClientRequest::GitDiffToRemote { params, .. } => {
                 // git can take a while on a large tree: answered from a task
@@ -705,19 +815,8 @@ impl Host {
                     let answer = git_diff_to_remote(params).await;
                     let _ = reply.send(answer.and_then(to_json));
                 });
-                None
+                return;
             }
-            other => Some((other, reply)),
-        }
-    }
-
-    /// Answer a request for the client's own files and processes, or for a sub-agent; any other is handed back.
-    async fn answer_connection_request(
-        &self,
-        request: ClientRequest,
-        reply: oneshot::Sender<Answer>,
-    ) -> Option<Unanswered> {
-        match request {
             // A connection's own processes: the shared server serves them
             // on each connection (`socket.rs`); a host in the client's
             // process has none.
@@ -729,7 +828,7 @@ impl Host {
                     codes::INVALID_REQUEST,
                     "command/exec needs Koda's shared server (koda serve)",
                 )));
-                None
+                return;
             }
             // Watches are a connection's too (`fs_watch.rs`).
             ClientRequest::FsWatch { .. } | ClientRequest::FsUnwatch { .. } => {
@@ -737,7 +836,7 @@ impl Host {
                     codes::INVALID_REQUEST,
                     "fs/watch needs Koda's shared server (koda serve)",
                 )));
-                None
+                return;
             }
             // The client's own file operations, as Codex's `fs/*`: answered
             // from a task, so a slow disk keeps no other request waiting.
@@ -749,7 +848,7 @@ impl Host {
                             .and_then(to_json),
                     );
                 });
-                None
+                return;
             }
             ClientRequest::FsWriteFile { params, .. } => {
                 tokio::spawn(async move {
@@ -759,7 +858,7 @@ impl Host {
                             .and_then(to_json),
                     );
                 });
-                None
+                return;
             }
             ClientRequest::FsReadDirectory { params, .. } => {
                 tokio::spawn(async move {
@@ -769,7 +868,7 @@ impl Host {
                             .and_then(to_json),
                     );
                 });
-                None
+                return;
             }
             ClientRequest::FsGetMetadata { params, .. } => {
                 tokio::spawn(async move {
@@ -779,49 +878,21 @@ impl Host {
                             .and_then(to_json),
                     );
                 });
-                None
+                return;
             }
             ClientRequest::FuzzyFileSearch { params, .. } => {
                 let found =
                     crate::fuzzy_file_search::fuzzy_file_search(&self.searches, params).await;
                 let _ = reply.send(found.and_then(to_json));
-                None
+                return;
             }
-            // A sub-agent's session isn't open here: its run goes on in the
-            // session that started it, which hands it the text or stops it,
-            // as Codex's `turn/steer` and `turn/interrupt` reach a child
-            // thread.
-            ClientRequest::TurnSteer { params, .. } if !self.is_open(&params.session_id) => {
-                let _ = reply.send(self.steer_sub_agent(params).await.and_then(to_json));
-                None
-            }
-            ClientRequest::TurnInterrupt { params, .. } if !self.is_open(&params.session_id) => {
-                let _ = reply.send(
-                    self.stop_sub_agent(&params.session_id)
-                        .await
-                        .and_then(to_json),
-                );
-                None
-            }
-            other => Some((other, reply)),
-        }
-    }
-
-    /// Answer a request about stored sessions; any other is handed back.
-    async fn answer_stored_session_request(
-        &self,
-        request: ClientRequest,
-        reply: oneshot::Sender<Answer>,
-        client: Option<&str>,
-    ) -> Option<Unanswered> {
-        match request {
             ClientRequest::SessionList { params, .. } => {
                 let _ = reply.send(self.list_sessions(params).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionSearch { params, .. } => {
                 let _ = reply.send(self.search_sessions(params).await.and_then(to_json));
-                None
+                return;
             }
             // The shared server on a socket answers this itself. What
             // reaches the host is `koda serve --stdio`, which has one client
@@ -835,20 +906,20 @@ impl Host {
                      its client"
                         .to_string(),
                 )));
-                None
+                return;
             }
             ClientRequest::FeedbackSave { params, .. } => {
                 let saved = crate::feedback::save(&self.context.db, params).await;
                 let _ = reply.send(saved.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionRead { params, .. } => {
                 let _ = reply.send(self.read_session(params).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionTurnsList { params, .. } => {
                 let _ = reply.send(self.list_turns(params).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionDelete { params, .. } => {
                 let _ = reply.send(
@@ -856,7 +927,7 @@ impl Host {
                         .await
                         .and_then(to_json),
                 );
-                None
+                return;
             }
             ClientRequest::SessionArchive { params, .. } => {
                 let archived = self
@@ -868,7 +939,7 @@ impl Host {
                 self.answer_then_tell(reply, archived, |session_id| {
                     ServerNotification::SessionArchived(SessionArchivedNotification { session_id })
                 });
-                None
+                return;
             }
             ClientRequest::SessionUnarchive { params, .. } => {
                 let restored = self.unarchive_session(params.session_id).await;
@@ -877,32 +948,38 @@ impl Host {
                         session_id,
                     })
                 });
-                None
+                return;
             }
             ClientRequest::SessionNameSet { params, .. } => {
                 let _ = reply.send(self.set_name(params).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionFork { params, .. } => {
-                let origin = self.origin(client, params.ephemeral);
+                let origin = self.origin(client.as_deref(), params.ephemeral);
                 let _ = reply.send(self.fork_session(params, origin).await.and_then(to_json));
-                None
+                return;
             }
             ClientRequest::SessionUnsubscribe { params, .. } => {
                 let status = self.unsubscribe(&params.session_id).await;
                 let _ = reply.send(to_json(SessionUnsubscribeResponse { status }));
-                None
+                return;
             }
-            other => Some((other, reply)),
-        }
-    }
-
-    /// The session a request is for, and the command that carries it there.
-    fn session_command(
-        request: ClientRequest,
-        reply: oneshot::Sender<Answer>,
-    ) -> Option<(String, SessionCommand)> {
-        Some(match request {
+            // A sub-agent's session isn't open here: its run goes on in the
+            // session that started it, which hands it the text or stops it,
+            // as Codex's `turn/steer` and `turn/interrupt` reach a child
+            // thread.
+            ClientRequest::TurnSteer { params, .. } if !self.is_open(&params.session_id) => {
+                let _ = reply.send(self.steer_sub_agent(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::TurnInterrupt { params, .. } if !self.is_open(&params.session_id) => {
+                let _ = reply.send(
+                    self.stop_sub_agent(&params.session_id)
+                        .await
+                        .and_then(to_json),
+                );
+                return;
+            }
             // The session's task answers these, a turn's start before its
             // first notification and an interrupt once the turn has stopped.
             ClientRequest::TurnStart { params, .. } => (
@@ -963,202 +1040,8 @@ impl Host {
                     reply,
                 },
             ),
-            other => {
-                let _ = reply.send(Err(invalid(format!(
-                    "{} isn't a request for a session",
-                    other.method()
-                ))));
-                return None;
-            }
-        })
-    }
-
-    /// `initialize`, then the config warnings and the model notice: after
-    /// the answer, as Codex sends its config warnings.
-    fn initialize_and_warn(&self, client_info: ClientInfo, reply: oneshot::Sender<Answer>) {
-        let answer = self.initialize(client_info);
-        let initialized = answer.is_ok();
-        let _ = reply.send(answer);
-        // After the answer, as Codex sends its config warnings.
-        if initialized {
-            let warnings = std::mem::take(
-                &mut *self
-                    .config_warnings
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
-            for warning in warnings {
-                let _ = self.context.events.send(Outgoing::Notification(
-                    koda_protocol::ServerNotification::ConfigWarning(warning),
-                ));
-            }
-            // A Claude model Anthropic has released that this Koda
-            // doesn't support yet, said once, when the Models API
-            // answers (it needs a key; without one, nothing).
-            let events = self.context.events.clone();
-            tokio::spawn(async move {
-                if let Some(ids) = koda_core::model_alias::ensure_live_claude_ids().await {
-                    for message in koda_core::model_alias::new_model_notices(ids) {
-                        let _ = events.send(Outgoing::Notification(
-                            koda_protocol::ServerNotification::Warning(
-                                koda_protocol::server::WarningNotification {
-                                    session_id: None,
-                                    message,
-                                },
-                            ),
-                        ));
-                    }
-                }
-            });
-        }
-    }
-
-    /// `session/resume`: the stored session, with its turns.
-    async fn resume_session(
-        &self,
-        params: koda_protocol::session::SessionResumeParams,
-        reply: oneshot::Sender<Answer>,
-        client: Option<Arc<str>>,
-    ) {
-        let origin = self.origin(client.as_deref(), false);
-        let koda_protocol::session::SessionResumeParams {
-            session_id,
-            approval_policy,
-            model_provider,
-            base_url,
-            model,
-            cwd,
-            config,
-        } = params;
-        if let Err(archived) = self.refuse_archived(&session_id).await {
-            let _ = reply.send(Err(archived));
-            return;
-        }
-        if let Err(owned) = self.refuse_sub_agent(&session_id).await {
-            let _ = reply.send(Err(owned));
-            return;
-        }
-        // Without a folder, the session's own, as Codex's
-        // `thread/resume` falls back to the thread's stored cwd: a
-        // client that resumes by id (the desktop app) gets the
-        // session where it was, not the server's folder.
-        let cwd = match cwd {
-            Some(cwd) => Some(cwd),
-            None => match self.stored_folder(&session_id).await {
-                Ok(folder) => folder,
-                Err(e) => {
-                    let _ = reply.send(Err(e));
-                    return;
-                }
-            },
         };
-        let start = SessionStartParams {
-            approval_policy,
-            model_provider,
-            base_url,
-            model,
-            cwd,
-            config,
-            ephemeral: None,
-            worktree: None,
-        };
-        let resumed = self
-            .start_session(Some(session_id), start, origin)
-            .await
-            .map(|started| koda_protocol::session::SessionResumeResponse {
-                session: started.session,
-            });
-        let _ = reply.send(resumed.and_then(to_json));
-    }
-
-    /// `config/batchWrite`, and the auto-compact limit for open sessions.
-    async fn batch_write_config(
-        &self,
-        params: koda_protocol::config::ConfigBatchWriteParams,
-        reply: oneshot::Sender<Answer>,
-    ) {
-        let limit_written = params
-            .edits
-            .iter()
-            .any(|edit| edit.key_path == "model_auto_compact_token_limit");
-        let written = crate::config_file::write(&self.context.config_file, params);
-        // The auto-compact limit holds for open sessions too, as the
-        // app's Context card sets it: now when idle, else once the
-        // turn has ended.
-        if written.is_ok()
-            && limit_written
-            && let Ok(loaded) = crate::config_file::load(&self.context.config_file)
-        {
-            let limit = crate::config_file::auto_compact_limit(&loaded.config);
-            for session in self.sessions.lock().await.values() {
-                let _ = session.send(SessionCommand::AutoCompactLimit { limit });
-            }
-        }
-        let _ = reply.send(written.and_then(to_json));
-    }
-
-    /// `mcpServer/refresh`: answered once the idle sessions have taken the
-    /// stored servers.
-    async fn refresh_mcp(&self, reply: oneshot::Sender<Answer>) {
-        // Each open session takes the stored servers now when idle,
-        // or once its turn has ended. Answered once the idle ones
-        // have, so a list that follows shows the change.
-        let mut taken = Vec::new();
-        for session in self.sessions.lock().await.values() {
-            let (done, rx) = oneshot::channel();
-            if session.send(SessionCommand::ReloadMcp { done }).is_ok() {
-                taken.push(rx);
-            }
-        }
-        for rx in taken {
-            let _ = tokio::time::timeout(SESSION_STOP, rx).await;
-        }
-        let _ = reply.send(to_json(koda_protocol::mcp::McpServerRefreshResponse {}));
-    }
-
-    /// `mcpServer/oauth/login`: answered with the login's URL; the rest
-    /// goes on in a task.
-    async fn oauth_login(
-        &self,
-        params: koda_protocol::mcp::McpServerOauthLoginParams,
-        reply: oneshot::Sender<Answer>,
-    ) {
-        let login =
-            crate::mcp::oauth_login(&self.context.config_file, &params.name, params.scopes).await;
-        let login = match login {
-            Ok(login) => login,
-            Err(e) => {
-                let _ = reply.send(Err(e));
-                return;
-            }
-        };
-        let _ = reply.send(to_json(koda_protocol::mcp::McpServerOauthLoginResponse {
-            authorization_url: login.authorization_url.clone(),
-        }));
-        // The browser comes back later: then the tokens are stored,
-        // the client is told, and open sessions reconnect.
-        let events = self.context.events.clone();
-        let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
-        let name = params.name;
-        tokio::spawn(async move {
-            let result = login.wait().await;
-            let success = result.is_ok();
-            let _ = events.send(Outgoing::Notification(
-                koda_protocol::ServerNotification::McpServerOauthLoginCompleted(
-                    koda_protocol::mcp::McpServerOauthLoginCompletedNotification {
-                        name,
-                        success,
-                        error: result.err().map(|e| format!("{e:#}")),
-                    },
-                ),
-            ));
-            if success {
-                for session in sessions {
-                    let (done, _rx) = oneshot::channel();
-                    let _ = session.send(SessionCommand::ReloadMcp { done });
-                }
-            }
-        });
+        self.to_session(&session_id, command).await;
     }
 
     /// Hand `command` to session `session_id`, or refuse it.
@@ -2661,9 +2544,26 @@ impl Host {
         let resuming = resume.is_some();
         // A new session in a worktree of its own: made first, in Koda's
         // worktrees folder, as `koda --worktree` makes it.
-        let worktree = self
-            .make_worktree(resuming, params.worktree, params.cwd.as_deref())
-            .await?;
+        let worktree = match (resuming, params.worktree) {
+            (false, Some(true)) => {
+                let source = params
+                    .cwd
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.context.project_root.clone());
+                let root = self
+                    .koda_home()
+                    .ok_or_else(|| internal("no config folder for worktrees"))?
+                    .join(WORKTREES);
+                let made =
+                    tokio::task::spawn_blocking(move || koda_git::worktree::create(&root, &source))
+                        .await
+                        .map_err(|e| internal(format!("couldn't make a worktree: {e}")))?
+                        .map_err(|e| invalid(format!("couldn't make a worktree: {e}")))?;
+                Some(made)
+            }
+            _ => None,
+        };
         let cwd = match &worktree {
             Some(made) => Some(made.cwd.to_string_lossy().into_owned()),
             None => params.cwd.clone(),
@@ -2722,43 +2622,6 @@ impl Host {
                 ));
             }
         }
-        self.register_session(opened).await
-    }
-
-    /// A new session's worktree of its own, if it asks for one: made first,
-    /// in Koda's worktrees folder, as `koda --worktree` makes it.
-    async fn make_worktree(
-        &self,
-        resuming: bool,
-        worktree: Option<bool>,
-        cwd: Option<&str>,
-    ) -> Result<Option<koda_git::worktree::ManagedWorktree>, ErrorObject> {
-        match (resuming, worktree) {
-            (false, Some(true)) => {
-                let source = cwd
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| self.context.project_root.clone());
-                let root = self
-                    .koda_home()
-                    .ok_or_else(|| internal("no config folder for worktrees"))?
-                    .join(WORKTREES);
-                let made =
-                    tokio::task::spawn_blocking(move || koda_git::worktree::create(&root, &source))
-                        .await
-                        .map_err(|e| internal(format!("couldn't make a worktree: {e}")))?
-                        .map_err(|e| invalid(format!("couldn't make a worktree: {e}")))?;
-                Ok(Some(made))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Record `opened` as open and start its task.
-    async fn register_session(
-        &self,
-        opened: session::OpenSession,
-    ) -> Result<SessionStartResponse, ErrorObject> {
-        let id = opened.session.id.clone();
         let mut sessions = self.sessions.lock().await;
         // It may have been opened meanwhile.
         if sessions.contains_key(&id) {

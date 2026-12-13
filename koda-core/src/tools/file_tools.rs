@@ -34,10 +34,6 @@ use std::path::Path;
 use std::time::SystemTime;
 
 /// Return tool definitions for the LLM.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the tool-definition table: descriptions and JSON schemas the model sees verbatim, one entry per tool"
-)]
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {

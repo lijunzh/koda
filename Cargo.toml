@@ -96,6 +96,9 @@ tempfile = "3"
 [workspace.lints.clippy]
 # Slicing a `str` at a byte offset panics inside a multi-byte character.
 string_slice = "warn"
+# A function over the limit in `clippy.toml` is split into named steps, or
+# kept whole with an `expect` when it is a table that reads best as one.
+too_many_lines = "warn"
 
 [profile.release]
 strip = true

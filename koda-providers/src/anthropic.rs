@@ -767,173 +767,52 @@ fn replayable_thinking(stored: Option<&str>) -> Vec<ContentBlock> {
         .collect()
 }
 
-impl AnthropicChunkParser {
-    /// Track what the raw JSON says that [`StreamEvent`] drops: thinking and
-    /// tool search blocks opening, dropped thinking, cache diagnostics.
-    /// Returns the chunk for an `error` event.
-    fn observe_raw_event(&mut self, data: &str) -> Option<StreamChunk> {
-        // `ContentBlock` drops a thinking block's type, so we parse raw JSON
-        // separately to register thinking block indices.
-        let raw = serde_json::from_str::<serde_json::Value>(data).ok()?;
-        if raw.get("type").and_then(|t| t.as_str()) == Some("error") {
-            return Some(StreamChunk::NetworkError(stream_error_message(&raw)));
-        }
-        if raw.get("type").and_then(|t| t.as_str()) == Some("content_block_start")
-            && let Some(idx) = raw.get("index").and_then(|i| i.as_u64())
-            && let Some(cb) = raw.get("content_block")
-            && matches!(
-                cb.get("type").and_then(|t| t.as_str()),
-                Some("thinking" | "redacted_thinking")
-            )
-        {
-            self.thinking_indices.insert(idx as usize);
-            self.open_thinking.insert(idx as usize, cb.clone());
-        }
-        // Tool search: the call and its result go back as they came.
-        if raw.get("type").and_then(|t| t.as_str()) == Some("content_block_start")
-            && let Some(idx) = raw.get("index").and_then(|i| i.as_u64())
-            && let Some(cb) = raw.get("content_block")
-            && matches!(
-                cb.get("type").and_then(|t| t.as_str()),
-                Some("server_tool_use" | "tool_search_tool_result")
-            )
-        {
-            self.open_search
-                .insert(idx as usize, (cb.clone(), String::new()));
-        }
-        if let Some(changes) = dropped_thinking(&raw) {
-            tracing::warn!("Thinking blocks the API dropped: {changes}");
-        }
-        // Cache diagnostics ride on `message_start`, with the response id
-        // the conversation's next request names.
-        if raw.get("type").and_then(|t| t.as_str()) == Some("message_start") {
-            if let (Some(slot), Some(id)) = (
-                &self.diagnostics,
-                raw.pointer("/message/id").and_then(|i| i.as_str()),
-            ) {
-                slot.record(id);
-            }
-            log_cache_diagnostics(raw.pointer("/message/diagnostics"));
-        }
-        None
-    }
-
-    /// A tool use block starting: remember its id and name.
-    fn on_content_block_start(&mut self, block: Option<ContentBlock>, index: Option<usize>) {
-        if let Some(ContentBlock::ToolUse { id, name, .. }) = block {
-            let idx = index.unwrap_or(self.tool_calls.len());
-            while self.tool_calls.len() <= idx {
-                self.tool_calls
-                    .push((String::new(), String::new(), String::new()));
-            }
-            self.tool_calls[idx].0 = id;
-            self.tool_calls[idx].1 = name;
-        }
-    }
-
-    /// Text, thinking and tool input deltas of a streaming block.
-    fn on_content_block_delta(
-        &mut self,
-        delta: Option<StreamDelta>,
-        index: Option<usize>,
-        chunks: &mut Vec<StreamChunk>,
-    ) {
-        if let Some(delta) = delta {
-            let idx = index.unwrap_or(0);
-            let is_thinking = self.thinking_indices.contains(&idx);
-
-            if is_thinking {
-                if let (Some(block), Some(signature)) =
-                    (self.open_thinking.get_mut(&idx), &delta.signature)
-                {
-                    block["signature"] = serde_json::json!(signature);
-                }
-                if let Some(text) = delta.thinking.or(delta.text)
-                    && !text.is_empty()
-                {
-                    if let Some(block) = self.open_thinking.get_mut(&idx) {
-                        let so_far = block["thinking"].as_str().unwrap_or_default();
-                        block["thinking"] = serde_json::json!(format!("{so_far}{text}"));
-                    }
-                    chunks.push(StreamChunk::ThinkingDelta(text));
-                }
-            } else if let Some(text) = delta.text
-                && !text.is_empty()
-            {
-                chunks.push(StreamChunk::TextDelta(text));
-            }
-            // Tool use input JSON delta
-            if let Some(partial) = delta.partial_json {
-                if let Some((_, input)) = self.open_search.get_mut(&idx) {
-                    input.push_str(&partial);
-                } else if idx < self.tool_calls.len() {
-                    self.tool_calls[idx].2.push_str(&partial);
-                }
-            }
-        }
-    }
-
-    /// Output tokens and the stop reason.
-    fn on_message_delta(&mut self, usage: Option<AnthropicUsage>, delta: &Option<StreamDelta>) {
-        if let Some(u) = usage {
-            self.usage.completion_tokens = u.output_tokens;
-            if let Some(details) = u.output_tokens_details {
-                self.usage.thinking_tokens = details.thinking_tokens;
-            }
-        }
-        if let Some(delta) = delta
-            && let Some(reason) = &delta.stop_reason
-        {
-            self.usage.stop_reason = reason.clone();
-        }
-    }
-
-    /// Input and cache token counts.
-    fn on_message_start(&mut self, message: Option<StreamMessageInfo>) {
-        if let Some(msg) = message
-            && let Some(u) = msg.usage
-        {
-            self.usage.prompt_tokens = u.input_tokens;
-            self.usage.cache_read_tokens = u.cache_read_input_tokens;
-            self.usage.cache_creation_tokens = u.cache_creation_input_tokens;
-        }
-    }
-
-    /// A block ending: emit its thinking block, search block, or completed
-    /// tool call.
-    fn on_content_block_stop(&mut self, index: Option<usize>, chunks: &mut Vec<StreamChunk>) {
-        if let Some(block) = index.and_then(|i| self.open_thinking.remove(&i)) {
-            chunks.push(StreamChunk::ThinkingBlock(block));
-        }
-        if let Some((mut block, input)) = index.and_then(|i| self.open_search.remove(&i)) {
-            if !input.is_empty()
-                && let Ok(input) = serde_json::from_str::<serde_json::Value>(&input)
-            {
-                block["input"] = input;
-            }
-            chunks.push(StreamChunk::ThinkingBlock(block));
-        }
-        // content_block_stop — emit ToolCallReady for completed tool calls
-        if let Some(idx) = index
-            && idx < self.tool_calls.len()
-            && !self.tool_calls[idx].0.is_empty()
-        {
-            let (id, name, args) = &self.tool_calls[idx];
-            chunks.push(StreamChunk::ToolCallReady(ToolCall {
-                id: id.clone(),
-                function_name: name.clone(),
-                arguments: args.clone(),
-                thought_signature: None,
-            }));
-            self.emitted_tool_indices.insert(idx);
-        }
-    }
-}
-
 impl ChunkParser for AnthropicChunkParser {
     fn process_line(&mut self, data: &str) -> Vec<StreamChunk> {
-        if let Some(error) = self.observe_raw_event(data) {
-            return vec![error];
+        // First, try to detect thinking blocks from raw JSON.
+        // `ContentBlock` drops a thinking block's type, so we parse raw JSON
+        // separately to register thinking block indices.
+        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(data) {
+            if raw.get("type").and_then(|t| t.as_str()) == Some("error") {
+                return vec![StreamChunk::NetworkError(stream_error_message(&raw))];
+            }
+            if raw.get("type").and_then(|t| t.as_str()) == Some("content_block_start")
+                && let Some(idx) = raw.get("index").and_then(|i| i.as_u64())
+                && let Some(cb) = raw.get("content_block")
+                && matches!(
+                    cb.get("type").and_then(|t| t.as_str()),
+                    Some("thinking" | "redacted_thinking")
+                )
+            {
+                self.thinking_indices.insert(idx as usize);
+                self.open_thinking.insert(idx as usize, cb.clone());
+            }
+            // Tool search: the call and its result go back as they came.
+            if raw.get("type").and_then(|t| t.as_str()) == Some("content_block_start")
+                && let Some(idx) = raw.get("index").and_then(|i| i.as_u64())
+                && let Some(cb) = raw.get("content_block")
+                && matches!(
+                    cb.get("type").and_then(|t| t.as_str()),
+                    Some("server_tool_use" | "tool_search_tool_result")
+                )
+            {
+                self.open_search
+                    .insert(idx as usize, (cb.clone(), String::new()));
+            }
+            if let Some(changes) = dropped_thinking(&raw) {
+                tracing::warn!("Thinking blocks the API dropped: {changes}");
+            }
+            // Cache diagnostics ride on `message_start`, with the response id
+            // the conversation's next request names.
+            if raw.get("type").and_then(|t| t.as_str()) == Some("message_start") {
+                if let (Some(slot), Some(id)) = (
+                    &self.diagnostics,
+                    raw.pointer("/message/id").and_then(|i| i.as_str()),
+                ) {
+                    slot.record(id);
+                }
+                log_cache_diagnostics(raw.pointer("/message/diagnostics"));
+            }
         }
 
         let Ok(event) = serde_json::from_str::<StreamEvent>(data) else {
@@ -943,16 +822,110 @@ impl ChunkParser for AnthropicChunkParser {
         let mut chunks = Vec::new();
 
         match event.event_type.as_str() {
-            "content_block_start" => self.on_content_block_start(event.content_block, event.index),
-            "content_block_delta" => {
-                self.on_content_block_delta(event.delta, event.index, &mut chunks);
+            "content_block_start" => {
+                // Tool use block starting
+                if let Some(ContentBlock::ToolUse { id, name, .. }) = event.content_block {
+                    let idx = event.index.unwrap_or(self.tool_calls.len());
+                    while self.tool_calls.len() <= idx {
+                        self.tool_calls
+                            .push((String::new(), String::new(), String::new()));
+                    }
+                    self.tool_calls[idx].0 = id;
+                    self.tool_calls[idx].1 = name;
+                }
             }
-            "message_delta" => self.on_message_delta(event.usage, &event.delta),
-            "message_start" => self.on_message_start(event.message),
+            "content_block_delta" => {
+                if let Some(delta) = event.delta {
+                    let idx = event.index.unwrap_or(0);
+                    let is_thinking = self.thinking_indices.contains(&idx);
+
+                    if is_thinking {
+                        if let (Some(block), Some(signature)) =
+                            (self.open_thinking.get_mut(&idx), &delta.signature)
+                        {
+                            block["signature"] = serde_json::json!(signature);
+                        }
+                        if let Some(text) = delta.thinking.or(delta.text)
+                            && !text.is_empty()
+                        {
+                            if let Some(block) = self.open_thinking.get_mut(&idx) {
+                                let so_far = block["thinking"].as_str().unwrap_or_default();
+                                block["thinking"] = serde_json::json!(format!("{so_far}{text}"));
+                            }
+                            chunks.push(StreamChunk::ThinkingDelta(text));
+                        }
+                    } else if let Some(text) = delta.text
+                        && !text.is_empty()
+                    {
+                        chunks.push(StreamChunk::TextDelta(text));
+                    }
+                    // Tool use input JSON delta
+                    if let Some(partial) = delta.partial_json {
+                        if let Some((_, input)) = self.open_search.get_mut(&idx) {
+                            input.push_str(&partial);
+                        } else if idx < self.tool_calls.len() {
+                            self.tool_calls[idx].2.push_str(&partial);
+                        }
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(u) = event.usage {
+                    self.usage.completion_tokens = u.output_tokens;
+                    if let Some(details) = u.output_tokens_details {
+                        self.usage.thinking_tokens = details.thinking_tokens;
+                    }
+                }
+                if let Some(delta) = &event.delta
+                    && let Some(reason) = &delta.stop_reason
+                {
+                    self.usage.stop_reason = reason.clone();
+                }
+            }
+            "message_start" => {
+                if let Some(msg) = event.message
+                    && let Some(u) = msg.usage
+                {
+                    self.usage.prompt_tokens = u.input_tokens;
+                    self.usage.cache_read_tokens = u.cache_read_input_tokens;
+                    self.usage.cache_creation_tokens = u.cache_creation_input_tokens;
+                }
+            }
             "message_stop" => self.finished = true,
-            "content_block_stop" => self.on_content_block_stop(event.index, &mut chunks),
-            // ping, etc. — ignored
-            _ => {}
+            _ => {
+                if event.event_type == "content_block_stop"
+                    && let Some(block) = event.index.and_then(|i| self.open_thinking.remove(&i))
+                {
+                    chunks.push(StreamChunk::ThinkingBlock(block));
+                }
+                if event.event_type == "content_block_stop"
+                    && let Some((mut block, input)) =
+                        event.index.and_then(|i| self.open_search.remove(&i))
+                {
+                    if !input.is_empty()
+                        && let Ok(input) = serde_json::from_str::<serde_json::Value>(&input)
+                    {
+                        block["input"] = input;
+                    }
+                    chunks.push(StreamChunk::ThinkingBlock(block));
+                }
+                // content_block_stop — emit ToolCallReady for completed tool calls
+                if event.event_type == "content_block_stop"
+                    && let Some(idx) = event.index
+                    && idx < self.tool_calls.len()
+                    && !self.tool_calls[idx].0.is_empty()
+                {
+                    let (id, name, args) = &self.tool_calls[idx];
+                    chunks.push(StreamChunk::ToolCallReady(ToolCall {
+                        id: id.clone(),
+                        function_name: name.clone(),
+                        arguments: args.clone(),
+                        thought_signature: None,
+                    }));
+                    self.emitted_tool_indices.insert(idx);
+                }
+                // ping, etc. — ignored
+            }
         }
 
         chunks

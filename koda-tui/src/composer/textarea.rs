@@ -671,10 +671,6 @@ impl TextArea {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "owned copy of codex-rs/tui/src/bottom_pane/textarea.rs; kept as upstream has it"
-    )]
     pub fn input_with_keymap(&mut self, event: KeyEvent, keymap: &EditorKeymap) {
         if keymap.insert_newline.is_pressed(event) {
             self.insert_str("\n");
@@ -809,10 +805,6 @@ impl TextArea {
         self.input_with_keymap(event, &keymap);
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "owned copy of codex-rs/tui/src/bottom_pane/textarea.rs; kept as upstream has it"
-    )]
     fn handle_vim_normal(&mut self, event: KeyEvent) {
         if let Some(op) = self.vim_operator.take() {
             self.handle_vim_operator(op, event);

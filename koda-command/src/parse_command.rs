@@ -1893,10 +1893,6 @@ fn parse_shell_lc_commands(original: &[String]) -> Option<Vec<ParsedCommand>> {
 }
 
 /// Parses command metadata from a Bash-compatible shell script.
-#[expect(
-    clippy::too_many_lines,
-    reason = "owned copy of codex-rs/shell-command/src/parse_command.rs; kept as upstream has it"
-)]
 pub fn parse_shell_script(script: &str) -> Vec<ParsedCommand> {
     if let Some(all_commands) = word_only_commands(script)
         && !all_commands.is_empty()

@@ -467,6 +467,7 @@ impl Database {
         texts: &[StoredTextPatterns],
         within: crate::session_store::TermsWithin,
     ) -> Result<Vec<SessionInfo>> {
+        use crate::session_store::TermsWithin;
         // The sort time as whole seconds, with the order sessions were made
         // in for those of one second: what a cursor names.
         let at = if query.by_updated {
@@ -475,8 +476,110 @@ impl Database {
             "CAST(strftime('%s', s.created_at) AS INTEGER)"
         };
         let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(session_info_select!());
-        push_session_filters(&mut sql, query);
-        push_text_filters(&mut sql, texts, within);
+        sql.push(" WHERE s.ephemeral = 0");
+        sql.push(if query.archived {
+            " AND s.archived_at IS NOT NULL"
+        } else {
+            " AND s.archived_at IS NULL"
+        });
+        if let Some(roots) = &query.project_roots {
+            sql.push(" AND (s.project_root IS NULL OR s.project_root IN (");
+            let mut list = sql.separated(", ");
+            for root in roots {
+                list.push_bind(root.clone());
+            }
+            sql.push("))");
+        }
+        if let Some(sources) = &query.sources {
+            sql.push(" AND (");
+            if query.unknown_source {
+                sql.push("s.source IS NULL OR ");
+            }
+            sql.push("s.source IN (");
+            let mut list = sql.separated(", ");
+            for source in sources {
+                list.push_bind(source.clone());
+            }
+            sql.push("))");
+        }
+        if let Some(parent) = &query.parent_session_id {
+            sql.push(" AND s.parent_session_id = ");
+            sql.push_bind(parent.clone());
+        }
+        if let Some(providers) = &query.providers {
+            sql.push(" AND s.provider IN (");
+            let mut list = sql.separated(", ");
+            for provider in providers {
+                list.push_bind(provider.clone());
+            }
+            sql.push(")");
+        }
+        if let Some(term) = &query.search_term {
+            let pattern = like_contains(term);
+            sql.push(" AND (s.title LIKE ");
+            sql.push_bind(pattern.clone());
+            sql.push(" ESCAPE '\\' OR s.preview LIKE ");
+            sql.push_bind(pattern);
+            sql.push(" ESCAPE '\\')");
+        }
+        // A session with turn records is read from them; one without,
+        // from its messages, where the system prompt is no part of the
+        // conversation.
+        const NO_RECORDS: &str = "NOT EXISTS (SELECT 1 FROM turn_records t \
+             WHERE t.session_id = s.id AND t.kind IN ('turn', 'item'))";
+        const AN_ITEM: &str = "EXISTS (SELECT 1 FROM turn_records t \
+             WHERE t.session_id = s.id AND t.kind = 'item'";
+        let in_the_item = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
+                           text: &StoredTextPatterns| {
+            sql.push(" AND t.payload LIKE ");
+            sql.push_bind(text.records.clone());
+            sql.push(" ESCAPE '\\'");
+        };
+        let in_a_message = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
+                            text: &StoredTextPatterns| {
+            sql.push(
+                "EXISTS (SELECT 1 FROM messages m \
+                   WHERE m.session_id = s.id AND m.role != 'system' AND (m.content LIKE ",
+            );
+            sql.push_bind(text.messages.clone());
+            sql.push(" ESCAPE '\\' OR ");
+            match &text.tool_calls {
+                // Some providers write `/` as `\/`.
+                Some(pattern) => {
+                    sql.push("REPLACE(m.tool_calls, '\\\\/', '/') LIKE ");
+                    sql.push_bind(pattern.clone());
+                    sql.push(" ESCAPE '\\'");
+                }
+                None => {
+                    sql.push("m.tool_calls IS NOT NULL");
+                }
+            }
+            sql.push("))");
+        };
+        match within {
+            TermsWithin::Session => {
+                for text in texts {
+                    sql.push(format!(" AND ({AN_ITEM}"));
+                    in_the_item(&mut sql, text);
+                    sql.push(format!(") OR ({NO_RECORDS} AND "));
+                    in_a_message(&mut sql, text);
+                    sql.push("))");
+                }
+            }
+            TermsWithin::OneItem if !texts.is_empty() => {
+                sql.push(format!(" AND ({AN_ITEM}"));
+                for text in texts {
+                    in_the_item(&mut sql, text);
+                }
+                sql.push(format!(") OR ({NO_RECORDS}"));
+                for text in texts {
+                    sql.push(" AND ");
+                    in_a_message(&mut sql, text);
+                }
+                sql.push("))");
+            }
+            TermsWithin::OneItem => {}
+        }
         let (before, order) = if query.ascending {
             (">", "ASC")
         } else {
@@ -493,126 +596,6 @@ impl Database {
         sql.push_bind(query.limit);
         let rows: Vec<SessionInfoRow> = sql.build_query_as().fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(Into::into).collect())
-    }
-}
-
-/// The `WHERE` clause's conditions on the session itself: archived state,
-/// project, source, parent, provider and the title or preview search.
-fn push_session_filters(
-    sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
-    query: &crate::session_store::SessionListQuery,
-) {
-    sql.push(" WHERE s.ephemeral = 0");
-    sql.push(if query.archived {
-        " AND s.archived_at IS NOT NULL"
-    } else {
-        " AND s.archived_at IS NULL"
-    });
-    if let Some(roots) = &query.project_roots {
-        sql.push(" AND (s.project_root IS NULL OR s.project_root IN (");
-        let mut list = sql.separated(", ");
-        for root in roots {
-            list.push_bind(root.clone());
-        }
-        sql.push("))");
-    }
-    if let Some(sources) = &query.sources {
-        sql.push(" AND (");
-        if query.unknown_source {
-            sql.push("s.source IS NULL OR ");
-        }
-        sql.push("s.source IN (");
-        let mut list = sql.separated(", ");
-        for source in sources {
-            list.push_bind(source.clone());
-        }
-        sql.push("))");
-    }
-    if let Some(parent) = &query.parent_session_id {
-        sql.push(" AND s.parent_session_id = ");
-        sql.push_bind(parent.clone());
-    }
-    if let Some(providers) = &query.providers {
-        sql.push(" AND s.provider IN (");
-        let mut list = sql.separated(", ");
-        for provider in providers {
-            list.push_bind(provider.clone());
-        }
-        sql.push(")");
-    }
-    if let Some(term) = &query.search_term {
-        let pattern = like_contains(term);
-        sql.push(" AND (s.title LIKE ");
-        sql.push_bind(pattern.clone());
-        sql.push(" ESCAPE '\\' OR s.preview LIKE ");
-        sql.push_bind(pattern);
-        sql.push(" ESCAPE '\\')");
-    }
-}
-
-/// The conditions that every one of `texts` matches in the stored text of a
-/// session, `within` one item or anywhere in it.
-fn push_text_filters(
-    sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
-    texts: &[StoredTextPatterns],
-    within: crate::session_store::TermsWithin,
-) {
-    use crate::session_store::TermsWithin;
-    // A session with turn records is read from them; one without,
-    // from its messages, where the system prompt is no part of the
-    // conversation.
-    const NO_RECORDS: &str = "NOT EXISTS (SELECT 1 FROM turn_records t \
-         WHERE t.session_id = s.id AND t.kind IN ('turn', 'item'))";
-    const AN_ITEM: &str = "EXISTS (SELECT 1 FROM turn_records t \
-         WHERE t.session_id = s.id AND t.kind = 'item'";
-    let in_the_item = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>, text: &StoredTextPatterns| {
-        sql.push(" AND t.payload LIKE ");
-        sql.push_bind(text.records.clone());
-        sql.push(" ESCAPE '\\'");
-    };
-    let in_a_message = |sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>, text: &StoredTextPatterns| {
-        sql.push(
-            "EXISTS (SELECT 1 FROM messages m \
-               WHERE m.session_id = s.id AND m.role != 'system' AND (m.content LIKE ",
-        );
-        sql.push_bind(text.messages.clone());
-        sql.push(" ESCAPE '\\' OR ");
-        match &text.tool_calls {
-            // Some providers write `/` as `\/`.
-            Some(pattern) => {
-                sql.push("REPLACE(m.tool_calls, '\\\\/', '/') LIKE ");
-                sql.push_bind(pattern.clone());
-                sql.push(" ESCAPE '\\'");
-            }
-            None => {
-                sql.push("m.tool_calls IS NOT NULL");
-            }
-        }
-        sql.push("))");
-    };
-    match within {
-        TermsWithin::Session => {
-            for text in texts {
-                sql.push(format!(" AND ({AN_ITEM}"));
-                in_the_item(sql, text);
-                sql.push(format!(") OR ({NO_RECORDS} AND "));
-                in_a_message(sql, text);
-                sql.push("))");
-            }
-        }
-        TermsWithin::OneItem if !texts.is_empty() => {
-            sql.push(format!(" AND ({AN_ITEM}"));
-            for text in texts {
-                in_the_item(sql, text);
-            }
-            sql.push(format!(") OR ({NO_RECORDS}"));
-            for text in texts {
-                sql.push(" AND ");
-                in_a_message(sql, text);
-            }
-            sql.push("))");
-        }
-        TermsWithin::OneItem => {}
     }
 }
 

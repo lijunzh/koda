@@ -348,21 +348,90 @@ impl MemoryStore {
         let pool = self.open().await?;
         let mut tx = pool.begin_immediate().await?;
 
-        if stage1_up_to_date(&mut tx, session_id, source_updated_at).await? {
+        let stored: Option<(i64,)> =
+            sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
+            tx.commit().await?;
+            return Ok(Stage1JobClaimOutcome::SkippedUpToDate);
+        }
+        let watermark: Option<(Option<i64>,)> = sqlx::query_as(
+            "SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?",
+        )
+        .bind(JOB_KIND_STAGE1)
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if watermark.is_some_and(|(mark,)| mark.is_some_and(|mark| mark >= source_updated_at)) {
             tx.commit().await?;
             return Ok(Stage1JobClaimOutcome::SkippedUpToDate);
         }
 
-        let claim = Stage1Claim {
-            session_id,
-            worker,
-            ownership_token: &ownership_token,
-            now,
-            lease_until,
-            source_updated_at,
-            max_running_jobs,
-        };
-        if claim.insert(&mut tx).await? > 0 {
+        let claimed = sqlx::query(
+            "INSERT INTO jobs (
+                 kind, job_key, status, worker_id, ownership_token, started_at,
+                 finished_at, lease_until, retry_at, retry_remaining, last_error,
+                 input_watermark, last_success_watermark
+             )
+             SELECT ?, ?, 'running', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, NULL
+              WHERE (
+                  SELECT COUNT(*) FROM jobs
+                   WHERE kind = ?
+                     AND status = 'running'
+                     AND lease_until IS NOT NULL
+                     AND lease_until > ?
+              ) < ?
+             ON CONFLICT(kind, job_key) DO UPDATE SET
+                 status = 'running',
+                 worker_id = excluded.worker_id,
+                 ownership_token = excluded.ownership_token,
+                 started_at = excluded.started_at,
+                 finished_at = NULL,
+                 lease_until = excluded.lease_until,
+                 retry_at = NULL,
+                 retry_remaining = CASE
+                     WHEN excluded.input_watermark > COALESCE(jobs.input_watermark, -1)
+                         THEN ?
+                     ELSE jobs.retry_remaining
+                 END,
+                 last_error = NULL,
+                 input_watermark = excluded.input_watermark
+              WHERE (jobs.status != 'running'
+                     OR jobs.lease_until IS NULL
+                     OR jobs.lease_until <= excluded.started_at)
+                AND (jobs.retry_at IS NULL
+                     OR jobs.retry_at <= excluded.started_at
+                     OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
+                AND (jobs.retry_remaining > 0
+                     OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
+                AND (
+                    SELECT COUNT(*) FROM jobs AS running_jobs
+                     WHERE running_jobs.kind = excluded.kind
+                       AND running_jobs.status = 'running'
+                       AND running_jobs.lease_until IS NOT NULL
+                       AND running_jobs.lease_until > excluded.started_at
+                       AND running_jobs.job_key != excluded.job_key
+                ) < ?",
+        )
+        .bind(JOB_KIND_STAGE1)
+        .bind(session_id)
+        .bind(worker)
+        .bind(&ownership_token)
+        .bind(now)
+        .bind(lease_until)
+        .bind(DEFAULT_RETRY_REMAINING)
+        .bind(source_updated_at)
+        .bind(JOB_KIND_STAGE1)
+        .bind(now)
+        .bind(max_running_jobs)
+        .bind(DEFAULT_RETRY_REMAINING)
+        .bind(max_running_jobs)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if claimed > 0 {
             // After the job is written and before it is committed: a
             // deletion written before this read is seen here, and the
             // cleanup of one written after it waits for this transaction
@@ -375,7 +444,26 @@ impl MemoryStore {
             return Ok(Stage1JobClaimOutcome::Claimed { ownership_token });
         }
 
-        stage1_skip_reason(tx, session_id, now).await
+        // Why not, from the row as it stands.
+        let job = sqlx::query(
+            "SELECT retry_at, retry_remaining FROM jobs WHERE kind = ? AND job_key = ?",
+        )
+        .bind(JOB_KIND_STAGE1)
+        .bind(session_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if let Some(job) = job {
+            let retry_at: Option<i64> = job.try_get("retry_at")?;
+            let retry_remaining: i64 = job.try_get("retry_remaining")?;
+            if retry_remaining <= 0 {
+                return Ok(Stage1JobClaimOutcome::SkippedRetryExhausted);
+            }
+            if retry_at.is_some_and(|retry_at| retry_at > now) {
+                return Ok(Stage1JobClaimOutcome::SkippedRetryBackoff);
+            }
+        }
+        Ok(Stage1JobClaimOutcome::SkippedRunning)
     }
 
     /// Finish a claimed job with what was extracted: the job is `done`
@@ -691,145 +779,6 @@ impl MemoryStore {
             Some((false,)) => SessionState::Extractable,
         })
     }
-}
-
-/// What a stage-1 claim writes: the inputs of the `jobs` upsert.
-struct Stage1Claim<'a> {
-    session_id: &'a str,
-    worker: &'a str,
-    ownership_token: &'a str,
-    now: i64,
-    lease_until: i64,
-    source_updated_at: i64,
-    max_running_jobs: i64,
-}
-
-impl Stage1Claim<'_> {
-    /// Upsert the job as running under this claim, unless a skip rule holds.
-    /// Returns the rows written: none when the claim was refused.
-    async fn insert(&self, tx: &mut sqlx::SqliteConnection) -> Result<u64> {
-        let Self {
-            session_id,
-            worker,
-            ownership_token,
-            now,
-            lease_until,
-            source_updated_at,
-            max_running_jobs,
-        } = *self;
-        Ok(sqlx::query(
-            "INSERT INTO jobs (
-             kind, job_key, status, worker_id, ownership_token, started_at,
-             finished_at, lease_until, retry_at, retry_remaining, last_error,
-             input_watermark, last_success_watermark
-         )
-         SELECT ?, ?, 'running', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, NULL
-          WHERE (
-              SELECT COUNT(*) FROM jobs
-               WHERE kind = ?
-                 AND status = 'running'
-                 AND lease_until IS NOT NULL
-                 AND lease_until > ?
-          ) < ?
-         ON CONFLICT(kind, job_key) DO UPDATE SET
-             status = 'running',
-             worker_id = excluded.worker_id,
-             ownership_token = excluded.ownership_token,
-             started_at = excluded.started_at,
-             finished_at = NULL,
-             lease_until = excluded.lease_until,
-             retry_at = NULL,
-             retry_remaining = CASE
-                 WHEN excluded.input_watermark > COALESCE(jobs.input_watermark, -1)
-                     THEN ?
-                 ELSE jobs.retry_remaining
-             END,
-             last_error = NULL,
-             input_watermark = excluded.input_watermark
-          WHERE (jobs.status != 'running'
-                 OR jobs.lease_until IS NULL
-                 OR jobs.lease_until <= excluded.started_at)
-            AND (jobs.retry_at IS NULL
-                 OR jobs.retry_at <= excluded.started_at
-                 OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
-            AND (jobs.retry_remaining > 0
-                 OR excluded.input_watermark > COALESCE(jobs.input_watermark, -1))
-            AND (
-                SELECT COUNT(*) FROM jobs AS running_jobs
-                 WHERE running_jobs.kind = excluded.kind
-                   AND running_jobs.status = 'running'
-                   AND running_jobs.lease_until IS NOT NULL
-                   AND running_jobs.lease_until > excluded.started_at
-                   AND running_jobs.job_key != excluded.job_key
-            ) < ?",
-        )
-        .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
-        .bind(worker)
-        .bind(ownership_token)
-        .bind(now)
-        .bind(lease_until)
-        .bind(DEFAULT_RETRY_REMAINING)
-        .bind(source_updated_at)
-        .bind(JOB_KIND_STAGE1)
-        .bind(now)
-        .bind(max_running_jobs)
-        .bind(DEFAULT_RETRY_REMAINING)
-        .bind(max_running_jobs)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected())
-    }
-}
-
-/// A stage-1 result at or past `source_updated_at` is stored, or the job's
-/// last success covered it.
-async fn stage1_up_to_date(
-    tx: &mut sqlx::SqliteConnection,
-    session_id: &str,
-    source_updated_at: i64,
-) -> Result<bool> {
-    let stored: Option<(i64,)> =
-        sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
-            .bind(session_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
-        return Ok(true);
-    }
-    let watermark: Option<(Option<i64>,)> =
-        sqlx::query_as("SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?")
-            .bind(JOB_KIND_STAGE1)
-            .bind(session_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    Ok(watermark.is_some_and(|(mark,)| mark.is_some_and(|mark| mark >= source_updated_at)))
-}
-
-/// Why no claim was made, from the job's row as it stands. Commits `tx`.
-async fn stage1_skip_reason(
-    mut tx: sqlx::Transaction<'static, sqlx::Sqlite>,
-    session_id: &str,
-    now: i64,
-) -> Result<Stage1JobClaimOutcome> {
-    let job =
-        sqlx::query("SELECT retry_at, retry_remaining FROM jobs WHERE kind = ? AND job_key = ?")
-            .bind(JOB_KIND_STAGE1)
-            .bind(session_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    tx.commit().await?;
-    if let Some(job) = job {
-        let retry_at: Option<i64> = job.try_get("retry_at")?;
-        let retry_remaining: i64 = job.try_get("retry_remaining")?;
-        if retry_remaining <= 0 {
-            return Ok(Stage1JobClaimOutcome::SkippedRetryExhausted);
-        }
-        if retry_at.is_some_and(|retry_at| retry_at > now) {
-            return Ok(Stage1JobClaimOutcome::SkippedRetryBackoff);
-        }
-    }
-    Ok(Stage1JobClaimOutcome::SkippedRunning)
 }
 
 /// What a session's own row says of it, for this store.
