@@ -63,7 +63,8 @@ describe.skipIf(!koda)('the side panel', () => {
     const pane = page.getByTestId('background-pane');
     await pane.getByText('Finished 1').waitFor({ timeout: 30_000 });
     const task = pane.getByTestId('background-task');
-    expect(await task.locator('.task-time').textContent()).toBe('Failed');
+    // Its exit comes with the turn that tells the model, which can trail the list.
+    await expect.poll(() => task.locator('.task-time').textContent(), { timeout: 30_000 }).toBe('Failed');
     expect(await task.locator('.task-time').getAttribute('class')).toContain('failed');
     await task.getByRole('button', { name: /sleep 1; exit 3/ }).click();
     expect(await task.locator('.task-detail code').textContent()).toBe('sleep 1; exit 3');

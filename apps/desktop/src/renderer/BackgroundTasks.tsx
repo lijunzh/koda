@@ -10,7 +10,9 @@
 // model sent to the background), so what finished is kept here, while the
 // app runs: a task that leaves the list has finished, with the exit code
 // `session/backgroundTerminals/exited` gave, the status an agent's
-// `agentEnded` gave, or stopped from here. The server sends the whole list
+// `agentEnded` gave, or stopped from here. A command's exit is sent with the
+// turn that tells the model of it, so it can come after the list that
+// dropped the command: the finished row takes it then. The server sends the whole list
 // each time it changes (`session/backgroundTerminals/changed`), as Claude
 // Code's `background_tasks_changed` carries its live set, and once more to
 // a window that joins the session; the app lists it itself only when it
@@ -151,6 +153,17 @@ export function tasksOf(sessionId: string): Tasks {
   return bySession.get(sessionId) ?? NONE;
 }
 
+/**
+ * Exits that came after the list dropped their commands: a row filed as
+ * having run its time takes the exit it had.
+ */
+function lateEndings(sessionId: string, late: ReadonlyMap<string, FinishedTask['ending']>) {
+  const before = bySession.get(sessionId);
+  const filed = (t: FinishedTask) => t.ending.kind === 'done' && late.has(t.id);
+  if (!before?.finished.some(filed)) return;
+  set(sessionId, { ...before, finished: before.finished.map((t) => (filed(t) ? { ...t, ending: late.get(t.id)! } : t)) });
+}
+
 export function clearFinished(sessionId: string) {
   set(sessionId, { ...(bySession.get(sessionId) ?? NONE), finished: [] });
 }
@@ -191,14 +204,18 @@ export function stopTask(sessionId: string, task: Task) {
  * Take what the server says of session `sessionId`'s background work from
  * `batch`: how processes exited and agents ended, then each whole list,
  * which replaces what was running. The server sends an agent's end before
- * the list that drops it, as Claude Code does.
+ * the list that drops it, as Claude Code does; a command's exit comes with
+ * the turn that tells the model, before or after that list.
  */
 export function applyMessages(sessionId: string, batch: RpcMessage[], now = Date.now()) {
   for (const m of batch) {
     if ((m.params as { sessionId?: string } | undefined)?.sessionId !== sessionId) continue;
     if (m.method === 'session/backgroundTerminals/exited') {
       const exited = m.params as BackgroundTerminalsExitedNotification;
-      for (const exit of exited.data) endings(sessionId).set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
+      const late = new Map<string, FinishedTask['ending']>();
+      for (const exit of exited.data) late.set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
+      for (const [id, ending] of late) endings(sessionId).set(id, ending);
+      lateEndings(sessionId, late);
     } else if (m.method === 'session/backgroundTerminals/agentEnded') {
       const ended = m.params as BackgroundAgentEndedNotification;
       endings(sessionId).set(ended.agentId, ended.status === 'completed' ? { kind: 'done' } : { kind: ended.status });
