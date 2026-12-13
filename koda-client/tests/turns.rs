@@ -4843,6 +4843,94 @@ async fn a_rewind_takes_turns_out_of_the_history() {
     koda.client.shutdown().await;
 }
 
+/// A fork rewinds to a turn it copied from its source as the source would:
+/// the fork keeps the turns before it, and the source keeps them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_rewinds_to_a_turn_it_copied() {
+    use koda_client::protocol::session::{
+        SessionForkParams, SessionRevertParams, SessionTurnsListParams,
+    };
+    let replies = ["One.", "Two.", "Three.", "Four."];
+    let server = model(replies.into_iter().map(text).collect()).await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.turn("first prompt").await;
+    koda.until("turn/completed").await;
+    let second = koda.turn("second prompt").await;
+    koda.until("turn/completed").await;
+    let source = koda.session.clone();
+    let fork = koda
+        .client
+        .request::<methods::SessionFork>(SessionForkParams {
+            session_id: source.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .session
+        .id;
+
+    koda.session = fork.clone();
+    koda.client
+        .request::<methods::SessionRevert>(SessionRevertParams {
+            session_id: fork.clone(),
+            before_turn_id: second.clone(),
+        })
+        .await
+        .unwrap();
+    let heard = koda.until("session/reverted").await;
+    assert_eq!(
+        wire(heard.last().unwrap())["params"]["sessionId"],
+        fork.as_str()
+    );
+    let turns = |session: &str| {
+        koda.client
+            .request::<methods::SessionTurnsList>(SessionTurnsListParams {
+                session_id: session.to_string(),
+                cursor: None,
+                limit: None,
+                sort_direction: None,
+            })
+    };
+    let kept = turns(&fork).await.unwrap().data;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_ne!(kept[0].id, second);
+    assert_eq!(turns(&source).await.unwrap().data.len(), 2);
+
+    // The fork goes on from the first turn, the source from the second.
+    koda.turn("third prompt").await;
+    koda.until("turn/completed").await;
+    koda.session = source;
+    koda.turn("fourth prompt").await;
+    koda.until("turn/completed").await;
+    let requests = chat_requests(&server).await;
+    let sent = |n: usize, has: &[&str], lacks: &[&str]| {
+        let sent = requests[n]["messages"].to_string();
+        for said in has {
+            assert!(sent.contains(said), "{said:?} not sent: {sent}");
+        }
+        for said in lacks {
+            assert!(!sent.contains(said), "{said:?} sent: {sent}");
+        }
+    };
+    sent(
+        2,
+        &["first prompt", "One.", "third prompt"],
+        &["second prompt", "Two."],
+    );
+    sent(
+        3,
+        &[
+            "first prompt",
+            "One.",
+            "second prompt",
+            "Two.",
+            "fourth prompt",
+        ],
+        &["third prompt"],
+    );
+    koda.client.shutdown().await;
+}
+
 // ── Protocol gaps ───────────────────────────────────────────────────────
 
 use koda_client::protocol::feedback::{FeedbackSaveParams, FeedbackSaveResponse};

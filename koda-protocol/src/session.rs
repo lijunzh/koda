@@ -675,8 +675,8 @@ pub struct SessionCompactStartResponse {}
 /// `session/revert`: take a turn and every turn after it out of an open,
 /// idle session's history, as Codex's `thread/revert` replaces a thread's
 /// history with the part before one turn. Files the turns changed stay as
-/// they are. Refused while a turn runs, for a turn from before Koda
-/// recorded where turns start (0.7.8), and across a compaction.
+/// they are. Refused while a turn runs, for a turn Koda 0.9.2 or earlier
+/// ran, and across a compaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRevertParams {
