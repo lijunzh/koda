@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-12
+
 ### Fixed
 
 - **An MCP server that connects or drops mid-session no longer makes a Claude model read the whole conversation again.** The API's search tool joined the tool list only once a server had connected, the three tools that list and read MCP resources were sent up front, and the system prompt's MCP sections were rebuilt each turn; any of them changed the start of the request and lost the prompt cache for every message. With a server configured, the resource tools are now found through tool search like the servers' own, so the tools sent up front stay the same; the system prompt keeps the MCP sections the conversation began with, and a change follows your next prompt in a note, as Codex appends its added and removed tool namespaces. The first server configured in a session that began with none still adds the search tool once, and on other models a server's tools still join the tool list.
