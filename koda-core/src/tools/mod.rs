@@ -931,19 +931,9 @@ impl ToolRegistry {
         mode: crate::trust::TrustMode,
         approval: CallApproval,
     ) -> ToolResult {
-        let raw = arguments.trim();
-        let raw = if raw.is_empty() { "{}" } else { raw };
-        let args: Value = match serde_json::from_str(raw) {
-            Ok(v) => v,
-            Err(e) => {
-                return ToolResult {
-                    output: format!("Invalid JSON arguments: {e}"),
-                    success: false,
-                    full_output: None,
-                    images: Vec::new(),
-                    exit_code: None,
-                };
-            }
+        let args = match parse_arguments(arguments) {
+            Ok(args) => args,
+            Err(failed) => return failed,
         };
 
         tracing::info!(
@@ -951,174 +941,14 @@ impl ToolRegistry {
             arguments.len()
         );
 
-        // Trait dispatch for migrated tools (#1265 item 5, PR-4..PR-N).
-        //
-        // Hits this fast path for any tool registered in
-        // `ToolCatalog::tools`; misses fall through to the legacy
-        // `match` below. The branch is taken in `O(1)` (HashMap
-        // lookup) so the cost on the miss path is negligible.
-        //
-        // Post-execution `Write`/`Edit` recording for the
-        // file-tracker stays here — it's a registry-level concern
-        // (it touches `self.last_writer`) and doesn't belong on the
-        // per-tool struct. Same logic the legacy `match result`
-        // block below applies; centralized here so it fires for
-        // both migrated and not-yet-migrated tools.
-        let replaced = self.shell_search() && crate::shell_search::replaces(name);
-        if !replaced && let Some(tool) = self.catalog.get_tool(name) {
-            // Trait-dispatch fast path. Reads sink + caller_spawner
-            // from the call's parameters (not `None`) so trait-
-            // migrated streaming tools (`Bash` from PR-6 onward)
-            // still see them. The other fields come straight off
-            // `self` — same shape every legacy match arm pre-#1265
-            // would have read.
-            // A session a person answers may have changed mode since its
-            // tools were built: a command runs under the policy of the mode
-            // it runs in ([`Self::policy_in`]).
-            let mode_policy = self.policy_in(mode);
-            let policy = mode_policy.as_ref();
-            // Once the person allowed the notes vault for the session, an
-            // Auto command may write there too, as Codex adds a granted
-            // root to the sandbox; its `.git` stays read-only.
-            let notes_vault = self.notes_vault();
-            let vault_policy = notes_vault
-                .as_deref()
-                .filter(|_| approval.vault_granted && mode == crate::trust::TrustMode::Auto)
-                .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
-            let vault_in_policy = vault_policy.is_some();
-            let policy = vault_policy.as_ref().unwrap_or(policy);
-            // Write and Edit write inside this call's sandbox, or, once
-            // approved for a place it keeps out, in one widened for the
-            // file ([`write_sandbox`]).
-            let call_fs = write_sandbox::CallFileSystem {
-                base: &*self.fs,
-                sandbox: &self.write_sandbox,
-                project_root: &self.project_root,
-                policy,
-                escalate: write_sandbox::write_escalates(
-                    name,
-                    &args,
-                    &self.project_root,
-                    notes_vault.as_deref(),
-                    approval.confirmed,
-                    vault_in_policy,
-                ),
-            };
-            let proxy_port = self.proxy_port();
-            let socks5_port = self.socks5_port();
-            // Snapshot the session pair under one lock-acquisition
-            // each, hold the `Arc<Database>` so the borrow into the
-            // ctx stays valid for the duration of `tool.execute`.
-            let db_arc = self.db.read().ok().and_then(|g| g.clone());
-            let sid_str = self.session_id.read().ok().and_then(|g| g.clone());
-            let session = match (db_arc.as_deref(), sid_str.as_deref()) {
-                (Some(db), Some(sid)) => Some((db, sid)),
-                _ => None,
-            };
-            let ctx = tool_trait::ToolExecCtx {
-                project_root: &self.project_root,
-                notes_vault: notes_vault.as_deref(),
-                vault_approved: approval.confirmed,
-                koda_home: self.koda_home.as_deref(),
-                read_cache: &self.read_cache,
-                fs: &call_fs,
-                caps: &self.caps,
-                sink: sink_for_streaming,
-                caller_spawner,
-                can_ask,
-                bg_registry: &self.bg_registry,
-                trust: &mode,
-                sandbox_policy: policy,
-                proxy_port,
-                socks5_port,
-                session,
-                session_archive: self.session_archive.read().ok().and_then(|g| g.clone()),
-                skill_registry: &self.skill_registry,
-                web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
-                page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
-                web_search_budget: Some(&self.web_search_budget),
-                max_goal_token_budget: self.max_goal_token_budget,
-                takes_images: self.takes_images(),
-                takes_pdfs: self.takes_pdfs(),
-                shell_search: self.shell_search(),
-            };
-            // A sandboxed command reaches the network through the proxy,
-            // which asks about an unlisted host for the one command running;
-            // a no stops the command (dropping it kills its processes), as
-            // Codex cancels the execution.
-            // Every sandboxed process counts, so a question isn't put to
-            // one command when another may have made the connection; an
-            // offline one can't reach the proxy.
-            let sandboxed = match name {
-                "Bash" => !shell::wants_outside_sandbox(&args),
-                "Monitor" | "Cargo" => true,
-                _ => false,
-            };
-            let running = (sandboxed && proxy_port.is_some() && !policy.net.offline).then(|| {
-                let command = match name {
-                    "Cargo" => describe_action(name, &args),
-                    _ => args
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                };
-                let call_id = sink_for_streaming.map_or("", |(_, id)| id);
-                self.network.register(call_id, &command)
-            });
-            let result = match &running {
-                Some(running) => running
-                    .watch(tool.execute(&ctx, &args))
-                    .await
-                    .unwrap_or_else(|told| ToolResult {
-                        output: told,
-                        success: false,
-                        full_output: None,
-                        images: Vec::new(),
-                        exit_code: None,
-                    }),
-                None => tool.execute(&ctx, &args).await,
-            };
-            // Post-execution registry-level recording. Lives here
-            // (not on the per-tool struct) because it touches
-            // registry state. Each `name == "X"` arm is a sticky
-            // hook bridging until the registry exposes a generic
-            // post-exec hook (out of scope for this stack).
-            if result.success {
-                if matches!(name, "Write" | "Edit")
-                    && let Some(path) = resolve_file_path_from_args(&args, &self.project_root)
-                    && let Ok(mut guard) = self.last_writer.lock()
-                {
-                    guard.insert(path, (name.to_string(), std::time::Instant::now()));
-                }
-                if matches!(name, "Write" | "Edit") {
-                    // Our own write must not look like a foreign change to
-                    // the next Edit's staleness check.
-                    file_tools::record_own_write(
-                        &ctx.write_scope(),
-                        &args,
-                        &self.read_cache,
-                        &*self.fs,
-                    )
-                    .await;
-                }
-            }
-            if name == "Bash" {
-                // #804 item 7: record the most recent bash invocation
-                // snippet so the validation layer can name it in staleness
-                // errors. A failed command can still have changed files.
-                let snippet = args["command"]
-                    .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .take(72)
-                    .collect::<String>();
-                if !snippet.is_empty()
-                    && let Ok(mut guard) = self.last_bash.lock()
-                {
-                    *guard = Some((snippet, std::time::Instant::now()));
-                }
-            }
+        let call = CallParams {
+            sink: sink_for_streaming,
+            caller_spawner,
+            can_ask,
+            mode,
+            approval,
+        };
+        if let Some(result) = self.execute_catalog_tool(name, &args, &call).await {
             return result;
         }
 
@@ -1139,94 +969,334 @@ impl ToolRegistry {
 
         // The model's MCP resource tools (`ListMcpResources`, …).
         if crate::mcp::resource_tools::is_resource_tool(name) {
-            let Some(mgr) = self.mcp_manager() else {
-                return ToolResult {
-                    output: "Error: no MCP servers connected.".into(),
-                    success: false,
-                    full_output: None,
-                    images: Vec::new(),
-                    exit_code: None,
-                };
-            };
-            let result = {
-                let mgr = mgr.read().await;
-                crate::mcp::resource_tools::execute(&mgr, name, &args).await
-            };
-            return ToolResult {
-                output: result.output,
-                success: result.success,
-                full_output: None,
-                images: result
-                    .images
-                    .into_iter()
-                    .map(|(media_type, base64)| crate::providers::ImageData { media_type, base64 })
-                    .collect(),
-                exit_code: None,
-            };
+            return self.execute_mcp_resource_tool(name, &args).await;
         }
 
         // MCP tool dispatch (#662): route `server__tool` calls to
         // the appropriate MCP server.
         if crate::mcp::is_mcp_tool_name(name) {
-            if let Some(mgr) = self.mcp_manager() {
-                let result = {
-                    let mgr = mgr.read().await;
-                    mgr.call_tool(name, args.clone()).await
+            return self.execute_mcp_tool(name, &args).await;
+        }
+
+        unknown_tool_result(name)
+    }
+
+    /// Run `name` through the trait-dispatch fast path, or `None` when it
+    /// isn't a catalog tool.
+    async fn execute_catalog_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &CallParams<'_>,
+    ) -> Option<ToolResult> {
+        // Trait dispatch for migrated tools (#1265 item 5, PR-4..PR-N).
+        //
+        // Hits this fast path for any tool registered in
+        // `ToolCatalog::tools`; misses fall through to the legacy
+        // `match` below. The branch is taken in `O(1)` (HashMap
+        // lookup) so the cost on the miss path is negligible.
+        //
+        // Post-execution `Write`/`Edit` recording for the
+        // file-tracker stays here — it's a registry-level concern
+        // (it touches `self.last_writer`) and doesn't belong on the
+        // per-tool struct. Same logic the legacy `match result`
+        // block below applies; centralized here so it fires for
+        // both migrated and not-yet-migrated tools.
+        let replaced = self.shell_search() && crate::shell_search::replaces(name);
+        let tool = if replaced {
+            None
+        } else {
+            self.catalog.get_tool(name)
+        }?;
+        // Trait-dispatch fast path. Reads sink + caller_spawner
+        // from the call's parameters (not `None`) so trait-
+        // migrated streaming tools (`Bash` from PR-6 onward)
+        // still see them. The other fields come straight off
+        // `self` — same shape every legacy match arm pre-#1265
+        // would have read.
+        // A session a person answers may have changed mode since its
+        // tools were built: a command runs under the policy of the mode
+        // it runs in ([`Self::policy_in`]).
+        let mode_policy = self.policy_in(call.mode);
+        let policy = mode_policy.as_ref();
+        // Once the person allowed the notes vault for the session, an
+        // Auto command may write there too, as Codex adds a granted
+        // root to the sandbox; its `.git` stays read-only.
+        let notes_vault = self.notes_vault();
+        let vault_policy = notes_vault
+            .as_deref()
+            .filter(|_| call.approval.vault_granted && call.mode == crate::trust::TrustMode::Auto)
+            .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
+        let vault_in_policy = vault_policy.is_some();
+        let policy = vault_policy.as_ref().unwrap_or(policy);
+        // Write and Edit write inside this call's sandbox, or, once
+        // approved for a place it keeps out, in one widened for the
+        // file ([`write_sandbox`]).
+        let call_fs = write_sandbox::CallFileSystem {
+            base: &*self.fs,
+            sandbox: &self.write_sandbox,
+            project_root: &self.project_root,
+            policy,
+            escalate: write_sandbox::write_escalates(
+                name,
+                args,
+                &self.project_root,
+                notes_vault.as_deref(),
+                call.approval.confirmed,
+                vault_in_policy,
+            ),
+        };
+        let proxy_port = self.proxy_port();
+        let socks5_port = self.socks5_port();
+        // Snapshot the session pair under one lock-acquisition
+        // each, hold the `Arc<Database>` so the borrow into the
+        // ctx stays valid for the duration of `tool.execute`.
+        let db_arc = self.db.read().ok().and_then(|g| g.clone());
+        let sid_str = self.session_id.read().ok().and_then(|g| g.clone());
+        let session = match (db_arc.as_deref(), sid_str.as_deref()) {
+            (Some(db), Some(sid)) => Some((db, sid)),
+            _ => None,
+        };
+        let ctx = tool_trait::ToolExecCtx {
+            project_root: &self.project_root,
+            notes_vault: notes_vault.as_deref(),
+            vault_approved: call.approval.confirmed,
+            koda_home: self.koda_home.as_deref(),
+            read_cache: &self.read_cache,
+            fs: &call_fs,
+            caps: &self.caps,
+            sink: call.sink,
+            caller_spawner: call.caller_spawner,
+            can_ask: call.can_ask,
+            bg_registry: &self.bg_registry,
+            trust: &call.mode,
+            sandbox_policy: policy,
+            proxy_port,
+            socks5_port,
+            session,
+            session_archive: self.session_archive.read().ok().and_then(|g| g.clone()),
+            skill_registry: &self.skill_registry,
+            web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
+            page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
+            web_search_budget: Some(&self.web_search_budget),
+            max_goal_token_budget: self.max_goal_token_budget,
+            takes_images: self.takes_images(),
+            takes_pdfs: self.takes_pdfs(),
+            shell_search: self.shell_search(),
+        };
+        let result = self.run_with_network_watch(tool, &ctx, name, args).await;
+        self.record_call(name, args, &ctx, &result).await;
+        Some(result)
+    }
+
+    /// Run `tool`. A sandboxed command reaches the network through the proxy,
+    /// which asks about an unlisted host while it runs.
+    async fn run_with_network_watch(
+        &self,
+        tool: &dyn Tool,
+        ctx: &ToolExecCtx<'_>,
+        name: &str,
+        args: &Value,
+    ) -> ToolResult {
+        // A sandboxed command reaches the network through the proxy,
+        // which asks about an unlisted host for the one command running;
+        // a no stops the command (dropping it kills its processes), as
+        // Codex cancels the execution.
+        // Every sandboxed process counts, so a question isn't put to
+        // one command when another may have made the connection; an
+        // offline one can't reach the proxy.
+        let sandboxed = match name {
+            "Bash" => !shell::wants_outside_sandbox(args),
+            "Monitor" | "Cargo" => true,
+            _ => false,
+        };
+        let running = (sandboxed && ctx.proxy_port.is_some() && !ctx.sandbox_policy.net.offline)
+            .then(|| {
+                let command = match name {
+                    "Cargo" => describe_action(name, args),
+                    _ => args
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                 };
-                return match result {
-                    Ok(output) => ToolResult {
-                        output,
-                        success: true,
-                        full_output: None,
-                        images: Vec::new(),
-                        exit_code: None,
-                    },
-                    Err(e) => ToolResult {
-                        // #1232 §4: `{:#}` walks the anyhow context
-                        // chain so the model sees the full cause.
-                        output: format!("Error: {e:#}"),
-                        success: false,
-                        full_output: None,
-                        images: Vec::new(),
-                        exit_code: None,
-                    },
-                };
+                let call_id = ctx.sink.map_or("", |(_, id)| id);
+                self.network.register(call_id, &command)
+            });
+        match &running {
+            Some(running) => running
+                .watch(tool.execute(ctx, args))
+                .await
+                .unwrap_or_else(|told| ToolResult {
+                    output: told,
+                    success: false,
+                    full_output: None,
+                    images: Vec::new(),
+                    exit_code: None,
+                }),
+            None => tool.execute(ctx, args).await,
+        }
+    }
+
+    /// Registry-level recording after a call: who last wrote a file, and the
+    /// last bash command.
+    async fn record_call(
+        &self,
+        name: &str,
+        args: &Value,
+        ctx: &ToolExecCtx<'_>,
+        result: &ToolResult,
+    ) {
+        // Post-execution registry-level recording. Lives here
+        // (not on the per-tool struct) because it touches
+        // registry state. Each `name == "X"` arm is a sticky
+        // hook bridging until the registry exposes a generic
+        // post-exec hook (out of scope for this stack).
+        if result.success {
+            if matches!(name, "Write" | "Edit")
+                && let Some(path) = resolve_file_path_from_args(args, &self.project_root)
+                && let Ok(mut guard) = self.last_writer.lock()
+            {
+                guard.insert(path, (name.to_string(), std::time::Instant::now()));
             }
+            if matches!(name, "Write" | "Edit") {
+                // Our own write must not look like a foreign change to
+                // the next Edit's staleness check.
+                file_tools::record_own_write(&ctx.write_scope(), args, &self.read_cache, &*self.fs)
+                    .await;
+            }
+        }
+        if name == "Bash" {
+            // #804 item 7: record the most recent bash invocation
+            // snippet so the validation layer can name it in staleness
+            // errors. A failed command can still have changed files.
+            let snippet = args["command"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(72)
+                .collect::<String>();
+            if !snippet.is_empty()
+                && let Ok(mut guard) = self.last_bash.lock()
+            {
+                *guard = Some((snippet, std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// Run one of the model's MCP resource tools.
+    async fn execute_mcp_resource_tool(&self, name: &str, args: &Value) -> ToolResult {
+        let Some(mgr) = self.mcp_manager() else {
             return ToolResult {
-                output: format!(
-                    "MCP tool '{name}' not available \u{2014} \
-                     no MCP servers connected."
-                ),
+                output: "Error: no MCP servers connected.".into(),
                 success: false,
                 full_output: None,
                 images: Vec::new(),
                 exit_code: None,
             };
-        }
-
-        // Detect garbled tool names (JSON blobs, very long strings)
-        // — a sign the model can't do structured tool calling.
-        let warning = if name.contains('{') || name.len() > 64 {
-            format!(
-                "Unknown tool: {name}. \
-                 This model appears to struggle with tool calling. \
-                 Consider switching to a model with native function-call support."
-            )
-        } else if looks_like_tool_search(name) {
-            format!(
-                "Unknown tool: {name}. To find MCP tools, call `{}`, spelled exactly so.",
-                crate::providers::anthropic::TOOL_SEARCH_NAME
-            )
-        } else {
-            format!("Unknown tool: {name}")
+        };
+        let result = {
+            let mgr = mgr.read().await;
+            crate::mcp::resource_tools::execute(&mgr, name, args).await
         };
         ToolResult {
-            output: format!("Error: {warning}"),
+            output: result.output,
+            success: result.success,
+            full_output: None,
+            images: result
+                .images
+                .into_iter()
+                .map(|(media_type, base64)| crate::providers::ImageData { media_type, base64 })
+                .collect(),
+            exit_code: None,
+        }
+    }
+
+    /// Route a `server__tool` call to its MCP server.
+    async fn execute_mcp_tool(&self, name: &str, args: &Value) -> ToolResult {
+        if let Some(mgr) = self.mcp_manager() {
+            let result = {
+                let mgr = mgr.read().await;
+                mgr.call_tool(name, args.clone()).await
+            };
+            return match result {
+                Ok(output) => ToolResult {
+                    output,
+                    success: true,
+                    full_output: None,
+                    images: Vec::new(),
+                    exit_code: None,
+                },
+                Err(e) => ToolResult {
+                    // #1232 §4: `{:#}` walks the anyhow context
+                    // chain so the model sees the full cause.
+                    output: format!("Error: {e:#}"),
+                    success: false,
+                    full_output: None,
+                    images: Vec::new(),
+                    exit_code: None,
+                },
+            };
+        }
+        ToolResult {
+            output: format!(
+                "MCP tool '{name}' not available \u{2014} \
+                 no MCP servers connected."
+            ),
             success: false,
             full_output: None,
             images: Vec::new(),
             exit_code: None,
         }
+    }
+}
+
+/// The arguments of a tool call as JSON, or the failed result that says why not.
+fn parse_arguments(arguments: &str) -> Result<Value, ToolResult> {
+    let raw = arguments.trim();
+    let raw = if raw.is_empty() { "{}" } else { raw };
+    serde_json::from_str(raw).map_err(|e| ToolResult {
+        output: format!("Invalid JSON arguments: {e}"),
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
+    })
+}
+
+/// What a call brings to the registry besides the tool's name and arguments.
+struct CallParams<'a> {
+    sink: Option<(&'a dyn crate::engine::EngineSink, &'a str)>,
+    caller_spawner: Option<u32>,
+    can_ask: bool,
+    mode: crate::trust::TrustMode,
+    approval: CallApproval,
+}
+
+/// The result for a tool name nothing answers to.
+fn unknown_tool_result(name: &str) -> ToolResult {
+    // Detect garbled tool names (JSON blobs, very long strings)
+    // — a sign the model can't do structured tool calling.
+    let warning = if name.contains('{') || name.len() > 64 {
+        format!(
+            "Unknown tool: {name}. \
+             This model appears to struggle with tool calling. \
+             Consider switching to a model with native function-call support."
+        )
+    } else if looks_like_tool_search(name) {
+        format!(
+            "Unknown tool: {name}. To find MCP tools, call `{}`, spelled exactly so.",
+            crate::providers::anthropic::TOOL_SEARCH_NAME
+        )
+    } else {
+        format!("Unknown tool: {name}")
+    };
+    ToolResult {
+        output: format!("Error: {warning}"),
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
     }
 }
 

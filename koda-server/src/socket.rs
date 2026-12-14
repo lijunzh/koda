@@ -38,6 +38,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -287,80 +288,10 @@ async fn serve_on(
         None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
     };
     let update_grace = update_grace(file.as_ref().and_then(|c| c.shutdown_grace_secs))?;
-    let config_file = args.config_file.clone();
-    let launched = launch(
-        HostStart {
-            config_file: args.config_file,
-            project_root: args.project_root,
-            home: args.home,
-        },
-        config,
-        None,
-    )
-    .await
-    .map_err(ServeError::Start)?;
+    let (router, launched, initialized) =
+        start_router(args, config, unload_delay, approval_wait, update_grace).await?;
     let handle = launched.requests.clone();
-    let initialized = handle
-        .request::<methods::Initialize>(koda_protocol::initialize::InitializeParams {
-            client_info: koda_protocol::initialize::ClientInfo {
-                name: "koda-serve".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                title: None,
-            },
-            capabilities: None,
-        })
-        .await
-        .map_err(ServeError::Start)?;
-    let initialized = serde_json::to_value(initialized).unwrap_or_default();
-
-    let router = Arc::new(Router {
-        state: Mutex::default(),
-        handle: handle.clone(),
-        config_file,
-        unload_delay,
-        approval_wait,
-        update_grace,
-        stopping: tokio::sync::watch::Sender::new(false),
-        stop_requested: tokio::sync::Notify::new(),
-        #[cfg(test)]
-        at_the_lock: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let pump = {
-        let router = Arc::clone(&router);
-        let mut events = launched.events;
-        tokio::spawn(async move {
-            while let Some(message) = events.recv().await {
-                // A session's answer to a join, in its place among the
-                // session's messages.
-                if let crate::events::Outgoing::Joined {
-                    token,
-                    session,
-                    replay,
-                } = message
-                {
-                    let replay = replay
-                        .iter()
-                        .filter_map(|message| message.to_json().ok())
-                        .collect();
-                    router.joined(token, *session, replay);
-                    continue;
-                }
-                // A sub-agent's session: its turn goes to its parent's clients.
-                if let crate::events::Outgoing::ChildSession {
-                    session_id,
-                    parent_session_id,
-                } = message
-                {
-                    router.child_session(session_id, parent_session_id);
-                    continue;
-                }
-                match message.to_json() {
-                    Ok(line) => router.deliver(line),
-                    Err(e) => tracing::error!("koda serve: a message didn't encode: {e}"),
-                }
-            }
-        })
-    };
+    let pump = spawn_pump(Arc::clone(&router), launched.events);
 
     // Before any client: a client resuming one of these as it opens would
     // otherwise race the server's own resume.
@@ -394,16 +325,8 @@ async fn serve_on(
             }
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    match stream.peer_cred() {
-                        Ok(peer) if peer.uid() == own_uid => {}
-                        Ok(peer) => {
-                            tracing::warn!("koda serve: refused a connection from user {}", peer.uid());
-                            continue;
-                        }
-                        Err(e) => {
-                            tracing::warn!("koda serve: refused a connection with no credentials: {e}");
-                            continue;
-                        }
+                    if !from_own_user(&stream, own_uid) {
+                        continue;
                     }
                     let id = next_connection.fetch_add(1, Ordering::Relaxed);
                     connections.spawn(connection(
@@ -423,23 +346,154 @@ async fn serve_on(
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             _ = idle_check.tick(), if options.idle_exit.is_some() => {
                 let idle = connections.is_empty() && router.busy_reason(None).is_none();
-                match (idle, idle_since) {
-                    (false, _) => idle_since = None,
-                    (true, None) => idle_since = Some(std::time::Instant::now()),
-                    (true, Some(since)) => {
-                        if options.idle_exit.is_some_and(|limit| since.elapsed() >= limit) {
-                            tracing::info!("koda serve: idle, stopping");
-                            break;
-                        }
-                    }
+                if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
+                    break;
                 }
             }
         }
     }
 
+    shutdown(&router, launched.host, handle, pump, connections).await;
+    let _ = std::fs::remove_file(&socket);
+    Ok(())
+}
+
+/// Open the host, say `initialize` to it as a client of its own, and build
+/// the router in front of it. With the host's launch, and the answer
+/// `initialize` gave, which each connection is told.
+async fn start_router(
+    args: ServeArgs,
+    config: Option<KodaConfig>,
+    unload_delay: Duration,
+    approval_wait: Duration,
+    update_grace: Duration,
+) -> Result<(Arc<Router>, crate::in_process::Launched, Value), ServeError> {
+    let config_file = args.config_file.clone();
+    let launched = launch(
+        HostStart {
+            config_file: args.config_file,
+            project_root: args.project_root,
+            home: args.home,
+        },
+        config,
+        None,
+    )
+    .await
+    .map_err(ServeError::Start)?;
+    let handle = launched.requests.clone();
+    let initialized = handle
+        .request::<methods::Initialize>(koda_protocol::initialize::InitializeParams {
+            client_info: koda_protocol::initialize::ClientInfo {
+                name: "koda-serve".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                title: None,
+            },
+            capabilities: None,
+        })
+        .await
+        .map_err(ServeError::Start)?;
+    let initialized = serde_json::to_value(initialized).unwrap_or_default();
+
+    let router = Arc::new(Router {
+        state: Mutex::default(),
+        handle,
+        config_file,
+        unload_delay,
+        approval_wait,
+        update_grace,
+        stopping: tokio::sync::watch::Sender::new(false),
+        stop_requested: tokio::sync::Notify::new(),
+        #[cfg(test)]
+        at_the_lock: std::sync::atomic::AtomicUsize::new(0),
+    });
+    Ok((router, launched, initialized))
+}
+
+/// Forward the host's messages to the clients they are for.
+fn spawn_pump(
+    router: Arc<Router>,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<crate::events::Outgoing>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(message) = events.recv().await {
+            // A session's answer to a join, in its place among the
+            // session's messages.
+            if let crate::events::Outgoing::Joined {
+                token,
+                session,
+                replay,
+            } = message
+            {
+                let replay = replay
+                    .iter()
+                    .filter_map(|message| message.to_json().ok())
+                    .collect();
+                router.joined(token, *session, replay);
+                continue;
+            }
+            // A sub-agent's session: its turn goes to its parent's clients.
+            if let crate::events::Outgoing::ChildSession {
+                session_id,
+                parent_session_id,
+            } = message
+            {
+                router.child_session(session_id, parent_session_id);
+                continue;
+            }
+            match message.to_json() {
+                Ok(line) => router.deliver(line),
+                Err(e) => tracing::error!("koda serve: a message didn't encode: {e}"),
+            }
+        }
+    })
+}
+
+/// Whether the connection is from the user the server runs as; any other is
+/// refused.
+fn from_own_user(stream: &UnixStream, own_uid: u32) -> bool {
+    match stream.peer_cred() {
+        Ok(peer) if peer.uid() == own_uid => true,
+        Ok(peer) => {
+            tracing::warn!("koda serve: refused a connection from user {}", peer.uid());
+            false
+        }
+        Err(e) => {
+            tracing::warn!("koda serve: refused a connection with no credentials: {e}");
+            false
+        }
+    }
+}
+
+/// Note one idle check, and whether the server has been idle for `limit`.
+fn idle_limit_passed(
+    idle: bool,
+    idle_since: &mut Option<std::time::Instant>,
+    limit: Option<Duration>,
+) -> bool {
+    match (idle, *idle_since) {
+        (false, _) => *idle_since = None,
+        (true, None) => *idle_since = Some(std::time::Instant::now()),
+        (true, Some(since)) => {
+            if limit.is_some_and(|limit| since.elapsed() >= limit) {
+                tracing::info!("koda serve: idle, stopping");
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Stop the host, then the clients' connections, each within its time.
+async fn shutdown(
+    router: &Router,
+    host: tokio::task::JoinHandle<()>,
+    handle: RequestHandle,
+    pump: tokio::task::JoinHandle<()>,
+    mut connections: tokio::task::JoinSet<()>,
+) {
     tracing::info!("koda serve: stopping");
     router.stopping.send_replace(true);
-    stop_host(&handle.commands, launched.host).await;
+    stop_host(&handle.commands, host).await;
     drop(handle);
     let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
     router.close_all();
@@ -448,8 +502,6 @@ async fn serve_on(
     })
     .await;
     connections.abort_all();
-    let _ = std::fs::remove_file(&socket);
-    Ok(())
 }
 
 /// The user this process runs as.
@@ -647,6 +699,16 @@ const TOLD_TO_EVERYONE: &[&str] = &[
 ];
 
 impl RouterState {
+    /// The outboxes of the connections subscribed to `session`.
+    fn subscribers_of(&self, session: &str) -> Vec<Arc<Outbox>> {
+        self.subscribers
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.connections.get(id).cloned())
+            .collect()
+    }
+
     /// Session `session` is no longer open in the host: its subscribers,
     /// its waiting requests and what it ran with go.
     fn forget(&mut self, session: &str) {
@@ -741,6 +803,63 @@ impl Router {
         }
     }
 
+    /// Note what a message of `session` changes: a request waiting for an
+    /// answer, one resolved, the session's live state, its running turn.
+    fn track(
+        self: &Arc<Self>,
+        state: &mut RouterState,
+        session: &str,
+        method: &str,
+        value: &Value,
+        line: &str,
+    ) {
+        // A request waits until a client answers it, Koda resolves it, or
+        // the wait runs out; a client that attaches is sent it again.
+        if value.get("id").is_some() && !method.is_empty() {
+            state
+                .pending
+                .entry(session.to_string())
+                .or_default()
+                .push((value["id"].clone(), line.to_string()));
+            // Waiting on an answer keeps the session open, as a turn does.
+            *state.activity.entry(session.to_string()).or_default() += 1;
+            self.answer_no_after_wait(state, session, value["id"].clone());
+        }
+        if method == "serverRequest/resolved" {
+            let resolved = &value["params"]["requestId"];
+            if let Some(pending) = state.pending.get_mut(session) {
+                pending.retain(|(id, _)| id != resolved);
+            }
+            if let Some(timer) = state.timers.remove(&resolved.to_string()) {
+                timer.abort();
+            }
+        }
+        match method {
+            "session/started" => {
+                state
+                    .live
+                    .insert(session.to_string(), value["params"]["session"].clone());
+            }
+            "session/settings/updated" => {
+                if let Some(live) = state.live.get_mut(session) {
+                    let settings = &value["params"]["sessionSettings"];
+                    live["model"] = settings["model"].clone();
+                    live["modelProvider"] = settings["modelProvider"].clone();
+                    live["contextWindow"] = settings["contextWindow"].clone();
+                    live["mode"] = settings["mode"].clone();
+                }
+            }
+            "turn/started" => {
+                state.running.insert(session.to_string());
+                *state.activity.entry(session.to_string()).or_default() += 1;
+            }
+            "turn/completed" => {
+                state.running.remove(session);
+            }
+            _ => {}
+        }
+    }
+
     /// Send one of the host's messages to whoever should have it.
     fn deliver(self: &Arc<Self>, line: String) {
         let value: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -764,13 +883,7 @@ impl Router {
             if state.closed.contains(&parent) {
                 return;
             }
-            let subscribers: Vec<Arc<Outbox>> = state
-                .subscribers
-                .get(&parent)
-                .into_iter()
-                .flatten()
-                .filter_map(|id| state.connections.get(id).cloned())
-                .collect();
+            let subscribers = state.subscribers_of(&parent);
             if !subscribers.is_empty() {
                 for outbox in subscribers {
                     outbox.push(line.clone());
@@ -790,51 +903,7 @@ impl Router {
         if state.closed.contains(&session) && !TOLD_TO_EVERYONE.contains(&method) {
             return;
         }
-        // A request waits until a client answers it, Koda resolves it, or
-        // the wait runs out; a client that attaches is sent it again.
-        if value.get("id").is_some() && !method.is_empty() {
-            state
-                .pending
-                .entry(session.clone())
-                .or_default()
-                .push((value["id"].clone(), line.clone()));
-            // Waiting on an answer keeps the session open, as a turn does.
-            *state.activity.entry(session.clone()).or_default() += 1;
-            self.answer_no_after_wait(&mut state, &session, value["id"].clone());
-        }
-        if method == "serverRequest/resolved" {
-            let resolved = &value["params"]["requestId"];
-            if let Some(pending) = state.pending.get_mut(&session) {
-                pending.retain(|(id, _)| id != resolved);
-            }
-            if let Some(timer) = state.timers.remove(&resolved.to_string()) {
-                timer.abort();
-            }
-        }
-        match method {
-            "session/started" => {
-                state
-                    .live
-                    .insert(session.clone(), value["params"]["session"].clone());
-            }
-            "session/settings/updated" => {
-                if let Some(live) = state.live.get_mut(&session) {
-                    let settings = &value["params"]["sessionSettings"];
-                    live["model"] = settings["model"].clone();
-                    live["modelProvider"] = settings["modelProvider"].clone();
-                    live["contextWindow"] = settings["contextWindow"].clone();
-                    live["mode"] = settings["mode"].clone();
-                }
-            }
-            "turn/started" => {
-                state.running.insert(session.clone());
-                *state.activity.entry(session.clone()).or_default() += 1;
-            }
-            "turn/completed" => {
-                state.running.remove(&session);
-            }
-            _ => {}
-        }
+        self.track(&mut state, &session, method, &value, &line);
         // Making way for a newer Koda: the last turn has ended, or the last
         // request been answered. This message still goes out first. Within
         // the grace for background work the drain's watch decides
@@ -863,13 +932,7 @@ impl Router {
             }
             return;
         }
-        let subscribers: Vec<Arc<Outbox>> = state
-            .subscribers
-            .get(&session)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| state.connections.get(id).cloned())
-            .collect();
+        let subscribers = state.subscribers_of(&session);
         if !subscribers.is_empty() {
             for outbox in subscribers {
                 outbox.push(line.clone());
@@ -1471,24 +1534,30 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
     let (input, output) = stream.into_split();
     let outbox = Arc::new(Outbox::bounded(SLOW_CLIENT_LIMIT));
     let writer = tokio::spawn(write_lines(Arc::clone(&outbox), output));
-    let mut answering = tokio::task::JoinSet::new();
-    // The processes this connection started with `command/exec`, as Codex
-    // scopes them to the connection: they stop when it closes.
-    let execs = Arc::new(crate::command_exec::CommandExecs::with_config_file(
-        router.config_file.clone(),
-    ));
-    // Its `fs/watch` watches, as Codex scopes them to the connection.
-    let watches = Arc::new(crate::fs_watch::FsWatches::default());
-    let mut ready = false;
+    let mut conn = Connection {
+        id,
+        // The processes this connection started with `command/exec`, as Codex
+        // scopes them to the connection: they stop when it closes.
+        execs: Arc::new(crate::command_exec::CommandExecs::with_config_file(
+            router.config_file.clone(),
+        )),
+        // Its `fs/watch` watches, as Codex scopes them to the connection.
+        watches: Arc::new(crate::fs_watch::FsWatches::default()),
+        router,
+        outbox,
+        answering: tokio::task::JoinSet::new(),
+        ready: false,
+        initialized,
+    };
     let mut lines = BufReader::new(input);
     let mut line = Vec::new();
-    let mut stopping = router.stopping.subscribe();
+    let mut stopping = conn.router.stopping.subscribe();
     let mut too_long = false;
     loop {
         line.clear();
         let read = tokio::select! {
             read = read_message(&mut lines, &mut line) => read,
-            () = outbox.broken.notified() => break,
+            () = conn.outbox.broken.notified() => break,
             _ = stopping.wait_for(|stop| *stop) => break,
         };
         match read {
@@ -1496,7 +1565,7 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
             Ok(Read::Line) => {}
             Ok(Read::TooLong) => {
                 tracing::warn!("koda serve: a client sent a message over the limit; closing it");
-                outbox.push(too_long_line());
+                conn.outbox.push(too_long_line());
                 too_long = true;
                 break;
             }
@@ -1513,212 +1582,52 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
         let message = match parse(text) {
             Ok(message) => message,
             Err(error) => {
-                outbox.push(error);
+                conn.outbox.push(error);
                 continue;
             }
         };
+        if conn.message(message).await.is_break() {
+            break;
+        }
+        while conn.answering.try_join_next().is_some() {}
+    }
+    if conn.finish(writer).await && too_long {
+        discard_after_refusal(&mut lines, line, &mut stopping).await;
+    }
+}
+
+/// One client's connection: what it needs to answer the messages it sends.
+struct Connection {
+    id: u64,
+    router: Arc<Router>,
+    outbox: Arc<Outbox>,
+    execs: Arc<crate::command_exec::CommandExecs>,
+    watches: Arc<crate::fs_watch::FsWatches>,
+    /// The tasks answering its requests.
+    answering: tokio::task::JoinSet<()>,
+    /// Whether it has sent `initialize`.
+    ready: bool,
+    /// What `initialize` is answered with.
+    initialized: Value,
+}
+
+/// The error answer to a request refused as invalid.
+fn refuse(request_id: &RequestId, message: &str) -> String {
+    error_line(
+        Some(request_id.clone()),
+        ErrorObject::new(codes::INVALID_REQUEST, message),
+    )
+    .unwrap_or_default()
+}
+
+impl Connection {
+    /// Handle one message the client sent. `Break` ends the connection.
+    async fn message(&mut self, message: Message) -> ControlFlow<()> {
         match message {
-            Message::Request(request) => {
-                let method = request.method.clone();
-                let request_id = request.id.clone();
-                let refuse = |message: &str| {
-                    error_line(
-                        Some(request_id.clone()),
-                        ErrorObject::new(codes::INVALID_REQUEST, message),
-                    )
-                    .unwrap_or_default()
-                };
-                if method == methods::Initialize::NAME {
-                    if ready {
-                        outbox.push(refuse("Already initialized"));
-                        continue;
-                    }
-                    ready = true;
-                    outbox.take_capabilities(request.params.as_ref());
-                    let answer =
-                        serde_json::to_string(&rpc::Response::new(request_id, initialized.clone()))
-                            .unwrap_or_default();
-                    router.admit(id, &outbox, answer);
-                    continue;
-                }
-                if !ready {
-                    outbox.push(refuse("Not initialized"));
-                    continue;
-                }
-                if let Some(error) = outbox.refuses(&method) {
-                    outbox.push(error_line(Some(request_id), error).unwrap_or_default());
-                    continue;
-                }
-                if method == methods::ServeStop::NAME {
-                    // Each field read on its own, so a field a later Koda
-                    // adds can't turn the request into a plain stop.
-                    let params = request.params.as_ref();
-                    let flag = |name: &str| params.and_then(|p| p[name].as_bool()).unwrap_or(false);
-                    let if_idle = flag("ifIdle");
-                    let for_update = params
-                        .and_then(|p| p["forUpdate"].as_str())
-                        .map(str::to_string);
-                    let (result, stop) = match for_update {
-                        Some(version) => {
-                            router.make_way(&version, if_idle, flag("afterTurns")).await
-                        }
-                        None => {
-                            let busy = if if_idle {
-                                router.busy_reason(Some(id))
-                            } else {
-                                None
-                            };
-                            let stop = busy.is_none();
-                            let result = koda_protocol::serve::ServeStopResponse {
-                                stopped: stop,
-                                reason: busy,
-                                ..Default::default()
-                            };
-                            (result, stop)
-                        }
-                    };
-                    outbox.push(
-                        serde_json::to_string(&rpc::Response::new(
-                            request_id,
-                            serde_json::to_value(result).unwrap_or_default(),
-                        ))
-                        .unwrap_or_default(),
-                    );
-                    if stop {
-                        router.stop_requested.notify_one();
-                    }
-                    continue;
-                }
-                if let Some(work) =
-                    connection_request(&method, request.params.clone(), &execs, &watches, &outbox)
-                {
-                    let outbox = Arc::clone(&outbox);
-                    answering.spawn(async move {
-                        let line = match work.await {
-                            Ok(result) => {
-                                serde_json::to_string(&rpc::Response::new(request_id, result))
-                                    .unwrap_or_default()
-                            }
-                            Err(error) => error_line(Some(request_id), error).unwrap_or_default(),
-                        };
-                        outbox.push(line);
-                    });
-                    continue;
-                }
-                // Making way for a newer Koda: no new turns.
-                if TURN_ADMISSIONS.contains(&method.as_str()) && router.lock().update.is_some() {
-                    outbox.push(error_line(Some(request_id), draining_error()).unwrap_or_default());
-                    continue;
-                }
-                if method == methods::SessionUnsubscribe::NAME {
-                    let session = request
-                        .params
-                        .as_ref()
-                        .and_then(|p| p["sessionId"].as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let status = if router.unsubscribe(id, &session) {
-                        SessionUnsubscribeStatus::Unsubscribed
-                    } else {
-                        SessionUnsubscribeStatus::NotLoaded
-                    };
-                    let result = serde_json::json!({ "status": status });
-                    outbox.push(
-                        serde_json::to_string(&rpc::Response::new(request_id, result))
-                            .unwrap_or_default(),
-                    );
-                    continue;
-                }
-                // Resuming a session the host already has open attaches to
-                // it, with the requests still waiting in it sent after the
-                // answer, as Codex replays them to a client that resumes.
-                let resuming = (method == methods::SessionResume::NAME)
-                    .then(|| {
-                        request.params.as_ref()?["sessionId"]
-                            .as_str()
-                            .map(str::to_string)
-                    })
-                    .flatten();
-                if let Some(session) = resuming
-                    && let Some(token) = router.begin_join(id, &session, request_id.clone())
-                {
-                    // The session answers on its own message queue, at the
-                    // point this client joins it ([`Router::joined`]).
-                    let (reply, answer) = oneshot::channel();
-                    if router
-                        .handle
-                        .commands
-                        .send(HostCommand::Join {
-                            session_id: session.clone(),
-                            token,
-                            reply,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    let outbox = Arc::clone(&outbox);
-                    let router = Arc::clone(&router);
-                    answering.spawn(async move {
-                        let refused = match answer.await {
-                            Ok(Ok(())) => return,
-                            Ok(Err(error)) => error,
-                            Err(_) => ErrorObject::new(
-                                codes::INTERNAL_ERROR,
-                                format!("session {session} closed before it answered"),
-                            ),
-                        };
-                        router.end_join(token, &session);
-                        if let Ok(line) = error_line(Some(request_id), refused) {
-                            outbox.push(line);
-                        }
-                    });
-                    continue;
-                }
-                let (reply, answer) = oneshot::channel();
-                if router
-                    .handle
-                    .commands
-                    .send(HostCommand::Request {
-                        request,
-                        reply,
-                        client: outbox.client(),
-                    })
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-                let outbox = Arc::clone(&outbox);
-                let router = Arc::clone(&router);
-                answering.spawn(async move {
-                    let line = match answer.await {
-                        Ok(Ok(result)) => {
-                            // A connection subscribes to the sessions it
-                            // opens, before it hears the answer.
-                            if (method == methods::SessionStart::NAME
-                                || method == methods::SessionResume::NAME
-                                || method == methods::SessionFork::NAME)
-                                && let Some(session) = result["session"]["id"].as_str()
-                            {
-                                router.subscribe(id, session);
-                            }
-                            serde_json::to_string(&rpc::Response::new(request_id, result))
-                        }
-                        Ok(Err(error)) => error_line(Some(request_id), error),
-                        Err(_) => error_line(
-                            Some(request_id),
-                            ErrorObject::new(codes::INTERNAL_ERROR, "Koda's host has stopped"),
-                        ),
-                    };
-                    if let Ok(line) = line {
-                        outbox.push(line);
-                    }
-                });
-            }
+            Message::Request(request) => return self.request(request).await,
             Message::Response(response) => {
-                let _ = router
+                let _ = self
+                    .router
                     .handle
                     .commands
                     .send(HostCommand::Response {
@@ -1732,7 +1641,8 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
                 error,
                 ..
             }) => {
-                let _ = router
+                let _ = self
+                    .router
                     .handle
                     .commands
                     .send(HostCommand::Response {
@@ -1743,52 +1653,308 @@ async fn connection(id: u64, stream: UnixStream, router: Arc<Router>, initialize
             }
             Message::Error(ErrorResponse { id: None, .. }) | Message::Notification(_) => {}
         }
-        while answering.try_join_next().is_some() {}
+        ControlFlow::Continue(())
     }
-    execs.stop_all();
-    watches.stop_all();
-    router.disconnect(id);
-    if outbox.overflowed() {
-        // Its socket may be full and never read again: don't wait on it.
-        tracing::warn!(
-            "koda serve: a client stopped reading ({SLOW_CLIENT_LIMIT} messages waiting); \
-             closing it"
-        );
-        // Its requests still finish: a session one of them opens has to
-        // reach the router, or the host would hold it with nobody able to
-        // open it again.
-        answering.detach_all();
-        writer.abort();
-        return;
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        while answering.join_next().await.is_some() {}
-    })
-    .await;
-    // As above, for a request that takes longer than the wait.
-    answering.detach_all();
-    outbox.close();
-    let _ = writer.await;
-    if too_long {
-        // The error is written and the server's end of the socket shut, so
-        // the client reads the error and then the end. Go on reading what it
-        // still sends until it closes its own end: on Linux, closing a Unix
-        // socket with unread input resets the connection, and a client still
-        // writing would get the reset in place of the end. Codex has no such
-        // step: its WebSocket transport drops a connection that sends too
-        // large a message, with no error to deliver.
-        drop(line);
-        tokio::select! {
-            read = discard_until_closed(&mut lines, DISCARD_WAIT, DISCARD_BYTES) => {
-                if !matches!(read, Discarded::Closed) {
-                    tracing::warn!(
-                        "koda serve: a client refused for a message over the limit kept the \
-                         connection ({read:?}); closing it"
-                    );
-                }
-            }
-            _ = stopping.wait_for(|stop| *stop) => {}
+
+    /// Answer one request, or hand it to the host. `Break` ends the connection.
+    async fn request(&mut self, request: rpc::Request) -> ControlFlow<()> {
+        let method = request.method.clone();
+        let request_id = request.id.clone();
+        if method == methods::Initialize::NAME {
+            self.initialize(request);
+            return ControlFlow::Continue(());
         }
+        if !self.ready {
+            self.outbox.push(refuse(&request_id, "Not initialized"));
+            return ControlFlow::Continue(());
+        }
+        if let Some(error) = self.outbox.refuses(&method) {
+            self.outbox
+                .push(error_line(Some(request_id), error).unwrap_or_default());
+            return ControlFlow::Continue(());
+        }
+        if method == methods::ServeStop::NAME {
+            self.serve_stop(&request).await;
+            return ControlFlow::Continue(());
+        }
+        if let Some(work) = connection_request(
+            &method,
+            request.params.clone(),
+            &self.execs,
+            &self.watches,
+            &self.outbox,
+        ) {
+            self.spawn_work(work, request_id);
+            return ControlFlow::Continue(());
+        }
+        // Making way for a newer Koda: no new turns.
+        if TURN_ADMISSIONS.contains(&method.as_str()) && self.router.lock().update.is_some() {
+            self.outbox
+                .push(error_line(Some(request_id), draining_error()).unwrap_or_default());
+            return ControlFlow::Continue(());
+        }
+        if method == methods::SessionUnsubscribe::NAME {
+            self.unsubscribe(&request);
+            return ControlFlow::Continue(());
+        }
+        // Resuming a session the host already has open attaches to
+        // it, with the requests still waiting in it sent after the
+        // answer, as Codex replays them to a client that resumes.
+        let resuming = (method == methods::SessionResume::NAME)
+            .then(|| {
+                request.params.as_ref()?["sessionId"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .flatten();
+        if let Some(session) = resuming
+            && let Some(token) = self
+                .router
+                .begin_join(self.id, &session, request_id.clone())
+        {
+            return self.join(session, token, request_id).await;
+        }
+        self.forward(request).await
+    }
+
+    /// Answer `initialize`, and admit the connection.
+    fn initialize(&mut self, request: rpc::Request) {
+        if self.ready {
+            self.outbox.push(refuse(&request.id, "Already initialized"));
+            return;
+        }
+        self.ready = true;
+        self.outbox.take_capabilities(request.params.as_ref());
+        let answer =
+            serde_json::to_string(&rpc::Response::new(request.id, self.initialized.clone()))
+                .unwrap_or_default();
+        self.router.admit(self.id, &self.outbox, answer);
+    }
+
+    /// Answer `serve/stop`, and stop the server if it says so.
+    async fn serve_stop(&self, request: &rpc::Request) {
+        let router = &self.router;
+        // Each field read on its own, so a field a later Koda
+        // adds can't turn the request into a plain stop.
+        let params = request.params.as_ref();
+        let flag = |name: &str| params.and_then(|p| p[name].as_bool()).unwrap_or(false);
+        let if_idle = flag("ifIdle");
+        let for_update = params
+            .and_then(|p| p["forUpdate"].as_str())
+            .map(str::to_string);
+        let (result, stop) = match for_update {
+            Some(version) => router.make_way(&version, if_idle, flag("afterTurns")).await,
+            None => {
+                let busy = if if_idle {
+                    router.busy_reason(Some(self.id))
+                } else {
+                    None
+                };
+                let stop = busy.is_none();
+                let result = koda_protocol::serve::ServeStopResponse {
+                    stopped: stop,
+                    reason: busy,
+                    ..Default::default()
+                };
+                (result, stop)
+            }
+        };
+        self.outbox.push(
+            serde_json::to_string(&rpc::Response::new(
+                request.id.clone(),
+                serde_json::to_value(result).unwrap_or_default(),
+            ))
+            .unwrap_or_default(),
+        );
+        if stop {
+            router.stop_requested.notify_one();
+        }
+    }
+
+    /// Answer, in a task, a request the connection itself does the work of.
+    fn spawn_work(&mut self, work: ExecWork, request_id: RequestId) {
+        let outbox = Arc::clone(&self.outbox);
+        self.answering.spawn(async move {
+            let line = match work.await {
+                Ok(result) => serde_json::to_string(&rpc::Response::new(request_id, result))
+                    .unwrap_or_default(),
+                Err(error) => error_line(Some(request_id), error).unwrap_or_default(),
+            };
+            outbox.push(line);
+        });
+    }
+
+    /// Answer `session/unsubscribe`.
+    fn unsubscribe(&self, request: &rpc::Request) {
+        let session = request
+            .params
+            .as_ref()
+            .and_then(|p| p["sessionId"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let status = if self.router.unsubscribe(self.id, &session) {
+            SessionUnsubscribeStatus::Unsubscribed
+        } else {
+            SessionUnsubscribeStatus::NotLoaded
+        };
+        let result = serde_json::json!({ "status": status });
+        self.outbox.push(
+            serde_json::to_string(&rpc::Response::new(request.id.clone(), result))
+                .unwrap_or_default(),
+        );
+    }
+
+    /// Attach to a session the host already has open. `Break` if the host
+    /// has stopped.
+    async fn join(
+        &mut self,
+        session: String,
+        token: u64,
+        request_id: RequestId,
+    ) -> ControlFlow<()> {
+        // The session answers on its own message queue, at the
+        // point this client joins it ([`Router::joined`]).
+        let (reply, answer) = oneshot::channel();
+        if self
+            .router
+            .handle
+            .commands
+            .send(HostCommand::Join {
+                session_id: session.clone(),
+                token,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return ControlFlow::Break(());
+        }
+        let outbox = Arc::clone(&self.outbox);
+        let router = Arc::clone(&self.router);
+        self.answering.spawn(async move {
+            let refused = match answer.await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error,
+                Err(_) => ErrorObject::new(
+                    codes::INTERNAL_ERROR,
+                    format!("session {session} closed before it answered"),
+                ),
+            };
+            router.end_join(token, &session);
+            if let Ok(line) = error_line(Some(request_id), refused) {
+                outbox.push(line);
+            }
+        });
+        ControlFlow::Continue(())
+    }
+
+    /// Hand a request to the host, and answer it as the host does. `Break`
+    /// if the host has stopped.
+    async fn forward(&mut self, request: rpc::Request) -> ControlFlow<()> {
+        let method = request.method.clone();
+        let request_id = request.id.clone();
+        let (reply, answer) = oneshot::channel();
+        if self
+            .router
+            .handle
+            .commands
+            .send(HostCommand::Request {
+                request,
+                reply,
+                client: self.outbox.client(),
+            })
+            .await
+            .is_err()
+        {
+            return ControlFlow::Break(());
+        }
+        let outbox = Arc::clone(&self.outbox);
+        let router = Arc::clone(&self.router);
+        let id = self.id;
+        self.answering.spawn(async move {
+            let line = match answer.await {
+                Ok(Ok(result)) => {
+                    // A connection subscribes to the sessions it
+                    // opens, before it hears the answer.
+                    if (method == methods::SessionStart::NAME
+                        || method == methods::SessionResume::NAME
+                        || method == methods::SessionFork::NAME)
+                        && let Some(session) = result["session"]["id"].as_str()
+                    {
+                        router.subscribe(id, session);
+                    }
+                    serde_json::to_string(&rpc::Response::new(request_id, result))
+                }
+                Ok(Err(error)) => error_line(Some(request_id), error),
+                Err(_) => error_line(
+                    Some(request_id),
+                    ErrorObject::new(codes::INTERNAL_ERROR, "Koda's host has stopped"),
+                ),
+            };
+            if let Ok(line) = line {
+                outbox.push(line);
+            }
+        });
+        ControlFlow::Continue(())
+    }
+
+    /// Close the connection down once the client is gone. False if its
+    /// socket was abandoned unwritten, as it had stopped reading.
+    async fn finish(&mut self, writer: tokio::task::JoinHandle<()>) -> bool {
+        self.execs.stop_all();
+        self.watches.stop_all();
+        self.router.disconnect(self.id);
+        if self.outbox.overflowed() {
+            // Its socket may be full and never read again: don't wait on it.
+            tracing::warn!(
+                "koda serve: a client stopped reading ({SLOW_CLIENT_LIMIT} messages waiting); \
+                 closing it"
+            );
+            // Its requests still finish: a session one of them opens has to
+            // reach the router, or the host would hold it with nobody able to
+            // open it again.
+            self.answering.detach_all();
+            writer.abort();
+            return false;
+        }
+        let answering = &mut self.answering;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while answering.join_next().await.is_some() {}
+        })
+        .await;
+        // As above, for a request that takes longer than the wait.
+        self.answering.detach_all();
+        self.outbox.close();
+        let _ = writer.await;
+        true
+    }
+}
+
+/// After a client was refused for a message over the limit, read what it
+/// still sends until it closes.
+async fn discard_after_refusal(
+    lines: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    line: Vec<u8>,
+    stopping: &mut tokio::sync::watch::Receiver<bool>,
+) {
+    // The error is written and the server's end of the socket shut, so
+    // the client reads the error and then the end. Go on reading what it
+    // still sends until it closes its own end: on Linux, closing a Unix
+    // socket with unread input resets the connection, and a client still
+    // writing would get the reset in place of the end. Codex has no such
+    // step: its WebSocket transport drops a connection that sends too
+    // large a message, with no error to deliver.
+    drop(line);
+    tokio::select! {
+        read = discard_until_closed(lines, DISCARD_WAIT, DISCARD_BYTES) => {
+            if !matches!(read, Discarded::Closed) {
+                tracing::warn!(
+                    "koda serve: a client refused for a message over the limit kept the \
+                     connection ({read:?}); closing it"
+                );
+            }
+        }
+        _ = stopping.wait_for(|stop| *stop) => {}
     }
 }
 
@@ -1819,6 +1985,50 @@ async fn discard_until_closed<R: tokio::io::AsyncRead + Unpin>(
         // A read that fails is the other end gone, as a close is.
         Ok(_) => Discarded::Closed,
         Err(_) => Discarded::TimedOut,
+    }
+}
+
+/// Pass on what the server sent: an answer to the request waiting for it,
+/// or a request or notification of its own to the events.
+fn route_incoming(
+    message: Message,
+    waiting: &mut HashMap<RequestId, oneshot::Sender<crate::host::Answer>>,
+    events: &tokio::sync::mpsc::UnboundedSender<crate::events::Outgoing>,
+) {
+    match message {
+        Message::Response(response) => {
+            if let Some(reply) = waiting.remove(&response.id) {
+                let _ = reply.send(Ok(response.result));
+            }
+        }
+        Message::Error(ErrorResponse {
+            id: Some(id),
+            error,
+            ..
+        }) => {
+            if let Some(reply) = waiting.remove(&id) {
+                let _ = reply.send(Err(error));
+            }
+        }
+        Message::Error(ErrorResponse {
+            id: None, error, ..
+        }) => {
+            tracing::warn!("koda serve refused a line: {error}");
+        }
+        Message::Request(request) => match koda_protocol::ServerRequest::try_from(request) {
+            Ok(request) => {
+                let _ = events.send(crate::events::Outgoing::Request(request));
+            }
+            Err(e) => tracing::warn!("koda serve sent a request Koda doesn't know: {e}"),
+        },
+        Message::Notification(notification) => {
+            match koda_protocol::ServerNotification::try_from(notification) {
+                Ok(notification) => {
+                    let _ = events.send(crate::events::Outgoing::Notification(notification));
+                }
+                Err(e) => tracing::debug!("koda serve sent a notification Koda doesn't know: {e}"),
+            }
+        }
     }
 }
 
@@ -1899,38 +2109,7 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                         tracing::warn!("koda serve sent a line that isn't JSON-RPC");
                         continue;
                     };
-                    match message {
-                        Message::Response(response) => {
-                            if let Some(reply) = waiting.remove(&response.id) {
-                                let _ = reply.send(Ok(response.result));
-                            }
-                        }
-                        Message::Error(ErrorResponse { id: Some(id), error, .. }) => {
-                            if let Some(reply) = waiting.remove(&id) {
-                                let _ = reply.send(Err(error));
-                            }
-                        }
-                        Message::Error(ErrorResponse { id: None, error, .. }) => {
-                            tracing::warn!("koda serve refused a line: {error}");
-                        }
-                        Message::Request(request) => {
-                            match koda_protocol::ServerRequest::try_from(request) {
-                                Ok(request) => {
-                                    let _ = events.send(crate::events::Outgoing::Request(request));
-                                }
-                                Err(e) => tracing::warn!("koda serve sent a request Koda doesn't know: {e}"),
-                            }
-                        }
-                        Message::Notification(notification) => {
-                            match koda_protocol::ServerNotification::try_from(notification) {
-                                Ok(notification) => {
-                                    let _ = events
-                                        .send(crate::events::Outgoing::Notification(notification));
-                                }
-                                Err(e) => tracing::debug!("koda serve sent a notification Koda doesn't know: {e}"),
-                            }
-                        }
-                    }
+                    route_incoming(message, &mut waiting, &events);
                 }
             }
         }

@@ -499,6 +499,10 @@ impl Host {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each request the host answers; the match is exhaustive, so a new request doesn't compile until it has an arm"
+    )]
     async fn handle(
         &self,
         request: rpc::Request,

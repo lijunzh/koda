@@ -260,47 +260,13 @@ impl CommandExecs {
         params: CommandExecParams,
         send: Send,
     ) -> Result<Running, ErrorObject> {
-        if params.command.is_empty() {
-            return Err(invalid("command/exec needs a command"));
-        }
-        let streaming = params.tty || params.stream_stdin || params.stream_stdout_stderr;
-        let id = match (&params.process_id, streaming) {
-            (Some(id), _) => Some(id.clone()),
-            (None, true) => {
-                return Err(invalid(
-                    "tty, streamStdin and streamStdoutStderr need a processId",
-                ));
-            }
-            (None, false) => None,
-        };
-        if params.size.is_some() && !params.tty {
-            return Err(invalid("size needs tty"));
-        }
-        if params.disable_timeout && params.timeout_ms.is_some() {
-            return Err(invalid("disableTimeout and timeoutMs can't go together"));
-        }
-        if params.disable_output_cap && params.output_bytes_cap.is_some() {
-            return Err(invalid(
-                "disableOutputCap and outputBytesCap can't go together",
-            ));
-        }
-        let limit = match (params.disable_timeout, params.timeout_ms) {
-            (true, _) => None,
-            (false, Some(ms)) if ms < 0 => return Err(invalid("timeoutMs must not be negative")),
-            (false, Some(ms)) => Some(Duration::from_millis(ms as u64)),
-            (false, None) => Some(DEFAULT_TIMEOUT),
-        };
-        let cap = if params.disable_output_cap {
-            usize::MAX
-        } else {
-            params.output_bytes_cap.unwrap_or(DEFAULT_CAP)
-        };
-        let cwd = match &params.cwd {
-            Some(cwd) if std::path::Path::new(cwd).is_absolute() => PathBuf::from(cwd),
-            Some(_) => return Err(invalid("cwd must be absolute")),
-            None => std::env::current_dir().map_err(|e| failed(e.to_string()))?,
-        };
-        let unsandboxed = outside_sandbox(params.sandbox_policy.as_ref())?;
+        let ExecPlan {
+            id,
+            limit,
+            cap,
+            cwd,
+            unsandboxed,
+        } = ExecPlan::check(&params)?;
         if let Some(id) = &id
             && self
                 .processes
@@ -312,49 +278,8 @@ impl CommandExecs {
         }
 
         // A terminal is opened before the sandbox is entered, as for Bash.
-        let pty = if params.tty {
-            let pty = koda_sandbox::pty::open().map_err(|e| failed(format!("no terminal: {e}")))?;
-            if let Some(size) = params.size {
-                koda_sandbox::pty::resize(&pty.controller, size.cols, size.rows)
-                    .map_err(|e| failed(format!("no terminal size: {e}")))?;
-            }
-            let device = koda_sandbox::pty::device_path(&pty.terminal)
-                .map_err(|e| failed(format!("no terminal: {e}")))?;
-            Some((pty, device))
-        } else {
-            None
-        };
-        let mut cmd = if unsandboxed {
-            let mut cmd = tokio::process::Command::new(&params.command[0]);
-            cmd.args(&params.command[1..]).current_dir(&cwd);
-            cmd
-        } else {
-            let trust = koda_core::trust::TrustMode::Auto;
-            let mut policy = koda_core::sandbox::policy_for_agent(trust, &cwd);
-            // A person types here: no time limit of the model's.
-            policy.limits.wall_time_secs = None;
-            // No network, as the Terminal tells its user and as Codex's
-            // `command/exec` runs without it unless the config grants it.
-            // An Auto policy reaches the network through a session's
-            // proxy; with no proxy here, the sandbox would leave it open.
-            policy.net.offline = true;
-            // Every local port, both ways, if the config file says so, as
-            // a session's commands get them; a mode's policy alone says no.
-            policy.net.allow_local_binding = self.allow_local_binding();
-            if let Some((_, device)) = &pty {
-                policy.fs.terminal = Some(device.clone());
-            }
-            koda_core::sandbox::build_with_loopback(
-                &shell_line(&params.command),
-                &cwd,
-                &trust,
-                &policy,
-                None,
-                None,
-                &koda_sandbox::Loopback::default(),
-            )
-            .map_err(|e| failed(format!("couldn't sandbox the command: {e}")))?
-        };
+        let pty = open_terminal(&params)?;
+        let mut cmd = self.command(&params, &cwd, unsandboxed, pty.as_ref())?;
         for (name, value) in params.env.iter().flatten() {
             match value {
                 Some(value) => cmd.env(name, value),
@@ -417,30 +342,8 @@ impl CommandExecs {
                 .insert(id.clone(), Arc::clone(&process));
         }
 
-        // The output: a terminal's as stdout, else each pipe on its own.
         let stream = params.tty || params.stream_stdout_stderr;
-        let mut readers = Vec::new();
-        if let Some(reader) = reader {
-            let (id, send) = (id.clone().unwrap_or_default(), Arc::clone(&send));
-            readers.push(tokio::task::spawn_blocking(move || {
-                read_terminal(reader, &id, &send, cap)
-            }));
-        } else {
-            for (pipe, which) in [
-                (
-                    child.stdout.take().map(Pipe::Out),
-                    CommandExecOutputStream::Stdout,
-                ),
-                (
-                    child.stderr.take().map(Pipe::Err),
-                    CommandExecOutputStream::Stderr,
-                ),
-            ] {
-                let Some(pipe) = pipe else { continue };
-                let target = stream.then(|| (id.clone().unwrap_or_default(), Arc::clone(&send)));
-                readers.push(tokio::spawn(read_pipe(pipe, which, target, cap)));
-            }
-        }
+        let readers = spawn_readers(&mut child, reader, id.as_ref(), &send, stream, cap);
         Ok(Running {
             execs: Arc::clone(self),
             id,
@@ -452,6 +355,160 @@ impl CommandExecs {
             process,
         })
     }
+
+    /// The command to run: unsandboxed if the request says so, else in
+    /// Koda's sandbox with no network.
+    fn command(
+        &self,
+        params: &CommandExecParams,
+        cwd: &std::path::Path,
+        unsandboxed: bool,
+        pty: Option<&(koda_sandbox::pty::Pty, PathBuf)>,
+    ) -> Result<tokio::process::Command, ErrorObject> {
+        if unsandboxed {
+            let mut cmd = tokio::process::Command::new(&params.command[0]);
+            cmd.args(&params.command[1..]).current_dir(cwd);
+            return Ok(cmd);
+        }
+        let trust = koda_core::trust::TrustMode::Auto;
+        let mut policy = koda_core::sandbox::policy_for_agent(trust, cwd);
+        // A person types here: no time limit of the model's.
+        policy.limits.wall_time_secs = None;
+        // No network, as the Terminal tells its user and as Codex's
+        // `command/exec` runs without it unless the config grants it.
+        // An Auto policy reaches the network through a session's
+        // proxy; with no proxy here, the sandbox would leave it open.
+        policy.net.offline = true;
+        // Every local port, both ways, if the config file says so, as
+        // a session's commands get them; a mode's policy alone says no.
+        policy.net.allow_local_binding = self.allow_local_binding();
+        if let Some((_, device)) = pty {
+            policy.fs.terminal = Some(device.clone());
+        }
+        koda_core::sandbox::build_with_loopback(
+            &shell_line(&params.command),
+            cwd,
+            &trust,
+            &policy,
+            None,
+            None,
+            &koda_sandbox::Loopback::default(),
+        )
+        .map_err(|e| failed(format!("couldn't sandbox the command: {e}")))
+    }
+}
+
+/// What a `command/exec` request asks for, once checked.
+struct ExecPlan {
+    id: Option<String>,
+    limit: Option<Duration>,
+    cap: usize,
+    cwd: PathBuf,
+    unsandboxed: bool,
+}
+
+impl ExecPlan {
+    fn check(params: &CommandExecParams) -> Result<Self, ErrorObject> {
+        if params.command.is_empty() {
+            return Err(invalid("command/exec needs a command"));
+        }
+        let streaming = params.tty || params.stream_stdin || params.stream_stdout_stderr;
+        let id = match (&params.process_id, streaming) {
+            (Some(id), _) => Some(id.clone()),
+            (None, true) => {
+                return Err(invalid(
+                    "tty, streamStdin and streamStdoutStderr need a processId",
+                ));
+            }
+            (None, false) => None,
+        };
+        if params.size.is_some() && !params.tty {
+            return Err(invalid("size needs tty"));
+        }
+        if params.disable_timeout && params.timeout_ms.is_some() {
+            return Err(invalid("disableTimeout and timeoutMs can't go together"));
+        }
+        if params.disable_output_cap && params.output_bytes_cap.is_some() {
+            return Err(invalid(
+                "disableOutputCap and outputBytesCap can't go together",
+            ));
+        }
+        let limit = match (params.disable_timeout, params.timeout_ms) {
+            (true, _) => None,
+            (false, Some(ms)) if ms < 0 => return Err(invalid("timeoutMs must not be negative")),
+            (false, Some(ms)) => Some(Duration::from_millis(ms as u64)),
+            (false, None) => Some(DEFAULT_TIMEOUT),
+        };
+        let cap = if params.disable_output_cap {
+            usize::MAX
+        } else {
+            params.output_bytes_cap.unwrap_or(DEFAULT_CAP)
+        };
+        let cwd = match &params.cwd {
+            Some(cwd) if std::path::Path::new(cwd).is_absolute() => PathBuf::from(cwd),
+            Some(_) => return Err(invalid("cwd must be absolute")),
+            None => std::env::current_dir().map_err(|e| failed(e.to_string()))?,
+        };
+        let unsandboxed = outside_sandbox(params.sandbox_policy.as_ref())?;
+        Ok(Self {
+            id,
+            limit,
+            cap,
+            cwd,
+            unsandboxed,
+        })
+    }
+}
+
+/// A terminal for the command, with its device path, if it asks for one.
+fn open_terminal(
+    params: &CommandExecParams,
+) -> Result<Option<(koda_sandbox::pty::Pty, PathBuf)>, ErrorObject> {
+    if !params.tty {
+        return Ok(None);
+    }
+    let pty = koda_sandbox::pty::open().map_err(|e| failed(format!("no terminal: {e}")))?;
+    if let Some(size) = params.size {
+        koda_sandbox::pty::resize(&pty.controller, size.cols, size.rows)
+            .map_err(|e| failed(format!("no terminal size: {e}")))?;
+    }
+    let device = koda_sandbox::pty::device_path(&pty.terminal)
+        .map_err(|e| failed(format!("no terminal: {e}")))?;
+    Ok(Some((pty, device)))
+}
+
+/// The output: a terminal's as stdout, else each pipe on its own.
+fn spawn_readers(
+    child: &mut tokio::process::Child,
+    reader: Option<std::fs::File>,
+    id: Option<&String>,
+    send: &Send,
+    stream: bool,
+    cap: usize,
+) -> Vec<tokio::task::JoinHandle<String>> {
+    let mut readers = Vec::new();
+    if let Some(reader) = reader {
+        let (id, send) = (id.cloned().unwrap_or_default(), Arc::clone(send));
+        readers.push(tokio::task::spawn_blocking(move || {
+            read_terminal(reader, &id, &send, cap)
+        }));
+    } else {
+        for (pipe, which) in [
+            (
+                child.stdout.take().map(Pipe::Out),
+                CommandExecOutputStream::Stdout,
+            ),
+            (
+                child.stderr.take().map(Pipe::Err),
+                CommandExecOutputStream::Stderr,
+            ),
+        ] {
+            let Some(pipe) = pipe else { continue };
+            let target = stream.then(|| (id.cloned().unwrap_or_default(), Arc::clone(send)));
+            readers.push(tokio::spawn(read_pipe(pipe, which, target, cap)));
+        }
+    }
+    readers
 }
 
 /// A command [`CommandExecs::start`] started, until it exits.

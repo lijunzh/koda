@@ -322,6 +322,10 @@ impl RuntimeKeymap {
     /// `RuntimeKeymap::defaults()` which delegates to a private
     /// `built_in_defaults()`; we collapse the indirection since we don't have
     /// a `from_config` path that needs to call the private helper.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the full default keymap table, read as one"
+    )]
     pub(crate) fn defaults() -> Self {
         Self {
             app: AppKeymap {

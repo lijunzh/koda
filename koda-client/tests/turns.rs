@@ -4341,6 +4341,10 @@ fn whole(message: Value) -> ResponseTemplate {
 /// its own session's, as a Codex child thread's: sent under that session's
 /// id with its call's id, and read back from that session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in order: run the turns, resume, read, then the sub-agent's session"
+)]
 async fn a_resumed_session_returns_its_turns_as_they_were_sent() {
     use koda_client::protocol::session::SessionReadParams;
     let server = model(vec![

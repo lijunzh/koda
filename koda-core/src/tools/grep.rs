@@ -229,10 +229,35 @@ pub async fn grep(
     let regex_pattern = format!("{flags}{pattern}");
     let literal_note = (!is_regex).then_some("[Not a valid regex: searched as literal text.]");
 
+    let hits = collect_hits(&regex_pattern, &search_root, &filter, multiline, fs).await?;
+
+    if hits.is_empty() {
+        return Ok(no_matches_message(raw_pattern, args, literal_note));
+    }
+
+    let (header, entries) = list_entries(mode, &hits, project_root, before, after, fs).await;
+    Ok(page_entries(
+        header,
+        &entries,
+        offset,
+        head_limit,
+        literal_note,
+    ))
+}
+
+/// Every hit of `regex_pattern` under `search_root` that `filter` allows,
+/// by path then line.
+async fn collect_hits(
+    regex_pattern: &str,
+    search_root: &Path,
+    filter: &PathFilter,
+    multiline: bool,
+    fs: &dyn FileSystem,
+) -> Result<Vec<Hit>> {
     let mut hits = if multiline {
-        search_whole_files(&regex_pattern, &search_root, &filter, fs).await?
+        search_whole_files(regex_pattern, search_root, filter, fs).await?
     } else {
-        fs.grep(&regex_pattern, &search_root, None)
+        fs.grep(regex_pattern, search_root, None)
             .await
             .map_err(|e| anyhow::anyhow!("Grep error: {e}"))?
             .into_iter()
@@ -246,21 +271,35 @@ pub async fn grep(
             .collect()
     };
     hits.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    Ok(hits)
+}
 
-    if hits.is_empty() {
-        let mut out = format!("No matches found for '{raw_pattern}'");
-        if let Some(g) = args["glob"].as_str() {
-            out.push_str(&format!(" in files matching {g}"));
-        }
-        if let Some(t) = args["type"].as_str() {
-            out.push_str(&format!(" in {t} files"));
-        }
-        if let Some(note) = literal_note {
-            out.push_str(&format!("\n{note}"));
-        }
-        return Ok(out);
+/// The reply for a search with no hits, naming the filters and any literal
+/// fallback.
+fn no_matches_message(raw_pattern: &str, args: &Value, literal_note: Option<&str>) -> String {
+    let mut out = format!("No matches found for '{raw_pattern}'");
+    if let Some(g) = args["glob"].as_str() {
+        out.push_str(&format!(" in files matching {g}"));
     }
+    if let Some(t) = args["type"].as_str() {
+        out.push_str(&format!(" in {t} files"));
+    }
+    if let Some(note) = literal_note {
+        out.push_str(&format!("\n{note}"));
+    }
+    out
+}
 
+/// The reply's header line and its entries for `mode`: files, counts or
+/// content lines, from `hits`.
+async fn list_entries(
+    mode: &str,
+    hits: &[Hit],
+    project_root: &Path,
+    before: usize,
+    after: usize,
+    fs: &dyn FileSystem,
+) -> (String, Vec<String>) {
     let rel = |p: &Path| -> String {
         p.strip_prefix(project_root)
             .unwrap_or(p)
@@ -268,7 +307,7 @@ pub async fn grep(
             .to_string()
     };
     let mut per_file: BTreeMap<&Path, Vec<&Hit>> = BTreeMap::new();
-    for hit in &hits {
+    for hit in hits {
         per_file.entry(&hit.path).or_default().push(hit);
     }
 
@@ -324,7 +363,18 @@ pub async fn grep(
             )
         }
     };
+    (header, entries)
+}
 
+/// The header and the window of `entries` from `offset`, `head_limit` long,
+/// with a note on how to continue.
+fn page_entries(
+    header: String,
+    entries: &[String],
+    offset: usize,
+    head_limit: usize,
+    literal_note: Option<&str>,
+) -> String {
     let total = entries.len();
     let mut out = header;
     if offset >= total {
@@ -351,7 +401,7 @@ pub async fn grep(
     if let Some(note) = literal_note {
         out.push_str(&format!("\n\n{note}"));
     }
-    Ok(out)
+    out
 }
 
 fn plural(n: usize) -> &'static str {

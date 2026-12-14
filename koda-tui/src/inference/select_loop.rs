@@ -42,6 +42,14 @@ use koda_client::protocol::session::SessionCompactStartParams;
 use koda_client::protocol::turn::{TurnStartParams, TurnSteerParams, UserInput};
 use tokio::sync::mpsc;
 
+/// What goes back to the input box when a turn can't start: the typed text,
+/// the pastes behind its markers, and the pasted images.
+type RestoredInput = (
+    String,
+    Vec<(String, String)>,
+    Vec<(String, crate::input::ImageData)>,
+);
+
 /// Outcome of one inner-loop `tokio::select!` poll inside `run_inference_turn`.
 ///
 /// Carrying the message out of the select arm (rather than handling it
@@ -116,6 +124,37 @@ fn activity_of(tool: &str, arguments: &serde_json::Value) -> String {
         tool.to_string()
     } else {
         format!("{tool} {detail}")
+    }
+}
+
+/// The host's own words say what went wrong.
+fn host_error(e: koda_client::RequestError) -> anyhow::Error {
+    match e {
+        koda_client::RequestError::Server { error, .. } => anyhow::anyhow!(error.message),
+        other => anyhow::anyhow!(other),
+    }
+}
+
+/// Tell a user who looked away that the turn is over: the reply's start, or
+/// why it failed.
+fn notify_turn_complete(tracker: &TurnTracker) {
+    let status = tracker.completed().map(|turn| turn.status);
+    let message = match status {
+        Some(koda_client::protocol::turn::TurnStatus::Completed) => {
+            Some(tracker.last_reply().unwrap_or_default().to_string())
+        }
+        Some(koda_client::protocol::turn::TurnStatus::Failed) => {
+            let reason = tracker
+                .completed()
+                .and_then(|turn| turn.error.as_ref())
+                .map(|error| error.message.clone())
+                .unwrap_or_default();
+            Some(format!("Turn failed: {reason}"))
+        }
+        _ => None,
+    };
+    if let Some(message) = message {
+        crate::notifications::notify(crate::notifications::Notification::TurnComplete { message });
     }
 }
 
@@ -194,188 +233,17 @@ impl TuiContext {
                 (None, None)
             }
         };
-        // The host's own words say what went wrong.
-        let host_error = |e: koda_client::RequestError| match e {
-            koda_client::RequestError::Server { error, .. } => anyhow::anyhow!(error.message),
-            other => anyhow::anyhow!(other),
-        };
 
         // The session a command switched to. What it runs with, the model and
         // the mode, is the host's: `/model`, `/provider` and Shift+Tab change
         // it with `session/settings/update` (`tui_context::settings`).
         let watched = watch.as_ref().map(|(turn_id, _)| turn_id.clone());
-        // What a goal turn the prompt joined sent before the prompt did.
-        let mut joined: Vec<ServerEvent> = Vec::new();
-        let started = async {
-            // A turn already running is followed, not started; the
-            // sub-agents it started unseen get their rows.
-            if let Some(turn_id) = watched {
-                self.backfill_agents().await;
-                return anyhow::Ok(turn_id);
-            }
-            let already_running = self.sync_host_session().await?;
-            // Messages from before this turn are the idle loop's: they
-            // are handled as it would (a background agent's request, a
-            // notice, a main session's while in a side conversation). A
-            // turn Koda has just started on the session's goal is kept,
-            // its `turn/started` first, with what it sent: the prompt
-            // joins it.
-            // `sent` holds the turn's `turn/started` first when this client
-            // saw it; a turn running when the session was opened has none.
-            let mut running: Option<(String, Vec<ServerEvent>)> =
-                already_running.map(|turn_id| (turn_id, Vec::new()));
-            while let Some(message) = self.try_next_host_event() {
-                if let Some((turn_id, sent)) = &mut running {
-                    let ended = matches!(
-                        &message,
-                        ServerEvent::Notification(ServerNotification::TurnCompleted(done))
-                            if done.turn.id == *turn_id
-                    );
-                    sent.push(message);
-                    if ended {
-                        // It ended unseen: what it sent is the idle
-                        // loop's too.
-                        let (turn_id, sent) = running.take().unwrap_or_default();
-                        for message in without_start(sent, &turn_id, &self.session.id) {
-                            self.absorb_idle_message(message);
-                        }
-                    }
-                    continue;
-                }
-                if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id)
-                {
-                    running = Some((turn_id.to_string(), vec![message]));
-                    continue;
-                }
-                self.absorb_idle_message(message);
-            }
-            let Some((message, images, mentions)) = prompt else {
-                // `/compact` and `/review` wait for the turn running: the
-                // idle loop follows it.
-                if let Some((_, sent)) = running {
-                    self.hold_first(sent);
-                    let command = if review.is_some() {
-                        "/review"
-                    } else {
-                        "/compact"
-                    };
-                    anyhow::bail!("Koda started a turn; {command} once it ends");
-                }
-                // The review's turn is named by the answer, as a prompt's.
-                if let Some(target) = review.take() {
-                    let response = self
-                        .client
-                        .request::<methods::ReviewStart>(ReviewStartParams {
-                            session_id: self.session.id.clone(),
-                            target,
-                            delivery: None,
-                        })
-                        .await
-                        .map_err(host_error)?;
-                    return anyhow::Ok(response.turn.id);
-                }
-                self.client
-                    .request::<methods::SessionCompactStart>(SessionCompactStartParams {
-                        session_id: self.session.id.clone(),
-                    })
-                    .await
-                    .map_err(host_error)?;
-                // The compaction's turn is named by its `turn/started`,
-                // which comes before anything else of it; what comes
-                // before it is the idle loop's.
-                loop {
-                    let message =
-                        crate::tui_context::next_host_event(&mut self.client, &mut self.held).await;
-                    let Some(message) = message else {
-                        anyhow::bail!("Koda's host stopped");
-                    };
-                    if let Some(turn_id) =
-                        crate::tui_context::turn_started(&message, &self.session.id)
-                    {
-                        return anyhow::Ok(turn_id.to_string());
-                    }
-                    self.absorb_idle_message(message);
-                }
-            };
-            let input = self.side_boundary(message);
-            // Text alone can join a running turn.
-            let joinable = images.is_empty() && mentions.is_empty();
-            if let Some((turn_id, mut sent)) = running {
-                if joinable {
-                    if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
-                        self.hold_first(sent);
-                        return Err(e);
-                    }
-                    // Its `turn/started` was taken.
-                    sent = without_start(sent, &turn_id, &self.session.id);
-                    joined = sent;
-                    return anyhow::Ok(turn_id);
-                }
-                // The host refuses a second turn, and the idle loop
-                // follows this one.
-                self.hold_first(sent);
-            }
-            let response = self
-                .client
-                .request::<methods::TurnStart>(TurnStartParams {
-                    session_id: self.session.id.clone(),
-                    // The text, then what it mentioned and pasted, the
-                    // order the model is sent them in.
-                    input: std::iter::once(UserInput::text(input.clone()))
-                        .chain(mentions.into_iter().map(UserInput::mention))
-                        .chain(
-                            images
-                                .into_iter()
-                                .map(|image| UserInput::image(&image.media_type, &image.base64)),
-                        )
-                        .collect(),
-                    client_user_message_id: None,
-                    mode: None,
-                    output_schema: None,
-                })
-                .await;
-            match response {
-                Ok(response) => anyhow::Ok(response.turn.id),
-                // Koda started a turn on the goal as the prompt went out:
-                // the prompt joins it once it says which.
-                Err(koda_client::RequestError::Server { error, .. })
-                    if joinable && error.message.contains("a turn is already running") =>
-                {
-                    // `sent` starts with the turn's `turn/started`: a steer
-                    // refused (the turn ended, or it's a compaction) puts it
-                    // all back for the idle loop, which follows that turn
-                    // and any after it.
-                    let (turn_id, sent) = self.next_turn_started().await?;
-                    if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
-                        self.hold_first(sent);
-                        return Err(e);
-                    }
-                    joined = without_start(sent, &turn_id, &self.session.id);
-                    anyhow::Ok(turn_id)
-                }
-                Err(e) => Err(host_error(e)),
-            }
-        }
-        .await;
-        let turn_id = match started {
-            Ok(turn_id) => turn_id,
+        let started = self.start_turn_request(watched, prompt, review).await;
+        let (turn_id, joined) = match started {
+            Ok(started) => started,
             // Nothing was sent: the text goes back to the input box.
             Err(e) => {
-                let mut why = format!("{e:#}");
-                if let Some(first) = why.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                crate::tui_output::err_msg(&mut self.scroll_buffer, why);
-                if let Some((typed, pastes, pasted_images)) = restore {
-                    self.pastes.restore(&mut self.textarea, &typed, pastes);
-                    // The markers come back as markers, with their images.
-                    for (marker, _) in &pasted_images {
-                        if let Some(at) = typed.find(marker.as_str()) {
-                            self.textarea.add_element_range(at..at + marker.len());
-                        }
-                    }
-                    self.pasted_images = pasted_images;
-                }
+                self.report_turn_start_failure(&e, restore);
                 return Ok(());
             }
         };
@@ -424,119 +292,8 @@ impl TuiContext {
                 prefer_input = !prefer_input;
                 self.show_next_request();
 
-                // Maximum number of host messages to drain in one iteration.
-                // The original drain loop was unbounded, which under sustained
-                // event pressure (sub-agent fan-out, fast streaming) let the
-                // event arm monopolise the executor — terminal events queued
-                // up in the OS buffer until the crossterm parser mis-framed
-                // partial mouse-report sequences as individual key events,
-                // and Ctrl+C took seconds to propagate (#1137).
-                const MAX_DRAIN: usize = 64;
-
-                // The Draw arm is *always* polled first within each iteration.
-                // It only fires when the frame scheduler has emitted a
-                // notification (rate-limited to ~120 FPS), so it cannot
-                // starve the other arms in practice.
-                let select_result = if prefer_input {
-                    tokio::select! {
-                        biased;
-
-                        Some(()) = self.draw_rx.recv() => SelectArm::Draw,
-                        Some(Ok(ev)) = self.crossterm_events.next() => SelectArm::Crossterm(ev),
-                        Some(command) = cmd_rx.recv() => SelectArm::Command(command),
-                        message = crate::tui_context::next_host_event(&mut self.client, &mut self.held) => {
-                            SelectArm::Host(message.map(Box::new))
-                        }
-                    }
-                } else {
-                    tokio::select! {
-                        biased;
-
-                        Some(()) = self.draw_rx.recv() => SelectArm::Draw,
-                        message = crate::tui_context::next_host_event(&mut self.client, &mut self.held) => {
-                            SelectArm::Host(message.map(Box::new))
-                        }
-                        Some(Ok(ev)) = self.crossterm_events.next() => SelectArm::Crossterm(ev),
-                        Some(command) = cmd_rx.recv() => SelectArm::Command(command),
-                    }
-                };
-
-                match select_result {
-                    SelectArm::Draw => {
-                        tracing::debug!(
-                            target: "koda_cli::diag::child_activity",
-                            stage = "inference_draw_arm",
-                            "SelectArm::Draw -> terminal.draw()"
-                        );
-                        let (term_w, _) = crossterm::terminal::size()
-                            .map(|(c, r)| (c as usize, r as usize))
-                            .unwrap_or((80, 24));
-                        let hist_viewport = (self.history_area_height as usize).max(1);
-                        self.scroll_buffer.clamp_offset(term_w, hist_viewport);
-
-                        let mode = self.mode;
-                        let ctx = self.context_left;
-                        let mcp_info = self.mcp.status_bar();
-                        // #1210: the overlay above the status bar shows what
-                        // the sub-agents and background processes do now:
-                        // the host says when the processes and agents change
-                        // (`session/backgroundTerminals/changed`).
-                        let (child_activity_rows, child_activity_total) =
-                            self.child_activity.build_rows();
-                        let child_activity_hint = self.child_activity.hint();
-                        // The working area: what Koda does now, and the
-                        // plan. A question for the user takes the status
-                        // line's place.
-                        let waiting = match &self.menu {
-                            MenuContent::Approval { .. } => Some("Waiting for your approval"),
-                            MenuContent::AskUser { .. } | MenuContent::LoopCap { .. } => {
-                                Some("Waiting for your answer")
-                            }
-                            _ => None,
-                        };
-                        let working = self.renderer.working.lines(
-                            waiting,
-                            self.plan_shown,
-                            std::time::Instant::now(),
-                        );
-                        let side = self.side_placeholder();
-                        let mut history_rect = None;
-                        let _ = self.terminal.draw(|f| {
-                            history_rect = Some(draw_viewport(
-                                f,
-                                &self.textarea,
-                                &self.settings.model,
-                                mode,
-                                self.sandbox.available,
-                                ctx,
-                                self.tui_state,
-                                &self.prompt_mode,
-                                self.inference_start
-                                    .map(|s| s.elapsed().as_secs())
-                                    .unwrap_or(0),
-                                &self.menu,
-                                &self.scroll_buffer,
-                                self.mouse_selection.as_ref(),
-                                mcp_info,
-                                &self.project_root,
-                                &child_activity_rows,
-                                child_activity_total,
-                                child_activity_hint,
-                                side.clone(),
-                                &working,
-                            ));
-                        });
-                        // The working area takes rows from the history
-                        // panel: clicks and scrolling go by its new size.
-                        if let Some(rect) = history_rect {
-                            self.history_area_y = rect.y;
-                            self.history_area_height = rect.height;
-                        }
-                        // Draw again in a second so the status line's time
-                        // and the overlay's ages (#1354) tick.
-                        self.frame_requester
-                            .schedule_frame_in(std::time::Duration::from_secs(1));
-                    }
+                match self.next_select_arm(prefer_input, cmd_rx).await {
+                    SelectArm::Draw => self.draw_inference_frame(),
                     // In a sub-agent's session opened mid-turn, Ctrl+C on an
                     // empty prompt goes back to the main session, as it does
                     // once the agent has finished; the agent and the turn
@@ -548,30 +305,7 @@ impl TuiContext {
                         break false;
                     }
                     SelectArm::Crossterm(ev) => {
-                        quit_requested |= super::crossterm_handler::handle_crossterm_event_inline(
-                            ev,
-                            &stop,
-                            cmd_tx,
-                            &mut self.scroll_buffer,
-                            (
-                                self.history_area_y,
-                                (self.history_area_height as usize).max(1),
-                            ),
-                            &mut self.menu,
-                            &mut self.prompt_mode,
-                            &mut self.pending_approval_id,
-                            &mut self.textarea,
-                            (&mut self.mode, &self.sandbox),
-                            &mut self.completer,
-                            (&mut self.history, &mut self.history_pastes),
-                            &mut self.history_idx,
-                            &mut self.pastes,
-                            (&self.input_history, &self.session.id),
-                            &mut self.child_activity,
-                            &mut self.plan_shown,
-                        )
-                        .await;
-                        self.frame_requester.schedule_frame();
+                        quit_requested |= self.handle_inference_crossterm(ev, &stop, cmd_tx).await;
                     }
                     SelectArm::Command(TurnCommand::OpenAgent { target }) => {
                         // As `/side` mid-turn: the turn goes on without the
@@ -594,25 +328,7 @@ impl TuiContext {
                     }
                     SelectArm::Host(None) => break true,
                     SelectArm::Host(Some(message)) => {
-                        self.absorb_host_message(*message, &mut tracker);
-                        // Bounded drain — at most MAX_DRAIN more messages per
-                        // iteration so we yield back to the select for input.
-                        // The drain still amortises N messages into 1 redraw,
-                        // but cannot monopolise the executor anymore.
-                        let _ = drain_bounded(
-                            || {
-                                // Nothing of the turn comes after its end.
-                                if tracker.completed().is_some() {
-                                    return None;
-                                }
-                                let message = self.try_next_host_event()?;
-                                self.absorb_host_message(message, &mut tracker);
-                                Some(())
-                            },
-                            MAX_DRAIN,
-                            |()| {},
-                        );
-                        self.frame_requester.schedule_frame();
+                        self.absorb_host_burst(*message, &mut tracker);
                     }
                 }
                 if tracker.completed().is_some() {
@@ -620,6 +336,399 @@ impl TuiContext {
                 }
             };
 
+        self.finish_turn(cmd_rx, tracker, host_stopped, quit_requested)
+            .await;
+        Ok(())
+    }
+
+    /// The turn to follow, and what a turn Koda started on the goal sent
+    /// before the prompt joined it: a turn already running is followed, a
+    /// prompt, `/compact` or `/review` starts one.
+    async fn start_turn_request(
+        &mut self,
+        watched: Option<String>,
+        prompt: Option<(String, Vec<crate::input::ImageData>, Vec<String>)>,
+        review: Option<koda_client::protocol::review::ReviewTarget>,
+    ) -> anyhow::Result<(String, Vec<ServerEvent>)> {
+        // A turn already running is followed, not started; the
+        // sub-agents it started unseen get their rows.
+        if let Some(turn_id) = watched {
+            self.backfill_agents().await;
+            return Ok((turn_id, Vec::new()));
+        }
+        let already_running = self.sync_host_session().await?;
+        let running = self.take_idle_messages_before_turn(already_running);
+        let Some((message, images, mentions)) = prompt else {
+            let turn_id = self.start_without_prompt(running, review).await?;
+            return Ok((turn_id, Vec::new()));
+        };
+        self.start_with_prompt(running, message, images, mentions)
+            .await
+    }
+
+    /// Messages from before this turn are the idle loop's: they are handled
+    /// as it would (a background agent's request, a notice, a main
+    /// session's while in a side conversation). A turn Koda has just started
+    /// on the session's goal is kept, its `turn/started` first, with what it
+    /// sent: the prompt joins it.
+    fn take_idle_messages_before_turn(
+        &mut self,
+        already_running: Option<String>,
+    ) -> Option<(String, Vec<ServerEvent>)> {
+        // `sent` holds the turn's `turn/started` first when this client
+        // saw it; a turn running when the session was opened has none.
+        let mut running: Option<(String, Vec<ServerEvent>)> =
+            already_running.map(|turn_id| (turn_id, Vec::new()));
+        while let Some(message) = self.try_next_host_event() {
+            if let Some((turn_id, sent)) = &mut running {
+                let ended = matches!(
+                    &message,
+                    ServerEvent::Notification(ServerNotification::TurnCompleted(done))
+                        if done.turn.id == *turn_id
+                );
+                sent.push(message);
+                if ended {
+                    // It ended unseen: what it sent is the idle
+                    // loop's too.
+                    let (turn_id, sent) = running.take().unwrap_or_default();
+                    for message in without_start(sent, &turn_id, &self.session.id) {
+                        self.absorb_idle_message(message);
+                    }
+                }
+                continue;
+            }
+            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id) {
+                running = Some((turn_id.to_string(), vec![message]));
+                continue;
+            }
+            self.absorb_idle_message(message);
+        }
+        running
+    }
+
+    /// `/compact` and `/review`: they wait for the turn running, which the
+    /// idle loop follows; otherwise the host starts their turn.
+    async fn start_without_prompt(
+        &mut self,
+        running: Option<(String, Vec<ServerEvent>)>,
+        review: Option<koda_client::protocol::review::ReviewTarget>,
+    ) -> anyhow::Result<String> {
+        if let Some((_, sent)) = running {
+            self.hold_first(sent);
+            let command = if review.is_some() {
+                "/review"
+            } else {
+                "/compact"
+            };
+            anyhow::bail!("Koda started a turn; {command} once it ends");
+        }
+        // The review's turn is named by the answer, as a prompt's.
+        if let Some(target) = review {
+            let response = self
+                .client
+                .request::<methods::ReviewStart>(ReviewStartParams {
+                    session_id: self.session.id.clone(),
+                    target,
+                    delivery: None,
+                })
+                .await
+                .map_err(host_error)?;
+            return anyhow::Ok(response.turn.id);
+        }
+        self.client
+            .request::<methods::SessionCompactStart>(SessionCompactStartParams {
+                session_id: self.session.id.clone(),
+            })
+            .await
+            .map_err(host_error)?;
+        // The compaction's turn is named by its `turn/started`,
+        // which comes before anything else of it; what comes
+        // before it is the idle loop's.
+        loop {
+            let message =
+                crate::tui_context::next_host_event(&mut self.client, &mut self.held).await;
+            let Some(message) = message else {
+                anyhow::bail!("Koda's host stopped");
+            };
+            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id) {
+                return anyhow::Ok(turn_id.to_string());
+            }
+            self.absorb_idle_message(message);
+        }
+    }
+
+    /// Send a prompt: as a steer to the goal turn that is running when the
+    /// prompt can join it, otherwise as a `turn/start`.
+    async fn start_with_prompt(
+        &mut self,
+        running: Option<(String, Vec<ServerEvent>)>,
+        message: String,
+        images: Vec<crate::input::ImageData>,
+        mentions: Vec<String>,
+    ) -> anyhow::Result<(String, Vec<ServerEvent>)> {
+        let input = self.side_boundary(message);
+        // Text alone can join a running turn.
+        let joinable = images.is_empty() && mentions.is_empty();
+        if let Some((turn_id, sent)) = running {
+            if joinable {
+                if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
+                    self.hold_first(sent);
+                    return Err(e);
+                }
+                // Its `turn/started` was taken.
+                let joined = without_start(sent, &turn_id, &self.session.id);
+                return anyhow::Ok((turn_id, joined));
+            }
+            // The host refuses a second turn, and the idle loop
+            // follows this one.
+            self.hold_first(sent);
+        }
+        let response = self
+            .client
+            .request::<methods::TurnStart>(TurnStartParams {
+                session_id: self.session.id.clone(),
+                // The text, then what it mentioned and pasted, the
+                // order the model is sent them in.
+                input: std::iter::once(UserInput::text(input.clone()))
+                    .chain(mentions.into_iter().map(UserInput::mention))
+                    .chain(
+                        images
+                            .into_iter()
+                            .map(|image| UserInput::image(&image.media_type, &image.base64)),
+                    )
+                    .collect(),
+                client_user_message_id: None,
+                mode: None,
+                output_schema: None,
+            })
+            .await;
+        match response {
+            Ok(response) => anyhow::Ok((response.turn.id, Vec::new())),
+            // Koda started a turn on the goal as the prompt went out:
+            // the prompt joins it once it says which.
+            Err(koda_client::RequestError::Server { error, .. })
+                if joinable && error.message.contains("a turn is already running") =>
+            {
+                // `sent` starts with the turn's `turn/started`: a steer
+                // refused (the turn ended, or it's a compaction) puts it
+                // all back for the idle loop, which follows that turn
+                // and any after it.
+                let (turn_id, sent) = self.next_turn_started().await?;
+                if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
+                    self.hold_first(sent);
+                    return Err(e);
+                }
+                let joined = without_start(sent, &turn_id, &self.session.id);
+                anyhow::Ok((turn_id, joined))
+            }
+            Err(e) => Err(host_error(e)),
+        }
+    }
+
+    /// Say why the turn did not start, and give the prompt back to the
+    /// input box.
+    fn report_turn_start_failure(&mut self, error: &anyhow::Error, restore: Option<RestoredInput>) {
+        let mut why = format!("{error:#}");
+        if let Some(first) = why.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        crate::tui_output::err_msg(&mut self.scroll_buffer, why);
+        if let Some((typed, pastes, pasted_images)) = restore {
+            self.pastes.restore(&mut self.textarea, &typed, pastes);
+            // The markers come back as markers, with their images.
+            for (marker, _) in &pasted_images {
+                if let Some(at) = typed.find(marker.as_str()) {
+                    self.textarea.add_element_range(at..at + marker.len());
+                }
+            }
+            self.pasted_images = pasted_images;
+        }
+    }
+
+    /// Wait for the next thing to handle. The Draw arm is *always* polled
+    /// first within each iteration. It only fires when the frame scheduler
+    /// has emitted a notification (rate-limited to ~120 FPS), so it cannot
+    /// starve the other arms in practice.
+    async fn next_select_arm(
+        &mut self,
+        prefer_input: bool,
+        cmd_rx: &mut mpsc::Receiver<TurnCommand>,
+    ) -> SelectArm {
+        if prefer_input {
+            tokio::select! {
+                biased;
+
+                Some(()) = self.draw_rx.recv() => SelectArm::Draw,
+                Some(Ok(ev)) = self.crossterm_events.next() => SelectArm::Crossterm(ev),
+                Some(command) = cmd_rx.recv() => SelectArm::Command(command),
+                message = crate::tui_context::next_host_event(&mut self.client, &mut self.held) => {
+                    SelectArm::Host(message.map(Box::new))
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+
+                Some(()) = self.draw_rx.recv() => SelectArm::Draw,
+                message = crate::tui_context::next_host_event(&mut self.client, &mut self.held) => {
+                    SelectArm::Host(message.map(Box::new))
+                }
+                Some(Ok(ev)) = self.crossterm_events.next() => SelectArm::Crossterm(ev),
+                Some(command) = cmd_rx.recv() => SelectArm::Command(command),
+            }
+        }
+    }
+
+    /// The `Draw` arm: the one place the screen is drawn during a turn.
+    fn draw_inference_frame(&mut self) {
+        tracing::debug!(
+            target: "koda_cli::diag::child_activity",
+            stage = "inference_draw_arm",
+            "SelectArm::Draw -> terminal.draw()"
+        );
+        let (term_w, _) = crossterm::terminal::size()
+            .map(|(c, r)| (c as usize, r as usize))
+            .unwrap_or((80, 24));
+        let hist_viewport = (self.history_area_height as usize).max(1);
+        self.scroll_buffer.clamp_offset(term_w, hist_viewport);
+
+        let mode = self.mode;
+        let ctx = self.context_left;
+        let mcp_info = self.mcp.status_bar();
+        // #1210: the overlay above the status bar shows what
+        // the sub-agents and background processes do now:
+        // the host says when the processes and agents change
+        // (`session/backgroundTerminals/changed`).
+        let (child_activity_rows, child_activity_total) = self.child_activity.build_rows();
+        let child_activity_hint = self.child_activity.hint();
+        // The working area: what Koda does now, and the
+        // plan. A question for the user takes the status
+        // line's place.
+        let waiting = match &self.menu {
+            MenuContent::Approval { .. } => Some("Waiting for your approval"),
+            MenuContent::AskUser { .. } | MenuContent::LoopCap { .. } => {
+                Some("Waiting for your answer")
+            }
+            _ => None,
+        };
+        let working =
+            self.renderer
+                .working
+                .lines(waiting, self.plan_shown, std::time::Instant::now());
+        let side = self.side_placeholder();
+        let mut history_rect = None;
+        let _ = self.terminal.draw(|f| {
+            history_rect = Some(draw_viewport(
+                f,
+                &self.textarea,
+                &self.settings.model,
+                mode,
+                self.sandbox.available,
+                ctx,
+                self.tui_state,
+                &self.prompt_mode,
+                self.inference_start
+                    .map(|s| s.elapsed().as_secs())
+                    .unwrap_or(0),
+                &self.menu,
+                &self.scroll_buffer,
+                self.mouse_selection.as_ref(),
+                mcp_info,
+                &self.project_root,
+                &child_activity_rows,
+                child_activity_total,
+                child_activity_hint,
+                side.clone(),
+                &working,
+            ));
+        });
+        // The working area takes rows from the history
+        // panel: clicks and scrolling go by its new size.
+        if let Some(rect) = history_rect {
+            self.history_area_y = rect.y;
+            self.history_area_height = rect.height;
+        }
+        // Draw again in a second so the status line's time
+        // and the overlay's ages (#1354) tick.
+        self.frame_requester
+            .schedule_frame_in(std::time::Duration::from_secs(1));
+    }
+
+    /// A terminal event during the turn. True when it asked to quit.
+    async fn handle_inference_crossterm(
+        &mut self,
+        ev: crossterm::event::Event,
+        stop: &super::TurnStop,
+        cmd_tx: &mpsc::Sender<TurnCommand>,
+    ) -> bool {
+        let quit = super::crossterm_handler::handle_crossterm_event_inline(
+            ev,
+            stop,
+            cmd_tx,
+            &mut self.scroll_buffer,
+            (
+                self.history_area_y,
+                (self.history_area_height as usize).max(1),
+            ),
+            &mut self.menu,
+            &mut self.prompt_mode,
+            &mut self.pending_approval_id,
+            &mut self.textarea,
+            (&mut self.mode, &self.sandbox),
+            &mut self.completer,
+            (&mut self.history, &mut self.history_pastes),
+            &mut self.history_idx,
+            &mut self.pastes,
+            (&self.input_history, &self.session.id),
+            &mut self.child_activity,
+            &mut self.plan_shown,
+        )
+        .await;
+        self.frame_requester.schedule_frame();
+        quit
+    }
+
+    /// One host message, then the ones already waiting.
+    fn absorb_host_burst(&mut self, message: ServerEvent, tracker: &mut TurnTracker) {
+        // Maximum number of host messages to drain in one iteration.
+        // The original drain loop was unbounded, which under sustained
+        // event pressure (sub-agent fan-out, fast streaming) let the
+        // event arm monopolise the executor — terminal events queued
+        // up in the OS buffer until the crossterm parser mis-framed
+        // partial mouse-report sequences as individual key events,
+        // and Ctrl+C took seconds to propagate (#1137).
+        const MAX_DRAIN: usize = 64;
+
+        self.absorb_host_message(message, tracker);
+        // Bounded drain — at most MAX_DRAIN more messages per
+        // iteration so we yield back to the select for input.
+        // The drain still amortises N messages into 1 redraw,
+        // but cannot monopolise the executor anymore.
+        let _ = drain_bounded(
+            || {
+                // Nothing of the turn comes after its end.
+                if tracker.completed().is_some() {
+                    return None;
+                }
+                let message = self.try_next_host_event()?;
+                self.absorb_host_message(message, tracker);
+                Some(())
+            },
+            MAX_DRAIN,
+            |()| {},
+        );
+        self.frame_requester.schedule_frame();
+    }
+
+    /// The turn is over: take what the key handlers sent last, close the
+    /// renderer's state, mark the turn's end and hand back to the idle loop.
+    async fn finish_turn(
+        &mut self,
+        cmd_rx: &mut mpsc::Receiver<TurnCommand>,
+        mut tracker: TurnTracker,
+        host_stopped: bool,
+        quit_requested: bool,
+    ) {
         // What a key handler sent as the turn ended, which the loop no longer
         // reads: text queued with Tab joins the queue, so the next prompt
         // sends it, and steering text goes back to the input box as any the
@@ -638,6 +747,43 @@ impl TuiContext {
         // The shared server can be reached again: the idle loop reconnects,
         // and says so. A host in this process is gone for good.
         let host_gone = host_stopped && self.backend == crate::backend::Backend::InProcess;
+        self.mark_turn_end(&tracker, host_stopped, host_gone);
+
+        // Tell a user who looked away that Koda is waiting again, as Codex
+        // does: the reply's start, or why the turn failed. Not for a turn
+        // the user stopped, nor when Koda is quitting.
+        if !quit_requested && !host_stopped {
+            notify_turn_complete(&tracker);
+        }
+
+        let unsent = tracker.take_unsent_steers();
+        // A Plan turn that ended with a plan: implement it, or keep
+        // planning, as Codex's TUI asks once the turn is done and nothing
+        // the user wrote waits to go.
+        let offer_plan = self.mode == koda_client::protocol::state::TrustMode::Plan
+            && tracker.proposed_plan()
+            && unsent.is_empty()
+            && self.queued.is_empty()
+            && !quit_requested
+            && tracker.completed().is_some_and(|turn| {
+                turn.status == koda_client::protocol::turn::TurnStatus::Completed
+            });
+        let completed = tracker
+            .completed()
+            .is_some_and(|turn| turn.status == koda_client::protocol::turn::TurnStatus::Completed);
+        self.post_turn_cleanup(unsent, completed && !quit_requested && !host_stopped);
+        if offer_plan {
+            self.offer_to_implement_plan();
+        }
+        if quit_requested || host_gone {
+            self.should_quit = true;
+        }
+        self.turn_cut = host_stopped && !host_gone;
+    }
+
+    /// Mark the turn's end in the history: why it failed, how long it
+    /// worked, and its steps folded behind one row.
+    fn mark_turn_end(&mut self, tracker: &TurnTracker, host_stopped: bool, host_gone: bool) {
         let failed = if host_gone {
             Some("Koda's host stopped".to_string())
         } else if host_stopped {
@@ -669,57 +815,6 @@ impl TuiContext {
             // Its next step goes under it, as Claude Code's desktop app's box.
             self.renderer.next_step(&mut self.scroll_buffer);
         }
-
-        // Tell a user who looked away that Koda is waiting again, as Codex
-        // does: the reply's start, or why the turn failed. Not for a turn
-        // the user stopped, nor when Koda is quitting.
-        if !quit_requested && !host_stopped {
-            let status = tracker.completed().map(|turn| turn.status);
-            let message = match status {
-                Some(koda_client::protocol::turn::TurnStatus::Completed) => {
-                    Some(tracker.last_reply().unwrap_or_default().to_string())
-                }
-                Some(koda_client::protocol::turn::TurnStatus::Failed) => {
-                    let reason = tracker
-                        .completed()
-                        .and_then(|turn| turn.error.as_ref())
-                        .map(|error| error.message.clone())
-                        .unwrap_or_default();
-                    Some(format!("Turn failed: {reason}"))
-                }
-                _ => None,
-            };
-            if let Some(message) = message {
-                crate::notifications::notify(crate::notifications::Notification::TurnComplete {
-                    message,
-                });
-            }
-        }
-
-        let unsent = tracker.take_unsent_steers();
-        // A Plan turn that ended with a plan: implement it, or keep
-        // planning, as Codex's TUI asks once the turn is done and nothing
-        // the user wrote waits to go.
-        let offer_plan = self.mode == koda_client::protocol::state::TrustMode::Plan
-            && tracker.proposed_plan()
-            && unsent.is_empty()
-            && self.queued.is_empty()
-            && !quit_requested
-            && tracker.completed().is_some_and(|turn| {
-                turn.status == koda_client::protocol::turn::TurnStatus::Completed
-            });
-        let completed = tracker
-            .completed()
-            .is_some_and(|turn| turn.status == koda_client::protocol::turn::TurnStatus::Completed);
-        self.post_turn_cleanup(unsent, completed && !quit_requested && !host_stopped);
-        if offer_plan {
-            self.offer_to_implement_plan();
-        }
-        if quit_requested || host_gone {
-            self.should_quit = true;
-        }
-        self.turn_cut = host_stopped && !host_gone;
-        Ok(())
     }
 
     /// Take note of one of the host's messages, then show it: a request as

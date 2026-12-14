@@ -490,6 +490,10 @@ fn the_tuis_server_flags_are_refused_where_they_dont_apply() {
 /// losing power): the next server opens the session from what was stored,
 /// says how the cut-off turn ended, and runs the next turn.
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in order: start a turn, kill the server, start another, go on"
+)]
 async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
     use tokio::net::UnixStream;
     let server = FakeLlmServer::spawn().await;

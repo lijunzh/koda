@@ -294,248 +294,63 @@ pub async fn compact_session_with_provider(
         let room = max_context_tokens.saturating_sub(prompt_tokens);
         (room >= COMPACT_MIN_CONVERSATION_ROOM).then_some((messages, request.tool_defs, room))
     });
-    let mut shape = if as_conversation.is_some() {
-        "conversation"
-    } else {
-        "text"
+    let request = match as_conversation {
+        Some((messages, tool_defs, room)) => SummaryRequest::new(
+            "conversation",
+            (messages, tool_defs, room, instruction.len(), false),
+        ),
+        None => match text_request(to_compact, max_context_tokens, conversation_chars) {
+            Some(text) => SummaryRequest::new("text", text),
+            None => return Ok(Err(CompactSkip::HistoryTooLarge)),
+        },
     };
-    let (mut messages, mut tool_defs, mut room, mut prompt_chars, mut truncated) =
-        match as_conversation {
-            Some((messages, tool_defs, room)) => {
-                (messages, tool_defs, room, instruction.len(), false)
-            }
-            None => match text_request(to_compact, max_context_tokens, conversation_chars) {
-                Some(text) => text,
-                None => return Ok(Err(CompactSkip::HistoryTooLarge)),
-            },
-        };
-    let mut first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
-    // A reply cut off before the summary is complete gets one retry with
-    // twice the room, as long as the window has it. The Claude API's
-    // compaction guidance is the same: a `max_tokens` stop means the summary
-    // was cut off, resend with a larger cap.
-    let mut retry_cap = room.min(first_cap * 2);
+    let summarized = match summarize_with_retries(
+        provider,
+        model_settings,
+        request,
+        to_compact,
+        max_context_tokens,
+        conversation_chars,
+    )
+    .await?
+    {
+        Ok(summarized) => summarized,
+        Err(skip) => return Ok(Err(skip)),
+    };
+    finish_compaction(
+        db,
+        session_id,
+        &history,
+        preserve_count,
+        conversation_chars,
+        summarized,
+    )
+    .await
+}
 
-    // The settings the turn's calls go with (`model_settings`), as Codex
-    // summarizes on the turn's context: the same model and effort, and on
-    // Claude the same deferred tools and task budget, so the conversation
-    // reads as the turn's request. Only the output cap and the temperature
-    // differ.
-    let mut cap = first_cap;
-    let mut attempts = 0u32;
-    let mut usage = crate::providers::TokenUsage::default();
-    let mut context_tokens = 0;
-    let (summary, reply) = loop {
-        attempts += 1;
-        // The conversation goes with the session's settings but the cap, as
-        // Codex's does: a sampling setting the loop doesn't send could be
-        // refused (current Claude models take no temperature). The text
-        // keeps the lower temperature it always had.
-        let compact_settings = ModelSettings {
-            max_tokens: Some(cap as u32),
-            temperature: if shape == "conversation" {
-                model_settings.temperature
-            } else {
-                Some(0.3)
-            },
-            // The conversation keeps its tools so it reads as the turn's own
-            // request, but its reply may not call one: a summary answered
-            // with a tool call (Qwen through LM Studio does) has no summary.
-            // Where barring them would itself lose the cache (Anthropic's
-            // messages cache keys on `tool_choice`), the instruction alone
-            // asks, and a reply with no summary goes as text below.
-            no_tool_calls: shape == "conversation" && provider.no_tool_calls_keeps_cache(),
-            ..model_settings.clone()
-        };
-        let call_started = std::time::Instant::now();
-        // The conversation goes through the call the main loop makes, so
-        // the request is built the same way: on Anthropic `chat` leaves out
-        // the earlier thinking blocks that `chat_stream` replays, and the
-        // request would part from the cached one at the first of them.
-        let response = if shape == "conversation" {
-            // No cancel of its own: the caller stops a compaction by
-            // dropping it (`finish_unless_cancelled` on the turn's), which
-            // drops this stream and so closes its connection.
-            let reply = match crate::inference_helpers::read_whole_reply(
-                provider.chat_stream(&messages, tool_defs, &compact_settings),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            {
-                Ok(reply) => reply.unwrap_or_default(),
-                // The estimate let through a conversation the server finds
-                // too long. Codex drops its oldest item and resends; Koda's
-                // text shape already drops the oldest messages until the
-                // text fits, and keeps each tool call with its result, so it
-                // goes to that instead of cutting the conversation itself.
-                Err(e)
-                    if crate::providers::error::ProviderError::kind_of(&e)
-                        == crate::providers::error::ProviderErrorKind::ContextOverflow =>
-                {
-                    tracing::warn!(
-                        "The summary request overflowed the window; summarizing the older \
-                         history as text instead: {e:#}"
-                    );
-                    let Some(text) =
-                        text_request(to_compact, max_context_tokens, conversation_chars)
-                    else {
-                        return Ok(Err(CompactSkip::HistoryTooLarge));
-                    };
-                    (messages, tool_defs, room, prompt_chars, truncated) = text;
-                    shape = "text";
-                    first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
-                    retry_cap = room.min(first_cap * 2);
-                    cap = first_cap;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            crate::providers::LlmResponse {
-                content: Some(reply.text),
-                tool_calls: reply.tool_calls,
-                reasoning: None,
-                usage: reply.usage,
-            }
-        } else {
-            provider
-                .chat(&messages, tool_defs, &compact_settings)
-                .await?
-        };
-        usage.prompt_tokens += response.usage.prompt_tokens;
-        usage.completion_tokens += response.usage.completion_tokens;
-        usage.cache_read_tokens += response.usage.cache_read_tokens;
-        usage.cache_creation_tokens += response.usage.cache_creation_tokens;
-        usage.thinking_tokens += response.usage.thinking_tokens;
-        context_tokens += provider.context_tokens(&response.usage);
-        crate::inference_helpers::ModelCall {
-            purpose: "compaction",
-            system_hash: None,
-            tools_hash: None,
-            provider: provider.provider_name(),
-            model: &model_settings.model,
-            effort: crate::model_effort::sent(
-                provider.provider_name(),
-                &compact_settings.model,
-                compact_settings.reasoning_effort.as_deref(),
-            ),
-            messages: messages.len(),
-            estimated_tokens: crate::inference_helpers::estimate_tokens(&messages),
-            context_tokens: provider.context_tokens(&response.usage),
-            first_chunk: None,
-            elapsed: call_started.elapsed(),
-            usage: &response.usage,
-            tool_calls: response.tool_calls.len(),
-            text_chars: response.content.as_deref().map_or(0, str::len),
-        }
-        .log();
-        let content = response.content.as_deref().unwrap_or("");
-        tracing::debug!(attempt = attempts, "Compaction reply:\n{content}");
-        let (mut summary, mut complete) = summary_from_reply(content);
-        let mut branch = if content.contains("<summary>") {
-            "summary"
-        } else {
-            "untagged"
-        };
-        // A reply that called a tool instead of writing <summary> holds a
-        // preamble to the call ("Let me read the file first"), not a summary.
-        let called_a_tool = !response.tool_calls.is_empty() && branch == "untagged";
-        if called_a_tool {
-            summary.clear();
-            branch = "tool_call";
-        }
-        // A finished reply that never opened <summary> still holds what the
-        // model worked out: Gemini sent 6-9K of analysis like this. It beats
-        // the marker.
-        if summary.is_empty() && response.usage.stop_reason != "max_tokens" && !called_a_tool {
-            tracing::warn!(
-                "Compact reply has no usable <summary> block; keeping its {} chars of text",
-                content.len()
-            );
-            summary = analysis_text(content);
-            complete = true;
-            branch = "analysis";
-        }
-        if summary.chars().count() < MIN_SUMMARY_CHARS {
-            summary.clear();
-        }
-        let cut_off = response.usage.stop_reason == "max_tokens" || !complete;
-        let stop_reason = response.usage.stop_reason.clone();
-        let reply = |branch| (branch, content.len(), stop_reason);
-        if !cut_off && !summary.is_empty() {
-            break (Some(summary), reply(branch));
-        }
-        // Cut off with no more room in the conversation's window: the
-        // text shape keeps a quarter of the window for the reply.
-        if cut_off
-            && retry_cap <= cap
-            && shape == "conversation"
-            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
-            && text.2 > cap
-        {
-            tracing::warn!(
-                "Compact summary was cut off at the {cap}-token cap, all the room the \
-                 conversation left; summarizing the older history as text instead"
-            );
-            (messages, tool_defs, room, prompt_chars, truncated) = text;
-            shape = "text";
-            first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
-            retry_cap = room.min(first_cap * 2);
-            cap = first_cap;
-            continue;
-        }
-        if cut_off && retry_cap > cap {
-            tracing::warn!(
-                "Compact summary was cut off at the {cap}-token cap ({} chars of text, \
-                 reasoning used the rest); retrying with {retry_cap}",
-                content.len()
-            );
-            cap = retry_cap;
-            continue;
-        }
-        // Whatever left the conversation's reply without a summary (a tool
-        // call in its place, an empty or too-short answer, a cut-off one
-        // with no room to ask again), the text is a different request with
-        // no tools to call: it gets one try before the marker.
-        if summary.is_empty()
-            && shape == "conversation"
-            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
-        {
-            tracing::warn!(
-                "Compact reply to the conversation has no usable summary ({} chars, {} tool \
-                 calls, stop reason {:?}); summarizing the older history as text instead",
-                content.len(),
-                response.tool_calls.len(),
-                response.usage.stop_reason
-            );
-            (messages, tool_defs, room, prompt_chars, truncated) = text;
-            shape = "text";
-            first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
-            retry_cap = room.min(first_cap * 2);
-            cap = first_cap;
-            continue;
-        }
-        if summary.is_empty() {
-            tracing::warn!(
-                "Compact reply has no usable summary: {} chars, stop reason {:?}",
-                content.len(),
-                response.usage.stop_reason
-            );
-            let branch = match (cut_off, content.trim().is_empty()) {
-                (true, _) => "cut_off",
-                (false, true) => "empty",
-                (false, false) => "too_short",
-            };
-            break (None, reply(branch));
-        }
-        // Still cut off with no room left to retry: a partial summary beats
-        // the marker, but say so.
-        tracing::warn!(
-            "Compact summary is still cut off at the {cap}-token cap; keeping the \
-             {} chars that came back",
-            summary.len()
-        );
-        break (Some(summary), reply("partial"));
-    };
+/// Store the summary in place of the compacted rows and log the outcome.
+async fn finish_compaction(
+    db: &Database,
+    session_id: &str,
+    history: &[koda_state::db::Message],
+    preserve_count: usize,
+    conversation_chars: usize,
+    summarized: Summarized,
+) -> Result<std::result::Result<CompactResult, CompactSkip>> {
+    let compact_count = history.len() - preserve_count;
+    let to_compact = &history[..compact_count];
+    let Summarized {
+        summary,
+        branch,
+        reply_chars,
+        stop_reason,
+        attempts,
+        usage,
+        context_tokens,
+        shape,
+        prompt_chars,
+        truncated,
+    } = summarized;
 
     let no_summary = summary.is_none();
     let summary = match summary {
@@ -564,7 +379,6 @@ pub async fn compact_session_with_provider(
         record_compact_success(session_id);
     }
 
-    let (branch, reply_chars, stop_reason) = reply;
     tracing::info!(
         branch,
         rows_summarized = compact_count,
@@ -598,6 +412,323 @@ pub async fn compact_session_with_provider(
             ..(&usage).into()
         },
     }))
+}
+
+/// What one compaction's summary request looks like right now: the shape it
+/// is sent in, the room the reply has and the cap it asks for.
+struct SummaryRequest<'a> {
+    shape: &'static str,
+    messages: Vec<ChatMessage>,
+    tool_defs: &'a [crate::providers::ToolDefinition],
+    prompt_chars: usize,
+    truncated: bool,
+    /// A reply cut off before the summary is complete gets one retry with
+    /// twice the room, as long as the window has it. The Claude API's
+    /// compaction guidance is the same: a `max_tokens` stop means the summary
+    /// was cut off, resend with a larger cap.
+    retry_cap: usize,
+    cap: usize,
+}
+
+impl<'a> SummaryRequest<'a> {
+    fn new(
+        shape: &'static str,
+        (messages, tool_defs, room, prompt_chars, truncated): TextRequest<'a>,
+    ) -> Self {
+        let first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
+        Self {
+            shape,
+            messages,
+            tool_defs,
+            prompt_chars,
+            truncated,
+            retry_cap: room.min(first_cap * 2),
+            cap: first_cap,
+        }
+    }
+
+    fn is_conversation(&self) -> bool {
+        self.shape == "conversation"
+    }
+}
+
+/// The outcome of the summary requests, before it is stored.
+struct Summarized {
+    summary: Option<String>,
+    branch: &'static str,
+    reply_chars: usize,
+    stop_reason: String,
+    attempts: u32,
+    usage: crate::providers::TokenUsage,
+    context_tokens: i64,
+    shape: &'static str,
+    prompt_chars: usize,
+    truncated: bool,
+}
+
+/// Ask for the summary, falling back from the conversation to the text and
+/// retrying a cut-off reply with a larger cap.
+async fn summarize_with_retries(
+    provider: &dyn LlmProvider,
+    model_settings: &ModelSettings,
+    mut request: SummaryRequest<'_>,
+    to_compact: &[koda_state::db::Message],
+    max_context_tokens: usize,
+    conversation_chars: usize,
+) -> Result<std::result::Result<Summarized, CompactSkip>> {
+    let mut attempts = 0u32;
+    let mut usage = crate::providers::TokenUsage::default();
+    let mut context_tokens = 0;
+    let (summary, reply) = loop {
+        attempts += 1;
+        let Some(response) = call_summary_model(
+            provider,
+            model_settings,
+            &request,
+            &mut usage,
+            &mut context_tokens,
+        )
+        .await?
+        else {
+            // The estimate let through a conversation the server finds too
+            // long. Codex drops its oldest item and resends; Koda's text shape
+            // already drops the oldest messages until the text fits, and keeps
+            // each tool call with its result, so it goes to that instead of
+            // cutting the conversation itself.
+            let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
+            else {
+                return Ok(Err(CompactSkip::HistoryTooLarge));
+            };
+            request = SummaryRequest::new("text", text);
+            continue;
+        };
+        let content = response.content.as_deref().unwrap_or("");
+        tracing::debug!(attempt = attempts, "Compaction reply:\n{content}");
+        let (summary, branch, cut_off) = interpret_reply(content, &response);
+        let stop_reason = response.usage.stop_reason.clone();
+        let reply = |branch| (branch, content.len(), stop_reason);
+        if !cut_off && !summary.is_empty() {
+            break (Some(summary), reply(branch));
+        }
+        let cap = request.cap;
+        // Cut off with no more room in the conversation's window: the
+        // text shape keeps a quarter of the window for the reply.
+        if cut_off
+            && request.retry_cap <= cap
+            && request.is_conversation()
+            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
+            && text.2 > cap
+        {
+            tracing::warn!(
+                "Compact summary was cut off at the {cap}-token cap, all the room the \
+                 conversation left; summarizing the older history as text instead"
+            );
+            request = SummaryRequest::new("text", text);
+            continue;
+        }
+        if cut_off && request.retry_cap > cap {
+            tracing::warn!(
+                "Compact summary was cut off at the {cap}-token cap ({} chars of text, \
+                 reasoning used the rest); retrying with {}",
+                content.len(),
+                request.retry_cap
+            );
+            request.cap = request.retry_cap;
+            continue;
+        }
+        // Whatever left the conversation's reply without a summary (a tool
+        // call in its place, an empty or too-short answer, a cut-off one
+        // with no room to ask again), the text is a different request with
+        // no tools to call: it gets one try before the marker.
+        if summary.is_empty()
+            && request.is_conversation()
+            && let Some(text) = text_request(to_compact, max_context_tokens, conversation_chars)
+        {
+            tracing::warn!(
+                "Compact reply to the conversation has no usable summary ({} chars, {} tool \
+                 calls, stop reason {:?}); summarizing the older history as text instead",
+                content.len(),
+                response.tool_calls.len(),
+                response.usage.stop_reason
+            );
+            request = SummaryRequest::new("text", text);
+            continue;
+        }
+        if summary.is_empty() {
+            tracing::warn!(
+                "Compact reply has no usable summary: {} chars, stop reason {:?}",
+                content.len(),
+                response.usage.stop_reason
+            );
+            break (None, reply(no_summary_branch(cut_off, content)));
+        }
+        // Still cut off with no room left to retry: a partial summary beats
+        // the marker, but say so.
+        tracing::warn!(
+            "Compact summary is still cut off at the {cap}-token cap; keeping the \
+             {} chars that came back",
+            summary.len()
+        );
+        break (Some(summary), reply("partial"));
+    };
+    let (branch, reply_chars, stop_reason) = reply;
+    Ok(Ok(Summarized {
+        summary,
+        branch,
+        reply_chars,
+        stop_reason,
+        attempts,
+        usage,
+        context_tokens,
+        shape: request.shape,
+        prompt_chars: request.prompt_chars,
+        truncated: request.truncated,
+    }))
+}
+
+/// Which branch a reply with no usable summary goes under.
+fn no_summary_branch(cut_off: bool, content: &str) -> &'static str {
+    match (cut_off, content.trim().is_empty()) {
+        (true, _) => "cut_off",
+        (false, true) => "empty",
+        (false, false) => "too_short",
+    }
+}
+
+/// The summary a reply holds (empty when it has none), which branch it came
+/// from, and whether the reply was cut off.
+fn interpret_reply(
+    content: &str,
+    response: &crate::providers::LlmResponse,
+) -> (String, &'static str, bool) {
+    let (mut summary, mut complete) = summary_from_reply(content);
+    let mut branch = if content.contains("<summary>") {
+        "summary"
+    } else {
+        "untagged"
+    };
+    // A reply that called a tool instead of writing <summary> holds a
+    // preamble to the call ("Let me read the file first"), not a summary.
+    let called_a_tool = !response.tool_calls.is_empty() && branch == "untagged";
+    if called_a_tool {
+        summary.clear();
+        branch = "tool_call";
+    }
+    // A finished reply that never opened <summary> still holds what the
+    // model worked out: Gemini sent 6-9K of analysis like this. It beats
+    // the marker.
+    if summary.is_empty() && response.usage.stop_reason != "max_tokens" && !called_a_tool {
+        tracing::warn!(
+            "Compact reply has no usable <summary> block; keeping its {} chars of text",
+            content.len()
+        );
+        summary = analysis_text(content);
+        complete = true;
+        branch = "analysis";
+    }
+    if summary.chars().count() < MIN_SUMMARY_CHARS {
+        summary.clear();
+    }
+    let cut_off = response.usage.stop_reason == "max_tokens" || !complete;
+    (summary, branch, cut_off)
+}
+
+/// One model call for the summary, with its usage added to the totals.
+/// `None` when the conversation overflowed the window.
+async fn call_summary_model(
+    provider: &dyn LlmProvider,
+    model_settings: &ModelSettings,
+    request: &SummaryRequest<'_>,
+    usage: &mut crate::providers::TokenUsage,
+    context_tokens: &mut i64,
+) -> Result<Option<crate::providers::LlmResponse>> {
+    // The conversation goes with the session's settings but the cap, as
+    // Codex's does: a sampling setting the loop doesn't send could be
+    // refused (current Claude models take no temperature). The text
+    // keeps the lower temperature it always had.
+    let compact_settings = ModelSettings {
+        max_tokens: Some(request.cap as u32),
+        temperature: if request.is_conversation() {
+            model_settings.temperature
+        } else {
+            Some(0.3)
+        },
+        // The conversation keeps its tools so it reads as the turn's own
+        // request, but its reply may not call one: a summary answered
+        // with a tool call (Qwen through LM Studio does) has no summary.
+        // Where barring them would itself lose the cache (Anthropic's
+        // messages cache keys on `tool_choice`), the instruction alone
+        // asks, and a reply with no summary goes as text below.
+        no_tool_calls: request.is_conversation() && provider.no_tool_calls_keeps_cache(),
+        ..model_settings.clone()
+    };
+    let call_started = std::time::Instant::now();
+    // The conversation goes through the call the main loop makes, so
+    // the request is built the same way: on Anthropic `chat` leaves out
+    // the earlier thinking blocks that `chat_stream` replays, and the
+    // request would part from the cached one at the first of them.
+    let response = if request.is_conversation() {
+        // No cancel of its own: the caller stops a compaction by
+        // dropping it (`finish_unless_cancelled` on the turn's), which
+        // drops this stream and so closes its connection.
+        let reply = match crate::inference_helpers::read_whole_reply(
+            provider.chat_stream(&request.messages, request.tool_defs, &compact_settings),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        {
+            Ok(reply) => reply.unwrap_or_default(),
+            Err(e)
+                if crate::providers::error::ProviderError::kind_of(&e)
+                    == crate::providers::error::ProviderErrorKind::ContextOverflow =>
+            {
+                tracing::warn!(
+                    "The summary request overflowed the window; summarizing the older \
+                     history as text instead: {e:#}"
+                );
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        crate::providers::LlmResponse {
+            content: Some(reply.text),
+            tool_calls: reply.tool_calls,
+            reasoning: None,
+            usage: reply.usage,
+        }
+    } else {
+        provider
+            .chat(&request.messages, request.tool_defs, &compact_settings)
+            .await?
+    };
+    usage.prompt_tokens += response.usage.prompt_tokens;
+    usage.completion_tokens += response.usage.completion_tokens;
+    usage.cache_read_tokens += response.usage.cache_read_tokens;
+    usage.cache_creation_tokens += response.usage.cache_creation_tokens;
+    usage.thinking_tokens += response.usage.thinking_tokens;
+    *context_tokens += provider.context_tokens(&response.usage);
+    crate::inference_helpers::ModelCall {
+        purpose: "compaction",
+        system_hash: None,
+        tools_hash: None,
+        provider: provider.provider_name(),
+        model: &model_settings.model,
+        effort: crate::model_effort::sent(
+            provider.provider_name(),
+            &compact_settings.model,
+            compact_settings.reasoning_effort.as_deref(),
+        ),
+        messages: request.messages.len(),
+        estimated_tokens: crate::inference_helpers::estimate_tokens(&request.messages),
+        context_tokens: provider.context_tokens(&response.usage),
+        first_chunk: None,
+        elapsed: call_started.elapsed(),
+        usage: &response.usage,
+        tool_calls: response.tool_calls.len(),
+        text_chars: response.content.as_deref().map_or(0, str::len),
+    }
+    .log();
+    Ok(Some(response))
 }
 
 /// Drop the compactable messages for a marker, with no model call.
@@ -1246,6 +1377,7 @@ fn clipped_chars(history: &[koda_state::db::Message]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::LlmResponse;
     use koda_state::db::Message;
 
     fn make_msg(role: &str, content: Option<&str>, tool_calls: Option<&str>) -> Message {
@@ -1613,5 +1745,197 @@ mod tests {
         assert!(!result.starts_with('\n'));
         assert!(!result.ends_with('\n'));
         assert_eq!(result, "Clean content");
+    }
+
+    fn reply(stop_reason: &str, tool_calls: Vec<crate::providers::ToolCall>) -> LlmResponse {
+        LlmResponse {
+            content: None,
+            tool_calls,
+            reasoning: None,
+            usage: crate::providers::TokenUsage {
+                stop_reason: stop_reason.to_string(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_tagged_reply_gives_its_summary_without_the_analysis() {
+        let content =
+            "<analysis>thinking</analysis>\n<summary>\nThe user asked for a parser.\n</summary>";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user asked for a parser.");
+        assert_eq!(branch, "summary");
+        assert!(!cut_off);
+    }
+
+    #[test]
+    fn a_reply_without_tags_is_taken_as_it_is() {
+        let content = "The user asked for a parser and got one.";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, content);
+        assert_eq!(branch, "untagged");
+        assert!(!cut_off);
+    }
+
+    /// The text beside a tool call is a preamble to the call, not a summary.
+    #[test]
+    fn a_reply_that_called_a_tool_holds_no_summary() {
+        let call = crate::providers::ToolCall {
+            id: "t1".to_string(),
+            function_name: "Read".to_string(),
+            arguments: "{}".to_string(),
+            thought_signature: None,
+        };
+        let (summary, branch, cut_off) = interpret_reply(
+            "Let me read the file first.",
+            &reply("tool_use", vec![call]),
+        );
+        assert_eq!(summary, "");
+        assert_eq!(branch, "tool_call");
+        assert!(!cut_off);
+        assert_eq!(
+            no_summary_branch(cut_off, "Let me read the file first."),
+            "too_short"
+        );
+    }
+
+    /// A finished reply that never opened `<summary>` still holds what the
+    /// model worked out; one cut off there holds only a preamble.
+    #[test]
+    fn analysis_alone_is_kept_only_from_a_finished_reply() {
+        let content = "<analysis>The user wants a parser, and it is half written.</analysis>";
+
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user wants a parser, and it is half written.");
+        assert_eq!(branch, "analysis");
+        assert!(!cut_off);
+
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("max_tokens", vec![]));
+        assert_eq!(summary, "");
+        assert_eq!(branch, "untagged");
+        assert!(cut_off);
+        assert_eq!(no_summary_branch(cut_off, content), "cut_off");
+    }
+
+    #[test]
+    fn an_unclosed_summary_keeps_its_text_and_counts_as_cut_off() {
+        let content = "<analysis>thinking</analysis>\n<summary>\nThe user asked for a parser";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user asked for a parser");
+        assert_eq!(branch, "summary");
+        assert!(cut_off);
+    }
+
+    #[test]
+    fn a_summary_of_a_few_characters_is_no_summary() {
+        let (summary, branch, cut_off) =
+            interpret_reply("<summary>ok</summary>", &reply("end_turn", vec![]));
+        assert_eq!(summary, "");
+        assert_eq!(branch, "summary");
+        assert!(!cut_off);
+        assert_eq!(
+            no_summary_branch(cut_off, "<summary>ok</summary>"),
+            "too_short"
+        );
+        assert_eq!(no_summary_branch(false, " \n"), "empty");
+    }
+
+    #[test]
+    fn the_users_words_are_carried_in_conversation_order() {
+        let mut tool_result = make_msg("user", Some("a tool's output"), None);
+        tool_result.tool_call_id = Some("t1".to_string());
+        let replaced = vec![
+            make_msg("user", Some("  first ask  "), None),
+            make_msg("assistant", Some("an answer"), None),
+            tool_result,
+            make_msg("user", None, None),
+            make_msg("user", Some("second ask"), None),
+        ];
+        assert_eq!(carried_text(&replaced, false), "first ask\n\nsecond ask");
+    }
+
+    /// An earlier summary goes whole into a compaction that has no new
+    /// summary to replace it; otherwise only the user's words it carried do.
+    #[test]
+    fn an_earlier_summary_is_carried_whole_or_only_its_carried_part() {
+        let earlier = format!(
+            "{SUMMARY_HEADING}\n\nThe parser is half written.\n\n{CARRIED_HEADING}\n\nfirst ask"
+        );
+        let replaced = vec![
+            make_msg("system", Some(&earlier), None),
+            make_msg("user", Some("second ask"), None),
+        ];
+        assert_eq!(carried_text(&replaced, false), "first ask\n\nsecond ask");
+        assert_eq!(
+            carried_text(&replaced, true),
+            format!("The parser is half written.\n\n{CARRIED_HEADING}\n\nfirst ask\n\nsecond ask")
+        );
+
+        // A marker that held no summary carries only the words under it.
+        let marker =
+            format!("{SUMMARY_HEADING}\n\n{NO_SUMMARY_MARKER}\n\n{CARRIED_HEADING}\n\nfirst ask");
+        let replaced = vec![make_msg("system", Some(&marker), None)];
+        assert_eq!(carried_text(&replaced, true), "first ask");
+    }
+
+    #[test]
+    fn carried_text_keeps_the_newest_words_up_to_its_limit() {
+        let replaced = vec![
+            make_msg("user", Some("an old ask"), None),
+            make_msg("user", Some(&"é".repeat(MAX_CARRIED_CHARS)), None),
+        ];
+        let carried = carried_text(&replaced, false);
+        assert_eq!(carried.len(), MAX_CARRIED_CHARS);
+        assert!(carried.chars().all(|c| c == 'é'), "the old ask is dropped");
+    }
+
+    #[test]
+    fn a_history_that_fits_is_sent_whole_as_one_user_message() {
+        let msgs: Vec<_> = (0..6)
+            .map(|i| make_msg("user", Some(&format!("ask number {i}")), None))
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        let (messages, tools, room, prompt_chars, truncated) =
+            text_request(&msgs, 100_000, chars).expect("it fits");
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "user");
+        let prompt = messages[0].content.as_deref().unwrap_or_default();
+        assert!(prompt.contains("ask number 0") && prompt.contains("ask number 5"));
+        assert_eq!(prompt_chars, prompt.len());
+        assert!(tools.is_empty());
+        assert!(!truncated);
+        assert!(room > COMPACT_MIN_OUTPUT_TOKENS && room < 100_000, "{room}");
+    }
+
+    #[test]
+    fn a_history_over_the_window_loses_its_oldest_messages() {
+        let msgs: Vec<_> = (0..20)
+            .map(|i| {
+                make_msg(
+                    "user",
+                    Some(&format!("ask {i:02} {}", "x".repeat(2_000))),
+                    None,
+                )
+            })
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        let (messages, _, room, _, truncated) =
+            text_request(&msgs, 12_000, chars).expect("its newest messages fit");
+
+        let prompt = messages[0].content.as_deref().unwrap_or_default();
+        assert!(truncated);
+        assert!(prompt.contains("ask 19") && !prompt.contains("ask 00"));
+        assert!(room >= COMPACT_MIN_OUTPUT_TOKENS, "{room}");
+    }
+
+    #[test]
+    fn a_history_too_short_to_cut_has_no_text_request() {
+        let msgs: Vec<_> = (0..=COMPACT_PRESERVE_COUNT)
+            .map(|_| make_msg("user", Some(&"x".repeat(10_000)), None))
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        assert!(text_request(&msgs, 5_000, chars).is_none());
     }
 }

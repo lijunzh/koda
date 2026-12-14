@@ -67,44 +67,7 @@ pub(crate) fn draw_viewport(
     let avail_input_width = area.width.saturating_sub(prompt_width_estimate);
     let input_height = textarea.desired_height(avail_input_width).max(1);
 
-    // Determine menu height (only when active)
-    let menu_height = match menu {
-        MenuContent::None => 0u16,
-        MenuContent::Approval { detail, agent, .. } => {
-            2 + u16::from(outside_sandbox_request(detail).is_some()) + u16::from(agent.is_some())
-        }
-        MenuContent::LoopCap { .. } => 2,
-        MenuContent::AskUser {
-            question,
-            options,
-            form,
-            ..
-        } => ask_user_menu_height(
-            question,
-            options,
-            ask_user_suffix(form.is_some()),
-            area.width,
-            area.height,
-        ),
-        MenuContent::WizardTrail(trail) => (trail.len() as u16) + 1,
-        MenuContent::Slash(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::Model(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::Provider(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::ProviderModels(dd, _) => dd.visible_count() as u16 + 1,
-        MenuContent::Key(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::Feedback { dropdown, .. } => dropdown.visible_count() as u16 + 1,
-        MenuContent::PlanImplement(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::ArchiveConfirm(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::Session(picker) => picker.dropdown.visible_count() as u16 + 1,
-        MenuContent::File { dropdown: dd, .. } => dd.visible_count() as u16 + 1,
-        MenuContent::HistorySearch { matches, .. } => {
-            // 1 header + up to 6 match rows
-            (matches.len().min(6) as u16) + 1
-        }
-        MenuContent::ShortcutsOverlay => {
-            crate::widgets::shortcuts_overlay::overlay_height(area.width)
-        }
-    };
+    let menu_height = menu_height(menu, area);
 
     // Bg-activity overlay height (#1210): 0 when no live work, so the chrome
     // reflows automatically as fan-out agents come and go.
@@ -168,6 +131,121 @@ pub(crate) fn draw_viewport(
     frame.render_widget(top_separator, top_sep_row);
 
     // ── Input textarea ──────────────────────────────────
+    render_input(
+        frame,
+        textarea,
+        prompt_mode,
+        (state, mode),
+        side.as_deref(),
+        input_rows,
+    );
+
+    // ── Bottom separator (#1194/#1195) ────────────────────────────
+    // Plain horizontal rule mirroring the top separator, drawn ALWAYS
+    // (not state-dependent) so the visual frame around the prompt
+    // stays stable regardless of composer state. Codex creates the
+    // same visual grouping with a subtle background tint on the
+    // composer rect; we don't tint, so a symmetric rule does the same
+    // job (closes #1195 at the visual-structure level).
+    //
+    // Round 4 (#1194/#1195): the `? for shortcuts` hint that used to
+    // live below this separator moved to the welcome banner. The full
+    // keybinding cheat-sheet still lives in the `?`-toggled
+    // `MenuContent::ShortcutsOverlay` (`widgets::shortcuts_overlay`).
+    let bot_separator = Line::from(Span::styled(
+        "\u{2500}".repeat(bot_sep_row.width as usize),
+        separator_style,
+    ));
+    frame.render_widget(bot_separator, bot_sep_row);
+
+    // ── Bg-activity overlay (#1210, hidden when no live work) ───────────
+    // Lives between the bottom separator and the status bar so the
+    // user's eye finds it on the same vertical sweep used to read
+    // "⏳" composer state → status. Codex stays silent here; field
+    // study (#1210) showed claude_code/gemini-cli surface the
+    // equivalent in the same band, and that's where users expect
+    // it.
+    if child_activity_height > 0 {
+        frame.render_widget(
+            crate::widgets::child_activity_overlay::ChildActivityOverlay::new(
+                child_activity_rows,
+                child_activity_total,
+                child_activity_hint,
+            ),
+            child_activity_row,
+        );
+    }
+
+    // ── Status bar ────────────────────────────────────────────────
+    let sb = build_status_bar(
+        textarea,
+        (model, mode, sandbox_available),
+        context_left,
+        elapsed_secs,
+        scroll_buffer,
+        mcp_info,
+    );
+    frame.render_widget(sb, status_row);
+
+    // ── Menu overlay (below status bar) ───────────────
+    render_menu(frame, menu, menu_area);
+
+    history_area
+}
+
+/// The height of the active menu, in rows (0 when there is none).
+fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
+    match menu {
+        MenuContent::None => 0u16,
+        MenuContent::Approval { detail, agent, .. } => {
+            2 + u16::from(outside_sandbox_request(detail).is_some()) + u16::from(agent.is_some())
+        }
+        MenuContent::LoopCap { .. } => 2,
+        MenuContent::AskUser {
+            question,
+            options,
+            form,
+            ..
+        } => ask_user_menu_height(
+            question,
+            options,
+            ask_user_suffix(form.is_some()),
+            area.width,
+            area.height,
+        ),
+        MenuContent::WizardTrail(trail) => (trail.len() as u16) + 1,
+        MenuContent::Slash(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::Model(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::Provider(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::ProviderModels(dd, _) => dd.visible_count() as u16 + 1,
+        MenuContent::Key(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::Feedback { dropdown, .. } => dropdown.visible_count() as u16 + 1,
+        MenuContent::PlanImplement(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::ArchiveConfirm(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::Session(picker) => picker.dropdown.visible_count() as u16 + 1,
+        MenuContent::File { dropdown: dd, .. } => dd.visible_count() as u16 + 1,
+        MenuContent::HistorySearch { matches, .. } => {
+            // 1 header + up to 6 match rows
+            (matches.len().min(6) as u16) + 1
+        }
+        MenuContent::ShortcutsOverlay => {
+            crate::widgets::shortcuts_overlay::overlay_height(area.width)
+        }
+    }
+}
+
+/// The prompt and the input textarea in the input rows: the prompt's glyph or
+/// the wizard's label, then the text, or the hint when it is empty, and the
+/// cursor at the caret.
+fn render_input(
+    frame: &mut ratatui::Frame,
+    textarea: &TextArea,
+    prompt_mode: &PromptMode,
+    (state, mode): (TuiState, TrustMode),
+    side: Option<&str>,
+    input_rows: ratatui::layout::Rect,
+) {
+    let area = frame.area();
     let (prompt_text, color) = match prompt_mode {
         PromptMode::WizardInput { label, .. } => (format!("{label}: "), Color::Cyan),
         PromptMode::Chat => {
@@ -216,7 +294,7 @@ pub(crate) fn draw_viewport(
         // A wizard asks for a value (a key, an address), not a message.
         let hint = match prompt_mode {
             PromptMode::WizardInput { .. } => "Paste or type it, then Enter (Esc cancels)",
-            PromptMode::Chat => side.as_deref().unwrap_or("Type a message..."),
+            PromptMode::Chat => side.unwrap_or("Type a message..."),
         };
         let placeholder = Paragraph::new(hint).style(Style::default().fg(Color::DarkGray));
         frame.render_widget(placeholder, text_area);
@@ -252,44 +330,18 @@ pub(crate) fn draw_viewport(
     if let Some((x, y)) = textarea.cursor_pos_with_state(text_area, cursor_state) {
         frame.set_cursor_position((x, y));
     }
+}
 
-    // ── Bottom separator (#1194/#1195) ────────────────────────────
-    // Plain horizontal rule mirroring the top separator, drawn ALWAYS
-    // (not state-dependent) so the visual frame around the prompt
-    // stays stable regardless of composer state. Codex creates the
-    // same visual grouping with a subtle background tint on the
-    // composer rect; we don't tint, so a symmetric rule does the same
-    // job (closes #1195 at the visual-structure level).
-    //
-    // Round 4 (#1194/#1195): the `? for shortcuts` hint that used to
-    // live below this separator moved to the welcome banner. The full
-    // keybinding cheat-sheet still lives in the `?`-toggled
-    // `MenuContent::ShortcutsOverlay` (`widgets::shortcuts_overlay`).
-    let bot_separator = Line::from(Span::styled(
-        "\u{2500}".repeat(bot_sep_row.width as usize),
-        separator_style,
-    ));
-    frame.render_widget(bot_separator, bot_sep_row);
-
-    // ── Bg-activity overlay (#1210, hidden when no live work) ───────────
-    // Lives between the bottom separator and the status bar so the
-    // user's eye finds it on the same vertical sweep used to read
-    // "⏳" composer state → status. Codex stays silent here; field
-    // study (#1210) showed claude_code/gemini-cli surface the
-    // equivalent in the same band, and that's where users expect
-    // it.
-    if child_activity_height > 0 {
-        frame.render_widget(
-            crate::widgets::child_activity_overlay::ChildActivityOverlay::new(
-                child_activity_rows,
-                child_activity_total,
-                child_activity_hint,
-            ),
-            child_activity_row,
-        );
-    }
-
-    // ── Status bar ────────────────────────────────────────────────
+/// The status bar: model, trust mode, context left, and the segments that
+/// show only when they have something to say.
+fn build_status_bar<'a>(
+    textarea: &TextArea,
+    (model, mode, sandbox_available): (&'a str, TrustMode, bool),
+    context_left: u32,
+    elapsed_secs: u64,
+    scroll_buffer: &ScrollBuffer,
+    mcp_info: Option<McpStatusBarInfo>,
+) -> StatusBar<'a> {
     // Status bar (#1194/#1195 follow-up): cwd dropped — banner already
     // shows it; static info doesn't earn its keep in the persistent
     // footer. `project_root` is still threaded through `draw_viewport`
@@ -313,12 +365,7 @@ pub(crate) fn draw_viewport(
     // vim editing is disabled, which makes `with_vim_label` a no-op —
     // non-vim users never see the segment.
     sb = sb.with_vim_label(textarea.vim_mode_label());
-    frame.render_widget(sb, status_row);
-
-    // ── Menu overlay (below status bar) ───────────────
-    render_menu(frame, menu, menu_area);
-
-    history_area
+    sb
 }
 
 /// Render the history panel from the scroll buffer.
@@ -386,67 +433,58 @@ fn render_history(
 /// Render the active menu content into the menu area.
 fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatui::layout::Rect) {
     match menu {
-        MenuContent::Slash(dd) => {
-            let lines = crate::composer::slash_popup::build_menu_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::Model(dd) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::Provider(dd) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::ProviderModels(dd, _) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::Key(dd) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::Feedback { dropdown, .. } => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dropdown);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::PlanImplement(dd) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::ArchiveConfirm(dd) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::Session(picker) => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(&picker.dropdown);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::File { dropdown: dd, .. } => {
-            let lines = crate::widgets::dropdown::build_dropdown_lines(dd);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
+        MenuContent::Slash(dd) => draw_lines(
+            frame,
+            crate::composer::slash_popup::build_menu_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Model(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Provider(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::ProviderModels(dd, _) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Key(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Feedback { dropdown, .. } => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dropdown),
+            menu_area,
+        ),
+        MenuContent::PlanImplement(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::ArchiveConfirm(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Session(picker) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(&picker.dropdown),
+            menu_area,
+        ),
+        MenuContent::File { dropdown: dd, .. } => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
         MenuContent::WizardTrail(trail) => {
-            let mut lines: Vec<Line> = trail
-                .iter()
-                .map(|(label, value)| {
-                    Line::from(vec![
-                        Span::styled(
-                            format!("  {label}: "),
-                            Style::default().fg(Color::Rgb(124, 111, 100)),
-                        ),
-                        Span::styled(
-                            value.clone(),
-                            Style::default().fg(Color::Rgb(198, 165, 106)),
-                        ),
-                    ])
-                })
-                .collect();
-            lines.push(Line::from(Span::styled(
-                "  enter to confirm \u{00b7} esc to cancel",
-                Style::default().fg(Color::Rgb(124, 111, 100)),
-            )));
-            frame.render_widget(Paragraph::new(lines), menu_area);
+            draw_lines(frame, wizard_trail_lines(trail), menu_area);
         }
         MenuContent::Approval {
             tool_name,
@@ -458,148 +496,24 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             background,
             ..
         } => {
-            // A request to leave the sandbox gets the warning and the
-            // model's reason on lines of their own, so neither is cut off
-            // behind a long command.
-            let mut lines = match outside_sandbox_request(detail) {
-                Some((command, reason)) => vec![
-                    Line::from(vec![
-                        Span::styled("  ", Style::default()),
-                        Span::styled(
-                            tool_name.clone(),
-                            Style::default()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            "  \u{26a0} outside the sandbox  ",
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(command.to_string(), Style::default().fg(Color::DarkGray)),
-                    ]),
-                    Line::from(vec![
-                        Span::styled("  why: ", Style::default().fg(Color::Yellow)),
-                        Span::styled(reason.to_string(), Style::default().fg(Color::DarkGray)),
-                    ]),
-                ],
-                None => vec![Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(
-                        tool_name.clone(),
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(format!("  {detail}"), Style::default().fg(Color::DarkGray)),
-                ])],
-            };
-            let mut keys = vec![
-                Span::styled("  [y]", Style::default().fg(Color::Green)),
-                Span::styled(" approve  ", Style::default().fg(Color::DarkGray)),
-            ];
-            if *allow_for_session {
-                keys.extend([
-                    Span::styled("[s]", Style::default().fg(Color::Green)),
-                    Span::styled(
-                        format!(" {}  ", session_label.as_deref().unwrap_or("this session")),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]);
-            }
-            if let Some(always) = always {
-                keys.extend([
-                    Span::styled("[a]", Style::default().fg(Color::Green)),
-                    Span::styled(
-                        format!(" {} always  ", always.host),
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]);
-            }
-            keys.extend([
-                Span::styled("[n]", Style::default().fg(Color::Red)),
-                Span::styled(" reject  ", Style::default().fg(Color::DarkGray)),
-            ]);
-            if !*background {
-                keys.extend([
-                    Span::styled("[f]", Style::default().fg(Color::Yellow)),
-                    Span::styled(" feedback  ", Style::default().fg(Color::DarkGray)),
-                ]);
-            }
-            keys.extend([
-                Span::styled("[esc]", Style::default().fg(Color::Rgb(124, 111, 100))),
-                Span::styled(
-                    if agent.is_some() { " reject" } else { " stop" },
-                    Style::default().fg(Color::DarkGray),
-                ),
-            ]);
-            // A sub-agent's request says which agent asks, as Codex heads
-            // one with its thread.
-            if let Some(agent) = agent {
-                lines.insert(
-                    0,
-                    Line::from(vec![
-                        Span::styled("  \u{1f916} ", Style::default()),
-                        Span::styled(
-                            format!("{agent} asks"),
-                            Style::default()
-                                .fg(Color::Magenta)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]),
-                );
-            }
-            lines.push(Line::from(keys));
-            frame.render_widget(Paragraph::new(lines), menu_area);
+            let mut lines = approval_request_lines(tool_name, detail, agent.as_deref());
+            lines.push(approval_keys_line(
+                *allow_for_session,
+                session_label.as_deref(),
+                always.as_ref(),
+                agent.is_some(),
+                *background,
+            ));
+            draw_lines(frame, lines, menu_area);
         }
-        MenuContent::LoopCap { .. } => {
-            let lines = vec![
-                Line::from(vec![
-                    Span::styled("  \u{26a0} ", Style::default().fg(Color::Yellow)),
-                    Span::styled(
-                        "Hard cap reached. Continue?",
-                        Style::default().fg(Color::DarkGray),
-                    ),
-                ]),
-                Line::from(vec![
-                    Span::styled("  [y]", Style::default().fg(Color::Green)),
-                    Span::styled(" continue  ", Style::default().fg(Color::DarkGray)),
-                    Span::styled("[n]", Style::default().fg(Color::Red)),
-                    Span::styled(" stop", Style::default().fg(Color::DarkGray)),
-                ]),
-            ];
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
+        MenuContent::LoopCap { .. } => draw_lines(frame, loop_cap_lines(), menu_area),
         MenuContent::AskUser {
             question,
             options,
             form,
             ..
         } => {
-            let suffix = ask_user_suffix(form.is_some());
-            let hint = if options.is_empty() {
-                "Type your answer and press Enter".to_string()
-            } else {
-                let choices = options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, o)| format!("[{}] {}", i + 1, o))
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                format!("Choices: {choices}")
-            };
-            let lines = vec![
-                Line::from(vec![
-                    Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
-                    Span::styled(question.clone(), Style::default().fg(Color::White)),
-                ]),
-                Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(hint, Style::default().fg(Color::DarkGray)),
-                    Span::styled(suffix, Style::default().fg(Color::Rgb(80, 80, 80))),
-                ]),
-            ];
+            let lines = ask_user_lines(question, options, ask_user_suffix(form.is_some()));
             // `Wrap { trim: false }` mirrors the height calculation in
             // `ask_user_menu_height` so what we draw matches what we
             // reserved space for. See #1024.
@@ -609,49 +523,247 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             query,
             matches,
             selected,
-        } => {
-            let header = Line::from(vec![
-                Span::styled(
-                    "  \u{1f50d} (reverse-i-search) ",
-                    Style::default().fg(Color::Cyan),
-                ),
-                Span::styled(query.as_str(), Style::default().fg(Color::White)),
-                if matches.is_empty() {
-                    Span::styled(": (no match)", Style::default().fg(Color::DarkGray))
-                } else {
-                    Span::styled(
-                        "  \u{2191}\u{2193} navigate \u{00b7} Enter accept \u{00b7} Esc cancel",
-                        Style::default().fg(Color::DarkGray),
-                    )
-                },
-            ]);
-            let mut lines = vec![header];
-            for (i, m) in matches.iter().take(6).enumerate() {
-                let snippet: String = m
-                    .chars()
-                    .take(menu_area.width.saturating_sub(4) as usize)
-                    .collect();
-                let style = if i == *selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::Gray)
-                };
-                lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(snippet, style),
-                ]));
-            }
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
-        MenuContent::ShortcutsOverlay => {
-            let lines = crate::widgets::shortcuts_overlay::build_overlay_lines(menu_area.width);
-            frame.render_widget(Paragraph::new(lines), menu_area);
-        }
+        } => draw_lines(
+            frame,
+            history_search_lines(query, matches, *selected, menu_area.width),
+            menu_area,
+        ),
+        MenuContent::ShortcutsOverlay => draw_lines(
+            frame,
+            crate::widgets::shortcuts_overlay::build_overlay_lines(menu_area.width),
+            menu_area,
+        ),
         MenuContent::None => {}
     }
+}
+
+/// Lines drawn into the menu area.
+fn draw_lines(frame: &mut ratatui::Frame, lines: Vec<Line<'_>>, menu_area: ratatui::layout::Rect) {
+    frame.render_widget(Paragraph::new(lines), menu_area);
+}
+
+/// What the wizard has been told so far, one row each, and how to go on.
+fn wizard_trail_lines(trail: &[(String, String)]) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = trail
+        .iter()
+        .map(|(label, value)| {
+            Line::from(vec![
+                Span::styled(
+                    format!("  {label}: "),
+                    Style::default().fg(Color::Rgb(124, 111, 100)),
+                ),
+                Span::styled(
+                    value.clone(),
+                    Style::default().fg(Color::Rgb(198, 165, 106)),
+                ),
+            ])
+        })
+        .collect();
+    lines.push(Line::from(Span::styled(
+        "  enter to confirm \u{00b7} esc to cancel",
+        Style::default().fg(Color::Rgb(124, 111, 100)),
+    )));
+    lines
+}
+
+/// The rows saying what is asked: the tool and what it would do, with the
+/// agent asking on top when it is a sub-agent.
+fn approval_request_lines(
+    tool_name: &str,
+    detail: &str,
+    agent: Option<&str>,
+) -> Vec<Line<'static>> {
+    // A request to leave the sandbox gets the warning and the
+    // model's reason on lines of their own, so neither is cut off
+    // behind a long command.
+    let mut lines = match outside_sandbox_request(detail) {
+        Some((command, reason)) => vec![
+            Line::from(vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(
+                    tool_name.to_string(),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "  \u{26a0} outside the sandbox  ",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(command.to_string(), Style::default().fg(Color::DarkGray)),
+            ]),
+            Line::from(vec![
+                Span::styled("  why: ", Style::default().fg(Color::Yellow)),
+                Span::styled(reason.to_string(), Style::default().fg(Color::DarkGray)),
+            ]),
+        ],
+        None => vec![Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                tool_name.to_string(),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {detail}"), Style::default().fg(Color::DarkGray)),
+        ])],
+    };
+    // A sub-agent's request says which agent asks, as Codex heads
+    // one with its thread.
+    if let Some(agent) = agent {
+        lines.insert(
+            0,
+            Line::from(vec![
+                Span::styled("  \u{1f916} ", Style::default()),
+                Span::styled(
+                    format!("{agent} asks"),
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]),
+        );
+    }
+    lines
+}
+
+/// The keys an approval offers.
+fn approval_keys_line(
+    allow_for_session: bool,
+    session_label: Option<&str>,
+    always: Option<&koda_client::protocol::item::NetworkPolicyAmendment>,
+    from_agent: bool,
+    background: bool,
+) -> Line<'static> {
+    let mut keys = vec![
+        Span::styled("  [y]", Style::default().fg(Color::Green)),
+        Span::styled(" approve  ", Style::default().fg(Color::DarkGray)),
+    ];
+    if allow_for_session {
+        keys.extend([
+            Span::styled("[s]", Style::default().fg(Color::Green)),
+            Span::styled(
+                format!(" {}  ", session_label.unwrap_or("this session")),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+    }
+    if let Some(always) = always {
+        keys.extend([
+            Span::styled("[a]", Style::default().fg(Color::Green)),
+            Span::styled(
+                format!(" {} always  ", always.host),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+    }
+    keys.extend([
+        Span::styled("[n]", Style::default().fg(Color::Red)),
+        Span::styled(" reject  ", Style::default().fg(Color::DarkGray)),
+    ]);
+    if !background {
+        keys.extend([
+            Span::styled("[f]", Style::default().fg(Color::Yellow)),
+            Span::styled(" feedback  ", Style::default().fg(Color::DarkGray)),
+        ]);
+    }
+    keys.extend([
+        Span::styled("[esc]", Style::default().fg(Color::Rgb(124, 111, 100))),
+        Span::styled(
+            if from_agent { " reject" } else { " stop" },
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]);
+    Line::from(keys)
+}
+
+/// The hard-cap question.
+fn loop_cap_lines() -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled("  \u{26a0} ", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                "Hard cap reached. Continue?",
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  [y]", Style::default().fg(Color::Green)),
+            Span::styled(" continue  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("[n]", Style::default().fg(Color::Red)),
+            Span::styled(" stop", Style::default().fg(Color::DarkGray)),
+        ]),
+    ]
+}
+
+/// The question, and its choices or how to answer.
+fn ask_user_lines(question: &str, options: &[String], suffix: &'static str) -> Vec<Line<'static>> {
+    let hint = if options.is_empty() {
+        "Type your answer and press Enter".to_string()
+    } else {
+        let choices = options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| format!("[{}] {}", i + 1, o))
+            .collect::<Vec<_>>()
+            .join("  ");
+        format!("Choices: {choices}")
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
+            Span::styled(question.to_string(), Style::default().fg(Color::White)),
+        ]),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(hint, Style::default().fg(Color::DarkGray)),
+            Span::styled(suffix, Style::default().fg(Color::Rgb(80, 80, 80))),
+        ]),
+    ];
+    lines
+}
+
+/// The history search: its header, then the matches that fit.
+fn history_search_lines<'a>(
+    query: &'a str,
+    matches: &[String],
+    selected: usize,
+    width: u16,
+) -> Vec<Line<'a>> {
+    let header = Line::from(vec![
+        Span::styled(
+            "  \u{1f50d} (reverse-i-search) ",
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(query, Style::default().fg(Color::White)),
+        if matches.is_empty() {
+            Span::styled(": (no match)", Style::default().fg(Color::DarkGray))
+        } else {
+            Span::styled(
+                "  \u{2191}\u{2193} navigate \u{00b7} Enter accept \u{00b7} Esc cancel",
+                Style::default().fg(Color::DarkGray),
+            )
+        },
+    ]);
+    let mut lines = vec![header];
+    for (i, m) in matches.iter().take(6).enumerate() {
+        let snippet: String = m.chars().take(width.saturating_sub(4) as usize).collect();
+        let style = if i == selected {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(snippet, style),
+        ]));
+    }
+    lines
 }
 
 // ── AskUser dynamic height (#1024) ─────────────────────

@@ -407,6 +407,119 @@ pub(crate) async fn prepare(
     parent_cache: Option<crate::tools::FileReadCache>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 ) -> Result<Setup> {
+    let is_fork = matches!(persona, Persona::Fork);
+    let (sub_config, max_turns, isolation) =
+        resolve_config(persona, agent_name, parent_config, mode, project_root)?;
+
+    let sub_session = start_session(
+        db,
+        &sub_config,
+        project_root,
+        parent_session_id,
+        resume_session,
+        background,
+        is_fork,
+    )
+    .await?;
+
+    db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
+        .await?;
+
+    // The same blocks the main agent's request opens with, the
+    // instruction files' and the notes vault's, unless the agent skips
+    // memory.
+    let memory_context = if sub_config.skip_memory {
+        None
+    } else {
+        crate::prompt::memory_context_with_vault(
+            &memory::load_in(project_root, sub_config.koda_home.as_deref())?,
+            notes_vault.as_deref(),
+        )
+    };
+
+    let provider = crate::providers::create_provider(&sub_config.provider_settings());
+    // What the model is: the parent's findings when it runs the parent's
+    // model, as a Codex sub-agent shares its parent's model info; otherwise
+    // its own provider's answer, as the main session's is asked.
+    let mut sub_config = sub_config;
+    if !sub_config.inherit_model_facts(parent_config) {
+        sub_config
+            .query_and_apply_capabilities(provider.as_ref())
+            .await;
+    }
+    let (workspace, effective_root) = match provision_workspace(
+        &sub_config,
+        isolation,
+        project_root,
+        agent_name,
+        &sub_session,
+        sink,
+    )
+    .await
+    {
+        std::ops::ControlFlow::Continue(provisioned) => provisioned,
+        std::ops::ControlFlow::Break(marker) => {
+            sub_agent_cache.put(agent_name, prompt, &marker);
+            return Ok(Setup::Failed(marker));
+        }
+    };
+    let effective_root_ref = effective_root.as_path();
+
+    let tools = ToolWiring {
+        parent_sandbox_policy,
+        web_search_budget,
+        network,
+        parent_cache,
+        notes_vault,
+        mcp,
+    }
+    .build(&sub_config, &effective_root, provider.as_ref());
+    let (tool_defs, deferred_tools, mcp_instructions, deferred_note) =
+        tool_definitions(&tools, &sub_config).await;
+    let env = crate::prompt::EnvironmentInfo {
+        project_root: effective_root_ref,
+        model: &sub_config.model,
+        platform: std::env::consts::OS,
+        koda_home: sub_config.koda_home.as_deref(),
+    };
+    let mut system_prompt = build_system_prompt(
+        &instructions_for(&sub_config.system_prompt, effective_root != project_root),
+        &env,
+        false, // no person answers a sub-agent
+        // but its requests to leave the sandbox ask in the main session
+        sink.can_ask(),
+        &tools.skill_registry,
+    );
+    system_prompt.push_str(&mcp_instructions);
+    system_prompt.push_str(&deferred_note);
+    if sub_config.shell_search {
+        system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
+    }
+    Ok(Setup::Ready(Box::new(Prepared {
+        sub_config,
+        max_turns,
+        sub_session,
+        memory_context,
+        provider,
+        workspace,
+        effective_root,
+        tools,
+        tool_defs,
+        deferred_tools,
+        system_prompt,
+    })))
+}
+
+/// A sub-agent's config, by where it comes from: forked from the parent's,
+/// loaded from its agent file with trust clamped to the parent's runtime
+/// mode, or given. With its turn cap and isolation.
+fn resolve_config(
+    persona: Persona,
+    agent_name: &str,
+    parent_config: &crate::config::KodaConfig,
+    mode: TrustMode,
+    project_root: &std::path::Path,
+) -> Result<(crate::config::KodaConfig, u32, AgentIsolation)> {
     // A fork inherits the parent's config; a named agent starts from it too
     // and takes its persona and the model settings it names from its agent
     // file (`KodaConfig::for_sub_agent`), as a Codex spawned agent's config
@@ -421,7 +534,7 @@ pub(crate) async fn prepare(
     // in `KodaConfig::for_agent_invocation`". A tuple return keeps
     // both values in scope without a redundant disk read.
     let is_fork = matches!(persona, Persona::Fork);
-    let (sub_config, max_turns, isolation) = if let Persona::Given(config) = persona {
+    let result = if let Persona::Given(config) = persona {
         let max_turns = config.max_iterations;
         (*config, max_turns, AgentIsolation::None)
     } else if is_fork {
@@ -543,7 +656,20 @@ pub(crate) async fn prepare(
         let max_turns = raw.max_iterations.unwrap_or(cfg.max_iterations);
         (cfg, max_turns, raw.isolation)
     };
+    Ok(result)
+}
 
+/// The session a sub-agent runs in: the one it resumes, or a new one with
+/// the parent's history copied in for a fork.
+async fn start_session(
+    db: &koda_state::db::Database,
+    sub_config: &crate::config::KodaConfig,
+    project_root: &std::path::Path,
+    parent_session_id: &str,
+    resume_session: Option<String>,
+    background: Option<&Background>,
+    is_fork: bool,
+) -> Result<String> {
     let sub_session = if let Some(sid) = resume_session {
         sid
     } else {
@@ -585,32 +711,20 @@ pub(crate) async fn prepare(
         }
         sid
     };
+    Ok(sub_session)
+}
 
-    db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
-        .await?;
-
-    // The same blocks the main agent's request opens with, the
-    // instruction files' and the notes vault's, unless the agent skips
-    // memory.
-    let memory_context = if sub_config.skip_memory {
-        None
-    } else {
-        crate::prompt::memory_context_with_vault(
-            &memory::load_in(project_root, sub_config.koda_home.as_deref())?,
-            notes_vault.as_deref(),
-        )
-    };
-
-    let provider = crate::providers::create_provider(&sub_config.provider_settings());
-    // What the model is: the parent's findings when it runs the parent's
-    // model, as a Codex sub-agent shares its parent's model info; otherwise
-    // its own provider's answer, as the main session's is asked.
-    let mut sub_config = sub_config;
-    if !sub_config.inherit_model_facts(parent_config) {
-        sub_config
-            .query_and_apply_capabilities(provider.as_ref())
-            .await;
-    }
+/// The sub-agent's workspace, provisioned: the folder it works in. A
+/// failure to isolate a sub-agent that needs it is the marker to return as
+/// its result.
+async fn provision_workspace(
+    sub_config: &crate::config::KodaConfig,
+    isolation: AgentIsolation,
+    project_root: &std::path::Path,
+    agent_name: &str,
+    sub_session: &str,
+    sink: &dyn crate::engine::EngineSink,
+) -> std::ops::ControlFlow<String, (Box<dyn WorkspaceProvider + Send + Sync>, std::path::PathBuf)> {
     // A sub-agent writes in the project, like the main agent and like
     // Claude Code's and Codex's sub-agents, so its edits land where the user
     // expects; what would ask for the main agent asks for it too. An
@@ -640,7 +754,7 @@ pub(crate) async fn prepare(
     } else {
         Box::new(CwdProvider::new(project_root))
     };
-    let effective_root = match workspace.provision(&sub_session).await {
+    let effective_root = match workspace.provision(sub_session).await {
         Ok(path) => {
             if path != project_root {
                 sink.emit(EngineEvent::Info {
@@ -677,8 +791,7 @@ pub(crate) async fn prepare(
                 ),
             });
             let marker = workspace_provision_failure_marker(agent_name, &reason);
-            sub_agent_cache.put(agent_name, prompt, &marker);
-            return Ok(Setup::Failed(marker));
+            return std::ops::ControlFlow::Break(marker);
         }
         Err(e) => {
             // Read-only sub-agent (no write tools): isolation
@@ -693,11 +806,29 @@ pub(crate) async fn prepare(
             project_root.to_path_buf()
         }
     };
-    let effective_root_ref = effective_root.as_path();
+    std::ops::ControlFlow::Continue((workspace, effective_root))
+}
 
-    let tools = {
+/// What the parent lends a sub-agent's tool registry.
+struct ToolWiring<'a> {
+    parent_sandbox_policy: &'a koda_sandbox::SandboxPolicy,
+    web_search_budget: std::sync::Arc<crate::tools::web_search::WebSearchBudget>,
+    network: Network,
+    parent_cache: Option<crate::tools::FileReadCache>,
+    notes_vault: Option<std::path::PathBuf>,
+    mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+}
+
+impl ToolWiring<'_> {
+    /// The sub-agent's tool registry, rooted where it works.
+    fn build(
+        self,
+        sub_config: &crate::config::KodaConfig,
+        effective_root: &std::path::Path,
+        provider: &dyn crate::providers::LlmProvider,
+    ) -> ToolRegistry {
         let registry = ToolRegistry::with_trust_in(
-            effective_root.clone(),
+            effective_root.to_path_buf(),
             sub_config.max_context_tokens,
             sub_config.trust,
             sub_config.koda_home.clone(),
@@ -710,168 +841,147 @@ pub(crate) async fn prepare(
         // makes the install additive over the parent so chains of
         // sub-agents accumulate restrictions monotonically.
         let composed_policy = crate::sandbox::compose_child_policy(
-            parent_sandbox_policy,
+            self.parent_sandbox_policy,
             sub_config.trust,
-            effective_root_ref,
+            effective_root,
         );
         let registry = registry
             .with_sandbox_policy(composed_policy)
-            .with_web_search_budget(web_search_budget);
+            .with_web_search_budget(self.web_search_budget);
         // Through the session's proxies, as the parent's commands go:
         // no unfiltered network, and an unlisted host asks in the main
         // session.
-        let registry = network.attach(registry);
-        let registry = match parent_cache {
+        let registry = self.network.attach(registry);
+        let registry = match self.parent_cache {
             Some(cache) => registry.with_shared_cache(cache),
             None => registry,
         };
         // `WebSearch` on a Claude model searches with Anthropic's tool.
         registry.set_web_searcher(provider.web_searcher(&sub_config.model_settings.model));
         registry.set_page_reader(Some(std::sync::Arc::new(
-            crate::tools::web_fetch::ModelPageReader::new(&sub_config),
+            crate::tools::web_fetch::ModelPageReader::new(sub_config),
         )));
-        registry.set_notes_vault(notes_vault.clone());
+        registry.set_notes_vault(self.notes_vault.clone());
         // The session's MCP servers, as Codex's and Claude Code's
         // sub-agents have them: their tools, with each server's
         // instructions in the system prompt.
-        if let Some(mcp) = mcp {
+        if let Some(mcp) = self.mcp {
             registry.set_mcp_manager(mcp);
         }
         registry
-    };
-    let (tool_defs, deferred_tools, mcp_instructions, deferred_note) = {
-        let mut denied = sub_config.disallowed_tools.clone();
-        // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
-        // Period. Originally only `is_fork` blocked `InvokeAgent`,
-        // but that left a sharp edge: named sub-agents could call
-        // it, the call fell through to a registry stub returning
-        // `"InvokeAgent is handled by the inference loop."` with
-        // `success=false`, and the model would hallucinate around
-        // the bogus error.
-        //
-        // Allowing real recursion was the alternative considered,
-        // but it requires a depth cap (~hundreds of KB of `async
-        // fn` state per level), `Box::pin` on a mutually-recursive
-        // future, threading `depth: u32` through five functions,
-        // and the resulting design has no use case worth the
-        // surface area. Codex's default matches (`agents.max_depth`
-        // = 1, which its config can raise). The master
-        // agent at depth 0 can fire as many parallel/background
-        // workers as it wants; workers complete their task and
-        // report back. Flat by design.
-        //
-        // Filtering at the tool-def level keeps the model from
-        // ever seeing the tool. The sub-agent dispatch loop also
-        // contains a defense-in-depth refusal in case a rogue or
-        // scripted model emits `InvokeAgent` or `SpawnAgent`
-        // regardless.
-        if !denied.contains(&"InvokeAgent".to_string()) {
-            denied.push("InvokeAgent".to_string());
-        }
-        // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at dispatch
-        // time, so it must be denied here too. Without this a sub-agent
-        // could call SpawnAgent → tool_dispatch re-maps → execute_sub_agent
-        // → unbounded mutual recursion, silently bypassing the flat-design
-        // invariant above. Deny both names so the model never sees either.
-        if !denied.contains(&"SpawnAgent".to_string()) {
-            denied.push("SpawnAgent".to_string());
-        }
-        // #1022 B8: AskUser requires a live `cmd_rx` connected to the
-        // user. Sub-agents have a detached channel (foreground sub-agents
-        // get `&mut mpsc::channel(1).1` from the parent dispatch path,
-        // bg agents get an even more detached one). Filter the tool out
-        // entirely so the model never tries to call it. Without this
-        // filter the call falls through to the registry stub and the
-        // sub-agent gets `"AskUser is handled by the inference loop."`
-        // back as a tool result — which the model then dutifully
-        // hallucinates around.
-        if !denied.contains(&"AskUser".to_string()) {
-            denied.push("AskUser".to_string());
-        }
-        // Background agents are the main agent's: a sub-agent has none
-        // to message.
-        if !denied.contains(&"SendMessage".to_string()) {
-            denied.push("SendMessage".to_string());
-        }
-        // The next-step box is the turn's, drawn for the user: a
-        // sub-agent's work ends in its report to the main agent.
-        if !denied.contains(&"WrapUp".to_string()) {
-            denied.push("WrapUp".to_string());
-        }
-        // A goal is the session's, kept by its main agent; a sub-agent
-        // works on the task it was given.
-        for name in crate::goal::GOAL_TOOL_NAMES {
-            if !denied.iter().any(|d| d == name) {
-                denied.push(name.to_string());
-            }
-        }
-        // Other sessions are reached through the main agent, whose
-        // registry the host gave the way to them; a sub-agent's has none.
-        for name in ["SearchSessions", "ReadSession"] {
-            if !denied.iter().any(|d| d == name) {
-                denied.push(name.to_string());
-            }
-        }
-        // Phase E of #996 wired `caller_spawner` through the
-        // dispatch layer, so the bg-task tools (ListBackgroundTasks /
-        // CancelTask / WaitTask) now correctly scope to the calling
-        // sub-agent's own invocation id — a sub-agent only sees
-        // bg work *it* spawned. The earlier blanket denylist that
-        // hid these tools from sub-agents has been removed.
-        tools.set_shell_search(sub_config.shell_search);
-        let takes = sub_config.input_modalities();
-        tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
-        tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
-        // The MCP tools as a turn reads them: the manager waited for, the
-        // instructions in the system prompt, deferred behind tool search
-        // for a Claude model that searches.
-        let mcp =
-            crate::tools::catalog::mcp_request(tools.mcp_manager().as_ref(), &sub_config, &denied)
-                .await;
-        let mut defs = tools.builtin_definitions(&sub_config.allowed_tools, &denied);
-        defs.extend(mcp.tool_defs);
-        if sub_config.shell_search {
-            crate::shell_search::adapt_tool_defs(&mut defs);
-        }
-        (
-            defs,
-            mcp.deferred_tools,
-            mcp.instructions,
-            mcp.deferred_note,
-        )
-    };
-    let env = crate::prompt::EnvironmentInfo {
-        project_root: effective_root_ref,
-        model: &sub_config.model,
-        platform: std::env::consts::OS,
-        koda_home: sub_config.koda_home.as_deref(),
-    };
-    let mut system_prompt = build_system_prompt(
-        &instructions_for(&sub_config.system_prompt, effective_root != project_root),
-        &env,
-        false, // no person answers a sub-agent
-        // but its requests to leave the sandbox ask in the main session
-        sink.can_ask(),
-        &tools.skill_registry,
-    );
-    system_prompt.push_str(&mcp_instructions);
-    system_prompt.push_str(&deferred_note);
-    if sub_config.shell_search {
-        system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
     }
-    Ok(Setup::Ready(Box::new(Prepared {
-        sub_config,
-        max_turns,
-        sub_session,
-        memory_context,
-        provider,
-        workspace,
-        effective_root,
-        tools,
-        tool_defs,
-        deferred_tools,
-        system_prompt,
-    })))
+}
+
+/// The tool definitions the sub-agent's model sees, the MCP tools found
+/// through tool search, and the MCP instructions and deferred-tools note for
+/// its system prompt.
+async fn tool_definitions(
+    tools: &ToolRegistry,
+    sub_config: &crate::config::KodaConfig,
+) -> (
+    Vec<crate::providers::ToolDefinition>,
+    Vec<String>,
+    String,
+    String,
+) {
+    let mut denied = sub_config.disallowed_tools.clone();
+    // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
+    // Period. Originally only `is_fork` blocked `InvokeAgent`,
+    // but that left a sharp edge: named sub-agents could call
+    // it, the call fell through to a registry stub returning
+    // `"InvokeAgent is handled by the inference loop."` with
+    // `success=false`, and the model would hallucinate around
+    // the bogus error.
+    //
+    // Allowing real recursion was the alternative considered,
+    // but it requires a depth cap (~hundreds of KB of `async
+    // fn` state per level), `Box::pin` on a mutually-recursive
+    // future, threading `depth: u32` through five functions,
+    // and the resulting design has no use case worth the
+    // surface area. Codex's default matches (`agents.max_depth`
+    // = 1, which its config can raise). The master
+    // agent at depth 0 can fire as many parallel/background
+    // workers as it wants; workers complete their task and
+    // report back. Flat by design.
+    //
+    // Filtering at the tool-def level keeps the model from
+    // ever seeing the tool. The sub-agent dispatch loop also
+    // contains a defense-in-depth refusal in case a rogue or
+    // scripted model emits `InvokeAgent` or `SpawnAgent`
+    // regardless.
+    if !denied.contains(&"InvokeAgent".to_string()) {
+        denied.push("InvokeAgent".to_string());
+    }
+    // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at dispatch
+    // time, so it must be denied here too. Without this a sub-agent
+    // could call SpawnAgent → tool_dispatch re-maps → execute_sub_agent
+    // → unbounded mutual recursion, silently bypassing the flat-design
+    // invariant above. Deny both names so the model never sees either.
+    if !denied.contains(&"SpawnAgent".to_string()) {
+        denied.push("SpawnAgent".to_string());
+    }
+    // #1022 B8: AskUser requires a live `cmd_rx` connected to the
+    // user. Sub-agents have a detached channel (foreground sub-agents
+    // get `&mut mpsc::channel(1).1` from the parent dispatch path,
+    // bg agents get an even more detached one). Filter the tool out
+    // entirely so the model never tries to call it. Without this
+    // filter the call falls through to the registry stub and the
+    // sub-agent gets `"AskUser is handled by the inference loop."`
+    // back as a tool result — which the model then dutifully
+    // hallucinates around.
+    if !denied.contains(&"AskUser".to_string()) {
+        denied.push("AskUser".to_string());
+    }
+    // Background agents are the main agent's: a sub-agent has none
+    // to message.
+    if !denied.contains(&"SendMessage".to_string()) {
+        denied.push("SendMessage".to_string());
+    }
+    // The next-step box is the turn's, drawn for the user: a
+    // sub-agent's work ends in its report to the main agent.
+    if !denied.contains(&"WrapUp".to_string()) {
+        denied.push("WrapUp".to_string());
+    }
+    // A goal is the session's, kept by its main agent; a sub-agent
+    // works on the task it was given.
+    for name in crate::goal::GOAL_TOOL_NAMES {
+        if !denied.iter().any(|d| d == name) {
+            denied.push(name.to_string());
+        }
+    }
+    // Other sessions are reached through the main agent, whose
+    // registry the host gave the way to them; a sub-agent's has none.
+    for name in ["SearchSessions", "ReadSession"] {
+        if !denied.iter().any(|d| d == name) {
+            denied.push(name.to_string());
+        }
+    }
+    // Phase E of #996 wired `caller_spawner` through the
+    // dispatch layer, so the bg-task tools (ListBackgroundTasks /
+    // CancelTask / WaitTask) now correctly scope to the calling
+    // sub-agent's own invocation id — a sub-agent only sees
+    // bg work *it* spawned. The earlier blanket denylist that
+    // hid these tools from sub-agents has been removed.
+    tools.set_shell_search(sub_config.shell_search);
+    let takes = sub_config.input_modalities();
+    tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
+    tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
+    // The MCP tools as a turn reads them: the manager waited for, the
+    // instructions in the system prompt, deferred behind tool search
+    // for a Claude model that searches.
+    let mcp =
+        crate::tools::catalog::mcp_request(tools.mcp_manager().as_ref(), sub_config, &denied).await;
+    let mut defs = tools.builtin_definitions(&sub_config.allowed_tools, &denied);
+    defs.extend(mcp.tool_defs);
+    if sub_config.shell_search {
+        crate::shell_search::adapt_tool_defs(&mut defs);
+    }
+    (
+        defs,
+        mcp.deferred_tools,
+        mcp.instructions,
+        mcp.deferred_note,
+    )
 }
 
 #[tracing::instrument(skip_all, fields(agent_name, cached = false, session_id = tracing::field::Empty))]
@@ -1357,61 +1467,30 @@ pub(crate) async fn run_reviewer(
         parent_tools.mcp_manager(),
     )
     .await?;
-    let Prepared {
-        sub_config,
-        max_turns: _,
-        sub_session,
-        memory_context,
-        provider,
-        workspace,
-        effective_root,
-        tools,
-        tool_defs,
-        deferred_tools,
-        system_prompt,
-    } = match setup {
+    let prepared = match setup {
         Setup::Ready(prepared) => *prepared,
         // Only a worktree fails to set up, and the reviewer has none.
         Setup::Failed(marker) => anyhow::bail!("{marker}"),
     };
-    crate::turn_context::context_item(
-        turn_id,
-        &sub_config,
-        sub_config.trust,
-        &effective_root,
-        &tool_defs,
-        Some(&system_prompt),
-        Some(memory_context.as_deref().unwrap_or_default()),
-    )
-    .store(db, &sub_session)
-    .await;
-    // Named as a sub-agent so its loop runs as one: it can't start agents
-    // and stops at its step limit. No approver: a call that would ask is
-    // declined, which is Codex's `Never`.
-    tools.set_asking_agent(crate::approval_flow::AskingAgent {
-        name: name.to_string(),
-        id: None,
-        session_id: Some(sub_session.clone()),
-        waiting: None,
-    });
+    announce_reviewer(db, turn_id, name, &prepared).await;
     let quiet = crate::engine::sink::SubAgentSink::new(sink);
     let mut cmd_rx = tokio::sync::mpsc::channel(1).1;
     let mut steers = Vec::new();
-    let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
+    let git = crate::git::GitSnapshot::new(prepared.sub_config.commit_attribution);
     let outcome = Box::pin(crate::inference::inference_loop_outcome(
         crate::inference::InferenceContext {
-            project_root: &effective_root,
-            config: &sub_config,
+            project_root: &prepared.effective_root,
+            config: &prepared.sub_config,
             db,
-            session_id: &sub_session,
-            system_prompt: &system_prompt,
-            memory_context: memory_context.as_deref(),
+            session_id: &prepared.sub_session,
+            system_prompt: &prepared.system_prompt,
+            memory_context: prepared.memory_context.as_deref(),
             context_notes: None,
             git_snapshot: &git,
-            provider: provider.as_ref(),
-            tools: &tools,
-            tool_defs: &tool_defs,
-            deferred_tools: &deferred_tools,
+            provider: prepared.provider.as_ref(),
+            tools: &prepared.tools,
+            tool_defs: &prepared.tool_defs,
+            deferred_tools: &prepared.deferred_tools,
             prompt_parts: None,
             pending_images: None,
             mode: TrustMode::Plan,
@@ -1430,16 +1509,48 @@ pub(crate) async fn run_reviewer(
     ))
     .await;
     release_workspace(
-        workspace.as_ref(),
-        &sub_session,
-        &effective_root,
+        prepared.workspace.as_ref(),
+        &prepared.sub_session,
+        &prepared.effective_root,
         name,
         sink,
     )
     .await;
     let outcome = outcome?;
-    let history = db.load_context(&sub_session).await?;
+    let history = db.load_context(&prepared.sub_session).await?;
     Ok((outcome, review_answer(&history)))
+}
+
+/// The reviewer's session told what it runs with, and its tools told who
+/// asks.
+async fn announce_reviewer(
+    db: &koda_state::db::Database,
+    turn_id: &str,
+    name: &str,
+    prepared: &Prepared,
+) {
+    crate::turn_context::context_item(
+        turn_id,
+        &prepared.sub_config,
+        prepared.sub_config.trust,
+        &prepared.effective_root,
+        &prepared.tool_defs,
+        Some(&prepared.system_prompt),
+        Some(prepared.memory_context.as_deref().unwrap_or_default()),
+    )
+    .store(db, &prepared.sub_session)
+    .await;
+    // Named as a sub-agent so its loop runs as one: it can't start agents
+    // and stops at its step limit. No approver: a call that would ask is
+    // declined, which is Codex's `Never`.
+    prepared
+        .tools
+        .set_asking_agent(crate::approval_flow::AskingAgent {
+            name: name.to_string(),
+            id: None,
+            session_id: Some(prepared.sub_session.clone()),
+            waiting: None,
+        });
 }
 
 /// The reviewer's review: its last reply, when that reply called no tool
@@ -2245,5 +2356,245 @@ mod network_tests {
             &child.network_approvals(),
             &parent.network_approvals()
         ));
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::{final_answer, review_answer};
+    use koda_state::db::{Message, Role};
+
+    fn message(role: Role, content: Option<&str>, tool_calls: Option<&str>) -> Message {
+        Message {
+            id: 0,
+            session_id: String::new(),
+            role,
+            content: content.map(String::from),
+            full_content: None,
+            tool_calls: tool_calls.map(String::from),
+            tool_call_id: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: None,
+            thinking_content: None,
+            thinking_model: None,
+            thinking_blocks: None,
+            images: None,
+            created_at: None,
+        }
+    }
+
+    fn user(text: &str) -> Message {
+        message(Role::User, Some(text), None)
+    }
+
+    fn said(text: &str) -> Message {
+        message(Role::Assistant, Some(text), None)
+    }
+
+    /// An assistant message that called a tool, with a line beside the call.
+    fn called(note: Option<&str>) -> Message {
+        message(Role::Assistant, note, Some("[]"))
+    }
+
+    #[test]
+    fn a_finished_run_returns_its_last_answer() {
+        let history = [
+            user("go"),
+            called(Some("looking")),
+            said("  done: 3 files  "),
+        ];
+        assert_eq!(final_answer(&history, "explore", 30, None), "done: 3 files");
+    }
+
+    #[test]
+    fn a_run_cut_at_its_step_limit_returns_what_it_wrote_marked_partial() {
+        let history = [user("go"), called(Some("found two so far"))];
+        let answer = final_answer(&history, "explore", 30, Some("iteration_cap"));
+        assert!(answer.starts_with("found two so far\n\n[partial: sub-agent 'explore'"));
+        assert!(answer.contains("limit of 30 steps"), "{answer}");
+
+        let silent = [user("go"), called(None)];
+        let answer = final_answer(&silent, "explore", 30, Some("iteration_cap"));
+        assert!(
+            answer.starts_with("[partial: sub-agent 'explore'"),
+            "{answer}"
+        );
+    }
+
+    /// The line beside its last tool call is a note on the way, not an answer.
+    #[test]
+    fn a_run_stopped_before_it_answered_has_no_answer() {
+        let history = [user("go"), called(Some("still looking"))];
+        for (reason, by) in [
+            ("loop_guard", "the loop guard"),
+            ("max_tokens", "its reply limit"),
+            ("budget", "stopped by budget"),
+        ] {
+            let answer = final_answer(&history, "explore", 30, Some(reason));
+            assert!(
+                answer.starts_with("[sub-agent 'explore' was stopped by"),
+                "{answer}"
+            );
+            assert!(answer.contains(by), "{answer}");
+            assert!(!answer.contains("still looking"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_stop_after_the_answer_keeps_the_answer() {
+        let history = [user("go"), said("done")];
+        assert_eq!(
+            final_answer(&history, "explore", 30, Some("loop_guard")),
+            "done"
+        );
+    }
+
+    #[test]
+    fn a_run_that_wrote_nothing_says_so() {
+        let history = [user("go"), called(None)];
+        let answer = final_answer(&history, "explore", 30, None);
+        assert!(
+            answer.contains("finished without producing any text"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn the_review_is_the_reply_that_ended_the_turn() {
+        let history = [
+            user("review"),
+            called(Some("reading")),
+            said(" two findings "),
+        ];
+        assert_eq!(review_answer(&history).as_deref(), Some("two findings"));
+    }
+
+    #[test]
+    fn a_reviewer_stopped_on_a_tool_call_gave_no_review() {
+        assert_eq!(
+            review_answer(&[user("review"), called(Some("reading"))]),
+            None
+        );
+        assert_eq!(review_answer(&[user("review"), said("   ")]), None);
+        assert_eq!(review_answer(&[user("review")]), None);
+    }
+}
+
+#[cfg(test)]
+mod resolve_config_tests {
+    use super::{Persona, resolve_config};
+    use crate::config::{AgentIsolation, KodaConfig, ProviderType};
+    use crate::trust::TrustMode;
+
+    fn parent() -> KodaConfig {
+        let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        config.koda_home = None;
+        config.max_iterations = 120;
+        config
+    }
+
+    #[test]
+    fn a_given_config_is_used_as_it_is() {
+        let mut given = parent();
+        given.agent_name = "reviewer".to_string();
+        given.trust = TrustMode::Plan;
+        given.max_iterations = 9;
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Given(Box::new(given)),
+            "reviewer",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.agent_name, "reviewer");
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 9);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    /// The parent's config says the mode it started in; a fork runs in the
+    /// mode the session is in now.
+    #[test]
+    fn a_fork_takes_the_parents_config_at_its_runtime_mode() {
+        let mut started_in_auto = parent();
+        started_in_auto.trust = TrustMode::Auto;
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Fork,
+            "fork",
+            &started_in_auto,
+            TrustMode::Plan,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(config.model, started_in_auto.model);
+        assert_eq!(max_turns, 120);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    /// `explore` declares Plan and no step limit of its own.
+    #[test]
+    fn a_named_agent_keeps_its_stricter_mode_and_the_parents_step_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Named,
+            "explore",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.agent_name, "explore");
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 120);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    #[test]
+    fn an_agent_file_sets_its_step_limit_and_isolation_but_not_a_wider_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(crate::config::PROJECT_AGENTS_DIR);
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("builder.json"),
+            r#"{"name": "builder", "system_prompt": "Build it.", "trust": "auto",
+                "max_iterations": 7, "isolation": "worktree"}"#,
+        )
+        .unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Named,
+            "builder",
+            &parent(),
+            TrustMode::Plan,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 7);
+        assert_eq!(isolation, AgentIsolation::Worktree);
+    }
+
+    #[test]
+    fn an_unknown_agent_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(error) = resolve_config(
+            Persona::Named,
+            "nobody",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        ) else {
+            panic!("an agent with no file and no built-in loaded");
+        };
+        assert!(
+            format!("{error:#}").contains("Failed to load sub-agent: nobody"),
+            "{error:#}"
+        );
     }
 }

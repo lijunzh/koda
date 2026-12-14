@@ -2193,6 +2193,10 @@ fn drop_small_formatting_commands(mut commands: Vec<Vec<String>>) -> Vec<Vec<Str
     commands
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "owned copy of codex-rs/shell-command/src/parse_command.rs; kept as upstream has it"
+)]
 fn summarize_main_tokens(main_cmd: &[String]) -> ParsedCommand {
     match main_cmd.split_first() {
         Some((head, tail)) if matches!(head.as_str(), "ls" | "eza" | "exa") => {
