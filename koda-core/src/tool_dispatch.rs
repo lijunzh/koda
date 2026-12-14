@@ -1562,4 +1562,48 @@ mod tests {
             None,
         ));
     }
+
+    #[test]
+    fn a_result_within_the_limit_is_stored_whole() {
+        assert_eq!(truncate_for_history("short output", 100), "short output");
+        assert_eq!(truncate_for_history("exact", 5), "exact");
+    }
+
+    #[test]
+    fn a_long_result_is_cut_and_says_how_much_is_gone() {
+        let stored = truncate_for_history(&"x".repeat(150), 100);
+        assert!(stored.starts_with(&"x".repeat(100)));
+        assert!(!stored.starts_with(&"x".repeat(101)));
+        assert!(stored.contains("[...truncated 50 chars."), "{stored}");
+    }
+
+    /// The limit falls inside a two-byte character: the cut moves back to
+    /// the character's start.
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        let stored = truncate_for_history(&"é".repeat(10), 5);
+        assert!(stored.starts_with("éé\n\n"), "{stored}");
+        assert!(stored.contains("[...truncated 16 chars."), "{stored}");
+    }
+
+    #[test]
+    fn only_a_true_run_in_background_runs_in_the_background() {
+        for background in [
+            r#"{"run_in_background": true}"#,
+            r#"{"run_in_background": "true"}"#,
+            r#"{"run_in_background": "TRUE"}"#,
+        ] {
+            assert!(runs_in_background(background), "{background}");
+        }
+        for blocking in [
+            "{}",
+            r#"{"run_in_background": false}"#,
+            r#"{"run_in_background": "yes"}"#,
+            r#"{"run_in_background": 1}"#,
+            r#"{"run_in_background": null}"#,
+            "not json",
+        ] {
+            assert!(!runs_in_background(blocking), "{blocking}");
+        }
+    }
 }

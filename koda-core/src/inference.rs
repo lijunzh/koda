@@ -3641,4 +3641,131 @@ mod tests {
         assert!(result.text.is_empty());
         assert!(result.network_error.is_some());
     }
+
+    // ── A reply that repeats itself ──────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collect_stream_stops_a_reply_that_repeats_itself() {
+        let sentence = "The parser reads one token and then it reads the next token. ";
+        let chunks = (0..40)
+            .map(|_| StreamChunk::TextDelta(sentence.to_string()))
+            .chain([StreamChunk::Done(TokenUsage::default())])
+            .collect();
+        let result = run_collect(chunks, None).await;
+
+        let excerpt = result.repeated.expect("the repeat is noticed");
+        assert!(!excerpt.is_empty());
+        assert!(sentence.repeat(40).contains(&excerpt), "{excerpt}");
+        assert!(!result.interrupted);
+        assert!(result.network_error.is_none());
+        assert!(
+            result.text.len() < sentence.len() * 40,
+            "reading stops before the stream ends"
+        );
+    }
+
+    #[test]
+    fn a_reply_cut_off_in_its_reasoning_is_told_to_reason_less() {
+        let in_reasoning = cut_off_reply_nudge(true);
+        let in_text = cut_off_reply_nudge(false);
+        assert!(
+            in_reasoning.contains("Reason much more briefly"),
+            "{in_reasoning}"
+        );
+        assert!(
+            in_text.contains("Continue from where it stopped"),
+            "{in_text}"
+        );
+        assert!(!in_text.contains("reasoning"), "{in_text}");
+    }
+
+    // ── Skill tool scope ─────────────────────────────────────────
+
+    fn activate(id: &str, skill: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            function_name: "ActivateSkill".to_string(),
+            arguments: serde_json::json!({ "skill_name": skill }).to_string(),
+            thought_signature: None,
+        }
+    }
+
+    /// A registry with one skill that limits the tools and one that doesn't.
+    fn tools_with_skills(root: &Path) -> ToolRegistry {
+        use crate::skills::{Skill, SkillMeta, SkillSource};
+        let mut tools = test_tools(root);
+        tools.skill_registry.insert(Skill {
+            meta: SkillMeta {
+                name: "scoped".to_string(),
+                description: "Scoped".to_string(),
+                tags: vec![],
+                when_to_use: None,
+                allowed_tools: vec!["Read".to_string()],
+                user_invocable: true,
+                argument_hint: None,
+                source: SkillSource::BuiltIn,
+                path: None,
+            },
+            content: "scoped content".to_string(),
+        });
+        tools
+            .skill_registry
+            .add_builtin("unscoped", "Unscoped", None, "unscoped content");
+        tools
+    }
+
+    fn notices(sink: &TestSink) -> Vec<String> {
+        sink.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                EngineEvent::Info { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn activating_a_scoped_skill_restricts_the_tools_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tools_with_skills(tmp.path());
+        let sink = TestSink::new();
+        let mut scope = SkillToolScope::new();
+
+        update_skill_scope(&sink, &tools, &mut scope, &[activate("t1", "scoped")]);
+        assert!(scope.is_active());
+        assert!(scope.check_tool_call("Write").is_some());
+        let said = notices(&sink);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("tool set restricted"), "{said:?}");
+
+        // A skill without a tool list lifts it again.
+        update_skill_scope(&sink, &tools, &mut scope, &[activate("t2", "unscoped")]);
+        assert!(!scope.is_active());
+        let said = notices(&sink);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains("full tool set restored"), "{said:?}");
+    }
+
+    #[test]
+    fn calls_that_leave_the_scope_alone_say_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tools_with_skills(tmp.path());
+        let sink = TestSink::new();
+        let mut scope = SkillToolScope::new();
+        let read = ToolCall {
+            id: "t1".to_string(),
+            function_name: "Read".to_string(),
+            arguments: "not json".to_string(),
+            thought_signature: None,
+        };
+
+        update_skill_scope(
+            &sink,
+            &tools,
+            &mut scope,
+            &[read, activate("t2", "no-such-skill")],
+        );
+        assert!(!scope.is_active());
+        assert!(notices(&sink).is_empty());
+    }
 }

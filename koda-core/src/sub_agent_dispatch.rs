@@ -2358,3 +2358,243 @@ mod network_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod answer_tests {
+    use super::{final_answer, review_answer};
+    use koda_state::db::{Message, Role};
+
+    fn message(role: Role, content: Option<&str>, tool_calls: Option<&str>) -> Message {
+        Message {
+            id: 0,
+            session_id: String::new(),
+            role,
+            content: content.map(String::from),
+            full_content: None,
+            tool_calls: tool_calls.map(String::from),
+            tool_call_id: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: None,
+            thinking_content: None,
+            thinking_model: None,
+            thinking_blocks: None,
+            images: None,
+            created_at: None,
+        }
+    }
+
+    fn user(text: &str) -> Message {
+        message(Role::User, Some(text), None)
+    }
+
+    fn said(text: &str) -> Message {
+        message(Role::Assistant, Some(text), None)
+    }
+
+    /// An assistant message that called a tool, with a line beside the call.
+    fn called(note: Option<&str>) -> Message {
+        message(Role::Assistant, note, Some("[]"))
+    }
+
+    #[test]
+    fn a_finished_run_returns_its_last_answer() {
+        let history = [
+            user("go"),
+            called(Some("looking")),
+            said("  done: 3 files  "),
+        ];
+        assert_eq!(final_answer(&history, "explore", 30, None), "done: 3 files");
+    }
+
+    #[test]
+    fn a_run_cut_at_its_step_limit_returns_what_it_wrote_marked_partial() {
+        let history = [user("go"), called(Some("found two so far"))];
+        let answer = final_answer(&history, "explore", 30, Some("iteration_cap"));
+        assert!(answer.starts_with("found two so far\n\n[partial: sub-agent 'explore'"));
+        assert!(answer.contains("limit of 30 steps"), "{answer}");
+
+        let silent = [user("go"), called(None)];
+        let answer = final_answer(&silent, "explore", 30, Some("iteration_cap"));
+        assert!(
+            answer.starts_with("[partial: sub-agent 'explore'"),
+            "{answer}"
+        );
+    }
+
+    /// The line beside its last tool call is a note on the way, not an answer.
+    #[test]
+    fn a_run_stopped_before_it_answered_has_no_answer() {
+        let history = [user("go"), called(Some("still looking"))];
+        for (reason, by) in [
+            ("loop_guard", "the loop guard"),
+            ("max_tokens", "its reply limit"),
+            ("budget", "stopped by budget"),
+        ] {
+            let answer = final_answer(&history, "explore", 30, Some(reason));
+            assert!(
+                answer.starts_with("[sub-agent 'explore' was stopped by"),
+                "{answer}"
+            );
+            assert!(answer.contains(by), "{answer}");
+            assert!(!answer.contains("still looking"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_stop_after_the_answer_keeps_the_answer() {
+        let history = [user("go"), said("done")];
+        assert_eq!(
+            final_answer(&history, "explore", 30, Some("loop_guard")),
+            "done"
+        );
+    }
+
+    #[test]
+    fn a_run_that_wrote_nothing_says_so() {
+        let history = [user("go"), called(None)];
+        let answer = final_answer(&history, "explore", 30, None);
+        assert!(
+            answer.contains("finished without producing any text"),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn the_review_is_the_reply_that_ended_the_turn() {
+        let history = [
+            user("review"),
+            called(Some("reading")),
+            said(" two findings "),
+        ];
+        assert_eq!(review_answer(&history).as_deref(), Some("two findings"));
+    }
+
+    #[test]
+    fn a_reviewer_stopped_on_a_tool_call_gave_no_review() {
+        assert_eq!(
+            review_answer(&[user("review"), called(Some("reading"))]),
+            None
+        );
+        assert_eq!(review_answer(&[user("review"), said("   ")]), None);
+        assert_eq!(review_answer(&[user("review")]), None);
+    }
+}
+
+#[cfg(test)]
+mod resolve_config_tests {
+    use super::{Persona, resolve_config};
+    use crate::config::{AgentIsolation, KodaConfig, ProviderType};
+    use crate::trust::TrustMode;
+
+    fn parent() -> KodaConfig {
+        let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        config.koda_home = None;
+        config.max_iterations = 120;
+        config
+    }
+
+    #[test]
+    fn a_given_config_is_used_as_it_is() {
+        let mut given = parent();
+        given.agent_name = "reviewer".to_string();
+        given.trust = TrustMode::Plan;
+        given.max_iterations = 9;
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Given(Box::new(given)),
+            "reviewer",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.agent_name, "reviewer");
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 9);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    /// The parent's config says the mode it started in; a fork runs in the
+    /// mode the session is in now.
+    #[test]
+    fn a_fork_takes_the_parents_config_at_its_runtime_mode() {
+        let mut started_in_auto = parent();
+        started_in_auto.trust = TrustMode::Auto;
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Fork,
+            "fork",
+            &started_in_auto,
+            TrustMode::Plan,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(config.model, started_in_auto.model);
+        assert_eq!(max_turns, 120);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    /// `explore` declares Plan and no step limit of its own.
+    #[test]
+    fn a_named_agent_keeps_its_stricter_mode_and_the_parents_step_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Named,
+            "explore",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.agent_name, "explore");
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 120);
+        assert_eq!(isolation, AgentIsolation::None);
+    }
+
+    #[test]
+    fn an_agent_file_sets_its_step_limit_and_isolation_but_not_a_wider_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(crate::config::PROJECT_AGENTS_DIR);
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("builder.json"),
+            r#"{"name": "builder", "system_prompt": "Build it.", "trust": "auto",
+                "max_iterations": 7, "isolation": "worktree"}"#,
+        )
+        .unwrap();
+        let (config, max_turns, isolation) = resolve_config(
+            Persona::Named,
+            "builder",
+            &parent(),
+            TrustMode::Plan,
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(config.trust, TrustMode::Plan);
+        assert_eq!(max_turns, 7);
+        assert_eq!(isolation, AgentIsolation::Worktree);
+    }
+
+    #[test]
+    fn an_unknown_agent_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(error) = resolve_config(
+            Persona::Named,
+            "nobody",
+            &parent(),
+            TrustMode::Auto,
+            dir.path(),
+        ) else {
+            panic!("an agent with no file and no built-in loaded");
+        };
+        assert!(
+            format!("{error:#}").contains("Failed to load sub-agent: nobody"),
+            "{error:#}"
+        );
+    }
+}

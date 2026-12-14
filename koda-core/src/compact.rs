@@ -1377,6 +1377,7 @@ fn clipped_chars(history: &[koda_state::db::Message]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::LlmResponse;
     use koda_state::db::Message;
 
     fn make_msg(role: &str, content: Option<&str>, tool_calls: Option<&str>) -> Message {
@@ -1744,5 +1745,197 @@ mod tests {
         assert!(!result.starts_with('\n'));
         assert!(!result.ends_with('\n'));
         assert_eq!(result, "Clean content");
+    }
+
+    fn reply(stop_reason: &str, tool_calls: Vec<crate::providers::ToolCall>) -> LlmResponse {
+        LlmResponse {
+            content: None,
+            tool_calls,
+            reasoning: None,
+            usage: crate::providers::TokenUsage {
+                stop_reason: stop_reason.to_string(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_tagged_reply_gives_its_summary_without_the_analysis() {
+        let content =
+            "<analysis>thinking</analysis>\n<summary>\nThe user asked for a parser.\n</summary>";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user asked for a parser.");
+        assert_eq!(branch, "summary");
+        assert!(!cut_off);
+    }
+
+    #[test]
+    fn a_reply_without_tags_is_taken_as_it_is() {
+        let content = "The user asked for a parser and got one.";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, content);
+        assert_eq!(branch, "untagged");
+        assert!(!cut_off);
+    }
+
+    /// The text beside a tool call is a preamble to the call, not a summary.
+    #[test]
+    fn a_reply_that_called_a_tool_holds_no_summary() {
+        let call = crate::providers::ToolCall {
+            id: "t1".to_string(),
+            function_name: "Read".to_string(),
+            arguments: "{}".to_string(),
+            thought_signature: None,
+        };
+        let (summary, branch, cut_off) = interpret_reply(
+            "Let me read the file first.",
+            &reply("tool_use", vec![call]),
+        );
+        assert_eq!(summary, "");
+        assert_eq!(branch, "tool_call");
+        assert!(!cut_off);
+        assert_eq!(
+            no_summary_branch(cut_off, "Let me read the file first."),
+            "too_short"
+        );
+    }
+
+    /// A finished reply that never opened `<summary>` still holds what the
+    /// model worked out; one cut off there holds only a preamble.
+    #[test]
+    fn analysis_alone_is_kept_only_from_a_finished_reply() {
+        let content = "<analysis>The user wants a parser, and it is half written.</analysis>";
+
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user wants a parser, and it is half written.");
+        assert_eq!(branch, "analysis");
+        assert!(!cut_off);
+
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("max_tokens", vec![]));
+        assert_eq!(summary, "");
+        assert_eq!(branch, "untagged");
+        assert!(cut_off);
+        assert_eq!(no_summary_branch(cut_off, content), "cut_off");
+    }
+
+    #[test]
+    fn an_unclosed_summary_keeps_its_text_and_counts_as_cut_off() {
+        let content = "<analysis>thinking</analysis>\n<summary>\nThe user asked for a parser";
+        let (summary, branch, cut_off) = interpret_reply(content, &reply("end_turn", vec![]));
+        assert_eq!(summary, "The user asked for a parser");
+        assert_eq!(branch, "summary");
+        assert!(cut_off);
+    }
+
+    #[test]
+    fn a_summary_of_a_few_characters_is_no_summary() {
+        let (summary, branch, cut_off) =
+            interpret_reply("<summary>ok</summary>", &reply("end_turn", vec![]));
+        assert_eq!(summary, "");
+        assert_eq!(branch, "summary");
+        assert!(!cut_off);
+        assert_eq!(
+            no_summary_branch(cut_off, "<summary>ok</summary>"),
+            "too_short"
+        );
+        assert_eq!(no_summary_branch(false, " \n"), "empty");
+    }
+
+    #[test]
+    fn the_users_words_are_carried_in_conversation_order() {
+        let mut tool_result = make_msg("user", Some("a tool's output"), None);
+        tool_result.tool_call_id = Some("t1".to_string());
+        let replaced = vec![
+            make_msg("user", Some("  first ask  "), None),
+            make_msg("assistant", Some("an answer"), None),
+            tool_result,
+            make_msg("user", None, None),
+            make_msg("user", Some("second ask"), None),
+        ];
+        assert_eq!(carried_text(&replaced, false), "first ask\n\nsecond ask");
+    }
+
+    /// An earlier summary goes whole into a compaction that has no new
+    /// summary to replace it; otherwise only the user's words it carried do.
+    #[test]
+    fn an_earlier_summary_is_carried_whole_or_only_its_carried_part() {
+        let earlier = format!(
+            "{SUMMARY_HEADING}\n\nThe parser is half written.\n\n{CARRIED_HEADING}\n\nfirst ask"
+        );
+        let replaced = vec![
+            make_msg("system", Some(&earlier), None),
+            make_msg("user", Some("second ask"), None),
+        ];
+        assert_eq!(carried_text(&replaced, false), "first ask\n\nsecond ask");
+        assert_eq!(
+            carried_text(&replaced, true),
+            format!("The parser is half written.\n\n{CARRIED_HEADING}\n\nfirst ask\n\nsecond ask")
+        );
+
+        // A marker that held no summary carries only the words under it.
+        let marker =
+            format!("{SUMMARY_HEADING}\n\n{NO_SUMMARY_MARKER}\n\n{CARRIED_HEADING}\n\nfirst ask");
+        let replaced = vec![make_msg("system", Some(&marker), None)];
+        assert_eq!(carried_text(&replaced, true), "first ask");
+    }
+
+    #[test]
+    fn carried_text_keeps_the_newest_words_up_to_its_limit() {
+        let replaced = vec![
+            make_msg("user", Some("an old ask"), None),
+            make_msg("user", Some(&"é".repeat(MAX_CARRIED_CHARS)), None),
+        ];
+        let carried = carried_text(&replaced, false);
+        assert_eq!(carried.len(), MAX_CARRIED_CHARS);
+        assert!(carried.chars().all(|c| c == 'é'), "the old ask is dropped");
+    }
+
+    #[test]
+    fn a_history_that_fits_is_sent_whole_as_one_user_message() {
+        let msgs: Vec<_> = (0..6)
+            .map(|i| make_msg("user", Some(&format!("ask number {i}")), None))
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        let (messages, tools, room, prompt_chars, truncated) =
+            text_request(&msgs, 100_000, chars).expect("it fits");
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "user");
+        let prompt = messages[0].content.as_deref().unwrap_or_default();
+        assert!(prompt.contains("ask number 0") && prompt.contains("ask number 5"));
+        assert_eq!(prompt_chars, prompt.len());
+        assert!(tools.is_empty());
+        assert!(!truncated);
+        assert!(room > COMPACT_MIN_OUTPUT_TOKENS && room < 100_000, "{room}");
+    }
+
+    #[test]
+    fn a_history_over_the_window_loses_its_oldest_messages() {
+        let msgs: Vec<_> = (0..20)
+            .map(|i| {
+                make_msg(
+                    "user",
+                    Some(&format!("ask {i:02} {}", "x".repeat(2_000))),
+                    None,
+                )
+            })
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        let (messages, _, room, _, truncated) =
+            text_request(&msgs, 12_000, chars).expect("its newest messages fit");
+
+        let prompt = messages[0].content.as_deref().unwrap_or_default();
+        assert!(truncated);
+        assert!(prompt.contains("ask 19") && !prompt.contains("ask 00"));
+        assert!(room >= COMPACT_MIN_OUTPUT_TOKENS, "{room}");
+    }
+
+    #[test]
+    fn a_history_too_short_to_cut_has_no_text_request() {
+        let msgs: Vec<_> = (0..=COMPACT_PRESERVE_COUNT)
+            .map(|_| make_msg("user", Some(&"x".repeat(10_000)), None))
+            .collect();
+        let chars = build_conversation_text(&msgs).len();
+        assert!(text_request(&msgs, 5_000, chars).is_none());
     }
 }
