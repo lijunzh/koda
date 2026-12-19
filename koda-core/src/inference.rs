@@ -711,7 +711,7 @@ fn retry_delay(err: &anyhow::Error, attempt: u32) -> Option<std::time::Duration>
 /// Returns `Ok(Some(rx))` on success, `Ok(None)` if cancelled during retries,
 /// or `Err` for non-retriable failures. `max_retries` counts retries after
 /// the first try (`KodaConfig::request_max_retries`).
-async fn try_with_rate_limit(
+pub(crate) async fn try_with_rate_limit(
     provider: &dyn LlmProvider,
     messages: &[ChatMessage],
     tool_defs: &[ToolDefinition],
@@ -2436,6 +2436,24 @@ async fn keep_interrupted_reply(env: &LoopEnv<'_>, stream_result: &StreamResult)
     Ok(())
 }
 
+/// The notice that a reply was cut off and starts over after `delay`.
+pub(crate) fn reply_cut_off(
+    attempt: u32,
+    max_attempts: u32,
+    delay: std::time::Duration,
+) -> EngineEvent {
+    EngineEvent::Retry {
+        reason: RetryReason::StreamFailed,
+        attempt,
+        max_attempts,
+        delay_ms: delay.as_millis() as u64,
+        notice: Some(Notice::Warn(format!(
+            "\u{23f3} Reply cut off, starting it over in {}s (retry {attempt}/{max_attempts})...",
+            delay.as_secs(),
+        ))),
+    }
+}
+
 /// A failed stream's reply discarded and its call retried, or the turn
 /// aborted once the retries are used up.
 async fn retry_failed_stream(
@@ -2453,17 +2471,11 @@ async fn retry_failed_stream(
         let delay = rate_limit_backoff(st.stream_retries);
         st.stream_retries += 1;
         let stream_retries = st.stream_retries;
-        sink.emit(EngineEvent::Retry {
-            reason: RetryReason::StreamFailed,
-            attempt: st.stream_retries,
-            max_attempts: config.stream_max_retries,
-            delay_ms: delay.as_millis() as u64,
-            notice: Some(Notice::Warn(format!(
-                "\u{23f3} Reply cut off, starting it over in {}s (retry {stream_retries}/{})...",
-                delay.as_secs(),
-                config.stream_max_retries
-            ))),
-        });
+        sink.emit(reply_cut_off(
+            stream_retries,
+            config.stream_max_retries,
+            delay,
+        ));
         tracing::warn!(
             "Stream failed (retry {stream_retries}/{}): {err}",
             config.stream_max_retries
@@ -2840,6 +2852,8 @@ async fn judge_and_conform(
                 messages,
                 tool_defs: active_tool_defs,
                 settings: model_settings,
+                max_retries: config.request_max_retries,
+                max_stream_retries: config.stream_max_retries,
             },
             sink,
             cancel,

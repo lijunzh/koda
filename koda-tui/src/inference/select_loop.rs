@@ -159,8 +159,38 @@ fn notify_turn_complete(tracker: &TurnTracker) {
 }
 
 impl TuiContext {
-    /// Open the session a command switched to, if one did, and close the
-    /// one it left.
+    /// Open the session `/resume` chose as soon as it is chosen, as Codex's
+    /// TUI does: `/rewind`, `/goal`, `/model` and the rest ask the host
+    /// about an open session. A turn running there is followed next. One that
+    /// can't be opened leaves the TUI where it was, as in Codex.
+    pub(crate) async fn open_resumed_session(&mut self) {
+        // A sub-agent's session is looked at with the main one open, and one
+        // archived while the TUI was in it waits for the next prompt.
+        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
+        if self.side.is_some() || self.offline || archived {
+            return;
+        }
+        match self.sync_host_session().await {
+            Ok(Some(running)) => self.follow_first = Some(running),
+            Ok(None) => {}
+            Err(e) => {
+                if !self.host_session.is_empty() {
+                    self.session.id = self.host_session.clone();
+                } else if self.archived_in.is_empty() {
+                    self.archived_in = self.session.id.clone();
+                } else {
+                    self.session.id = self.archived_in.clone();
+                }
+                self.mode = self.settings.mode;
+                self.redraw_main().await;
+                crate::tui_output::err_msg(
+                    &mut self.scroll_buffer,
+                    format!("Couldn't resume the session, so you're still in this one: {e:#}"),
+                );
+            }
+        }
+    }
+
     /// Open the session `/resume` chose on the host, and say which of its
     /// turns is running there (on the shared server, another window's),
     /// so the prompt joins it rather than waiting for a start that came
@@ -169,13 +199,6 @@ impl TuiContext {
         if self.session.id == self.host_session {
             return Ok(None);
         }
-        let left = std::mem::take(&mut self.host_session);
-        let _ = self
-            .client
-            .request::<methods::SessionUnsubscribe>(
-                koda_client::protocol::session::SessionUnsubscribeParams { session_id: left },
-            )
-            .await;
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,
@@ -183,7 +206,17 @@ impl TuiContext {
             &crate::tui_context::settings::Named::default(),
         )
         .await?;
-        self.host_session = opened.id.clone();
+        // Left only now: a session the TUI stays in if this one can't be
+        // opened keeps its background work.
+        let left = std::mem::replace(&mut self.host_session, opened.id.clone());
+        if !left.is_empty() {
+            let _ = self
+                .client
+                .request::<methods::SessionUnsubscribe>(
+                    koda_client::protocol::session::SessionUnsubscribeParams { session_id: left },
+                )
+                .await;
+        }
         self.session = opened;
         self.mcp_stale = true;
         // The resumed session's own model, and the TUI's mode for it.

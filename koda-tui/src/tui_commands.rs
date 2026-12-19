@@ -382,7 +382,7 @@ async fn handle_resume_session(
                     0 => tui_output::err_msg(buffer, format!("No session found matching '{id}'.")),
                     1 => {
                         let target = &matches[0];
-                        // The TUI opens it on the host before the next turn.
+                        // The TUI opens it on the host once the command is done.
                         session.id = target.id.clone();
                         let short_id = target.id.chars().take(8).collect::<String>();
                         let title_part = target

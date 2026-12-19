@@ -20,6 +20,7 @@ use koda_state::db::Database;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{EngineEvent, EngineSink};
+use crate::inference_helpers::{WholeReply, rate_limit_backoff, read_whole_reply};
 use crate::providers::{ChatMessage, LlmProvider, ToolDefinition};
 use koda_state::db::Role;
 use koda_state::session_store::SessionStore;
@@ -78,6 +79,10 @@ pub(crate) struct TurnRequest<'a> {
     pub messages: Vec<ChatMessage>,
     pub tool_defs: &'a [ToolDefinition],
     pub settings: &'a crate::config::ModelSettings,
+    /// The turn's own retries: of a call the provider refuses, and of a
+    /// reply cut off.
+    pub max_retries: u32,
+    pub max_stream_retries: u32,
 }
 
 /// Check the turn's last reply `reply` against `schema`; if it doesn't
@@ -106,9 +111,11 @@ pub(crate) async fn conform(
         mut messages,
         tool_defs,
         settings,
+        max_retries,
+        max_stream_retries,
     } = request;
     messages.push(ChatMessage::text("user", &nudge));
-    let settings = crate::config::ModelSettings {
+    let call_settings = crate::config::ModelSettings {
         no_tool_calls: true,
         output_schema: Some(schema.clone()),
         max_tokens: Some(
@@ -122,7 +129,15 @@ pub(crate) async fn conform(
     sink.emit(EngineEvent::SpinnerStart {
         message: "Formatting the reply...".into(),
     });
-    let answer = ask(provider, &messages, tool_defs, &settings, sink, cancel).await;
+    let request = TurnRequest {
+        provider,
+        messages,
+        tool_defs,
+        settings: &call_settings,
+        max_retries,
+        max_stream_retries,
+    };
+    let answer = ask(&request, sink, cancel).await;
     sink.emit(EngineEvent::SpinnerStop);
     let Some((text, usage)) = answer? else {
         return Ok(());
@@ -152,23 +167,49 @@ pub(crate) async fn conform(
     Ok(())
 }
 
-/// One call, streamed to its end; `None` when cancelled.
+/// One call, streamed to its end and retried as the turn's own calls are;
+/// `None` when cancelled.
 async fn ask(
-    provider: &dyn LlmProvider,
-    messages: &[ChatMessage],
-    tool_defs: &[ToolDefinition],
-    settings: &crate::config::ModelSettings,
+    request: &TurnRequest<'_>,
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Option<(String, crate::providers::TokenUsage)>> {
-    let Some(crate::inference_helpers::WholeReply { text, usage, .. }) =
-        crate::inference_helpers::read_whole_reply(
-            provider.chat_stream(messages, tool_defs, settings),
+    let provider = request.provider;
+    let mut cut_off = 0;
+    let WholeReply { text, usage, .. } = loop {
+        let Some(stream) = crate::inference::try_with_rate_limit(
+            provider,
+            &request.messages,
+            request.tool_defs,
+            request.settings,
+            request.max_retries,
             cancel,
+            sink,
         )
         .await?
-    else {
-        return Ok(None);
+        else {
+            return Ok(None);
+        };
+        match read_whole_reply(std::future::ready(Ok(stream)), cancel).await {
+            Ok(Some(reply)) => break reply,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                let max = request.max_stream_retries;
+                if cut_off >= max || crate::providers::error::stream_error_is_final(&e.to_string())
+                {
+                    return Err(e);
+                }
+                let delay = rate_limit_backoff(cut_off);
+                cut_off += 1;
+                tracing::warn!("The formatted reply was cut off (retry {cut_off}/{max}): {e:#}");
+                sink.emit(crate::inference::reply_cut_off(cut_off, max, delay));
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(None),
+                    () = tokio::time::sleep(delay) => {}
+                }
+            }
+        }
     };
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),

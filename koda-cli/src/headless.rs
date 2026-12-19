@@ -14,7 +14,8 @@
 //!
 //! - [`Output::Text`] (`koda exec`): the streamed reply on stdout,
 //!   progress (tool calls, footer) on stderr, drawn from the protocol's
-//!   notifications, as `codex exec`'s human output is.
+//!   notifications, as `codex exec`'s human output is. With
+//!   `--output-schema`, stdout is the last reply alone.
 //! - [`Output::Events`] (`koda exec --json`): stdout carries only JSON-RPC
 //!   notifications from the client protocol (`koda-protocol`), one per
 //!   line, as the host sends them: `session/started`, the turn and its
@@ -44,7 +45,7 @@ use koda_tui::protocol_text::{self, Tone};
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -114,6 +115,7 @@ pub async fn run_headless(
     })
     .await?;
     let mut view = View::new(run.output);
+    view.last_reply_only = run.output_schema.is_some();
     let opened = open_session(&client, &run, resume, fork, fork_cwd).await?;
     let session_id = opened.id;
     view.session = session_id.clone();
@@ -488,6 +490,16 @@ async fn finish_run(
         );
     }
 
+    // On a terminal it has been read on stderr, as `codex exec` takes it.
+    let both_seen = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    if let Output::Text = run.output
+        && view.last_reply_only
+        && !both_seen
+        && let Some(reply) = &view.stats.last_reply
+    {
+        println!("{reply}");
+    }
+
     // A turn that returned an error, such as one dropped where it stood
     // after a cancel, says so on `turn/completed`.
     let result: Result<()> = match &completed.error {
@@ -715,6 +727,11 @@ struct View {
     /// Whether an error that ends the turn was printed, so a failed turn's
     /// own error isn't printed twice (the TUI's `error_shown`).
     error_shown: bool,
+    /// With `--output-schema`, stdout carries the last reply alone, once the
+    /// run ends, as `codex exec` prints it: a reply before it, or one that
+    /// didn't match the schema, would break the script reading the JSON.
+    /// Those go to stderr.
+    last_reply_only: bool,
     /// The run's session. A sub-agent's turn comes in its own session, as
     /// a Codex child thread's does; empty until the session is open.
     session: String,
@@ -730,6 +747,7 @@ impl View {
             reply_chars: 0,
             agents: std::collections::HashMap::new(),
             error_shown: false,
+            last_reply_only: false,
             session: String::new(),
         }
     }
@@ -884,8 +902,12 @@ impl View {
         match notification {
             ServerNotification::AgentMessageDelta(delta) if self.own(&delta.session_id) => {
                 self.reply_chars += delta.delta.chars().count();
-                print!("{}", delta.delta);
-                let _ = std::io::stdout().flush();
+                if self.last_reply_only {
+                    eprint!("{}", delta.delta);
+                } else {
+                    print!("{}", delta.delta);
+                    let _ = std::io::stdout().flush();
+                }
             }
             // A sub-agent's turn, in its own session: its calls only, under
             // its call (whose id a blocking one's turn has).
@@ -989,6 +1011,7 @@ impl View {
 
     fn render_item_completed(&mut self, item: &Item) {
         match item {
+            Item::AgentMessage { .. } if self.last_reply_only => eprintln!(),
             Item::AgentMessage { .. } => println!(),
             item @ Item::ContextCompaction { .. } => {
                 if let Some(line) = protocol_text::compaction_done(item) {

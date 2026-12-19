@@ -8,6 +8,7 @@
 //! in `koda exec`. Without an elicitor, Koda declines.
 
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use rmcp::model::{
     ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
@@ -15,6 +16,8 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleClient};
 use rmcp::{ClientHandler, ErrorData as McpError};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// What a server asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +67,58 @@ impl ElicitorSlot {
     }
 }
 
+/// How many of a server's requests for input wait for the user's answer.
+#[derive(Clone)]
+pub(crate) struct Asking(Arc<watch::Sender<usize>>);
+
+impl Default for Asking {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(0)))
+    }
+}
+
+/// One request under way, until it is dropped.
+struct Asked(Asking);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|n| *n -= 1);
+    }
+}
+
+impl Asking {
+    fn ask(&self) -> Asked {
+        self.0.send_modify(|n| *n += 1);
+        Asked(self.clone())
+    }
+
+    /// Run `work` for at most `limit`, not counting the time the user is
+    /// being asked, as Codex's `active_time_timeout`; `None` when it ran out.
+    pub(crate) async fn timeout<T>(
+        &self,
+        limit: Duration,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        let mut asking = self.0.subscribe();
+        let mut left = limit;
+        tokio::pin!(work);
+        loop {
+            let paused = *asking.borrow_and_update() > 0;
+            let started = Instant::now();
+            tokio::select! {
+                biased;
+                done = &mut work => return Some(done),
+                Ok(()) = asking.changed() => {
+                    if !paused {
+                        left = left.saturating_sub(started.elapsed());
+                    }
+                }
+                () = tokio::time::sleep(left), if !paused => return None,
+            }
+        }
+    }
+}
+
 /// Koda's side of the MCP connection: its client info, and the answer to a
 /// server's `elicitation/create`.
 #[derive(Clone)]
@@ -71,11 +126,17 @@ pub(crate) struct KodaClientHandler {
     pub(crate) server: String,
     pub(crate) info: ClientConfig,
     pub(crate) elicitor: ElicitorSlot,
+    pub(crate) asking: Asking,
 }
 
 impl KodaClientHandler {
     /// The handler for `server`, saying it can elicit in both modes.
-    pub(crate) fn new(server: String, mut info: ClientConfig, elicitor: ElicitorSlot) -> Self {
+    pub(crate) fn new(
+        server: String,
+        mut info: ClientConfig,
+        elicitor: ElicitorSlot,
+        asking: Asking,
+    ) -> Self {
         let mut capabilities: ClientCapabilities = info.capabilities.clone();
         capabilities.elicitation = Some(
             ElicitationCapability::new()
@@ -87,6 +148,7 @@ impl KodaClientHandler {
             server,
             info,
             elicitor,
+            asking,
         }
     }
 }
@@ -122,7 +184,10 @@ impl ClientHandler for KodaClientHandler {
             _ => return Ok(ElicitResult::new(ElicitationAction::Decline)),
         };
         let answer = match self.elicitor.get() {
-            Some(elicitor) => elicitor.elicit(request).await,
+            Some(elicitor) => {
+                let _asked = self.asking.ask();
+                elicitor.elicit(request).await
+            }
             None => ElicitationAnswer::Decline,
         };
         Ok(match answer {
@@ -134,5 +199,30 @@ impl ClientHandler for KodaClientHandler {
             ElicitationAnswer::Decline => ElicitResult::new(ElicitationAction::Decline),
             ElicitationAnswer::Cancel => ElicitResult::new(ElicitationAction::Cancel),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// The user's hour over a form isn't counted; the server's own time on
+    /// both sides of it is.
+    #[tokio::test(start_paused = true)]
+    async fn a_tools_time_limit_waits_while_the_user_is_asked() {
+        for (after, finishes) in [(4, true), (6, false)] {
+            let asking = Asking::default();
+            let tool = async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let asked = asking.ask();
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                drop(asked);
+                tokio::time::sleep(Duration::from_secs(after)).await;
+            };
+            let done = asking.timeout(LIMIT, tool).await.is_some();
+            assert_eq!(done, finishes, "{after}s after the answer");
+        }
     }
 }

@@ -167,8 +167,8 @@ async fn handle_inference_key_inline(
         return false;
     }
 
-    // Esc and Ctrl+C stop the turn from any dialog, so they close it and fall
-    // through to the cascade below. `n` is the way to reject and let the
+    // Esc and Ctrl+C stop the turn from any dialog but the two below, so they
+    // close it and fall through to the cascade after them. `n` is the way to reject and let the
     // model go on, and `f` the way to tell it why.
     // A sub-agent's request: Esc refuses that one call and the agent goes
     // on, as in Claude Code; the turn keeps running.
@@ -187,6 +187,12 @@ async fn handle_inference_key_inline(
                 },
             ))
             .await;
+        return false;
+    }
+    // An MCP server's form: Esc declines it and the tool goes on without an
+    // answer; the turn keeps running.
+    if key.code == KeyCode::Esc && matches!(menu, MenuContent::AskUser { form: Some(_), .. }) {
+        handle_ask_user_key(key, menu, prompt_mode, textarea, cmd_tx, scroll_buffer).await;
         return false;
     }
     let stops_turn = key.code == KeyCode::Esc

@@ -70,6 +70,48 @@ async fn a_server_error_is_retried() {
     assert!(last.contains("recovered"), "DB: {last}");
 }
 
+/// The call that reformats a reply to the output schema is retried as the
+/// turn's own calls are, refused or cut off; the turn doesn't fail on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_call_that_reformats_a_reply_is_retried() {
+    for (failure, reason) in [
+        (MockResponse::RateLimit, RetryReason::RateLimit),
+        (
+            MockResponse::NetworkError {
+                partial_text: "{\"pas".into(),
+                error: "connection reset".into(),
+            },
+            RetryReason::StreamFailed,
+        ),
+    ] {
+        let mut env = Env::new().await;
+        env.output_schema = Some(serde_json::json!({
+            "type": "object",
+            "required": ["passed"]
+        }));
+        env.insert_user_message("did the tests pass?").await;
+        let provider = MockProvider::new(vec![
+            MockResponse::Text("They pass.".into()),
+            failure,
+            MockResponse::Text("{\"passed\": true}".into()),
+        ]);
+        let (result, events) = env.run_inference_result(&provider).await;
+        assert!(result.is_ok(), "{reason:?}: {result:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::Retry { reason: r, .. } if *r == reason)),
+            "{reason:?}: {events:?}"
+        );
+        let last = env
+            .db
+            .last_assistant_message(&env.session_id)
+            .await
+            .unwrap();
+        assert_eq!(last, "{\"passed\": true}", "{reason:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_exhausted_quota_is_not_retried() {
     let env = Env::new().await;

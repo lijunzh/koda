@@ -49,6 +49,10 @@ pub(crate) struct SideState {
     pub(crate) main_settings: SessionSettings,
     /// The main session was archived meanwhile, and the host closed it.
     pub(crate) main_archived: bool,
+    /// The side conversation's fork, deleted on the way back; `None` for a
+    /// sub-agent's session. Kept here: `session.id` names whatever session
+    /// the TUI has come to since.
+    pub(crate) fork: Option<String>,
     /// A sub-agent's session the TUI shows ([`super::agent_view`]), by the
     /// agent's name: not a fork, so nothing to delete on the way back.
     pub(crate) agent: Option<String>,
@@ -69,6 +73,7 @@ impl SideState {
             boundary_sent: false,
             main_settings,
             main_archived: false,
+            fork: None,
             agent: None,
         }
     }
@@ -94,6 +99,33 @@ pub(crate) fn session_of(message: &ServerEvent) -> Option<String> {
 }
 
 impl TuiContext {
+    /// Refuse a command that goes to another session while in a side
+    /// conversation, as Codex does: the way on from there is back to the main
+    /// session. True when refused.
+    pub(super) fn refuse_in_side(&mut self, input: &str) -> bool {
+        let command = input.split_whitespace().next().unwrap_or_default();
+        let switches = matches!(
+            command,
+            "/resume" | "/new" | "/clear" | "/fork" | "/provider"
+        );
+        switches && self.in_side(command)
+    }
+
+    /// Whether the TUI is in a side conversation; says `what` is unavailable
+    /// there if so.
+    pub(super) fn in_side(&mut self, what: &str) -> bool {
+        if self.side.is_some() {
+            tui_output::warn_msg(
+                &mut self.scroll_buffer,
+                format!(
+                    "{what} is unavailable in side conversations. Press Ctrl+C on an empty \
+                     prompt to return to the main session first."
+                ),
+            );
+        }
+        self.side.is_some()
+    }
+
     /// `/side [question]`: fork this session into a side conversation and
     /// switch to it; with a question, ask it. `main_turn` is the turn the
     /// TUI left running to come here.
@@ -170,7 +202,9 @@ impl TuiContext {
             },
         );
         self.host_session = forked.id.clone();
-        self.side = Some(SideState::new(main, self.settings.clone(), main_turn));
+        let mut state = SideState::new(main, self.settings.clone(), main_turn);
+        state.fork = Some(forked.id.clone());
+        self.side = Some(state);
         if let Some(mode) = forked.mode {
             self.mode = mode;
         }
@@ -291,6 +325,7 @@ impl TuiContext {
         // opens it again first, which the host refuses until `koda
         // unarchive`.
         self.host_session = if side.main_archived {
+            self.archived_in = self.session.id.clone();
             String::new()
         } else {
             self.session.id.clone()
@@ -315,6 +350,14 @@ impl TuiContext {
         }
     }
 
+    /// The TUI quits: a side conversation goes with it, and the session to
+    /// come back to is the main one.
+    pub(crate) async fn close_side(&mut self) {
+        if let Some((_, Some(fork))) = self.step_out_of_side() {
+            self.delete_fork(fork).await;
+        }
+    }
+
     /// Step back into the main session from the side conversation or the
     /// sub-agent's session the TUI shows, as leaving it does and as losing
     /// the connection does ([`Self::reconnect`]). Returns what the TUI left,
@@ -322,9 +365,9 @@ impl TuiContext {
     /// session has none: it is the agent's own, which the server keeps and
     /// the main session's records point at, so nothing is deleted.
     pub(super) fn step_out_of_side(&mut self) -> Option<(SideState, Option<String>)> {
-        let side = self.side.take()?;
-        let left = std::mem::replace(&mut self.session, side.main.clone());
-        let fork = side.agent.is_none().then_some(left.id);
+        let mut side = self.side.take()?;
+        self.session = side.main.clone();
+        let fork = side.fork.take();
         Some((side, fork))
     }
 
@@ -341,7 +384,7 @@ impl TuiContext {
     }
 
     /// Draw the main session again from what the host has stored.
-    pub(super) async fn redraw_main(&mut self) {
+    pub(crate) async fn redraw_main(&mut self) {
         use koda_client::protocol::session::SessionReadParams;
         let read = self
             .client
@@ -360,7 +403,7 @@ impl TuiContext {
             ),
             Err(e) => tui_output::warn_msg(
                 &mut self.scroll_buffer,
-                format!("Couldn't read the main session: {e}"),
+                format!("Couldn't read the session: {e}"),
             ),
         }
     }

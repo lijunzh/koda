@@ -75,6 +75,26 @@ pub fn prepare_image(bytes: Vec<u8>, media_type: &str) -> anyhow::Result<Prepare
     })
 }
 
+/// An MCP server's images as sent, each within the limits as Read's are, and
+/// how many couldn't be read and are left out.
+pub fn prepare_mcp_images(images: Vec<(String, String)>) -> (Vec<ImageData>, usize) {
+    let given = images.len();
+    let ready: Vec<ImageData> = images
+        .into_iter()
+        .filter_map(|(media_type, base64)| {
+            base64::engine::general_purpose::STANDARD
+                .decode(&base64)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| prepare_image(bytes, &media_type))
+                .inspect_err(|e| tracing::warn!("an MCP server's image can't be read: {e:#}"))
+                .ok()
+        })
+        .map(|prepared| prepared.image)
+        .collect();
+    let unread = given - ready.len();
+    (ready, unread)
+}
+
 fn encoded(media_type: &str, bytes: &[u8]) -> ImageData {
     ImageData {
         media_type: media_type.to_string(),
@@ -122,5 +142,21 @@ mod tests {
     #[test]
     fn something_that_isnt_an_image_is_an_error() {
         assert!(prepare_image(b"\x89PNG\r\n\x1a\nnot really".to_vec(), "image/png").is_err());
+    }
+
+    #[test]
+    fn an_mcp_image_is_scaled_and_one_that_cant_be_read_is_left_out() {
+        let sent = |bytes: &[u8]| ("image/png".to_string(), encoded("", bytes).base64);
+        let (ready, unread) =
+            prepare_mcp_images(vec![sent(&png(3136, 1960)), sent(b"not an image")]);
+        let [image] = &ready[..] else {
+            panic!("{} images", ready.len());
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&image.base64)
+            .unwrap();
+        let size = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((size.width(), size.height()), (1568, 980));
+        assert_eq!(unread, 1);
     }
 }

@@ -153,8 +153,12 @@ pub(crate) struct TuiContext {
     /// The completer's model names are for settings since replaced.
     pub(crate) model_names_stale: bool,
     /// The session open on the host. When a command has switched
-    /// `session.id`, the TUI opens that one before the next turn.
+    /// `session.id`, the TUI then opens that one.
     pub(crate) host_session: String,
+    /// The session the host closed as another client archived it, with
+    /// `host_session` empty from then on: the next prompt or a `/resume` of
+    /// it opens it again, not every pass of the event loop.
+    pub(crate) archived_in: String,
     /// The sessions picker forks the session picked rather than resuming
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
@@ -222,7 +226,7 @@ pub(crate) struct TuiContext {
 #[derive(Clone)]
 pub struct TuiSession {
     /// The open session's id. A command that switches sessions changes it,
-    /// and the TUI opens that session on the host before its next turn.
+    /// and the TUI then opens that session on the host.
     pub id: String,
     /// The instruction files the host loaded for it, in order, as of its
     /// opening (`instructionSources`), for `/memory`.
@@ -830,6 +834,7 @@ impl TuiContext {
             providers,
             skills,
             host_session: session.id.clone(),
+            archived_in: String::new(),
             fork_on_pick: false,
             side: None,
             archived: false,
@@ -969,19 +974,7 @@ impl TuiContext {
     /// Clean up terminal and print exit info.
     pub async fn cleanup(&mut self) {
         restore_terminal(&mut self.terminal);
-        // A side conversation goes with the TUI; the hint is the main
-        // session's.
-        if let Some(side) = self.side.take() {
-            let _ = self
-                .client
-                .request::<koda_client::protocol::methods::SessionDelete>(
-                    koda_client::protocol::session::SessionDeleteParams {
-                        session_id: self.session.id.clone(),
-                    },
-                )
-                .await;
-            self.session = side.main;
-        }
+        self.close_side().await;
         if self.archived {
             println!(
                 "{}",
@@ -1002,6 +995,7 @@ impl TuiContext {
             if self.should_quit {
                 break;
             }
+            self.open_resumed_session().await;
             if self.mcp_stale {
                 self.refresh_mcp().await;
             }
@@ -1290,6 +1284,15 @@ impl TuiContext {
     }
 
     async fn dispatch_slash(&mut self, input: &str) -> CommandOutcome {
+        if self.refuse_in_side(input) {
+            return CommandOutcome::Handled;
+        }
+        // The archived session it is in, asked for by name: opened again.
+        if let Some(id) = input.strip_prefix("/resume ")
+            && self.archived_in.starts_with(id.trim())
+        {
+            self.archived_in.clear();
+        }
         if let Some(outcome) = self.dispatch_session_slash(input).await {
             return outcome;
         }

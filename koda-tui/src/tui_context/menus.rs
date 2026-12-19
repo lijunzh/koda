@@ -390,6 +390,7 @@ impl TuiContext {
             short_id: session.id.chars().take(8).collect(),
             updated: crate::util::unix_minutes(session.updated_at),
             is_current: session.id == self.session.id,
+            mode: session.mode,
             title: session.name.clone(),
             preview: session.preview.clone(),
             snippet,
@@ -948,6 +949,7 @@ impl TuiContext {
                 }
             }
             if item.is_current {
+                self.archived_in.clear();
                 self.scroll_buffer.push(Line::styled(
                     "  Already in this session.",
                     Style::default().fg(Color::DarkGray),
@@ -956,6 +958,10 @@ impl TuiContext {
                 let target_id = item.id.clone();
                 let short = item.short_id.clone();
                 self.session.id = target_id.clone();
+                // Its stored mode, as `/resume <id>` takes it (#590).
+                if let Some(mode) = item.mode {
+                    self.mode = mode;
+                }
                 self.scroll_buffer.push(Line::from(vec![
                     Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
                     Span::raw("Resumed session "),

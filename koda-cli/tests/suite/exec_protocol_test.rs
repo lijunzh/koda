@@ -2018,6 +2018,37 @@ async fn output_schema_reformats_a_reply_that_does_not_match() {
     assert!(calls[1].get("tools").is_none(), "{}", calls[1]);
 }
 
+/// Without `--json`, stdout is the last reply alone, so `| jq` can read it:
+/// one that didn't match goes to stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn output_schema_prints_the_last_reply_alone() {
+    let server = stub(
+        vec![text("All the tests pass."), text(r#"{"passed": true}"#)],
+        no_other_calls,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let schema = schema_file(tmp.path());
+    let output = tokio::process::Command::new(koda_bin())
+        .args(["exec", "Run the tests", "--output-schema", &schema])
+        .args(["--provider", "lmstudio", "--model", "stub"])
+        .args(["--base-url", &server.url()])
+        .arg("--project-root")
+        .arg(tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"passed\": true}\n"
+    );
+    assert!(stderr.contains("All the tests pass."), "{stderr}");
+}
+
 /// A reply that still doesn't match fails the run, so a script can trust
 /// the exit code.
 #[tokio::test(flavor = "multi_thread")]

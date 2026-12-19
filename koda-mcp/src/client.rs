@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::config::{McpServerConfig, McpTransport};
+use super::manager::{address_only, without_secrets_of, without_url_secrets};
 use super::tool_bridge::McpToolAnnotations;
 use koda_providers::ToolDefinition;
 use koda_sandbox::url_guard::is_safe_url;
@@ -55,6 +56,8 @@ pub struct McpClient {
     service: Option<RunningService<RoleClient, KodaClientHandler>>,
     /// Who answers the server's requests for input.
     elicitor: crate::elicitation::ElicitorSlot,
+    /// The server's requests for input the user hasn't answered yet.
+    asking: crate::elicitation::Asking,
     /// Discovered tools after connection.
     tools: Vec<DiscoveredTool>,
     /// Current connection status.
@@ -140,6 +143,7 @@ impl McpClient {
             instructions: None,
             resources: Vec::new(),
             elicitor: Default::default(),
+            asking: Default::default(),
         }
     }
 
@@ -149,9 +153,25 @@ impl McpClient {
         self
     }
 
+    /// A failed call's error without the key the server's own address may
+    /// carry: the model reads it.
+    fn scrubbed(&self, e: anyhow::Error) -> anyhow::Error {
+        match &self.config.transport {
+            McpTransport::Http { url, .. } => {
+                anyhow::anyhow!(without_secrets_of(url, &format!("{e:#}")))
+            }
+            McpTransport::Stdio { .. } => e,
+        }
+    }
+
     /// Koda's side of the connection.
     fn handler(&self) -> KodaClientHandler {
-        KodaClientHandler::new(self.name.clone(), client_config(), self.elicitor.clone())
+        KodaClientHandler::new(
+            self.name.clone(),
+            client_config(),
+            self.elicitor.clone(),
+            self.asking.clone(),
+        )
     }
 
     /// A stand-in for a server whose startup is under way: it has no tools
@@ -203,10 +223,13 @@ impl McpClient {
         if !offers {
             return Ok(Vec::new());
         }
-        let templates = service
-            .list_all_resource_templates()
+        // Bounded, so a server that never answers doesn't hold up the rest.
+        let limit = Duration::from_secs(self.config.tool_timeout_sec);
+        let templates = tokio::time::timeout(limit, service.list_all_resource_templates())
             .await
-            .context("couldn't list resource templates")?;
+            .with_context(|| format!("no resource templates within {}s", limit.as_secs()))?
+            .context("couldn't list resource templates")
+            .map_err(|e| self.scrubbed(e))?;
         Ok(templates
             .into_iter()
             .map(|t| ResourceTemplateSummary {
@@ -224,7 +247,8 @@ impl McpClient {
         let result = service
             .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
             .await
-            .with_context(|| format!("couldn't read {uri}"))?;
+            .with_context(|| format!("couldn't read {uri}"))
+            .map_err(|e| self.scrubbed(e))?;
         Ok(result
             .contents
             .into_iter()
@@ -273,12 +297,14 @@ impl McpClient {
             }
             Ok(Err(e)) => {
                 self.status = McpClientStatus::Failed;
-                self.last_error = Some(e.to_string());
+                // `/mcp` shows it, and an address may carry a key.
+                let why = without_url_secrets(&e.to_string());
                 tracing::warn!(
                     server = %self.name,
-                    error = %e,
+                    error = %why,
                     "MCP server connection failed"
                 );
+                self.last_error = Some(why);
                 Err(e)
             }
             Err(_) => {
@@ -353,8 +379,9 @@ impl McpClient {
         // SSRF protection: reject private/internal URLs before opening any connection.
         if !is_safe_url(url) {
             anyhow::bail!(
-                "MCP HTTP URL '{url}' is not allowed: private, loopback, or link-local \
-                 addresses are blocked to prevent SSRF attacks"
+                "MCP HTTP URL '{}' is not allowed: private, loopback, or link-local \
+                 addresses are blocked to prevent SSRF attacks",
+                address_only(url)
             );
         }
 
@@ -376,7 +403,7 @@ impl McpClient {
         if bearer_token.is_some() && url.starts_with("http://") {
             tracing::warn!(
                 server = %self.name,
-                url = %url,
+                url = %address_only(url),
                 "MCP bearer token is being sent over plaintext HTTP — use HTTPS in production"
             );
         }
@@ -449,6 +476,7 @@ impl McpClient {
         } else {
             format!("it needs a sign-in: run `koda mcp login {name}`")
         };
+        let text = without_url_secrets(&text);
         tracing::debug!(server = %name, error = %text, "MCP server refused the connection");
         anyhow::anyhow!("{name} refused the connection; {how}")
     }
@@ -501,7 +529,8 @@ impl McpClient {
                     .collect();
             }
             Err(e) => {
-                tracing::warn!(server = %self.name, "couldn't list MCP resources: {e}");
+                let why = without_url_secrets(&e.to_string());
+                tracing::warn!(server = %self.name, "couldn't list MCP resources: {why}");
             }
         }
     }
@@ -563,9 +592,14 @@ impl McpClient {
             params.arguments = Some(map);
         }
 
-        let result = tokio::time::timeout(timeout, service.call_tool(params))
+        // The time a user takes to answer the server isn't the tool's.
+        // Boxed: the call is large, and a sub-agent's runs on its parent's
+        // stack, inside the parent's own loop.
+        let result = self
+            .asking
+            .timeout(timeout, Box::pin(service.call_tool(params)))
             .await
-            .map_err(|_| {
+            .ok_or_else(|| {
                 anyhow::anyhow!(
                     "MCP tool call '{}' on server '{}' timed out after {}s",
                     tool_name,
@@ -573,7 +607,8 @@ impl McpClient {
                     self.config.tool_timeout_sec
                 )
             })?
-            .context("MCP tool call failed")?;
+            .context("MCP tool call failed")
+            .map_err(|e| self.scrubbed(e))?;
 
         Ok(result)
     }

@@ -1199,15 +1199,19 @@ impl ToolRegistry {
             let mgr = mgr.read().await;
             crate::mcp::resource_tools::execute(&mgr, name, args).await
         };
+        let (images, unread) = media::prepare_mcp_images(result.images);
+        let mut output = result.output;
+        // Koda's own words: nothing of the server's goes outside its marks.
+        if unread > 0 {
+            output.push_str(&format!(
+                "\n[{unread} image(s) couldn't be read and were left out]"
+            ));
+        }
         ToolResult {
-            output: result.output,
+            output,
             success: result.success,
             full_output: None,
-            images: result
-                .images
-                .into_iter()
-                .map(|(media_type, base64)| crate::providers::ImageData { media_type, base64 })
-                .collect(),
+            images,
             exit_code: None,
         }
     }

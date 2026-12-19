@@ -116,6 +116,272 @@ async fn sessions_resume_and_delete_by_id() {
     .await;
 }
 
+/// A session `/resume` chose is open on the host before any prompt, so a
+/// command about it answers: `/rewind` takes its last turn out, and `/goal`
+/// reads its goal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_takes_commands_before_a_prompt() {
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("session resumed").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver.submit("/rewind").await;
+        driver.wait_for_screen("Took the last turn out").await;
+        // Its prompt is back in the input box, and gone from the history.
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(2).await;
+        assert_eq!(sent.matches("bravo session words").count(), 1, "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// `/resume` opens the session chosen after another client archived the one
+/// the TUI was in, too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_takes_commands_after_an_archive() {
+    use koda_client::protocol::{methods::SessionArchive, session::SessionArchiveParams};
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let tui = TestTui::start_again(driver, None).await;
+    let archived = tui
+        .ctx
+        .client
+        .request::<SessionArchive>(SessionArchiveParams {
+            session_id: tui.ctx.session.id.clone(),
+            discard_worktree_changes: None,
+        });
+    archived.await.unwrap();
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("This session was archived").await;
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("session resumed").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver
+    })
+    .await;
+}
+
+/// The picker takes on the mode a session was left in, as `/resume <id>`
+/// does: a Plan session stays in Plan, where its goal starts no turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_plan_session_picked_stays_in_plan() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let db = driver.db().await;
+    db.set_session_mode(&bravo, "plan").await.unwrap();
+    db.replace_goal(&bravo, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume").await;
+        driver.wait_for_screen("Sessions").await;
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("session resumed").await;
+        // The host has answered a command in the session by then, after which
+        // a goal it may work on starts a turn.
+        driver.submit("/goal").await;
+        driver.wait_for_screen("Ship it").await;
+        driver.submit_and_finish("carry on", "All done.").await;
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("carry on"), "{sent}");
+        assert!(!sent.contains("Continue working toward"), "{sent}");
+        driver
+    })
+    .await;
+    let mode = db.get_session_mode(&bravo).await.unwrap();
+    assert_eq!(mode.as_deref(), Some("plan"));
+}
+
+/// A side conversation goes back to the main session, not to another:
+/// the commands that switch sessions are refused there, as in Codex. Going back
+/// deletes the side's own fork and no other session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_side_conversation_goes_to_no_other_session() {
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let tui = TestTui::start_again(driver, None).await;
+    let driver = tui
+        .run(async |driver: Driver| {
+            driver.submit_and_finish("main words", "All done.").await;
+            driver.submit("/side").await;
+            driver.wait_for_screen("Ask a side question").await;
+            let resume = format!("/resume {bravo}");
+            for command in [&*resume, "/new", "/clear", "/fork", "/provider ollama"] {
+                driver.submit(command).await;
+                let name = command.split(' ').next().unwrap();
+                driver
+                    .wait_for_screen(&format!("{name} is unavailable in side"))
+                    .await;
+            }
+            driver.key(ctrl('c'));
+            driver.wait_for_screen("Back in the main session").await;
+            driver
+        })
+        .await;
+    let left = driver.sessions().await;
+    assert!(left.contains(&bravo), "{left:?}");
+    assert_eq!(left.len(), 2, "{left:?}");
+}
+
+/// A session that can't be opened, one another Koda process writes, leaves
+/// the TUI in the one it was in, as in Codex: still open on the host, with
+/// its background command running, and the next prompt goes to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_refused_resume_stays_in_the_session() {
+    let tui = TestTui::start(vec![
+        text("All done."),
+        tool_calls(&[(
+            "call_1",
+            "Bash",
+            json!({"command": "sleep 41", "background": true}),
+        )]),
+        text("All done."),
+        text("All done."),
+    ])
+    .await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let held = driver.db().await.acquire_writer(&bravo).await.unwrap();
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("main words", "All done.").await;
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("still in this one").await;
+        driver.submit_and_finish("carry on", "All done.").await;
+        let sent = driver.model_call(4).await;
+        assert!(sent.contains("main words"), "{sent}");
+        assert!(!sent.contains("bravo session words"), "{sent}");
+        driver.submit("/stop").await;
+        driver.wait_for_screen("Stopped 1 background task.").await;
+        driver
+    })
+    .await;
+    drop(held);
+}
+
+/// The session picked from the list after `/new` opens at once, the one the
+/// TUI was in when it was archived too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn an_archived_session_picked_after_new_opens_at_once() {
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let mut tui = TestTui::start_again(driver, None).await;
+    // As the TUI stands after `/new` from a session archived meanwhile.
+    tui.ctx.archived_in = bravo;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume").await;
+        driver.wait_for_screen("Sessions").await;
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("session resumed").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver
+    })
+    .await;
+}
+
+/// Quitting deletes the side conversation's own fork, whatever session the
+/// TUI has come to, and nothing from a sub-agent's session, which is the
+/// agent's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn quitting_deletes_the_sides_fork_and_no_other_session() {
+    use super::sub_agents::stored;
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let mut tui =
+        TestTui::start_again(driver, Some(crate::session_id::Resume::Id(bravo.clone()))).await;
+    let main = tui.ctx.session.id.clone();
+    assert_eq!(main, bravo);
+    tui.ctx.enter_side("which colour was it", None).await;
+    let fork = tui.ctx.session.id.clone();
+    // Another provider would start a session of its own: refused.
+    let elsewhere = Some("http://127.0.0.1:1/v1".to_string());
+    tui.ctx.switch_provider(None, elsewhere, None).await;
+    assert_eq!(tui.ctx.session.id, fork);
+    assert!(stored(&tui.ctx, &fork).await, "no fork to delete");
+    tui.ctx.session.id = main.clone();
+    tui.ctx.close_side().await;
+    assert!(!stored(&tui.ctx, &fork).await, "the fork was kept");
+    assert!(stored(&tui.ctx, &main).await, "another session was deleted");
+
+    let mut agent = crate::tui_context::side::SideState::new(
+        tui.ctx.session.clone(),
+        tui.ctx.settings.clone(),
+        None,
+    );
+    agent.agent = Some("task".into());
+    tui.ctx.side = Some(agent);
+    tui.ctx.close_side().await;
+    assert!(
+        stored(&tui.ctx, &main).await,
+        "the agent's session was deleted"
+    );
+}
+
+/// Back to a session that was archived, once it is unarchived: `/resume`
+/// opens it again, though the TUI gave up on it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_session_given_up_on_opens_again() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let mut tui =
+        TestTui::start_again(driver, Some(crate::session_id::Resume::Id(bravo.clone()))).await;
+    let requests = tui.ctx.client.request_handle();
+    requests
+        .request::<SessionArchive>(SessionArchiveParams {
+            session_id: bravo.clone(),
+            discard_worktree_changes: None,
+        })
+        .await
+        .unwrap();
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(
+                koda_client::protocol::ServerNotification::SessionArchived(_)
+            )
+        )
+    })
+    .await;
+    tui.ctx.host_session.clear();
+    tui.ctx.archived_in = bravo.clone();
+    tui.run(async |driver: Driver| {
+        requests
+            .request::<SessionUnarchive>(SessionUnarchiveParams {
+                session_id: bravo.clone(),
+            })
+            .await
+            .unwrap();
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("Already in this session").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver
+    })
+    .await;
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.

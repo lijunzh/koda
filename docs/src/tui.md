@@ -151,6 +151,7 @@ conversation and switches to it:
 - **`Ctrl+C` on an empty prompt goes back.** The side conversation is deleted,
   the main session is drawn again with what it did meanwhile, and a turn still
   running there shows as it goes on, with any request it made.
+  Until then `/resume`, `/new`, `/clear`, `/fork` and `/provider` are refused.
 
 One side conversation at a time, and none before the session's first
 message ("Send a message first"), as in Codex. Its rules reach the model

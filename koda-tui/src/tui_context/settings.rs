@@ -197,6 +197,10 @@ impl TuiContext {
             }
             return;
         }
+        // `/model` can name another provider's, which starts a session too.
+        if self.in_side("Another provider") {
+            return;
+        }
         let model = match (model, provider) {
             (Some(model), _) => Some(model),
             (None, Some(p)) if !p.requires_api_key => self

@@ -238,7 +238,7 @@ their own and Koda uses it. Koda doesn't use the stateless
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `startup_timeout_sec` | 30 s | Time allowed for the server to respond to `initialize` |
-| `tool_timeout_sec` | 120 s | Time allowed for a single tool call to complete |
+| `tool_timeout_sec` | 120 s | Time allowed for a single tool call to complete, not counting the time you take to answer a form the server shows |
 
 ## Persistence
 

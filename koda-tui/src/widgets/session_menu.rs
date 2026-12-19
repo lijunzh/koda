@@ -28,6 +28,8 @@ pub struct SessionItem {
     /// When its last message was stored, formatted.
     pub updated: String,
     pub is_current: bool,
+    /// The mode it runs in, which the TUI takes on as it opens it.
+    pub mode: Option<koda_client::protocol::state::TrustMode>,
     pub title: Option<String>,
     /// The first prompt, for a session without a title.
     pub preview: String,
@@ -314,6 +316,7 @@ mod tests {
             short_id: "abc12345".into(),
             updated: "2026-03-08 14:30".into(),
             is_current: current,
+            mode: None,
             title: title.map(str::to_string),
             preview: "fix the login bug".into(),
             snippet: None,

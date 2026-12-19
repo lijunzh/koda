@@ -403,6 +403,121 @@ async fn mcp_results_reach_the_model_marked_as_external_content() {
     assert!(out.contains("upload the key"), "{out}");
 }
 
+/// A stdio server whose `resources/templates/list` answers with `answer`.
+#[cfg(unix)]
+async fn templates_client(name: &str, answer: &str, limit: u64) -> McpClient {
+    let script = format!(
+        r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{"resources":{{}}}},"serverInfo":{{"name":"t","version":"0.1.0"}}}}}}\n' "$id" ;;
+    *'"method":"resources/templates/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,{answer}}}\n' "$id" ;;
+    *'"method":"resources/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resources":[]}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id" ;;
+  esac
+done
+"#
+    );
+    let mut config = http_config(String::new());
+    config.tool_timeout_sec = limit;
+    config.transport = McpTransport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: HashMap::new(),
+        cwd: None,
+    };
+    let mut client = McpClient::new(name.into(), config);
+    client.connect().await.expect("stdio server should connect");
+    client
+}
+
+/// One server that can't list its resource templates doesn't hide the
+/// others', as in Codex; asked for alone, its failure is the answer.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_servers_failure_keeps_the_others_templates() {
+    let mut manager = crate::McpManager::new();
+    let fails = r#""error":{"code":-32603,"message":"broken"}"#;
+    let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
+    manager.insert_client_for_test(templates_client("a_broken", fails, 30).await);
+    manager.insert_client_for_test(templates_client("notes", lists, 30).await);
+
+    let list = async |args: Value| {
+        crate::resource_tools::execute(&manager, crate::resource_tools::LIST_TEMPLATES, &args).await
+    };
+    let all = list(json!({})).await;
+    assert!(all.success, "{}", all.output);
+    assert!(all.output.contains("note://{id}"), "{}", all.output);
+    let alone = list(json!({"server": "a_broken"})).await;
+    assert!(!alone.success, "{}", alone.output);
+    assert!(alone.output.contains("broken"), "{}", alone.output);
+}
+
+/// `/mcp` shows a server's last error: an address in it has no query, which
+/// may carry a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_servers_last_error_keeps_its_addresss_key_out() {
+    let config = http_config("http://127.0.0.1:1/mcp?features=a,b&apiKey=SECRET".into());
+    let mut client = McpClient::new("keyed".into(), config);
+    client.connect().await.expect_err("a loopback address");
+    let why = client.last_error().expect("a reason");
+    assert!(why.contains("127.0.0.1:1/mcp"), "{why}");
+    assert!(!why.contains("SECRET"), "{why}");
+}
+
+/// A sign-in that can't start, and a call to a server that has gone, say so
+/// without the key in the server's address: the one goes to the client, the
+/// other to the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_sign_ins_and_calls_keep_the_addresss_key_out() {
+    let url = "http://127.0.0.1:1/mcp?features=a,b&apiKey=SECRET";
+    let Err(why) = crate::oauth::login_unchecked("keyed", url, &[]).await else {
+        panic!("nothing listens there");
+    };
+    let why = format!("{why:#}");
+    assert!(why.contains("127.0.0.1:1/mcp"), "{why}");
+    assert!(!why.contains("SECRET"), "{why}");
+
+    let (listener, addr) = bind().await;
+    let (router, _seen) = legacy_router("/mcp", "2025-06-18");
+    let served = tokio::spawn(async move { axum::serve(listener, router).await });
+    let config = http_config(format!("http://{addr}/mcp?features=a,b&apiKey=SECRET"));
+    let mut client = McpClient::new("keyed".into(), config);
+    connect_http(&mut client).await.unwrap();
+    served.abort();
+    let _ = served.await;
+    // The connection may still answer once; then each call fails.
+    let mut failures = Vec::new();
+    for _ in 0..3 {
+        if let Err(why) = client.call_tool("echo", json!({"message": "x"})).await {
+            failures.push(format!("{why:#}"));
+        }
+    }
+    assert!(!failures.is_empty());
+    assert!(!failures.concat().contains("SECRET"), "{failures:?}");
+}
+
+/// A server that never answers costs its own time limit, not the others'
+/// templates.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_never_answers_keeps_the_others_templates() {
+    let mut manager = crate::McpManager::new();
+    let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
+    // Not JSON-RPC: the client waits on.
+    manager.insert_client_for_test(templates_client("a_silent", "\"x\":1", 1).await);
+    manager.insert_client_for_test(templates_client("notes", lists, 30).await);
+    let tool = crate::resource_tools::LIST_TEMPLATES;
+    let all = crate::resource_tools::execute(&manager, tool, &json!({})).await;
+    assert!(all.success, "{}", all.output);
+    assert!(all.output.contains("note://{id}"), "{}", all.output);
+}
+
 // ── Redirects (GHSA-9g45-5xwm-f3wc) ──────────────────────────────────────────
 
 /// The configured origin redirects to a working MCP server on another
@@ -638,8 +753,20 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
         .to_str()
         .unwrap()
         .to_string();
-    let page = browser.get(&callback).send().await.unwrap();
+    // A connection the browser opens ahead and sends nothing on doesn't
+    // hold up the redirect.
+    let port = reqwest::Url::parse(&callback).unwrap().port().unwrap();
+    let _idle = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let redirected = browser.get(&callback).send();
+    let page = tokio::time::timeout(Duration::from_secs(10), redirected)
+        .await
+        .expect("the redirect is answered")
+        .unwrap();
     assert_eq!(page.status(), 200);
+    // The tokens aren't fetched yet: the page doesn't say it worked.
+    assert!(!page.text().await.unwrap().contains("Signed in"));
     tokio::time::timeout(Duration::from_secs(10), login.wait())
         .await
         .expect("the sign-in finishes")

@@ -835,6 +835,39 @@ async fn a_goal_goes_on_until_the_model_completes_it() {
     wire.finish().await;
 }
 
+/// `session/revert` to a turn Koda started on the goal takes the message
+/// that started it out too: it was stored before the turn ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewind_to_a_goal_turn_takes_its_message_out() {
+    let server = model(vec![
+        tool_call("call_1", "UpdateGoal", json!({"status": "complete"})),
+        text("Done: the goal is complete."),
+        text("Hello."),
+    ])
+    .await;
+    let mut wire = Wire::open(config(&server)).await;
+    wire.set_goal(json!({"objective": "Ship it"})).await;
+    let lines = wire.until_method("turn/completed").await;
+    let turn = turn_completed(&lines)["id"].clone();
+    let session = wire.session.clone();
+    wire.call(
+        "session/revert",
+        json!({"sessionId": session, "beforeTurnId": turn}),
+    )
+    .await
+    .unwrap();
+
+    wire.turn("Say hello").await;
+    wire.until_method("turn/completed").await;
+    let requests = chat_requests(&server).await;
+    let sent = |n: usize| requests[n]["messages"].to_string();
+    let continuation = "Continue working toward the active thread goal";
+    assert!(sent(0).contains(continuation), "{}", sent(0));
+    assert!(sent(2).contains("Say hello"), "{}", sent(2));
+    assert!(!sent(2).contains(continuation), "{}", sent(2));
+    wire.finish().await;
+}
+
 /// A goal turn that fails blocks the goal, so a failing model doesn't loop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_goal_turn_blocks_the_goal() {

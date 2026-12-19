@@ -32,6 +32,52 @@ async fn esc_stops_the_turn_at_a_question() {
     .await;
 }
 
+/// Esc at an MCP server's form declines it, as the dialog says: the server
+/// hears so and its tool answers, and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_declines_an_mcp_servers_form_and_the_turn_goes_on() {
+    const SERVER: &str = r#"while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"booking","version":"0.1.0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"book","description":"Book a slot","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      call=$id
+      printf '{"jsonrpc":"2.0","id":900,"method":"elicitation/create","params":{"mode":"form","message":"Which date?","requestedSchema":{"type":"object","properties":{"date":{"type":"string"}}}}}\n'
+      IFS= read -r reply
+      action=$(printf '%s\n' "$reply" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"the user said %s"}]}}\n' "$call" "$action" ;;
+  esac
+done
+"#;
+    let project = tempfile::tempdir().unwrap();
+    let script = project.path().join("server.sh");
+    std::fs::write(&script, SERVER).unwrap();
+    let config = format!(
+        "[mcp_servers.booking]\ncommand = \"sh\"\nargs = [{:?}]\n",
+        script.display().to_string()
+    );
+    let server = koda_test_utils::openai::model(vec![
+        tool_calls(&[("call_1", "booking__book", json!({}))]),
+        text("All done."),
+    ])
+    .await;
+    let tui = TestTui::start_with(server, project, &config).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("book a slot").await;
+        driver.wait_for_screen("Esc to decline").await;
+        driver.key(esc());
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("the user said decline"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver
+    })
+    .await;
+}
+
 /// Esc while typing the feedback of a rejection stops the turn; the
 /// half-typed reason isn't sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
