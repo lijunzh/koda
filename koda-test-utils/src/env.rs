@@ -58,6 +58,8 @@ pub struct Env {
     /// ([`koda_core::inference::InferenceContext::deferred_tools`]); none by
     /// default.
     pub deferred_tools: Vec<String>,
+    /// The JSON Schema the last reply must match; none by default.
+    pub output_schema: Option<serde_json::Value>,
 }
 
 /// Builder for [`Env`] — customise provider, context window, agent name, etc.
@@ -150,6 +152,7 @@ impl EnvBuilder {
             trust: self.trust,
             bg_agents,
             deferred_tools: Vec::new(),
+            output_schema: None,
         }
     }
 }
@@ -307,7 +310,7 @@ impl Env {
             queued_steers: &mut Vec::new(),
             bg_agents: &bg_agents,
             sub_agent_cache: &sub_agent_cache,
-            output_schema: None,
+            output_schema: self.output_schema.as_ref(),
             caller_spawner: None,
             suggestion: None,
             session_allows: &koda_core::trust::SessionAllows::default(),
