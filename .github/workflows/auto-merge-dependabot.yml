@@ -1,7 +1,11 @@
 name: Auto-merge Dependabot
 
+# `pull_request`, not `pull_request_target`, which GitHub blocks in public
+# repositories by default since 2026-12-02. Dependabot's PRs get a read-only
+# token unless `permissions` raises it. Never check out the PR here: its code
+# would run with the write token.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
