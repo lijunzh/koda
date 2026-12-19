@@ -217,4 +217,20 @@ mod tests {
         assert!(invalid_schema(&json!({ "type": "nope" })).is_some());
         assert!(invalid_schema(&schema()).is_none());
     }
+
+    /// The workspace builds `jsonschema` without its default features, so a
+    /// `$ref` to another document is refused, as the Claude API refuses one,
+    /// and never fetched: a schema can't make Koda open a connection or read
+    /// another file. The reason must be the missing feature; a build that
+    /// fetches fails on these addresses for another one.
+    #[test]
+    fn a_ref_to_another_document_is_refused_without_fetching_it() {
+        for (target, reason) in [
+            ("http://127.0.0.1:1/s.json", "`resolve-http` feature"),
+            ("file:///nonexistent/s.json", "`resolve-file` feature"),
+        ] {
+            let why = invalid_schema(&json!({ "$ref": target })).unwrap();
+            assert!(why.contains(reason), "{target}: {why}");
+        }
+    }
 }
