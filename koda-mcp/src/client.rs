@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::config::{McpServerConfig, McpTransport};
-use super::manager::{without_secrets_of, without_url_secrets};
+use super::manager::{address_only, without_secrets_of, without_url_secrets};
 use super::tool_bridge::McpToolAnnotations;
 use koda_providers::ToolDefinition;
 use koda_sandbox::url_guard::is_safe_url;
@@ -379,8 +379,9 @@ impl McpClient {
         // SSRF protection: reject private/internal URLs before opening any connection.
         if !is_safe_url(url) {
             anyhow::bail!(
-                "MCP HTTP URL '{url}' is not allowed: private, loopback, or link-local \
-                 addresses are blocked to prevent SSRF attacks"
+                "MCP HTTP URL '{}' is not allowed: private, loopback, or link-local \
+                 addresses are blocked to prevent SSRF attacks",
+                address_only(url)
             );
         }
 
@@ -402,7 +403,7 @@ impl McpClient {
         if bearer_token.is_some() && url.starts_with("http://") {
             tracing::warn!(
                 server = %self.name,
-                url = %without_url_secrets(url),
+                url = %address_only(url),
                 "MCP bearer token is being sent over plaintext HTTP — use HTTPS in production"
             );
         }

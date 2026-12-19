@@ -713,16 +713,41 @@ pub(crate) fn without_url_secrets(text: &str) -> String {
 /// error of the server's own may quote others the model needs whole.
 pub(crate) fn without_secrets_of(address: &str, text: &str) -> String {
     let own = host_of(address);
-    scrub_urls(text, |host| host == own)
+    // As the HTTP client writes it: an international name in ASCII, an IPv6
+    // address in its short form.
+    let written = reqwest::Url::parse(address).map(|url| host_of(url.as_str()));
+    scrub_urls(text, |host| {
+        host == own || written.as_ref().is_ok_and(|written| host == written)
+    })
 }
 
 /// Where the next URL in `text` starts. A scheme is written in any case.
 fn next_url(text: &str) -> Option<usize> {
-    let lower = text.to_ascii_lowercase();
-    [lower.find("http://"), lower.find("https://")]
-        .into_iter()
-        .flatten()
-        .min()
+    text.match_indices("://").find_map(|(at, _)| {
+        let (before, _) = text.split_at(at);
+        let before = before.as_bytes();
+        let ends_in = |scheme: &[u8]| {
+            before
+                .last_chunk::<5>()
+                .is_some_and(|end| end.eq_ignore_ascii_case(scheme))
+        };
+        let http = before
+            .last_chunk::<4>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b"http"));
+        if ends_in(b"https") {
+            Some(at - 5)
+        } else {
+            http.then(|| at - 4)
+        }
+    })
+}
+
+/// `url`, one address and nothing else, without its user, query and fragment,
+/// whatever characters they hold.
+pub(crate) fn address_only(url: &str) -> String {
+    let (address, _) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    let (scheme, host, path) = parts(address);
+    format!("{scheme}://{host}{path}")
 }
 
 /// `url`'s scheme, its host with any port and without a sign-in, and what
@@ -756,19 +781,21 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
     while let Some(start) = next_url(rest) {
         let (before, url) = rest.split_at(start);
         out.push_str(before);
-        // To the next blank or quote: a query may hold a `,` or a `)`, and
-        // what follows one is still the query's.
-        let end = url
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>'))
-            .unwrap_or(url.len());
-        let (url, _) = url.split_at(end);
-        // Another URL right after this one, before any query.
-        let (plain, _) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
-        let scheme = plain.find("://").unwrap_or_default();
-        let (_, past_scheme) = plain.split_at(scheme);
-        let end = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
-        let (_, from_url) = rest.split_at(start);
-        let (url, after) = from_url.split_at(end);
+        // Up to the next URL, blank or quote; with a query, to the next blank
+        // or quote: it may hold a `,`, a `)` or a URL, and is left out whole.
+        let (_, past_scheme) = url.split_at(url.find("://").map_or(0, |at| at + 3));
+        let scheme = url.len() - past_scheme.len();
+        let next = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
+        let (alone, _) = url.split_at(next);
+        let closes = |c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>');
+        let end = match alone.find(|c: char| closes(c) || matches!(c, '?' | '#')) {
+            Some(query) => {
+                let (_, from_query) = url.split_at(query);
+                query + from_query.find(closes).unwrap_or(from_query.len())
+            }
+            None => next,
+        };
+        let (url, after) = url.split_at(end);
         rest = after;
         if !scrub(&host_of(url)) {
             out.push_str(url);
@@ -911,6 +938,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_address_alone_loses_its_whole_query() {
+        for (url, clean) in [
+            (
+                "http://x.example/mcp?name=my app`&k=SECRET",
+                "http://x.example/mcp",
+            ),
+            ("https://me:SECRET@x.example#SECRET", "https://x.example"),
+        ] {
+            assert_eq!(address_only(url), clean);
+        }
+    }
+
     /// A failed call's text loses the key in the server's own address, however
     /// the client writes it, and keeps the other addresses whole.
     #[test]
@@ -919,6 +959,11 @@ mod tests {
         assert_eq!(
             cut("for url (https://x.example/mcp?apiKey=SECRET)"),
             "for url (https://x.example/mcp)"
+        );
+        let written = "for url (https://xn--bcher-kva.example/mcp?k=SECRET)";
+        assert_eq!(
+            without_secrets_of("https://b\u{fc}cher.example/mcp?k=SECRET", written),
+            "for url (https://xn--bcher-kva.example/mcp)"
         );
         let other = "404 for https://api.example/search?q=rust&page=2; see https://y.example/#a";
         assert_eq!(cut(other), other);

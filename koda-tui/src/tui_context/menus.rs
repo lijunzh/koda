@@ -949,7 +949,7 @@ impl TuiContext {
                 }
             }
             if item.is_current {
-                self.unopened = None;
+                self.archived_in.clear();
                 self.scroll_buffer.push(Line::styled(
                     "  Already in this session.",
                     Style::default().fg(Color::DarkGray),

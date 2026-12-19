@@ -14,7 +14,8 @@
 //!
 //! - [`Output::Text`] (`koda exec`): the streamed reply on stdout,
 //!   progress (tool calls, footer) on stderr, drawn from the protocol's
-//!   notifications, as `codex exec`'s human output is.
+//!   notifications, as `codex exec`'s human output is. With
+//!   `--output-schema`, stdout is the last reply alone.
 //! - [`Output::Events`] (`koda exec --json`): stdout carries only JSON-RPC
 //!   notifications from the client protocol (`koda-protocol`), one per
 //!   line, as the host sends them: `session/started`, the turn and its

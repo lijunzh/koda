@@ -155,9 +155,10 @@ pub(crate) struct TuiContext {
     /// The session open on the host. When a command has switched
     /// `session.id`, the TUI then opens that one.
     pub(crate) host_session: String,
-    /// A session that was archived or couldn't be opened: the next prompt
-    /// tries it again, not every pass of the event loop.
-    pub(crate) unopened: Option<String>,
+    /// The session the host closed as another client archived it, with
+    /// `host_session` empty from then on: the next prompt or a `/resume` of
+    /// it opens it again, not every pass of the event loop.
+    pub(crate) archived_in: String,
     /// The sessions picker forks the session picked rather than resuming
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
@@ -833,7 +834,7 @@ impl TuiContext {
             providers,
             skills,
             host_session: session.id.clone(),
-            unopened: None,
+            archived_in: String::new(),
             fork_on_pick: false,
             side: None,
             archived: false,
@@ -1286,9 +1287,11 @@ impl TuiContext {
         if self.refuse_in_side(input) {
             return CommandOutcome::Handled;
         }
-        // Asked for by name, a session that couldn't be opened is tried again.
-        if input.starts_with("/resume ") {
-            self.unopened = None;
+        // The archived session it is in, asked for by name: opened again.
+        if let Some(id) = input.strip_prefix("/resume ")
+            && self.archived_in.starts_with(id.trim())
+        {
+            self.archived_in.clear();
         }
         if let Some(outcome) = self.dispatch_session_slash(input).await {
             return outcome;

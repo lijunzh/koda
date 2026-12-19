@@ -28,7 +28,7 @@ use rmcp::transport::auth::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::manager::{scrubbed, without_url_secrets};
+use crate::manager::{address_only, scrubbed};
 
 /// How long the browser has to come back.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -156,7 +156,7 @@ pub async fn login(server: &str, url: &str, scopes: &[String]) -> Result<Login> 
     if !koda_sandbox::url_guard::is_safe_url(url) {
         bail!(
             "{server}'s URL {} is private, loopback or link-local, which Koda doesn't connect to",
-            without_url_secrets(url)
+            address_only(url)
         );
     }
     login_unchecked(server, url, scopes).await
@@ -176,7 +176,7 @@ async fn start_login(server: &str, url: &str, scopes: &[String]) -> Result<Login
 
     let mut manager = AuthorizationManager::new(url)
         .await
-        .with_context(|| format!("couldn't reach {url} to sign in"))?;
+        .with_context(|| format!("couldn't reach {} to sign in", address_only(url)))?;
     manager.set_credential_store(FileStore::new(server)?);
     let mut state = OAuthState::Unauthorized(manager);
     state

@@ -325,6 +325,7 @@ impl TuiContext {
         // opens it again first, which the host refuses until `koda
         // unarchive`.
         self.host_session = if side.main_archived {
+            self.archived_in = self.session.id.clone();
             String::new()
         } else {
             self.session.id.clone()
@@ -383,7 +384,7 @@ impl TuiContext {
     }
 
     /// Draw the main session again from what the host has stored.
-    pub(super) async fn redraw_main(&mut self) {
+    pub(crate) async fn redraw_main(&mut self) {
         use koda_client::protocol::session::SessionReadParams;
         let read = self
             .client
@@ -402,7 +403,7 @@ impl TuiContext {
             ),
             Err(e) => tui_output::warn_msg(
                 &mut self.scroll_buffer,
-                format!("Couldn't read the main session: {e}"),
+                format!("Couldn't read the session: {e}"),
             ),
         }
     }
