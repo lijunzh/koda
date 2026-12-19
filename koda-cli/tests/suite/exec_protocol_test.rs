@@ -2019,7 +2019,7 @@ async fn output_schema_reformats_a_reply_that_does_not_match() {
 }
 
 /// Without `--json`, stdout is the last reply alone, so `| jq` can read it:
-/// a reply before a tool call, and one that didn't match, go to stderr.
+/// one that didn't match goes to stderr.
 #[tokio::test(flavor = "multi_thread")]
 async fn output_schema_prints_the_last_reply_alone() {
     let server = stub(

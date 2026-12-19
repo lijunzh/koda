@@ -2235,6 +2235,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "futures-util",
  "http",
  "koda-command",
  "koda-config",

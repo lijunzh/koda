@@ -696,6 +696,12 @@ pub struct McpStatusBarInfo {
     pub total: usize,
 }
 
+/// `e` with no address's query or sign-in in it: an error goes to the model,
+/// the transcript and the client, and an address may carry a key.
+pub(crate) fn scrubbed(e: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(without_url_secrets(&format!("{e:#}")))
+}
+
 /// `text` with each URL's user, query and fragment left out: a server's
 /// address can hold a key (`?apiKey=…`), and a failure quotes the address.
 /// Codex keeps it out of its startup warnings too.

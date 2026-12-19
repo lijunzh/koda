@@ -142,6 +142,101 @@ async fn a_resumed_session_takes_commands_before_a_prompt() {
     .await;
 }
 
+/// `/resume` opens the session chosen after another client archived the one
+/// the TUI was in, too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_takes_commands_after_an_archive() {
+    use koda_client::protocol::{methods::SessionArchive, session::SessionArchiveParams};
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let tui = TestTui::start_again(driver, None).await;
+    let archived = tui
+        .ctx
+        .client
+        .request::<SessionArchive>(SessionArchiveParams {
+            session_id: tui.ctx.session.id.clone(),
+            discard_worktree_changes: None,
+        });
+    archived.await.unwrap();
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("This session was archived").await;
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("session resumed").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver
+    })
+    .await;
+}
+
+/// The picker takes on the mode a session was left in, as `/resume <id>`
+/// does: a Plan session stays in Plan, where its goal starts no turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_plan_session_picked_stays_in_plan() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let db = driver.db().await;
+    db.set_session_mode(&bravo, "plan").await.unwrap();
+    db.replace_goal(&bravo, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume").await;
+        driver.wait_for_screen("Sessions").await;
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("session resumed").await;
+        // The host has answered a command in the session by then, after which
+        // a goal it may work on starts a turn.
+        driver.submit("/goal").await;
+        driver.wait_for_screen("Ship it").await;
+        driver.submit_and_finish("carry on", "All done.").await;
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("carry on"), "{sent}");
+        assert!(!sent.contains("Continue working toward"), "{sent}");
+        driver
+    })
+    .await;
+    let mode = db.get_session_mode(&bravo).await.unwrap();
+    assert_eq!(mode.as_deref(), Some("plan"));
+}
+
+/// A side conversation goes back to the main session, not to another:
+/// `/resume`, `/new` and `/fork` are refused there, as in Codex. Going back
+/// deletes the side's own fork and no other session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_side_conversation_goes_to_no_other_session() {
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let tui = TestTui::start_again(driver, None).await;
+    let driver = tui
+        .run(async |driver: Driver| {
+            driver.submit_and_finish("main words", "All done.").await;
+            driver.submit("/side").await;
+            driver.wait_for_screen("Ask a side question").await;
+            for command in [&*format!("/resume {bravo}"), "/new", "/fork"] {
+                driver.submit(command).await;
+                let name = command.split(' ').next().unwrap();
+                driver
+                    .wait_for_screen(&format!("{name} is unavailable in side"))
+                    .await;
+            }
+            driver.key(ctrl('c'));
+            driver.wait_for_screen("Back in the main session").await;
+            driver
+        })
+        .await;
+    let left = driver.sessions().await;
+    assert!(left.contains(&bravo), "{left:?}");
+    assert_eq!(left.len(), 2, "{left:?}");
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.

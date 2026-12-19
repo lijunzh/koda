@@ -424,6 +424,7 @@ done
 "#
     );
     let mut config = http_config(String::new());
+    config.tool_timeout_sec = 1;
     config.transport = McpTransport::Stdio {
         command: "sh".into(),
         args: vec!["-c".into(), script],
@@ -459,7 +460,7 @@ async fn one_servers_failure_keeps_the_others_templates() {
 
 /// `/mcp` shows a server's last error: an address in it has no query, which
 /// may carry a key.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_last_error_keeps_its_addresss_key_out() {
     let config = http_config("http://127.0.0.1:1/mcp?apiKey=SECRET".into());
     let mut client = McpClient::new("keyed".into(), config);
@@ -467,6 +468,54 @@ async fn a_servers_last_error_keeps_its_addresss_key_out() {
     let why = client.last_error().expect("a reason");
     assert!(why.contains("127.0.0.1:1/mcp"), "{why}");
     assert!(!why.contains("SECRET"), "{why}");
+}
+
+/// A sign-in that can't start, and a call to a server that has gone, say so
+/// without the key in the server's address: the one goes to the client, the
+/// other to the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_sign_ins_and_calls_keep_the_addresss_key_out() {
+    let url = "http://127.0.0.1:1/mcp?apiKey=SECRET";
+    let Err(why) = crate::oauth::login_unchecked("keyed", url, &[]).await else {
+        panic!("nothing listens there");
+    };
+    let why = format!("{why:#}");
+    assert!(why.contains("127.0.0.1:1/mcp"), "{why}");
+    assert!(!why.contains("SECRET"), "{why}");
+
+    let (listener, addr) = bind().await;
+    let (router, _seen) = legacy_router("/mcp", "2025-06-18");
+    let served = tokio::spawn(async move { axum::serve(listener, router).await });
+    let config = http_config(format!("http://{addr}/mcp?apiKey=SECRET"));
+    let mut client = McpClient::new("keyed".into(), config);
+    connect_http(&mut client).await.unwrap();
+    served.abort();
+    let _ = served.await;
+    // The connection may still answer once; then each call fails.
+    let mut failures = Vec::new();
+    for _ in 0..3 {
+        if let Err(why) = client.call_tool("echo", json!({"message": "x"})).await {
+            failures.push(format!("{why:#}"));
+        }
+    }
+    assert!(!failures.is_empty());
+    assert!(!failures.concat().contains("SECRET"), "{failures:?}");
+}
+
+/// A server that never answers costs its own time limit, not the others'
+/// templates.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_never_answers_keeps_the_others_templates() {
+    let mut manager = crate::McpManager::new();
+    let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
+    // Not JSON-RPC: the client waits on.
+    manager.insert_client_for_test(templates_client("a_silent", "\"x\":1").await);
+    manager.insert_client_for_test(templates_client("notes", lists).await);
+    let tool = crate::resource_tools::LIST_TEMPLATES;
+    let all = crate::resource_tools::execute(&manager, tool, &json!({})).await;
+    assert!(all.success, "{}", all.output);
+    assert!(all.output.contains("note://{id}"), "{}", all.output);
 }
 
 // ── Redirects (GHSA-9g45-5xwm-f3wc) ──────────────────────────────────────────

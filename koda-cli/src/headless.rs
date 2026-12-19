@@ -44,7 +44,7 @@ use koda_tui::protocol_text::{self, Tone};
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -489,8 +489,11 @@ async fn finish_run(
         );
     }
 
+    // On a terminal it has been read on stderr, as `codex exec` takes it.
+    let both_seen = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
     if let Output::Text = run.output
         && view.last_reply_only
+        && !both_seen
         && let Some(reply) = &view.stats.last_reply
     {
         println!("{reply}");

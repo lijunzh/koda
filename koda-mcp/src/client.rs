@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::config::{McpServerConfig, McpTransport};
-use super::manager::without_url_secrets;
+use super::manager::{scrubbed, without_url_secrets};
 use super::tool_bridge::McpToolAnnotations;
 use koda_providers::ToolDefinition;
 use koda_sandbox::url_guard::is_safe_url;
@@ -212,10 +212,13 @@ impl McpClient {
         if !offers {
             return Ok(Vec::new());
         }
-        let templates = service
-            .list_all_resource_templates()
+        // Bounded, so a server that never answers doesn't hold up the rest.
+        let limit = Duration::from_secs(self.config.tool_timeout_sec);
+        let templates = tokio::time::timeout(limit, service.list_all_resource_templates())
             .await
-            .context("couldn't list resource templates")?;
+            .with_context(|| format!("no resource templates within {}s", limit.as_secs()))?
+            .context("couldn't list resource templates")
+            .map_err(scrubbed)?;
         Ok(templates
             .into_iter()
             .map(|t| ResourceTemplateSummary {
@@ -233,7 +236,8 @@ impl McpClient {
         let result = service
             .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
             .await
-            .with_context(|| format!("couldn't read {uri}"))?;
+            .with_context(|| format!("couldn't read {uri}"))
+            .map_err(scrubbed)?;
         Ok(result
             .contents
             .into_iter()
@@ -589,7 +593,8 @@ impl McpClient {
                     self.config.tool_timeout_sec
                 )
             })?
-            .context("MCP tool call failed")?;
+            .context("MCP tool call failed")
+            .map_err(scrubbed)?;
 
         Ok(result)
     }

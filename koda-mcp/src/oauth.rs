@@ -28,7 +28,7 @@ use rmcp::transport::auth::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::manager::without_url_secrets;
+use crate::manager::{scrubbed, without_url_secrets};
 
 /// How long the browser has to come back.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -142,7 +142,10 @@ pub struct Login {
 impl Login {
     /// Wait for the browser to come back and the tokens to be stored.
     pub async fn wait(self) -> Result<()> {
-        self.done.await.map_err(|e| anyhow!("{e}"))?
+        self.done
+            .await
+            .map_err(|e| anyhow!("{e}"))?
+            .map_err(scrubbed)
     }
 }
 
@@ -161,6 +164,10 @@ pub async fn login(server: &str, url: &str, scopes: &[String]) -> Result<Login> 
 
 /// [`login`] without the address check, for tests against a local server.
 pub(crate) async fn login_unchecked(server: &str, url: &str, scopes: &[String]) -> Result<Login> {
+    start_login(server, url, scopes).await.map_err(scrubbed)
+}
+
+async fn start_login(server: &str, url: &str, scopes: &[String]) -> Result<Login> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .context("couldn't listen for the sign-in's redirect")?;
@@ -169,7 +176,7 @@ pub(crate) async fn login_unchecked(server: &str, url: &str, scopes: &[String]) 
 
     let mut manager = AuthorizationManager::new(url)
         .await
-        .with_context(|| format!("couldn't reach {} to sign in", without_url_secrets(url)))?;
+        .with_context(|| format!("couldn't reach {url} to sign in"))?;
     manager.set_credential_store(FileStore::new(server)?);
     let mut state = OAuthState::Unauthorized(manager);
     state

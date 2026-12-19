@@ -153,8 +153,11 @@ pub(crate) struct TuiContext {
     /// The completer's model names are for settings since replaced.
     pub(crate) model_names_stale: bool,
     /// The session open on the host. When a command has switched
-    /// `session.id`, the TUI opens that one before the next turn.
+    /// `session.id`, the TUI then opens that one.
     pub(crate) host_session: String,
+    /// A session that was archived or couldn't be opened: the next prompt
+    /// tries it again, not every pass of the event loop.
+    pub(crate) unopened: Option<String>,
     /// The sessions picker forks the session picked rather than resuming
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
@@ -830,6 +833,7 @@ impl TuiContext {
             providers,
             skills,
             host_session: session.id.clone(),
+            unopened: None,
             fork_on_pick: false,
             side: None,
             archived: false,
@@ -1291,6 +1295,9 @@ impl TuiContext {
     }
 
     async fn dispatch_slash(&mut self, input: &str) -> CommandOutcome {
+        if self.refuse_in_side(input) {
+            return CommandOutcome::Handled;
+        }
         if let Some(outcome) = self.dispatch_session_slash(input).await {
             return outcome;
         }

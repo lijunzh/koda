@@ -122,8 +122,12 @@ pub async fn execute(manager: &McpManager, name: &str, args: &Value) -> Resource
         LIST_TEMPLATES => {
             let mut listed = Vec::new();
             let mut failures = Vec::new();
-            for server in &servers {
-                match manager.resource_templates_of(server).await {
+            let asked = servers
+                .iter()
+                .map(|server| manager.resource_templates_of(server));
+            let answers = futures_util::future::join_all(asked).await;
+            for (server, answer) in servers.iter().zip(answers) {
+                match answer {
                     Ok(templates) => listed.extend(templates.into_iter().map(|t| {
                         json!({
                             "server": server,

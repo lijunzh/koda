@@ -204,8 +204,9 @@ async fn ask(
                 tracing::warn!("The formatted reply was cut off (retry {cut_off}/{max}): {e:#}");
                 sink.emit(crate::inference::reply_cut_off(cut_off, max, delay));
                 tokio::select! {
-                    () = tokio::time::sleep(delay) => {}
+                    biased;
                     () = cancel.cancelled() => return Ok(None),
+                    () = tokio::time::sleep(delay) => {}
                 }
             }
         }

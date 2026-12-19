@@ -308,6 +308,7 @@ impl TuiContext {
                 if archived.session_id == self.session.id =>
             {
                 self.host_session.clear();
+                self.unopened = Some(self.session.id.clone());
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(

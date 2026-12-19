@@ -1201,9 +1201,11 @@ impl ToolRegistry {
         };
         let (images, unread) = media::prepare_mcp_images(result.images);
         let mut output = result.output;
-        for word in unread {
-            output.push('\n');
-            output.push_str(&word);
+        // Koda's own words: nothing of the server's goes outside its marks.
+        if unread > 0 {
+            output.push_str(&format!(
+                "\n[{unread} image(s) couldn't be read and were left out]"
+            ));
         }
         ToolResult {
             output,

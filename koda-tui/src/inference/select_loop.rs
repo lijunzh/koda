@@ -164,15 +164,17 @@ impl TuiContext {
     /// about an open session. A turn running there is followed next. If it
     /// can't be opened, the next prompt tries again.
     pub(crate) async fn open_resumed_session(&mut self) {
-        // A sub-agent's session is looked at with the main one open. Empty
-        // after an archive or a failed try: the prompt's to open.
-        if self.side.is_some() || self.offline || self.host_session.is_empty() {
+        // A sub-agent's session is looked at with the main one open.
+        if self.side.is_some() || self.offline || self.unopened.as_ref() == Some(&self.session.id) {
             return;
         }
         match self.sync_host_session().await {
             Ok(Some(running)) => self.follow_first = Some(running),
             Ok(None) => {}
-            Err(e) => crate::tui_output::err_msg(&mut self.scroll_buffer, format!("{e:#}")),
+            Err(e) => {
+                self.unopened = Some(self.session.id.clone());
+                crate::tui_output::err_msg(&mut self.scroll_buffer, format!("{e:#}"));
+            }
         }
     }
 
