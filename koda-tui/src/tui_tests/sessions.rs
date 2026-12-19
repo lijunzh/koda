@@ -207,7 +207,7 @@ async fn a_plan_session_picked_stays_in_plan() {
 }
 
 /// A side conversation goes back to the main session, not to another:
-/// `/resume`, `/new` and `/fork` are refused there, as in Codex. Going back
+/// the commands that switch sessions are refused there, as in Codex. Going back
 /// deletes the side's own fork and no other session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
@@ -220,7 +220,8 @@ async fn a_side_conversation_goes_to_no_other_session() {
             driver.submit_and_finish("main words", "All done.").await;
             driver.submit("/side").await;
             driver.wait_for_screen("Ask a side question").await;
-            for command in [&*format!("/resume {bravo}"), "/new", "/fork"] {
+            let resume = format!("/resume {bravo}");
+            for command in [&*resume, "/new", "/clear", "/fork", "/provider ollama"] {
                 driver.submit(command).await;
                 let name = command.split(' ').next().unwrap();
                 driver
@@ -235,6 +236,87 @@ async fn a_side_conversation_goes_to_no_other_session() {
     let left = driver.sessions().await;
     assert!(left.contains(&bravo), "{left:?}");
     assert_eq!(left.len(), 2, "{left:?}");
+}
+
+/// Quitting deletes the side conversation's own fork, whatever session the
+/// TUI has come to, and nothing from a sub-agent's session, which is the
+/// agent's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn quitting_deletes_the_sides_fork_and_no_other_session() {
+    use super::sub_agents::stored;
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let mut tui =
+        TestTui::start_again(driver, Some(crate::session_id::Resume::Id(bravo.clone()))).await;
+    let main = tui.ctx.session.id.clone();
+    assert_eq!(main, bravo);
+    tui.ctx.enter_side("which colour was it", None).await;
+    let fork = std::mem::take(&mut tui.ctx.session.id);
+    assert!(stored(&tui.ctx, &fork).await, "no fork to delete");
+    tui.ctx.session.id = main.clone();
+    tui.ctx.close_side().await;
+    assert!(!stored(&tui.ctx, &fork).await, "the fork was kept");
+    assert!(stored(&tui.ctx, &main).await, "another session was deleted");
+
+    let mut agent = crate::tui_context::side::SideState::new(
+        tui.ctx.session.clone(),
+        tui.ctx.settings.clone(),
+        None,
+    );
+    agent.agent = Some("task".into());
+    tui.ctx.side = Some(agent);
+    tui.ctx.close_side().await;
+    assert!(
+        stored(&tui.ctx, &main).await,
+        "the agent's session was deleted"
+    );
+}
+
+/// Back to a session that was archived, once it is unarchived: `/resume`
+/// opens it again, though the TUI gave up on it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_session_given_up_on_opens_again() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let mut tui =
+        TestTui::start_again(driver, Some(crate::session_id::Resume::Id(bravo.clone()))).await;
+    let requests = tui.ctx.client.request_handle();
+    requests
+        .request::<SessionArchive>(SessionArchiveParams {
+            session_id: bravo.clone(),
+            discard_worktree_changes: None,
+        })
+        .await
+        .unwrap();
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(
+                koda_client::protocol::ServerNotification::SessionArchived(_)
+            )
+        )
+    })
+    .await;
+    tui.ctx.host_session.clear();
+    tui.ctx.unopened = Some(bravo.clone());
+    tui.run(async |driver: Driver| {
+        requests
+            .request::<SessionUnarchive>(SessionUnarchiveParams {
+                session_id: bravo.clone(),
+            })
+            .await
+            .unwrap();
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("Already in this session").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver
+    })
+    .await;
 }
 
 /// Typing in the `/resume` picker searches what was said: a session whose

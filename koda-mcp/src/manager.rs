@@ -696,8 +696,8 @@ pub struct McpStatusBarInfo {
     pub total: usize,
 }
 
-/// `e` with no address's query or sign-in in it: an error goes to the model,
-/// the transcript and the client, and an address may carry a key.
+/// `e` with no address's query or sign-in in it: an error goes to the
+/// transcript and the client, and an address may carry a key.
 pub(crate) fn scrubbed(e: anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(without_url_secrets(&format!("{e:#}")))
 }
@@ -706,28 +706,88 @@ pub(crate) fn scrubbed(e: anyhow::Error) -> anyhow::Error {
 /// address can hold a key (`?apiKey=…`), and a failure quotes the address.
 /// Codex keeps it out of its startup warnings too.
 pub(crate) fn without_url_secrets(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = [rest.find("http://"), rest.find("https://")]
+    scrub_urls(text, |_| true)
+}
+
+/// As [`without_url_secrets`], for the URLs at `address`'s host alone: an
+/// error of the server's own may quote others the model needs whole.
+pub(crate) fn without_secrets_of(address: &str, text: &str) -> String {
+    let own = host_of(address);
+    scrub_urls(text, |host| host == own)
+}
+
+/// Where the next URL in `text` starts. A scheme is written in any case.
+fn next_url(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    [lower.find("http://"), lower.find("https://")]
         .into_iter()
         .flatten()
         .min()
-    {
+}
+
+/// `url`'s scheme, its host with any port and without a sign-in, and what
+/// follows it.
+fn parts(url: &str) -> (&str, &str, &str) {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    (
+        scheme,
+        authority.rsplit('@').next().unwrap_or_default(),
+        after,
+    )
+}
+
+/// `url`'s host and port to compare by: in lower case, the scheme's own port
+/// left out, as the HTTP client writes it.
+fn host_of(url: &str) -> String {
+    let (scheme, host, _) = parts(url);
+    let port = if scheme.eq_ignore_ascii_case("https") {
+        ":443"
+    } else {
+        ":80"
+    };
+    let host = host.to_ascii_lowercase();
+    host.strip_suffix(port).unwrap_or(&host).to_string()
+}
+
+fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = next_url(rest) {
         let (before, url) = rest.split_at(start);
         out.push_str(before);
+        // To the next blank or quote: a query may hold a `,` or a `)`, and
+        // what follows one is still the query's.
         let end = url
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ')' | '>' | ','))
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>'))
             .unwrap_or(url.len());
-        let (url, after) = url.split_at(end);
-        let address = url.split(['?', '#']).next().unwrap_or_default();
-        let (scheme, address) = address.split_once("://").unwrap_or_default();
-        let (host, path) = match address.find('/') {
-            Some(slash) => address.split_at(slash),
-            None => (address, ""),
-        };
-        let host = host.rsplit('@').next().unwrap_or_default();
-        out.push_str(&format!("{scheme}://{host}{path}"));
+        let (url, _) = url.split_at(end);
+        // Another URL right after this one, before any query.
+        let (plain, _) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+        let scheme = plain.find("://").unwrap_or_default();
+        let (_, past_scheme) = plain.split_at(scheme);
+        let end = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
+        let (_, from_url) = rest.split_at(start);
+        let (url, after) = from_url.split_at(end);
         rest = after;
+        if !scrub(&host_of(url)) {
+            out.push_str(url);
+            continue;
+        }
+        let (scheme, host, path) = parts(url);
+        out.push_str(&format!("{scheme}://{host}"));
+        let Some(query) = path.find(['?', '#']) else {
+            out.push_str(path);
+            continue;
+        };
+        let (path, query) = path.split_at(query);
+        out.push_str(path);
+        // The sentence's own punctuation after the URL.
+        let kept = query
+            .trim_end_matches([')', '\'', ',', '.', ':', ';'])
+            .len();
+        let (_, punctuation) = query.split_at(kept);
+        out.push_str(punctuation);
     }
     out.push_str(rest);
     out
@@ -829,10 +889,39 @@ mod tests {
                 "http://x.example:9/mcp and https://y.example",
             ),
             ("no address here", "no address here"),
+            (
+                "for url (http://x.example/mcp?features=docs,tools&apiKey=SECRET)",
+                "for url (http://x.example/mcp)",
+            ),
+            (
+                "'HTTP://x.example/a,b?filter=n('x')&apiKey=SECRET' is refused",
+                "'HTTP://x.example/a,b' is refused",
+            ),
+            (
+                "http://x.example,http://me:SECRET@y.example/mcp",
+                "http://x.example,http://y.example/mcp",
+            ),
+            (
+                "see https://x.example/a, or ask",
+                "see https://x.example/a, or ask",
+            ),
             ("http://", "http://"),
         ] {
             assert_eq!(without_url_secrets(text), clean);
         }
+    }
+
+    /// A failed call's text loses the key in the server's own address, however
+    /// the client writes it, and keeps the other addresses whole.
+    #[test]
+    fn only_the_servers_own_address_is_cut() {
+        let cut = |text: &str| without_secrets_of("https://X.example:443/mcp?apiKey=SECRET", text);
+        assert_eq!(
+            cut("for url (https://x.example/mcp?apiKey=SECRET)"),
+            "for url (https://x.example/mcp)"
+        );
+        let other = "404 for https://api.example/search?q=rust&page=2; see https://y.example/#a";
+        assert_eq!(cut(other), other);
     }
 
     /// The model is told what is wrong with a server, not only that it isn't

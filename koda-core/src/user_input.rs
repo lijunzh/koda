@@ -256,11 +256,13 @@ async fn read_resource(
                 mime_type: Some(mime),
                 blob,
             } if mime.starts_with("image/") => {
-                images.push(ImageData {
-                    media_type: mime.clone(),
-                    base64: blob,
+                let (ready, _) = crate::tools::media::prepare_mcp_images(vec![(mime, blob)]);
+                parts.push(if ready.is_empty() {
+                    "An image that couldn't be read, not attached.".to_string()
+                } else {
+                    "An image, attached.".to_string()
                 });
-                parts.push(format!("An image ({mime}), attached."));
+                images.extend(ready);
             }
             ResourceContent::Blob { mime_type, blob } => parts.push(format!(
                 "Binary content ({}, about {} bytes), not attached.",

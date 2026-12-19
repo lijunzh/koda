@@ -973,19 +973,7 @@ impl TuiContext {
     /// Clean up terminal and print exit info.
     pub async fn cleanup(&mut self) {
         restore_terminal(&mut self.terminal);
-        // A side conversation goes with the TUI; the hint is the main
-        // session's.
-        if let Some(side) = self.side.take() {
-            let _ = self
-                .client
-                .request::<koda_client::protocol::methods::SessionDelete>(
-                    koda_client::protocol::session::SessionDeleteParams {
-                        session_id: self.session.id.clone(),
-                    },
-                )
-                .await;
-            self.session = side.main;
-        }
+        self.close_side().await;
         if self.archived {
             println!(
                 "{}",
@@ -1297,6 +1285,10 @@ impl TuiContext {
     async fn dispatch_slash(&mut self, input: &str) -> CommandOutcome {
         if self.refuse_in_side(input) {
             return CommandOutcome::Handled;
+        }
+        // Asked for by name, a session that couldn't be opened is tried again.
+        if input.starts_with("/resume ") {
+            self.unopened = None;
         }
         if let Some(outcome) = self.dispatch_session_slash(input).await {
             return outcome;

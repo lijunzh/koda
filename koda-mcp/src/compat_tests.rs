@@ -405,7 +405,7 @@ async fn mcp_results_reach_the_model_marked_as_external_content() {
 
 /// A stdio server whose `resources/templates/list` answers with `answer`.
 #[cfg(unix)]
-async fn templates_client(name: &str, answer: &str) -> McpClient {
+async fn templates_client(name: &str, answer: &str, limit: u64) -> McpClient {
     let script = format!(
         r#"
 while IFS= read -r line; do
@@ -424,7 +424,7 @@ done
 "#
     );
     let mut config = http_config(String::new());
-    config.tool_timeout_sec = 1;
+    config.tool_timeout_sec = limit;
     config.transport = McpTransport::Stdio {
         command: "sh".into(),
         args: vec!["-c".into(), script],
@@ -444,8 +444,8 @@ async fn one_servers_failure_keeps_the_others_templates() {
     let mut manager = crate::McpManager::new();
     let fails = r#""error":{"code":-32603,"message":"broken"}"#;
     let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
-    manager.insert_client_for_test(templates_client("a_broken", fails).await);
-    manager.insert_client_for_test(templates_client("notes", lists).await);
+    manager.insert_client_for_test(templates_client("a_broken", fails, 30).await);
+    manager.insert_client_for_test(templates_client("notes", lists, 30).await);
 
     let list = async |args: Value| {
         crate::resource_tools::execute(&manager, crate::resource_tools::LIST_TEMPLATES, &args).await
@@ -462,7 +462,7 @@ async fn one_servers_failure_keeps_the_others_templates() {
 /// may carry a key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_servers_last_error_keeps_its_addresss_key_out() {
-    let config = http_config("http://127.0.0.1:1/mcp?apiKey=SECRET".into());
+    let config = http_config("http://127.0.0.1:1/mcp?features=a,b&apiKey=SECRET".into());
     let mut client = McpClient::new("keyed".into(), config);
     client.connect().await.expect_err("a loopback address");
     let why = client.last_error().expect("a reason");
@@ -475,7 +475,7 @@ async fn a_servers_last_error_keeps_its_addresss_key_out() {
 /// other to the model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_sign_ins_and_calls_keep_the_addresss_key_out() {
-    let url = "http://127.0.0.1:1/mcp?apiKey=SECRET";
+    let url = "http://127.0.0.1:1/mcp?features=a,b&apiKey=SECRET";
     let Err(why) = crate::oauth::login_unchecked("keyed", url, &[]).await else {
         panic!("nothing listens there");
     };
@@ -486,7 +486,7 @@ async fn failed_sign_ins_and_calls_keep_the_addresss_key_out() {
     let (listener, addr) = bind().await;
     let (router, _seen) = legacy_router("/mcp", "2025-06-18");
     let served = tokio::spawn(async move { axum::serve(listener, router).await });
-    let config = http_config(format!("http://{addr}/mcp?apiKey=SECRET"));
+    let config = http_config(format!("http://{addr}/mcp?features=a,b&apiKey=SECRET"));
     let mut client = McpClient::new("keyed".into(), config);
     connect_http(&mut client).await.unwrap();
     served.abort();
@@ -510,8 +510,8 @@ async fn a_server_that_never_answers_keeps_the_others_templates() {
     let mut manager = crate::McpManager::new();
     let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
     // Not JSON-RPC: the client waits on.
-    manager.insert_client_for_test(templates_client("a_silent", "\"x\":1").await);
-    manager.insert_client_for_test(templates_client("notes", lists).await);
+    manager.insert_client_for_test(templates_client("a_silent", "\"x\":1", 1).await);
+    manager.insert_client_for_test(templates_client("notes", lists, 30).await);
     let tool = crate::resource_tools::LIST_TEMPLATES;
     let all = crate::resource_tools::execute(&manager, tool, &json!({})).await;
     assert!(all.success, "{}", all.output);

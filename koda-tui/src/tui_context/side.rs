@@ -104,17 +104,26 @@ impl TuiContext {
     /// session. True when refused.
     pub(super) fn refuse_in_side(&mut self, input: &str) -> bool {
         let command = input.split_whitespace().next().unwrap_or_default();
-        if self.side.is_none() || !matches!(command, "/resume" | "/new" | "/clear" | "/fork") {
-            return false;
-        }
-        tui_output::warn_msg(
-            &mut self.scroll_buffer,
-            format!(
-                "{command} is unavailable in side conversations. Press Ctrl+C on an empty \
-                 prompt to return to the main session first."
-            ),
+        let switches = matches!(
+            command,
+            "/resume" | "/new" | "/clear" | "/fork" | "/provider"
         );
-        true
+        switches && self.in_side(command)
+    }
+
+    /// Whether the TUI is in a side conversation; says `what` is unavailable
+    /// there if so.
+    pub(super) fn in_side(&mut self, what: &str) -> bool {
+        if self.side.is_some() {
+            tui_output::warn_msg(
+                &mut self.scroll_buffer,
+                format!(
+                    "{what} is unavailable in side conversations. Press Ctrl+C on an empty \
+                     prompt to return to the main session first."
+                ),
+            );
+        }
+        self.side.is_some()
     }
 
     /// `/side [question]`: fork this session into a side conversation and
@@ -337,6 +346,14 @@ impl TuiContext {
                 self.hold_first(waiting);
                 None
             }
+        }
+    }
+
+    /// The TUI quits: a side conversation goes with it, and the session to
+    /// come back to is the main one.
+    pub(crate) async fn close_side(&mut self) {
+        if let Some((_, Some(fork))) = self.step_out_of_side() {
+            self.delete_fork(fork).await;
         }
     }
 

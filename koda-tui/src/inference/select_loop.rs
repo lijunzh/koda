@@ -201,6 +201,7 @@ impl TuiContext {
         )
         .await?;
         self.host_session = opened.id.clone();
+        self.unopened = None;
         self.session = opened;
         self.mcp_stale = true;
         // The resumed session's own model, and the TUI's mode for it.

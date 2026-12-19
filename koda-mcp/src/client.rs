@@ -17,7 +17,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::config::{McpServerConfig, McpTransport};
-use super::manager::{scrubbed, without_url_secrets};
+use super::manager::{without_secrets_of, without_url_secrets};
 use super::tool_bridge::McpToolAnnotations;
 use koda_providers::ToolDefinition;
 use koda_sandbox::url_guard::is_safe_url;
@@ -153,6 +153,17 @@ impl McpClient {
         self
     }
 
+    /// A failed call's error without the key the server's own address may
+    /// carry: the model reads it.
+    fn scrubbed(&self, e: anyhow::Error) -> anyhow::Error {
+        match &self.config.transport {
+            McpTransport::Http { url, .. } => {
+                anyhow::anyhow!(without_secrets_of(url, &format!("{e:#}")))
+            }
+            McpTransport::Stdio { .. } => e,
+        }
+    }
+
     /// Koda's side of the connection.
     fn handler(&self) -> KodaClientHandler {
         KodaClientHandler::new(
@@ -218,7 +229,7 @@ impl McpClient {
             .await
             .with_context(|| format!("no resource templates within {}s", limit.as_secs()))?
             .context("couldn't list resource templates")
-            .map_err(scrubbed)?;
+            .map_err(|e| self.scrubbed(e))?;
         Ok(templates
             .into_iter()
             .map(|t| ResourceTemplateSummary {
@@ -237,7 +248,7 @@ impl McpClient {
             .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
             .await
             .with_context(|| format!("couldn't read {uri}"))
-            .map_err(scrubbed)?;
+            .map_err(|e| self.scrubbed(e))?;
         Ok(result
             .contents
             .into_iter()
@@ -464,6 +475,7 @@ impl McpClient {
         } else {
             format!("it needs a sign-in: run `koda mcp login {name}`")
         };
+        let text = without_url_secrets(&text);
         tracing::debug!(server = %name, error = %text, "MCP server refused the connection");
         anyhow::anyhow!("{name} refused the connection; {how}")
     }
@@ -516,7 +528,8 @@ impl McpClient {
                     .collect();
             }
             Err(e) => {
-                tracing::warn!(server = %self.name, "couldn't list MCP resources: {e}");
+                let why = without_url_secrets(&e.to_string());
+                tracing::warn!(server = %self.name, "couldn't list MCP resources: {why}");
             }
         }
     }
@@ -594,7 +607,7 @@ impl McpClient {
                 )
             })?
             .context("MCP tool call failed")
-            .map_err(scrubbed)?;
+            .map_err(|e| self.scrubbed(e))?;
 
         Ok(result)
     }
