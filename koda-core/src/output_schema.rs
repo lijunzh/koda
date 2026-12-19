@@ -221,35 +221,16 @@ mod tests {
     /// The workspace builds `jsonschema` without its default features, so a
     /// `$ref` to another document is refused, as the Claude API refuses one,
     /// and never fetched: a schema can't make Koda open a connection or read
-    /// another file. Both targets serve a valid schema, so a build that
-    /// fetches would accept them.
+    /// another file. The reason must be the missing feature; a build that
+    /// fetches fails on these addresses for another one.
     #[test]
     fn a_ref_to_another_document_is_refused_without_fetching_it() {
-        use std::io::{Read, Write};
-
-        const TARGET: &str = r#"{"type": "string"}"#;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let http = format!("http://{}/s.json", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
-                 content-length: {}\r\nconnection: close\r\n\r\n{TARGET}",
-                TARGET.len()
-            );
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        std::fs::write(&path, TARGET).unwrap();
-        let file = format!("file://{}", path.display());
-
-        for target in [&http, &file] {
-            let why = invalid_schema(&json!({ "$ref": target }))
-                .unwrap_or_else(|| panic!("{target} was fetched"));
-            assert!(why.contains(target.as_str()), "{why}");
+        for (target, reason) in [
+            ("http://127.0.0.1:1/s.json", "`resolve-http` feature"),
+            ("file:///nonexistent/s.json", "`resolve-file` feature"),
+        ] {
+            let why = invalid_schema(&json!({ "$ref": target })).unwrap();
+            assert!(why.contains(reason), "{target}: {why}");
         }
-        assert!(!server.is_finished(), "{http} was connected to");
     }
 }
