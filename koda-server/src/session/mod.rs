@@ -1428,7 +1428,8 @@ impl SessionTask {
 
     /// Store where the session's messages stand as turn `turn_id` starts, so
     /// it can be rewound to before it (`session/revert`). `boundary` is the
-    /// point taken before the prompt's message was stored, for a prompt.
+    /// point taken before the turn's first message was stored, for a prompt
+    /// or a goal's turn.
     async fn mark_turn_start(
         &self,
         turn_id: &str,
@@ -1651,8 +1652,9 @@ impl SessionTask {
             asking.cancel();
         }
         self.turns.turn_starting();
-        // A prompt's turn marked its start before its message was stored.
-        if !matches!(work, Work::Prompt(_)) {
+        // A prompt's turn and a goal's marked their start, taken before
+        // their message was stored.
+        if !matches!(work, Work::Prompt(_) | Work::Goal) {
             self.mark_turn_start(&turn_id, None).await;
         }
         let plan = self.plan_turn(&work).await;

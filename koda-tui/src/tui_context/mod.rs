@@ -222,7 +222,7 @@ pub(crate) struct TuiContext {
 #[derive(Clone)]
 pub struct TuiSession {
     /// The open session's id. A command that switches sessions changes it,
-    /// and the TUI opens that session on the host before its next turn.
+    /// and the TUI then opens that session on the host.
     pub id: String,
     /// The instruction files the host loaded for it, in order, as of its
     /// opening (`instructionSources`), for `/memory`.
@@ -1002,6 +1002,7 @@ impl TuiContext {
             if self.should_quit {
                 break;
             }
+            self.open_resumed_session().await;
             if self.mcp_stale {
                 self.refresh_mcp().await;
             }

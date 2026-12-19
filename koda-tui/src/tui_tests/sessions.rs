@@ -116,6 +116,32 @@ async fn sessions_resume_and_delete_by_id() {
     .await;
 }
 
+/// A session `/resume` chose is open on the host before any prompt, so a
+/// command about it answers: `/rewind` takes its last turn out, and `/goal`
+/// reads its goal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_takes_commands_before_a_prompt() {
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit(&format!("/resume {bravo}")).await;
+        driver.wait_for_screen("session resumed").await;
+        driver.submit("/goal").await;
+        driver.wait_for_screen("No goal").await;
+        driver.submit("/rewind").await;
+        driver.wait_for_screen("Took the last turn out").await;
+        // Its prompt is back in the input box, and gone from the history.
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(2).await;
+        assert_eq!(sent.matches("bravo session words").count(), 1, "{sent}");
+        driver
+    })
+    .await;
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.

@@ -113,6 +113,8 @@ impl SessionTask {
 
     /// Save `message`, unseen by clients, and run the goal's turn on it.
     pub(super) async fn start_goal_turn(&mut self, message: &str) -> Option<Next> {
+        // Where the history stands before the message, for `session/revert`.
+        let boundary = self.session.db.message_boundary(&self.session.id).await;
         if let Err(e) = self
             .session
             .db
@@ -130,6 +132,7 @@ impl SessionTask {
             return None;
         }
         let turn_id = uuid::Uuid::new_v4().to_string();
+        self.mark_turn_start(&turn_id, boundary.ok()).await;
         Some(self.run_turn(turn_id, Work::Goal).await)
     }
 

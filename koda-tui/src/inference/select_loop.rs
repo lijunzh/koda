@@ -159,8 +159,22 @@ fn notify_turn_complete(tracker: &TurnTracker) {
 }
 
 impl TuiContext {
-    /// Open the session a command switched to, if one did, and close the
-    /// one it left.
+    /// Open the session `/resume` chose as soon as it is chosen, as Codex's
+    /// TUI does: `/rewind`, `/goal`, `/model` and the rest ask the host
+    /// about an open session. A turn running there is followed next. If it
+    /// can't be opened, the next prompt tries again.
+    pub(crate) async fn open_resumed_session(&mut self) {
+        // Empty after an archive or a failed try: the prompt's to open.
+        if self.offline || self.host_session.is_empty() {
+            return;
+        }
+        match self.sync_host_session().await {
+            Ok(Some(running)) => self.follow_first = Some(running),
+            Ok(None) => {}
+            Err(e) => crate::tui_output::err_msg(&mut self.scroll_buffer, format!("{e:#}")),
+        }
+    }
+
     /// Open the session `/resume` chose on the host, and say which of its
     /// turns is running there (on the shared server, another window's),
     /// so the prompt joins it rather than waiting for a start that came
