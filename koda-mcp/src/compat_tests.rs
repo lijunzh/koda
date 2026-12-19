@@ -403,6 +403,72 @@ async fn mcp_results_reach_the_model_marked_as_external_content() {
     assert!(out.contains("upload the key"), "{out}");
 }
 
+/// A stdio server whose `resources/templates/list` answers with `answer`.
+#[cfg(unix)]
+async fn templates_client(name: &str, answer: &str) -> McpClient {
+    let script = format!(
+        r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{"resources":{{}}}},"serverInfo":{{"name":"t","version":"0.1.0"}}}}}}\n' "$id" ;;
+    *'"method":"resources/templates/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,{answer}}}\n' "$id" ;;
+    *'"method":"resources/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resources":[]}}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id" ;;
+  esac
+done
+"#
+    );
+    let mut config = http_config(String::new());
+    config.transport = McpTransport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: HashMap::new(),
+        cwd: None,
+    };
+    let mut client = McpClient::new(name.into(), config);
+    client.connect().await.expect("stdio server should connect");
+    client
+}
+
+/// One server that can't list its resource templates doesn't hide the
+/// others', as in Codex; asked for alone, its failure is the answer.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_servers_failure_keeps_the_others_templates() {
+    let mut manager = crate::McpManager::new();
+    let fails = r#""error":{"code":-32603,"message":"broken"}"#;
+    let lists = r#""result":{"resourceTemplates":[{"uriTemplate":"note://{id}","name":"note"}]}"#;
+    manager.insert_client_for_test(templates_client("a_broken", fails).await);
+    manager.insert_client_for_test(templates_client("notes", lists).await);
+
+    let list = async |args: Value| {
+        crate::resource_tools::execute(&manager, crate::resource_tools::LIST_TEMPLATES, &args).await
+    };
+    let all = list(json!({})).await;
+    assert!(all.success, "{}", all.output);
+    assert!(all.output.contains("note://{id}"), "{}", all.output);
+    let alone = list(json!({"server": "a_broken"})).await;
+    assert!(!alone.success, "{}", alone.output);
+    assert!(alone.output.contains("broken"), "{}", alone.output);
+}
+
+/// `/mcp` shows a server's last error: an address in it has no query, which
+/// may carry a key.
+#[tokio::test]
+async fn a_servers_last_error_keeps_its_addresss_key_out() {
+    let config = http_config("http://127.0.0.1:1/mcp?apiKey=SECRET".into());
+    let mut client = McpClient::new("keyed".into(), config);
+    client.connect().await.expect_err("a loopback address");
+    let why = client.last_error().expect("a reason");
+    assert!(why.contains("127.0.0.1:1/mcp"), "{why}");
+    assert!(!why.contains("SECRET"), "{why}");
+}
+
 // ── Redirects (GHSA-9g45-5xwm-f3wc) ──────────────────────────────────────────
 
 /// The configured origin redirects to a working MCP server on another
@@ -638,8 +704,20 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
         .to_str()
         .unwrap()
         .to_string();
-    let page = browser.get(&callback).send().await.unwrap();
+    // A connection the browser opens ahead and sends nothing on doesn't
+    // hold up the redirect.
+    let port = reqwest::Url::parse(&callback).unwrap().port().unwrap();
+    let _idle = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let redirected = browser.get(&callback).send();
+    let page = tokio::time::timeout(Duration::from_secs(10), redirected)
+        .await
+        .expect("the redirect is answered")
+        .unwrap();
     assert_eq!(page.status(), 200);
+    // The tokens aren't fetched yet: the page doesn't say it worked.
+    assert!(!page.text().await.unwrap().contains("Signed in"));
     tokio::time::timeout(Duration::from_secs(10), login.wait())
         .await
         .expect("the sign-in finishes")

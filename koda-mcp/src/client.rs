@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::config::{McpServerConfig, McpTransport};
+use super::manager::without_url_secrets;
 use super::tool_bridge::McpToolAnnotations;
 use koda_providers::ToolDefinition;
 use koda_sandbox::url_guard::is_safe_url;
@@ -55,6 +56,8 @@ pub struct McpClient {
     service: Option<RunningService<RoleClient, KodaClientHandler>>,
     /// Who answers the server's requests for input.
     elicitor: crate::elicitation::ElicitorSlot,
+    /// The server's requests for input the user hasn't answered yet.
+    asking: crate::elicitation::Asking,
     /// Discovered tools after connection.
     tools: Vec<DiscoveredTool>,
     /// Current connection status.
@@ -140,6 +143,7 @@ impl McpClient {
             instructions: None,
             resources: Vec::new(),
             elicitor: Default::default(),
+            asking: Default::default(),
         }
     }
 
@@ -151,7 +155,12 @@ impl McpClient {
 
     /// Koda's side of the connection.
     fn handler(&self) -> KodaClientHandler {
-        KodaClientHandler::new(self.name.clone(), client_config(), self.elicitor.clone())
+        KodaClientHandler::new(
+            self.name.clone(),
+            client_config(),
+            self.elicitor.clone(),
+            self.asking.clone(),
+        )
     }
 
     /// A stand-in for a server whose startup is under way: it has no tools
@@ -273,12 +282,14 @@ impl McpClient {
             }
             Ok(Err(e)) => {
                 self.status = McpClientStatus::Failed;
-                self.last_error = Some(e.to_string());
+                // `/mcp` shows it, and an address may carry a key.
+                let why = without_url_secrets(&e.to_string());
                 tracing::warn!(
                     server = %self.name,
-                    error = %e,
+                    error = %why,
                     "MCP server connection failed"
                 );
+                self.last_error = Some(why);
                 Err(e)
             }
             Err(_) => {
@@ -376,7 +387,7 @@ impl McpClient {
         if bearer_token.is_some() && url.starts_with("http://") {
             tracing::warn!(
                 server = %self.name,
-                url = %url,
+                url = %without_url_secrets(url),
                 "MCP bearer token is being sent over plaintext HTTP — use HTTPS in production"
             );
         }
@@ -563,9 +574,12 @@ impl McpClient {
             params.arguments = Some(map);
         }
 
-        let result = tokio::time::timeout(timeout, service.call_tool(params))
+        // The time a user takes to answer the server isn't the tool's.
+        let result = self
+            .asking
+            .timeout(timeout, service.call_tool(params))
             .await
-            .map_err(|_| {
+            .ok_or_else(|| {
                 anyhow::anyhow!(
                     "MCP tool call '{}' on server '{}' timed out after {}s",
                     tool_name,

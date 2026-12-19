@@ -121,6 +121,7 @@ pub async fn execute(manager: &McpManager, name: &str, args: &Value) -> Resource
         }
         LIST_TEMPLATES => {
             let mut listed = Vec::new();
+            let mut failures = Vec::new();
             for server in &servers {
                 match manager.resource_templates_of(server).await {
                     Ok(templates) => listed.extend(templates.into_iter().map(|t| {
@@ -132,8 +133,16 @@ pub async fn execute(manager: &McpManager, name: &str, args: &Value) -> Resource
                             "mimeType": t.mime_type,
                         })
                     })),
-                    Err(e) => return failed(format!("Error: {server}: {e:#}")),
+                    // One server's failure keeps the others' templates, as
+                    // in Codex.
+                    Err(e) => {
+                        tracing::warn!(%server, "couldn't list resource templates: {e:#}");
+                        failures.push(format!("{server}: {e:#}"));
+                    }
                 }
+            }
+            if listed.is_empty() && !failures.is_empty() {
+                return failed(format!("Error: {}", failures.join("; ")));
             }
             ok(&json!({ "resourceTemplates": listed }))
         }

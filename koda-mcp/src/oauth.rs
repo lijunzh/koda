@@ -26,7 +26,9 @@ use rmcp::transport::auth::{
     StoredCredentials,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::manager::without_url_secrets;
 
 /// How long the browser has to come back.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -150,7 +152,8 @@ impl Login {
 pub async fn login(server: &str, url: &str, scopes: &[String]) -> Result<Login> {
     if !koda_sandbox::url_guard::is_safe_url(url) {
         bail!(
-            "{server}'s URL {url} is private, loopback or link-local, which Koda doesn't connect to"
+            "{server}'s URL {} is private, loopback or link-local, which Koda doesn't connect to",
+            without_url_secrets(url)
         );
     }
     login_unchecked(server, url, scopes).await
@@ -166,7 +169,7 @@ pub(crate) async fn login_unchecked(server: &str, url: &str, scopes: &[String]) 
 
     let mut manager = AuthorizationManager::new(url)
         .await
-        .with_context(|| format!("couldn't reach {url} to sign in"))?;
+        .with_context(|| format!("couldn't reach {} to sign in", without_url_secrets(url)))?;
     manager.set_credential_store(FileStore::new(server)?);
     let mut state = OAuthState::Unauthorized(manager);
     state
@@ -205,53 +208,65 @@ pub(crate) async fn login_unchecked(server: &str, url: &str, scopes: &[String]) 
     })
 }
 
-/// Wait for the browser's redirect to `/callback`, answer it with a page
-/// that says what happened, and return the URL it came to.
+/// Wait for the browser's redirect to `/callback` and return the URL it came
+/// to. Connections are answered side by side: a browser may open one it
+/// sends nothing on, and that mustn't hold up the redirect.
 async fn callback(listener: &TcpListener, port: u16) -> Result<String> {
+    let mut open = tokio::task::JoinSet::new();
     loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut buf = vec![0u8; 8192];
-        let mut read = 0;
-        while read < buf.len() {
-            let n = stream.read(&mut buf[read..]).await?;
-            if n == 0 {
-                break;
+        tokio::select! {
+            accepted = listener.accept() => {
+                open.spawn(answer(accepted?.0));
             }
-            read += n;
-            if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
+            Some(answered) = open.join_next() => {
+                if let Ok(Some(target)) = answered {
+                    return Ok(format!("http://127.0.0.1:{port}{target}"));
+                }
             }
         }
-        let request = String::from_utf8_lossy(&buf[..read]);
-        let target = request
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("GET "))
-            .and_then(|rest| rest.split(' ').next())
-            .unwrap_or("");
-        if !target.starts_with("/callback") {
-            let _ = stream
-                .write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-            continue;
-        }
-        let failed = target.contains("error=");
-        let body = if failed {
-            "<html><body><p>The sign-in failed. Koda says why in the terminal.</p></body></html>"
-        } else {
-            "<html><body><p>Signed in. You can close this tab and go back to Koda.</p></body></html>"
-        };
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-        let _ = stream.shutdown().await;
-        return Ok(format!("http://127.0.0.1:{port}{target}"));
     }
 }
+
+/// Answer one connection: the redirect's target if it is one, after a page
+/// that sends the user back to Koda. The tokens aren't fetched yet, so the
+/// page doesn't say the sign-in worked.
+async fn answer(mut stream: TcpStream) -> Option<String> {
+    let mut buf = vec![0u8; 8192];
+    let mut read = 0;
+    while read < buf.len() {
+        let n = stream.read(&mut buf[read..]).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+        if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let request = String::from_utf8_lossy(&buf[..read]);
+    let target = request
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or("");
+    if target.split('?').next() != Some("/callback") {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return None;
+    }
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CALLBACK_PAGE}",
+        CALLBACK_PAGE.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+    Some(target.to_string())
+}
+
+const CALLBACK_PAGE: &str = "<html><body><p>Go back to Koda, which says whether the sign-in \
+                             worked. You can close this tab.</p></body></html>";
 
 /// An HTTP client that signs each request with `server`'s stored token and
 /// refreshes it, or `None` when Koda holds no tokens for it.

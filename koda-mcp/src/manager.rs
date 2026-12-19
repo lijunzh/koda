@@ -699,7 +699,7 @@ pub struct McpStatusBarInfo {
 /// `text` with each URL's user, query and fragment left out: a server's
 /// address can hold a key (`?apiKey=…`), and a failure quotes the address.
 /// Codex keeps it out of its startup warnings too.
-fn without_url_secrets(text: &str) -> String {
+pub(crate) fn without_url_secrets(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = [rest.find("http://"), rest.find("https://")]
