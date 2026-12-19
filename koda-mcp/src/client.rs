@@ -575,9 +575,11 @@ impl McpClient {
         }
 
         // The time a user takes to answer the server isn't the tool's.
+        // Boxed: the call is large, and a sub-agent's runs on its parent's
+        // stack, inside the parent's own loop.
         let result = self
             .asking
-            .timeout(timeout, service.call_tool(params))
+            .timeout(timeout, Box::pin(service.call_tool(params)))
             .await
             .ok_or_else(|| {
                 anyhow::anyhow!(

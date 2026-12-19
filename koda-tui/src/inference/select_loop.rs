@@ -164,8 +164,9 @@ impl TuiContext {
     /// about an open session. A turn running there is followed next. If it
     /// can't be opened, the next prompt tries again.
     pub(crate) async fn open_resumed_session(&mut self) {
-        // Empty after an archive or a failed try: the prompt's to open.
-        if self.offline || self.host_session.is_empty() {
+        // A sub-agent's session is looked at with the main one open. Empty
+        // after an archive or a failed try: the prompt's to open.
+        if self.side.is_some() || self.offline || self.host_session.is_empty() {
             return;
         }
         match self.sync_host_session().await {
