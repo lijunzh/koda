@@ -219,12 +219,18 @@ impl TuiContext {
         }
         self.session = opened;
         self.mcp_stale = true;
-        // The resumed session's own model, and the TUI's mode for it.
-        self.opened(settings).await;
-        Ok(turns
+        let running = turns
             .last()
             .filter(|turn| turn.status == koda_client::protocol::turn::TurnStatus::InProgress)
-            .map(|turn| turn.id.clone()))
+            .map(|turn| turn.id.clone());
+        // One at work, in another window or on its own, keeps its mode, as in
+        // Claude Code: looking in on it doesn't stop it writing.
+        if let (Some(_), Some(settings)) = (&running, &settings) {
+            self.mode = settings.mode;
+        }
+        // The resumed session's own model, and the TUI's mode for it.
+        self.opened(settings).await;
+        Ok(running)
     }
 
     /// Start a turn on the host and follow it until `turn/completed`:

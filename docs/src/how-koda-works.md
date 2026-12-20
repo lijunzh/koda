@@ -83,8 +83,9 @@ context and returns only its findings.
 
 Every conversation is a [session](./sessions.md), saved in Koda's database on
 your machine as it goes. `koda resume` picks one up again, and `koda fork`
-copies one to try something different. A session keeps its model, mode and
-history; `/new` starts a fresh one.
+copies one to try something different. A session keeps its model and
+history, and [its mode](./sessions.md#what-a-resumed-session-shows) in most
+cases; `/new` starts a fresh one.
 
 ## Clients and the host
 

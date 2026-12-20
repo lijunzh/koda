@@ -386,8 +386,8 @@ pub(crate) fn replay_turns(
 }
 
 /// The mode a session goes on in when `/resume` or the picker switches to
-/// it: the TUI's, but one left in Plan opens in Plan, as in Claude Code. So
-/// resuming a session never leaves Plan by itself.
+/// it: the TUI's, but one left in Plan opens in Plan, as in Claude Code. One
+/// with a turn running keeps its own (`sync_host_session`).
 pub(crate) fn mode_on_resume(current: TrustMode, left_in: Option<TrustMode>) -> TrustMode {
     match left_in {
         Some(TrustMode::Plan) => TrustMode::Plan,
