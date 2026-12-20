@@ -380,10 +380,11 @@ fn declined(partial_text: &str, calls: Vec<koda_core::providers::ToolCall>) -> M
     }
 }
 
-/// The turn ends saying why, whether the request declined was its first or
-/// one after a tool ran, and the same model isn't asked again.
+/// The turn ends there, whether the request declined was its first or one
+/// after a tool ran: the same model isn't asked again. `session_test` has
+/// what the turn's end says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_declined_request_ends_the_turn_with_its_reason_and_no_retry() {
+async fn a_declined_request_ends_the_turn_and_is_not_retried() {
     let tool = || MockResponse::tool_call("Bash", serde_json::json!({"command": "echo hi"}));
     for (script, calls, usage) in [
         (vec![declined("", vec![])], 1, (10, 0)),
@@ -398,16 +399,6 @@ async fn a_declined_request_ends_the_turn_with_its_reason_and_no_retry() {
 
         assert!(result.is_ok(), "an early stop stays Ok: {result:?}");
         assert_eq!(provider.recorded_calls().len(), calls, "{events:?}");
-        let warning = events
-            .iter()
-            .find_map(|e| match e {
-                EngineEvent::Warn { message } => Some(message.as_str()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("nothing was said after {calls} calls: {events:?}"));
-        assert!(warning.contains(&env.config.model), "{warning}");
-        assert!(warning.contains("(cyber)"), "{warning}");
-        assert!(warning.contains("It could enable cyber harm."), "{warning}");
         // The API bills some of these, so they count.
         assert_eq!(turn_usage(&events), usage, "{events:?}");
         let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
@@ -465,6 +456,30 @@ async fn a_declined_reformat_fails_with_its_reason() {
     let error = format!("{:#}", result.expect_err("the reformat was declined"));
     assert!(error.contains("It could enable cyber harm."), "{error}");
     assert_eq!(provider.recorded_calls().len(), 2, "{events:?}");
+    let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
+    assert_eq!(
+        (stored.prompt_tokens, stored.completion_tokens),
+        turn_usage(&events)
+    );
+}
+
+/// A suggested next prompt declined partway isn't suggested.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_prompt_suggestion_suggests_nothing() {
+    let env = Env::new().await;
+    let suggest = async |reply| {
+        let request = koda_core::prompt_suggestion::Request {
+            messages: vec![],
+            tool_defs: vec![],
+            settings: env.config.model_settings.clone(),
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        koda_core::prompt_suggestion::suggest(&MockProvider::new(vec![reply]), request, &cancel)
+            .await
+    };
+    let whole = MockResponse::Text("Run the tests".into());
+    assert_eq!(suggest(whole).await.as_deref(), Some("Run the tests"));
+    assert_eq!(suggest(declined("Run the", vec![])).await, None);
 }
 
 // ── max_tokens truncation ────────────────────────────────────

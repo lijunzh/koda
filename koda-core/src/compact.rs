@@ -502,6 +502,13 @@ async fn summarize_with_retries(
             request = SummaryRequest::new("text", text);
             continue;
         };
+        // Declined by the provider's safety checks: what came back stops
+        // anywhere, so none of it may stand for the history, which stays.
+        if let Some(message) =
+            crate::inference_helpers::refusal_message(&model_settings.model, &response.usage)
+        {
+            anyhow::bail!("{message}");
+        }
         let content = response.content.as_deref().unwrap_or("");
         tracing::debug!(attempt = attempts, "Compaction reply:\n{content}");
         let (summary, branch, cut_off) = interpret_reply(content, &response);

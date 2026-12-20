@@ -2312,10 +2312,8 @@ async fn read_reply(
     // incomplete, so it is discarded like a failed stream's.
     if let Some(message) = refusal_message(&config.model, &stream_result.usage) {
         tracing::debug!("Discarded a declined reply:\n{}", stream_result.text);
-        store_usage_alone(env, &stream_result.usage).await?;
-        sink.emit(EngineEvent::Warn {
-            message: message.clone(),
-        });
+        store_usage_alone(env.db, env.session_id, &stream_result.usage).await?;
+        // Said once, by the failed turn's line.
         return Err(TurnAborted(message).into());
     }
 
@@ -2355,17 +2353,20 @@ async fn read_reply(
 /// The usage of a reply that isn't kept. The row is never marked complete,
 /// so `load_context` leaves it out of the conversation while the session's
 /// usage totals still count it.
-async fn store_usage_alone(env: &LoopEnv<'_>, usage: &TokenUsage) -> Result<()> {
-    env.db
-        .insert_message(
-            env.session_id,
-            &Role::Assistant,
-            None,
-            None,
-            None,
-            Some(&crate::inference_helpers::stored_usage(usage)),
-        )
-        .await?;
+pub(crate) async fn store_usage_alone(
+    db: &Database,
+    session_id: &str,
+    usage: &TokenUsage,
+) -> Result<()> {
+    db.insert_message(
+        session_id,
+        &Role::Assistant,
+        None,
+        None,
+        None,
+        Some(&crate::inference_helpers::stored_usage(usage)),
+    )
+    .await?;
     Ok(())
 }
 
@@ -2604,7 +2605,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
         && !st.retried_empty
     {
         st.retried_empty = true;
-        store_usage_alone(env, usage).await?;
+        store_usage_alone(db, session_id, usage).await?;
         sink.emit(EngineEvent::Retry {
             reason: RetryReason::EmptyResponse,
             attempt: 1,

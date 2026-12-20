@@ -142,6 +142,10 @@ pub(crate) async fn conform(
     let Some((text, usage)) = answer? else {
         return Ok(());
     };
+    if let Some(message) = crate::inference_helpers::refusal_message(&settings.model, &usage) {
+        crate::inference::store_usage_alone(db, session_id, &usage).await?;
+        anyhow::bail!("{message}");
+    }
     let msg_id = db
         .insert_message(
             session_id,
@@ -214,11 +218,6 @@ async fn ask(
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),
     });
-    if let Some(message) =
-        crate::inference_helpers::refusal_message(&request.settings.model, &usage)
-    {
-        anyhow::bail!("{message}");
-    }
     Ok(Some((text, usage)))
 }
 

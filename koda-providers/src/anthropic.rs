@@ -1530,8 +1530,21 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
             .to_string(),
         ..Default::default()
     };
+    // A declined search found nothing, which isn't the same as no results.
+    let parts = if tokens.stop_reason == "refusal" {
+        let details: super::Refusal =
+            serde_json::from_value(response["stop_details"].clone()).unwrap_or_default();
+        let area = details
+            .category
+            .map_or_else(String::new, |area| format!(" ({area})"));
+        vec![super::SearchPart::Error(format!(
+            "the model's safety checks declined the search{area}"
+        ))]
+    } else {
+        search_parts(response)
+    };
     super::SearchAnswer {
-        parts: search_parts(response),
+        parts,
         context_tokens: tokens.prompt_tokens
             + tokens.cache_read_tokens
             + tokens.cache_creation_tokens,
@@ -1648,6 +1661,29 @@ mod web_search_tests {
         let empty = search_answer(&serde_json::json!({"content": []}));
         assert_eq!(empty.usage.prompt_tokens, 0);
         assert_eq!(empty.web_search_requests, 0);
+    }
+
+    /// A declined search says so, with the area when there is one, and not
+    /// that it found nothing; its tokens count.
+    #[test]
+    fn a_declined_search_is_an_error_not_an_empty_result() {
+        for (details, expected) in [
+            (
+                serde_json::json!({"type": "refusal", "category": "bio", "explanation": null}),
+                "the model's safety checks declined the search (bio)",
+            ),
+            (
+                serde_json::Value::Null,
+                "the model's safety checks declined the search",
+            ),
+        ] {
+            let answer = search_answer(&serde_json::json!({
+                "content": [{"type": "text", "text": "I will look"}],
+                "stop_reason": "refusal", "stop_details": details,
+                "usage": {"input_tokens": 12, "output_tokens": 3}}));
+            assert_eq!(answer.parts, vec![SearchPart::Error(expected.into())]);
+            assert_eq!(answer.usage.prompt_tokens, 12);
+        }
     }
 
     #[test]

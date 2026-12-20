@@ -678,8 +678,8 @@ pub fn is_failed_stop(stop_reason: &str) -> bool {
 
 /// What to tell the user when the provider's safety checks declined the
 /// call `usage` is of; `None` when they didn't. Asking the same model again
-/// usually gets the same answer, so nothing retries it, and the request
-/// stays in the conversation, so the next one may be declined too.
+/// usually gets the same answer, so nothing retries it. The advice names no
+/// slash command: `koda exec` and a sub-agent's caller read it too.
 pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String> {
     let refusal = usage.refusal.as_ref()?;
     let given = |part: &Option<String>| {
@@ -693,9 +693,8 @@ pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String>
         given(&refusal.explanation).map_or_else(String::new, |why| format!(" It said: {why}"));
     Some(format!(
         "{model}'s safety checks declined this request{category}.{explanation} \
-         It stays in the conversation, so the next one may be declined too: \
-         step back with /rewind and rephrase, switch models with /model, or \
-         start a new session."
+         Rephrase it, use another model, or start a new session: while it \
+         stays in this one, the next request may be declined too."
     ))
 }
 
@@ -839,7 +838,7 @@ mod tests {
                 ..Default::default()
             };
             let message = refusal_message("claude-x", &usage).unwrap();
-            message.split(" It stays").next().unwrap().to_string()
+            message.split(" Rephrase").next().unwrap().to_string()
         };
         let start = "claude-x's safety checks declined this request";
         for (category, explanation, expected) in [
