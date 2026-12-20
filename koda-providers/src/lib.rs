@@ -116,6 +116,22 @@ pub struct TokenUsage {
     /// Why the model stopped: "end_turn", "max_tokens", "stop_sequence", etc.
     /// Empty string means unknown (provider didn't report it).
     pub stop_reason: String,
+    /// Set when the provider's safety checks declined the request: what
+    /// reply there is stops short and must be discarded.
+    pub refusal: Option<Refusal>,
+}
+
+/// Why a provider's safety checks declined a request (the Claude API's
+/// `stop_details`, sent with `stop_reason: "refusal"`). Either part may be
+/// missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// The policy area, such as `cyber` or `frontier_llm`.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// The provider's own words, to show and not to parse.
+    #[serde(default)]
+    pub explanation: Option<String>,
 }
 
 /// The LLM's response: either text, tool calls, or both.

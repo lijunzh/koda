@@ -214,6 +214,11 @@ async fn ask(
     sink.emit(EngineEvent::ModelUsage {
         usage: crate::engine::UsageTotals::of_call(provider, &usage),
     });
+    if let Some(message) =
+        crate::inference_helpers::refusal_message(&request.settings.model, &usage)
+    {
+        anyhow::bail!("{message}");
+    }
     Ok(Some((text, usage)))
 }
 

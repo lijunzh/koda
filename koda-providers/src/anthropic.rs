@@ -433,6 +433,15 @@ struct MessagesResponse {
     usage: AnthropicUsage,
     #[serde(default)]
     stop_reason: Option<String>,
+    #[serde(default)]
+    stop_details: Option<super::Refusal>,
+}
+
+/// The refusal a stop reason says there was, with what `stop_details` adds.
+/// A refusal without details is still one, and the details of any other stop
+/// reason aren't.
+fn refusal(stop_reason: &str, details: Option<super::Refusal>) -> Option<super::Refusal> {
+    (stop_reason == "refusal").then(|| details.unwrap_or_default())
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -639,6 +648,9 @@ struct StreamDelta {
     /// Present on message_delta events: "end_turn", "max_tokens", "stop_sequence"
     #[serde(default)]
     stop_reason: Option<String>,
+    /// With a `stop_reason` of "refusal", why.
+    #[serde(default)]
+    stop_details: Option<super::Refusal>,
 }
 
 #[derive(Deserialize)]
@@ -876,10 +888,11 @@ impl ChunkParser for AnthropicChunkParser {
                         self.usage.thinking_tokens = details.thinking_tokens;
                     }
                 }
-                if let Some(delta) = &event.delta
-                    && let Some(reason) = &delta.stop_reason
+                if let Some(delta) = event.delta
+                    && let Some(reason) = delta.stop_reason
                 {
-                    self.usage.stop_reason = reason.clone();
+                    self.usage.refusal = refusal(&reason, delta.stop_details);
+                    self.usage.stop_reason = reason;
                 }
             }
             "message_start" => {
@@ -1044,6 +1057,7 @@ impl LlmProvider for AnthropicProvider {
 
         Self::log_cache_stats(&msg_resp.usage);
 
+        let stop_reason = msg_resp.stop_reason.unwrap_or_default();
         Ok(LlmResponse {
             content,
             tool_calls,
@@ -1053,7 +1067,8 @@ impl LlmProvider for AnthropicProvider {
                 completion_tokens: msg_resp.usage.output_tokens,
                 cache_read_tokens: msg_resp.usage.cache_read_input_tokens,
                 cache_creation_tokens: msg_resp.usage.cache_creation_input_tokens,
-                stop_reason: msg_resp.stop_reason.unwrap_or_default(),
+                refusal: refusal(&stop_reason, msg_resp.stop_details),
+                stop_reason,
                 ..Default::default()
             },
         })

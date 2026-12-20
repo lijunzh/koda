@@ -129,7 +129,7 @@ One line per completed call to the model. Written in `ModelCall::log`
 | `context_tokens` | What the provider says the request put in the window. `0` if it reported nothing. |
 | `first_chunk_ms`, `elapsed_ms` | Time to the first stream chunk (turn calls only) and to the end of the call |
 | `prompt_tokens`, `completion_tokens`, `cache_read_tokens`, `thinking_tokens` | Usage as reported |
-| `stop_reason` | Why the model stopped, lowercased. `max_tokens` means it was cut off. |
+| `stop_reason` | Why the model stopped, lowercased. `max_tokens` means it was cut off; `refusal`, that Claude's safety checks declined the request. |
 | `failed_stop` | `true` when the stop reason means the model failed to answer, such as `malformed_function_call` or `safety`. See `is_failed_stop`. |
 | `tool_calls`, `text_chars` | What the reply held |
 

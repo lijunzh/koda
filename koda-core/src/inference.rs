@@ -44,7 +44,7 @@ use crate::engine::{
 use crate::inference_helpers::{
     CONTEXT_WARN_THRESHOLD, ContextShape, MAX_SERVER_DELAY, MIN_COMPACTABLE_DIVISOR, ModelCall,
     auto_compact_at, ends_with_question, estimate_subagent_preflight, estimate_tokens,
-    estimate_tool_defs, is_failed_stop, rate_limit_backoff, short_hash,
+    estimate_tool_defs, is_failed_stop, rate_limit_backoff, refusal_message, short_hash,
 };
 use crate::loop_guard::{
     LoopAction, LoopDetector, MAX_REPEATED_REPLIES, MAX_TRUNCATED_REPLIES, ReplyRepetition,
@@ -1196,9 +1196,13 @@ impl StreamCollector {
     }
 
     fn finished(self, sink: &dyn EngineSink) -> StreamResult {
-        sink.emit(EngineEvent::TextDone {
-            tools_follow: Some(!self.tool_calls.is_empty()),
-        });
+        // A declined request's reply stops short, and the caller discards
+        // it: not the turn's answer, whatever it says.
+        let tools_follow = match self.usage.refusal {
+            Some(_) => None,
+            None => Some(!self.tool_calls.is_empty()),
+        };
+        sink.emit(EngineEvent::TextDone { tools_follow });
 
         if self.first_token {
             sink.emit(EngineEvent::SpinnerStop);
@@ -2304,6 +2308,17 @@ async fn read_reply(
     }
     st.stream_retries = 0;
 
+    // The provider declined the request. What came of the reply is
+    // incomplete, so it is discarded like a failed stream's.
+    if let Some(message) = refusal_message(&config.model, &stream_result.usage) {
+        tracing::debug!("Discarded a declined reply:\n{}", stream_result.text);
+        store_usage_alone(env, &stream_result.usage).await?;
+        sink.emit(EngineEvent::Warn {
+            message: message.clone(),
+        });
+        return Err(TurnAborted(message).into());
+    }
+
     // The reply was repeating itself. Discard it, as a failed stream's
     // reply is discarded, and ask the model to carry on without it. Read-
     // only tools that ran during the stream changed nothing.
@@ -2335,6 +2350,23 @@ async fn read_reply(
         usage: stream_result.usage,
         eager_results: stream_result.eager_results,
     }))
+}
+
+/// The usage of a reply that isn't kept. The row is never marked complete,
+/// so `load_context` leaves it out of the conversation while the session's
+/// usage totals still count it.
+async fn store_usage_alone(env: &LoopEnv<'_>, usage: &TokenUsage) -> Result<()> {
+    env.db
+        .insert_message(
+            env.session_id,
+            &Role::Assistant,
+            None,
+            None,
+            None,
+            Some(&crate::inference_helpers::stored_usage(usage)),
+        )
+        .await?;
+    Ok(())
 }
 
 /// A call's usage counted and logged.
@@ -2572,17 +2604,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
         && !st.retried_empty
     {
         st.retried_empty = true;
-        // Never marked complete, so `load_context` leaves it out of the
-        // conversation while the session's usage totals still count it.
-        db.insert_message(
-            session_id,
-            &Role::Assistant,
-            None,
-            None,
-            None,
-            Some(&crate::inference_helpers::stored_usage(usage)),
-        )
-        .await?;
+        store_usage_alone(env, usage).await?;
         sink.emit(EngineEvent::Retry {
             reason: RetryReason::EmptyResponse,
             attempt: 1,

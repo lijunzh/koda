@@ -788,6 +788,12 @@ impl PageReader for ModelPageReader {
         let provider = crate::providers::create_provider(&self.settings);
         let messages = [crate::providers::ChatMessage::text("user", &prompt)];
         let response = provider.chat(&messages, &[], &self.model).await?;
+        if response.usage.refusal.is_some() {
+            anyhow::bail!(
+                "{}'s safety checks declined to read this page",
+                self.model.model
+            );
+        }
         let usage = crate::engine::UsageTotals::of_call(provider.as_ref(), &response.usage);
         Ok((response.content.unwrap_or_default(), usage))
     }
@@ -1135,6 +1141,24 @@ mod tests {
         assert!(md.contains("& more"), "{md}");
         assert!(!md.contains("alert"), "{md}");
         assert!(!md.contains("menu"), "{md}");
+    }
+
+    /// A page the reading model's safety checks decline fails the call with
+    /// that, rather than answer with nothing.
+    #[tokio::test]
+    async fn a_page_the_reader_declines_says_so() {
+        let server = koda_test_utils::network::FakeLlmServer::spawn().await;
+        let declined = serde_json::json!({
+            "content": [], "stop_reason": "refusal",
+            "usage": {"input_tokens": 9, "output_tokens": 0}
+        });
+        server.mount_ok("POST", r".*/v1/messages$", declined).await;
+        let mut config =
+            crate::config::KodaConfig::default_for_testing(koda_providers::ProviderType::Anthropic);
+        config.base_url = server.url();
+        let answer = ModelPageReader::new(&config).read("a page".into()).await;
+        let error = answer.expect_err("the call was declined").to_string();
+        assert!(error.contains("declined to read this page"), "{error}");
     }
 
     #[test]

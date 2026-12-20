@@ -9,7 +9,7 @@
 //! - **Message assembly** — convert tool results and progress into the
 //!   format expected by each provider
 
-use crate::providers::{ChatMessage, ToolCall};
+use crate::providers::{ChatMessage, TokenUsage, ToolCall};
 
 /// Context usage % at which a pre-flight auto-compact fires when no limit is
 /// set ("Auto" in the app's Context card). Matches CC's default (~85%).
@@ -676,6 +676,29 @@ pub fn is_failed_stop(stop_reason: &str) -> bool {
     )
 }
 
+/// What to tell the user when the provider's safety checks declined the
+/// call `usage` is of; `None` when they didn't. Asking the same model again
+/// usually gets the same answer, so nothing retries it, and the request
+/// stays in the conversation, so the next one may be declined too.
+pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String> {
+    let refusal = usage.refusal.as_ref()?;
+    let given = |part: &Option<String>| {
+        part.as_deref()
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+    };
+    let category = given(&refusal.category).map_or_else(String::new, |area| format!(" ({area})"));
+    let explanation =
+        given(&refusal.explanation).map_or_else(String::new, |why| format!(" It said: {why}"));
+    Some(format!(
+        "{model}'s safety checks declined this request{category}.{explanation} \
+         It stays in the conversation, so the next one may be declined too: \
+         step back with /rewind and rephrase, switch models with /model, or \
+         start a new session."
+    ))
+}
+
 /// Retries a failed request gets after the first try, unless
 /// `KodaConfig::request_max_retries` says otherwise. Codex's
 /// `DEFAULT_REQUEST_MAX_RETRIES`.
@@ -802,6 +825,38 @@ pub(crate) async fn read_whole_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The message names the model and gives what the provider gave: the
+    /// area, its explanation, both or neither.
+    #[test]
+    fn a_refusal_says_what_the_provider_said() {
+        let said = |category: Option<&str>, explanation: Option<&str>| {
+            let usage = TokenUsage {
+                refusal: Some(crate::providers::Refusal {
+                    category: category.map(str::to_string),
+                    explanation: explanation.map(str::to_string),
+                }),
+                ..Default::default()
+            };
+            let message = refusal_message("claude-x", &usage).unwrap();
+            message.split(" It stays").next().unwrap().to_string()
+        };
+        let start = "claude-x's safety checks declined this request";
+        for (category, explanation, expected) in [
+            (None, None, format!("{start}.")),
+            (Some("cyber"), None, format!("{start} (cyber).")),
+            (None, Some("No. "), format!("{start}. It said: No.")),
+            (Some(""), Some(" "), format!("{start}.")),
+            (
+                Some("bio"),
+                Some("No."),
+                format!("{start} (bio). It said: No."),
+            ),
+        ] {
+            assert_eq!(said(category, explanation), expected);
+        }
+        assert_eq!(refusal_message("claude-x", &TokenUsage::default()), None);
+    }
 
     /// Unset, Koda compacts at 85% of the window; a limit is taken as Codex
     /// takes `model_auto_compact_token_limit`, but never past 90%.

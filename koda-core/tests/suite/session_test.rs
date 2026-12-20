@@ -530,6 +530,27 @@ async fn session_image_rejection_turn_ends_with_error() {
     }
 }
 
+/// A request the provider's safety checks declined: also an `Error`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_declined_request_turn_ends_with_error() {
+    let reason = early_stop_turn_end(
+        vec![MockResponse::Declined {
+            partial_text: String::new(),
+            calls: vec![],
+            refusal: Default::default(),
+        }],
+        None,
+        "declined this request",
+    )
+    .await;
+    match reason {
+        TurnEndReason::Error { message } => {
+            assert!(message.contains("declined this request"), "{message}")
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
 /// A connection dropped mid-stream discards the turn: also an `Error`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_network_drop_turn_ends_with_error() {

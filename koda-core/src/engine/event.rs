@@ -46,7 +46,8 @@ pub enum EngineEvent {
         /// Whether the same response asked for tool calls, when its stream
         /// ended as it should: the text was then a note on the way
         /// (Codex's `commentary`) rather than the answer (`final_answer`).
-        /// `None` when the stream was cut short.
+        /// `None` when the stream was cut short, or the provider declined
+        /// the request partway.
         #[serde(default)]
         tools_follow: Option<bool>,
     },
