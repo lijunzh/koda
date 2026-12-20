@@ -7,9 +7,10 @@
 //! field is one question; a
 //! choice or a yes/no shows numbered options. Enter on an empty answer takes
 //! the field's default, or skips a field that isn't required. URL mode is one
-//! step: visit the page, then Enter. Esc cancels.
+//! step: visit the page, then Enter. Esc cancels a form and declines a page,
+//! as in Codex.
 
-use koda_client::protocol::mcp::McpServerElicitationRequestParams;
+use koda_client::protocol::mcp::{McpServerElicitationAction, McpServerElicitationRequestParams};
 use koda_client::protocol::rpc::RequestId;
 use serde_json::{Map, Value};
 
@@ -120,6 +121,15 @@ impl ElicitationForm {
             Some(Kind::Boolean) => vec!["yes".into(), "no".into()],
             Some(Kind::Choice(choices)) => choices.iter().map(|(_, l)| l.clone()).collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// What Esc answers, as in Codex: a form is cancelled, closed without an
+    /// answer, and a page declined.
+    pub(crate) fn on_esc(&self) -> McpServerElicitationAction {
+        match self.url {
+            Some(_) => McpServerElicitationAction::Decline,
+            None => McpServerElicitationAction::Cancel,
         }
     }
 
@@ -310,6 +320,7 @@ mod tests {
             },
         );
         assert!(form.question().contains("https://pay.example.com/approve"));
+        assert_eq!(form.on_esc(), McpServerElicitationAction::Decline);
         assert_eq!(form.submit(""), Ok(Some(json!({}))));
     }
 }
