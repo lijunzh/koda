@@ -1304,6 +1304,7 @@ impl TuiContext {
             &mut self.scroll_buffer,
             input,
             &mut self.session,
+            (&mut self.mode, &self.sandbox),
             &mut self.renderer,
             &self.project_root,
             &mut self.pending_command,

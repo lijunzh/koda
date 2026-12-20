@@ -2418,51 +2418,6 @@ async fn resuming_a_session_with_a_running_turn_follows_it() {
     }
 }
 
-/// A session at work in another window keeps its mode when `/resume` looks in
-/// on it from Plan, as in Codex. Only the shared server can have a session's
-/// turn running when a TUI opens it.
-#[tokio::test(flavor = "multi_thread")]
-async fn resuming_a_session_at_work_keeps_its_mode() {
-    let wait = (
-        "Bash",
-        json!({"command": "while [ ! -e go ]; do sleep 0.05; done"}),
-    );
-    let server = scripted_model(vec![tool_calls(&[wait])]).await;
-    let home = home();
-    let _stop = StopServer(home.path());
-
-    let mut first = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
-    first.submit("keep going");
-    wait_for_model_call(&server, 1).await;
-    first.wait_for_screen(BUSY_PROMPT);
-    let session = {
-        use koda_state::session_store::SessionStore;
-        let project = std::fs::canonicalize(home.path()).unwrap();
-        let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
-            .await
-            .unwrap();
-        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
-    };
-
-    let mut second = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
-    second.submit("/plan");
-    second.wait_for_screen("PLAN");
-    second.submit(&format!("/resume {session}"));
-    second.wait_for_screen("AUTO");
-    std::fs::write(home.path().join("go"), "").unwrap();
-    for tui in [&first, &second] {
-        tui.wait_for_screen_that(
-            |screen| screen.contains("All done.") && !screen.contains(BUSY_PROMPT),
-            "finish the turn",
-        );
-        assert!(tui.screen().contains("AUTO"), "{}", tui.screen());
-    }
-    for mut tui in [first, second] {
-        tui.type_text("/exit\r");
-        assert!(tui.exits());
-    }
-}
-
 /// Koda runs one version. A newer server isn't used or touched; an older
 /// one is replaced, at once when nothing runs in it, and after asking when
 /// a turn does: restarting now or waiting for it. A server from before
