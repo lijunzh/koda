@@ -32,11 +32,11 @@ async fn esc_stops_the_turn_at_a_question() {
     .await;
 }
 
-/// Esc at an MCP server's form declines it, as the dialog says: the server
+/// Esc at an MCP server's form cancels it, as the dialog says: the server
 /// hears so and its tool answers, and the turn goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn esc_declines_an_mcp_servers_form_and_the_turn_goes_on() {
+async fn esc_cancels_an_mcp_servers_form_and_the_turn_goes_on() {
     const SERVER: &str = r#"while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
@@ -68,10 +68,10 @@ done
     let tui = TestTui::start_with(server, project, &config).await;
     tui.run(async |driver: Driver| {
         driver.submit("book a slot").await;
-        driver.wait_for_screen("Esc to decline").await;
+        driver.wait_for_screen("Esc to cancel").await;
         driver.key(esc());
         let sent = driver.model_call(2).await;
-        assert!(sent.contains("the user said decline"), "{sent}");
+        assert!(sent.contains("the user said cancel"), "{sent}");
         driver.wait_for_screen("All done.").await;
         driver
     })

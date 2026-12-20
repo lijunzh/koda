@@ -28,7 +28,7 @@ pub struct SessionItem {
     /// When its last message was stored, formatted.
     pub updated: String,
     pub is_current: bool,
-    /// The mode it runs in, which the TUI takes on as it opens it.
+    /// The mode it was left in: one left in Plan opens in Plan.
     pub mode: Option<koda_client::protocol::state::TrustMode>,
     pub title: Option<String>,
     /// The first prompt, for a session without a title.

@@ -813,11 +813,11 @@ fn outside_sandbox_request(detail: &str) -> Option<(&str, &str)> {
     )
 }
 
-/// What Esc does in the question dialog: stop the turn, or decline an MCP
+/// What Esc does in the question dialog: stop the turn, or cancel an MCP
 /// server's form.
 fn ask_user_suffix(form: bool) -> &'static str {
     if form {
-        "  \u{00b7} Esc to decline"
+        "  \u{00b7} Esc to cancel"
     } else {
         "  \u{00b7} Esc to stop"
     }

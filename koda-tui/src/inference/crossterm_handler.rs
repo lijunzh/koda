@@ -189,7 +189,7 @@ async fn handle_inference_key_inline(
             .await;
         return false;
     }
-    // An MCP server's form: Esc declines it and the tool goes on without an
+    // An MCP server's form: Esc cancels it and the tool goes on without an
     // answer; the turn keeps running.
     if key.code == KeyCode::Esc && matches!(menu, MenuContent::AskUser { form: Some(_), .. }) {
         handle_ask_user_key(key, menu, prompt_mode, textarea, cmd_tx, scroll_buffer).await;
@@ -452,7 +452,8 @@ async fn handle_ask_user_key(
             }
         }
         (KeyCode::Esc, _) if matches!(menu, MenuContent::AskUser { form: Some(_), .. }) => {
-            // Declined: the server's tool goes on without it.
+            // Closed without an answer, which MCP and Codex call a cancel:
+            // the server's tool goes on without it.
             textarea.set_text_clearing_elements("");
             *prompt_mode = PromptMode::Chat;
             if let MenuContent::AskUser { id, .. } = std::mem::replace(menu, MenuContent::None) {
@@ -460,7 +461,7 @@ async fn handle_ask_user_key(
                     .send(TurnCommand::answer(
                         id,
                         McpServerElicitationRequestResponse {
-                            action: McpServerElicitationAction::Decline,
+                            action: McpServerElicitationAction::Cancel,
                             content: None,
                         },
                     ))

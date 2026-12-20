@@ -403,10 +403,7 @@ async fn handle_resume_session(
                                 Span::styled(detail, DIM),
                             ]),
                         );
-                        // Its stored mode (#590).
-                        if let Some(stored) = target.mode {
-                            *mode.0 = stored;
-                        }
+                        *mode.0 = crate::tui_context::mode_on_resume(*mode.0, target.mode);
                         // Its earlier turns, as they were drawn live.
                         crate::tui_context::show_earlier_turns(
                             client, &target.id, renderer, buffer,

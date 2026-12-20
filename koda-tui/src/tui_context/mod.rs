@@ -385,6 +385,16 @@ pub(crate) fn replay_turns(
     }
 }
 
+/// The mode a session goes on in when `/resume` or the picker switches to
+/// it: the TUI's, but one left in Plan opens in Plan, as in Claude Code. So
+/// resuming a session never leaves Plan by itself.
+pub(crate) fn mode_on_resume(current: TrustMode, left_in: Option<TrustMode>) -> TrustMode {
+    match left_in {
+        Some(TrustMode::Plan) => TrustMode::Plan,
+        _ => current,
+    }
+}
+
 /// Draw session `session_id`'s earlier turns, read with `session/read`, as
 /// `/resume` and the sessions picker switch to it; as Codex's picker
 /// replays the thread it opens.

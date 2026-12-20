@@ -2,6 +2,7 @@
 //! a session of their own (`/side`, `/review`) or report on one
 //! (`/feedback`, `/init`).
 
+use koda_state::session_store::SessionStore;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -170,13 +171,12 @@ async fn a_resumed_session_takes_commands_after_an_archive() {
     .await;
 }
 
-/// The picker takes on the mode a session was left in, as `/resume <id>`
-/// does: a Plan session stays in Plan, where its goal starts no turn.
+/// A session left in Plan is picked in Plan, as in Claude Code, and there its
+/// goal starts no turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_plan_session_picked_stays_in_plan() {
     use koda_state::db::goals::GoalStatus;
-    use koda_state::session_store::SessionStore;
     let tui = TestTui::start(vec![text("All done."); 3]).await;
     let (driver, bravo) = one_turn(tui, "bravo session words").await;
     let db = driver.db().await;
@@ -204,6 +204,41 @@ async fn a_plan_session_picked_stays_in_plan() {
     .await;
     let mode = db.get_session_mode(&bravo).await.unwrap();
     assert_eq!(mode.as_deref(), Some("plan"));
+}
+
+/// A session left in Auto goes on in the TUI's mode, as in Claude Code:
+/// resuming it, by id or from the picker, doesn't leave Plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn resuming_an_auto_session_stays_in_plan() {
+    for by_id in [true, false] {
+        let tui = TestTui::start(vec![text("All done."); 2]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let db = driver.db().await;
+        db.set_session_mode(&bravo, "auto").await.unwrap();
+        let tui = TestTui::start_again(driver, None).await;
+        tui.run(async |driver: Driver| {
+            driver.submit("/plan").await;
+            driver.wait_for_screen("PLAN").await;
+            if by_id {
+                driver.submit(&format!("/resume {bravo}")).await;
+            } else {
+                driver.submit("/resume").await;
+                driver.wait_for_screen("Sessions").await;
+                driver.press(KeyCode::Down);
+                driver.press(KeyCode::Enter);
+            }
+            driver.wait_for_screen("session resumed").await;
+            driver.submit_and_finish("carry on", "All done.").await;
+            let sent = driver.model_call(2).await;
+            assert!(sent.contains("bravo session words"), "{sent}");
+            assert!(sent.contains("Read-only session"), "{sent}");
+            driver
+        })
+        .await;
+        let mode = db.get_session_mode(&bravo).await.unwrap();
+        assert_eq!(mode.as_deref(), Some("plan"), "by id: {by_id}");
+    }
 }
 
 /// A side conversation goes back to the main session, not to another:
@@ -256,7 +291,9 @@ async fn a_refused_resume_stays_in_the_session() {
     ])
     .await;
     let (driver, bravo) = one_turn(tui, "bravo session words").await;
-    let held = driver.db().await.acquire_writer(&bravo).await.unwrap();
+    let db = driver.db().await;
+    db.set_session_mode(&bravo, "plan").await.unwrap();
+    let held = db.acquire_writer(&bravo).await.unwrap();
     let tui = TestTui::start_again(driver, None).await;
     tui.run(async |driver: Driver| {
         driver.submit_and_finish("main words", "All done.").await;
@@ -266,6 +303,7 @@ async fn a_refused_resume_stays_in_the_session() {
         let sent = driver.model_call(4).await;
         assert!(sent.contains("main words"), "{sent}");
         assert!(!sent.contains("bravo session words"), "{sent}");
+        assert!(!sent.contains("Read-only session"), "{sent}");
         driver.submit("/stop").await;
         driver.wait_for_screen("Stopped 1 background task.").await;
         driver

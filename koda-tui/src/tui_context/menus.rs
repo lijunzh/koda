@@ -958,10 +958,7 @@ impl TuiContext {
                 let target_id = item.id.clone();
                 let short = item.short_id.clone();
                 self.session.id = target_id.clone();
-                // Its stored mode, as `/resume <id>` takes it (#590).
-                if let Some(mode) = item.mode {
-                    self.mode = mode;
-                }
+                self.mode = super::mode_on_resume(self.mode, item.mode);
                 self.scroll_buffer.push(Line::from(vec![
                     Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
                     Span::raw("Resumed session "),

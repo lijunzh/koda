@@ -7,7 +7,7 @@
 //! field is one question; a
 //! choice or a yes/no shows numbered options. Enter on an empty answer takes
 //! the field's default, or skips a field that isn't required. URL mode is one
-//! step: visit the page, then Enter. Esc declines.
+//! step: visit the page, then Enter. Esc cancels.
 
 use koda_client::protocol::mcp::McpServerElicitationRequestParams;
 use koda_client::protocol::rpc::RequestId;

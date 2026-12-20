@@ -127,10 +127,10 @@ In the TUI the question dialog asks the form's fields one at a time, in
 the order of their names: type a value and press Enter. A choice or a yes/no
 shows numbered options; an empty answer takes the field's default or skips a
 field that isn't required. For a page, visit it and press Enter. `Esc`
-declines, and the tool goes on without your answer; a turn you stop cancels
-it. `koda exec` has nobody to ask, so it declines. Over the protocol the
-request is `mcpServer/elicitation/request` (Codex's name), answered with
-`accept` and the fields' values, `decline` or `cancel`.
+cancels it, as in Codex, and the tool goes on without your answer; stopping
+the turn cancels it too. `koda exec` has nobody to ask, so it declines. Over
+the protocol the request is `mcpServer/elicitation/request` (Codex's name),
+answered with `accept` and the fields' values, `decline` or `cancel`.
 
 ## Tool naming
 
