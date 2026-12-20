@@ -15,7 +15,7 @@
 //! See #209 for the refactoring plan.
 
 use crate::tui_context::TuiContext;
-pub use crate::tui_context::settings::Named;
+pub use crate::tui_context::settings::{Named, mode_config};
 
 use anyhow::Result;
 use ratatui::{

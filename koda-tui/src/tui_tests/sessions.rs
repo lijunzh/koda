@@ -413,6 +413,87 @@ async fn a_session_given_up_on_opens_again() {
     .await;
 }
 
+/// A mode chosen while the session was archived, which the host never heard,
+/// is the one it opens in again, with `/resume` or the next prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_mode_chosen_while_archived_holds_once_it_opens_again() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    for resumed in [true, false] {
+        let tui = TestTui::start(vec![text("All done."); 2]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let again = Some(crate::session_id::Resume::Id(bravo.clone()));
+        let tui = TestTui::start_again(driver, again).await;
+        let requests = tui.ctx.client.request_handle();
+        tui.run(async |driver: Driver| {
+            let archive = SessionArchiveParams {
+                session_id: bravo.clone(),
+                discard_worktree_changes: None,
+            };
+            requests.request::<SessionArchive>(archive).await.unwrap();
+            driver.wait_for_screen("This session was archived").await;
+            driver.key(crossterm::event::KeyEvent::new(
+                KeyCode::BackTab,
+                crossterm::event::KeyModifiers::SHIFT,
+            ));
+            driver.wait_for_screen("PLAN").await;
+            let unarchive = SessionUnarchiveParams {
+                session_id: bravo.clone(),
+            };
+            requests
+                .request::<SessionUnarchive>(unarchive)
+                .await
+                .unwrap();
+            if resumed {
+                driver.submit(&format!("/resume {bravo}")).await;
+                driver.wait_for_screen("Already in this session").await;
+            }
+            driver.submit_and_finish("carry on", "All done.").await;
+            let sent = driver.model_call(2).await;
+            assert!(sent.contains("Read-only session"), "{resumed}: {sent}");
+            assert!(driver.screen().contains("PLAN"), "{}", driver.screen());
+            driver
+        })
+        .await;
+    }
+}
+
+/// The mode `koda resume --mode` gives goes to the session picked from the
+/// list it opens, and to no later one: not after a pick that opened nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_flags_mode_goes_no_further_than_the_first_pick() {
+    use koda_client::protocol::state::TrustMode;
+    use koda_state::session_store::SessionStore;
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, bravo) = one_turn(tui, "bravo session words").await;
+    let db = driver.db().await;
+    db.set_session_mode(&bravo, "plan").await.unwrap();
+    let mut tui = TestTui::start_again(driver, None).await;
+    // As `koda resume --mode auto` starts.
+    tui.ctx.mode_on_pick = Some(TrustMode::Auto);
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume").await;
+        driver.wait_for_screen("Sessions").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Already in this session").await;
+        driver.submit("/resume").await;
+        driver.wait_for_screen("bravo session words").await;
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("session resumed").await;
+        driver.wait_for_screen("PLAN").await;
+        driver.submit("/fork").await;
+        driver.wait_for_screen("Forked into").await;
+        driver.submit_and_finish("carry on", "All done.").await;
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("Read-only session"), "{sent}");
+        driver
+    })
+    .await;
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.

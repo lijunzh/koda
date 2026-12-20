@@ -1294,11 +1294,22 @@ async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
         (&["resume", "--mode", "plan"][..], "PLAN"),
         (&["resume"], "PLAN"),
         (&["resume", "--mode", "auto"], "AUTO"),
+        (&["fork", "--mode", "plan"], "PLAN"),
     ] {
-        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "Sessions");
+        let fork = args[0] == "fork";
+        let title = if fork {
+            "Fork which session?"
+        } else {
+            "Sessions"
+        };
+        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, title);
         highlight(&mut tui, "delta topic");
         tui.type_text("\r");
-        tui.wait_for_screen("session resumed");
+        tui.wait_for_screen(if fork {
+            "Forked into"
+        } else {
+            "session resumed"
+        });
         tui.wait_for_screen(mode);
         quit_and_read_session_id(&mut tui);
     }

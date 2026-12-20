@@ -152,6 +152,13 @@ pub async fn run_headless(
     // message, and the run follows the goal's turns until it's no longer
     // active, as `claude -p "/goal …"` runs the loop to completion.
     let goal = goal_objective(&run.prompt);
+    // Koda starts no turn on a goal in Plan, so the run would wait forever.
+    if goal.is_some() && opened.mode == Some(koda_config::TrustMode::Plan) {
+        client.shutdown().await;
+        anyhow::bail!(
+            "A goal doesn't run in Plan mode: add `--mode auto`, or send a plain prompt."
+        );
+    }
     let first_turn = match goal {
         Some(objective) => {
             set_goal(&client, &session_id, objective).await?;
@@ -243,6 +250,7 @@ async fn open_session(
                     // Without one, the server opens the copy in the
                     // source's folder, as Codex's `thread/fork` does.
                     cwd: fork_cwd.map(|cwd| cwd.display().to_string()),
+                    config: koda_tui::tui_app::mode_config(run.named.mode),
                     ..Default::default()
                 })
                 .await?
@@ -250,7 +258,8 @@ async fn open_session(
         }
         // `koda exec resume`, Codex's `thread/resume`: given flags win;
         // without them the session keeps its own model, and always its
-        // provider.
+        // provider. The mode goes with the request, so it holds before a
+        // goal or a background agent of the session goes on.
         (_, Some(session_id)) => {
             client
                 .request::<methods::SessionResume>(SessionResumeParams {
@@ -258,6 +267,7 @@ async fn open_session(
                     base_url: run.named.base_url.clone(),
                     model: run.named.model.clone(),
                     approval_policy: Some(ApprovalPolicy::Never),
+                    config: koda_tui::tui_app::mode_config(run.named.mode),
                     ..Default::default()
                 })
                 .await?
@@ -295,7 +305,7 @@ async fn start_turn(
                 .chain(attached)
                 .collect(),
             client_user_message_id: None,
-            mode: run.named.mode,
+            mode: None,
             output_schema: run.output_schema.clone(),
         })
         .await?

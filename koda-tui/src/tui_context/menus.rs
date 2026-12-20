@@ -419,12 +419,14 @@ impl TuiContext {
                 ));
             }
             Ok(_) => {
+                self.mode_on_pick = None;
                 self.scroll_buffer.push(Line::styled(
                     "  No other sessions found.",
                     Style::default().fg(Color::DarkGray),
                 ));
             }
             Err(e) => {
+                self.mode_on_pick = None;
                 self.scroll_buffer.push(Line::styled(
                     format!("  \u{2717} Error: {e}"),
                     Style::default().fg(Color::Red),
@@ -826,13 +828,15 @@ impl TuiContext {
                 let picked = picker.dropdown.selected_item().map(|item| item.id.clone());
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;
+                let mode = self.mode_on_pick.take();
                 if let Some(source) = picked {
-                    self.fork_from(&source, true).await;
+                    self.fork_from(&source, true, mode).await;
                 }
                 return;
             }
             MenuContent::Session(_) => {
-                self.select_session_item().await;
+                let mode = self.mode_on_pick.take();
+                self.select_session_item(mode).await;
             }
             MenuContent::ProviderModels(dd, provider) => {
                 if let Some(item) = dd.selected_item() {
@@ -921,7 +925,8 @@ impl TuiContext {
     }
 
     /// Enter in the `/resume` picker: restore an archived session if need be, then switch to it.
-    async fn select_session_item(&mut self) {
+    /// `mode` is the one it opens in, if not its own.
+    async fn select_session_item(&mut self, mode: Option<TrustMode>) {
         let MenuContent::Session(picker) = &self.menu else {
             return;
         };
@@ -949,7 +954,7 @@ impl TuiContext {
                 }
             }
             if item.is_current {
-                self.archived_in.clear();
+                self.reopen_archived = true;
                 self.scroll_buffer.push(Line::styled(
                     "  Already in this session.",
                     Style::default().fg(Color::DarkGray),
@@ -958,6 +963,7 @@ impl TuiContext {
                 let target_id = item.id.clone();
                 let short = item.short_id.clone();
                 self.session.id = target_id.clone();
+                self.resume_in = mode;
                 self.scroll_buffer.push(Line::from(vec![
                     Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
                     Span::raw("Resumed session "),

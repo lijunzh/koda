@@ -34,6 +34,9 @@ pub(crate) struct ModelChoice {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// Whether the request's `config` names the mode, which a resumed
+    /// session or a fork then opens in instead of its own.
+    pub mode_named: bool,
 }
 
 /// The provider `id` names, by its own id (`lm-studio`, as
@@ -512,6 +515,7 @@ mod tests {
             provider: provider.map(str::to_string),
             base_url: base_url.map(str::to_string),
             model: model.map(str::to_string),
+            mode_named: false,
         }
     }
 

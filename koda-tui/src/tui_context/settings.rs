@@ -270,6 +270,14 @@ pub struct Named {
     pub mode: Option<koda_client::protocol::state::TrustMode>,
 }
 
+/// The `config` of a request that resumes or forks a session, for the mode
+/// the flags gave: it wins over the session's own there.
+pub fn mode_config(
+    mode: Option<koda_client::protocol::state::TrustMode>,
+) -> Option<std::collections::BTreeMap<String, serde_json::Value>> {
+    mode.map(|mode| [("mode".to_string(), serde_json::json!(mode))].into())
+}
+
 /// Save the session's provider and model as the choice a new session
 /// starts from (`config/batchWrite` into config.toml); the model by the
 /// alias it follows, when the host says it follows one, so it follows its

@@ -62,14 +62,17 @@ optional name to show people.
 `--provider`, `--base-url` or `--resume`. `-c` and the other config flags set
 what new sessions start from, as for `koda`. An earlier session is opened
 with `session/resume` and its `sessionId`, as Codex's `thread/resume`; it
-takes the same fields, and keeps its own provider, and its reasoning effort
-unless it names another model; a fork keeps them too. Without a `cwd` it opens in
+takes the same fields, and keeps its own provider, its reasoning effort
+unless it names another model, and its mode unless `config` names one; a fork
+keeps them too. Without a `cwd` it opens in
 the folder it was started in, as Codex's does.
 
 `session/start` also takes the session's folder and its own config, as
 Codex's `thread/start` does: `cwd`, an absolute path to an existing folder
 (the server's own when left out), and `config`, a map of dotted keys to
-values, as `-c` sets them for that session only (`{"mode": "plan"}`). A key
+values, as `-c` sets them for that session only (`{"mode": "plan"}`).
+`session/resume` takes it too; one that joins a session already open ignores
+what it names, as Codex does for a running thread. A key
 Koda doesn't know, or a folder that isn't one, is refused. So one shared
 server serves every project. `session/fork` takes both for the copy, which
 belongs to its `cwd`. Without one the copy opens in the source's folder, as
@@ -818,8 +821,7 @@ app (the desktop app included) follows the same rule:
   the mode its calls ran in, never wider, and follows a later switch of the
   session to a stricter mode as any background agent does. One whose
   session now opens in a stricter mode than the agent ran in (Plan, where
-  the agent ran in Auto: the session never chose a mode and the default
-  changed, or a client opened it in Plan) isn't continued, as Codex won't
+  the agent ran in Auto: a client opened it in Plan) isn't continued, as Codex won't
   continue a turn under a changed permission profile; the model is told, as
   of a finished agent, and `SendMessage` to its id continues it in the
   session's mode. Background commands can't move between processes:

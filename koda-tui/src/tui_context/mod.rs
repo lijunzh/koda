@@ -163,8 +163,15 @@ pub(crate) struct TuiContext {
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
     /// The mode the flags gave for the session picked from the list
-    /// `koda resume` or `koda fork` opens, instead of its own.
+    /// `koda resume` or `koda fork` opens, instead of its own. The list's
+    /// first answer, whatever it is, takes it.
     pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
+    /// The mode the session `/resume` or the list chose opens in, instead
+    /// of its own: taken as the TUI opens it.
+    pub(crate) resume_in: Option<koda_client::protocol::state::TrustMode>,
+    /// The session in `archived_in` was asked for again: opened at once,
+    /// not with the next prompt.
+    pub(crate) reopen_archived: bool,
     /// The side conversation the TUI is in (`/side`), with the main
     /// session it left.
     pub(crate) side: Option<side::SideState>,
@@ -262,6 +269,7 @@ pub(crate) async fn open_host_session(
                 base_url: named.base_url.clone(),
                 model: named.model.clone(),
                 cwd,
+                config: settings::mode_config(named.mode),
                 ..Default::default()
             })
             .await
@@ -332,6 +340,7 @@ pub(crate) async fn fork_host_session(
             // This client's folder: on the shared server, the server's own
             // is another's. The run's `-c` values keep a run in-process.
             cwd: Some(client.project_root().display().to_string()),
+            config: settings::mode_config(named.mode),
             ..Default::default()
         })
         .await
@@ -624,22 +633,8 @@ async fn start_host_session(
     // choice, a resumed session's own, or the flags, with the mode after
     // the host's rule (Auto needs the sandbox). The TUI mirrors it; a
     // turn running there changes nothing about it.
-    let mut session_settings = *session_settings
+    let session_settings = *session_settings
         .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the session runs with"))?;
-    // A resumed session keeps its own mode, unless the flags name one.
-    if let Some(mode) = named.mode.filter(|mode| *mode != session_settings.mode) {
-        client
-            .request::<koda_client::protocol::methods::SessionSettingsUpdate>(
-                koda_client::protocol::session::SessionSettingsUpdateParams {
-                    session_id: session.id.clone(),
-                    mode: Some(mode),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("couldn't set the session's mode: {e}"))?;
-        session_settings.mode = mode;
-    }
     // On the shared server, a turn may be running in it: followed first.
     let follow_first = earlier_turns
         .last()
@@ -854,6 +849,8 @@ impl TuiContext {
             archived_in: String::new(),
             fork_on_pick: false,
             mode_on_pick: None,
+            resume_in: None,
+            reopen_archived: false,
             side: None,
             archived: false,
             side_from_turn: None,
@@ -1309,7 +1306,7 @@ impl TuiContext {
         if let Some(id) = input.strip_prefix("/resume ")
             && self.archived_in.starts_with(id.trim())
         {
-            self.archived_in.clear();
+            self.reopen_archived = true;
         }
         if let Some(outcome) = self.dispatch_session_slash(input).await {
             return outcome;

@@ -2458,8 +2458,7 @@ async fn a_background_agent_cut_off_by_an_update_goes_on_in_the_new_server() {
 /// An agent that ran in another mode than its session opens in now isn't
 /// continued, as Codex's recovery won't run an interrupted turn under a
 /// changed permission profile; the model is told instead, as of a finished
-/// agent. Here the session was switched to Plan before it opens again, as
-/// `koda exec resume --mode plan` does.
+/// agent. Here the session's stored mode changed to Plan meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_background_agent_whose_mode_changed_is_not_continued() {
     let dir = tempfile::tempdir().unwrap();

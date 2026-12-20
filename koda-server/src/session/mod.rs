@@ -627,10 +627,14 @@ async fn resume_stored(
         choice.base_url = choice.base_url.take().or(stored.base_url);
         choice.model = choice.model.take().or(stored.model);
     }
-    if let Some(saved) = stored
-        .mode
-        .as_deref()
-        .and_then(koda_core::trust::TrustMode::parse)
+    // The session's own mode, unless the request's `config` names one, as
+    // Codex restores a thread's permissions unless `thread/resume` overrides
+    // them. Known here, before its goal or its background agents go on.
+    if !choice.mode_named
+        && let Some(saved) = stored
+            .mode
+            .as_deref()
+            .and_then(koda_core::trust::TrustMode::parse)
     {
         *mode = saved;
     }
