@@ -181,7 +181,7 @@ impl TuiContext {
                 } else {
                     self.session.id = self.archived_in.clone();
                 }
-                self.mode = self.settings.mode;
+                self.mode_on_pick = None;
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,
@@ -199,6 +199,12 @@ impl TuiContext {
         if self.session.id == self.host_session {
             return Ok(None);
         }
+        // A session archived while the TUI was in it and unarchived since
+        // opens again in a mode chosen here meanwhile, which never reached
+        // the host.
+        let chosen = self.host_session.is_empty()
+            && self.archived_in == self.session.id
+            && self.mode != self.settings.mode;
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,
@@ -219,7 +225,13 @@ impl TuiContext {
         }
         self.session = opened;
         self.mcp_stale = true;
-        // The resumed session's own model, and the TUI's mode for it.
+        // The resumed session's own model and mode, as in Codex: another
+        // window may have it open, or it may be at work.
+        if let Some(mode) = self.mode_on_pick.take() {
+            self.mode = mode;
+        } else if let Some(settings) = settings.as_ref().filter(|_| !chosen) {
+            self.mode = settings.mode;
+        }
         self.opened(settings).await;
         Ok(turns
             .last()

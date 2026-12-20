@@ -1268,6 +1268,42 @@ async fn koda_resume_opens_the_list_or_the_last_session() {
     tui.wait_for_screen("All done.");
 }
 
+/// `--mode` on a resume wins over the session's own mode, for a session
+/// named and for one picked from the list; without it the session keeps its
+/// own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
+    let server = scripted_model(vec![]).await;
+    let home = home();
+    let mut tui = Tui::start_with_model(home.path(), &server.url());
+    tui.submit("delta topic please");
+    tui.wait_for_screen("All done.");
+    quit_and_read_session_id(&mut tui);
+
+    for (args, mode) in [
+        (&["resume", "--last", "--mode", "plan"][..], "PLAN"),
+        (&["resume", "--last"], "PLAN"),
+        (&["resume", "--last", "--mode", "auto"], "AUTO"),
+    ] {
+        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "session resumed");
+        tui.wait_for_screen(mode);
+        quit_and_read_session_id(&mut tui);
+    }
+
+    for (args, mode) in [
+        (&["resume", "--mode", "plan"][..], "PLAN"),
+        (&["resume"], "PLAN"),
+        (&["resume", "--mode", "auto"], "AUTO"),
+    ] {
+        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "Sessions");
+        highlight(&mut tui, "delta topic");
+        tui.type_text("\r");
+        tui.wait_for_screen("session resumed");
+        tui.wait_for_screen(mode);
+        quit_and_read_session_id(&mut tui);
+    }
+}
+
 /// `koda -i FILE "prompt"` sends the image with the prompt, as `codex -i`
 /// does, marked `[Image #1]` in the message.
 #[tokio::test(flavor = "multi_thread")]
@@ -2411,6 +2447,51 @@ async fn resuming_a_session_with_a_running_turn_follows_it() {
             |screen| screen.contains("All done.") && !screen.contains(BUSY_PROMPT),
             "finish the turn",
         );
+    }
+    for mut tui in [first, second] {
+        tui.type_text("/exit\r");
+        assert!(tui.exits());
+    }
+}
+
+/// A session at work in another window keeps its mode when `/resume` looks in
+/// on it from Plan, as in Codex. Only the shared server can have a session's
+/// turn running when a TUI opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn resuming_a_session_at_work_keeps_its_mode() {
+    let wait = (
+        "Bash",
+        json!({"command": "while [ ! -e go ]; do sleep 0.05; done"}),
+    );
+    let server = scripted_model(vec![tool_calls(&[wait])]).await;
+    let home = home();
+    let _stop = StopServer(home.path());
+
+    let mut first = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
+    first.submit("keep going");
+    wait_for_model_call(&server, 1).await;
+    first.wait_for_screen(BUSY_PROMPT);
+    let session = {
+        use koda_state::session_store::SessionStore;
+        let project = std::fs::canonicalize(home.path()).unwrap();
+        let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
+            .await
+            .unwrap();
+        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+    };
+
+    let mut second = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
+    second.submit("/plan");
+    second.wait_for_screen("PLAN");
+    second.submit(&format!("/resume {session}"));
+    second.wait_for_screen("AUTO");
+    std::fs::write(home.path().join("go"), "").unwrap();
+    for tui in [&first, &second] {
+        tui.wait_for_screen_that(
+            |screen| screen.contains("All done.") && !screen.contains(BUSY_PROMPT),
+            "finish the turn",
+        );
+        assert!(tui.screen().contains("AUTO"), "{}", tui.screen());
     }
     for mut tui in [first, second] {
         tui.type_text("/exit\r");

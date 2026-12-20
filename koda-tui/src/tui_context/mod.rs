@@ -162,6 +162,9 @@ pub(crate) struct TuiContext {
     /// The sessions picker forks the session picked rather than resuming
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
+    /// The mode the flags gave for the session picked from the list
+    /// `koda resume` or `koda fork` opens, instead of its own.
+    pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
     /// The side conversation the TUI is in (`/side`), with the main
     /// session it left.
     pub(crate) side: Option<side::SideState>,
@@ -621,8 +624,22 @@ async fn start_host_session(
     // choice, a resumed session's own, or the flags, with the mode after
     // the host's rule (Auto needs the sandbox). The TUI mirrors it; a
     // turn running there changes nothing about it.
-    let session_settings = *session_settings
+    let mut session_settings = *session_settings
         .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the session runs with"))?;
+    // A resumed session keeps its own mode, unless the flags name one.
+    if let Some(mode) = named.mode.filter(|mode| *mode != session_settings.mode) {
+        client
+            .request::<koda_client::protocol::methods::SessionSettingsUpdate>(
+                koda_client::protocol::session::SessionSettingsUpdateParams {
+                    session_id: session.id.clone(),
+                    mode: Some(mode),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("couldn't set the session's mode: {e}"))?;
+        session_settings.mode = mode;
+    }
     // On the shared server, a turn may be running in it: followed first.
     let follow_first = earlier_turns
         .last()
@@ -836,6 +853,7 @@ impl TuiContext {
             host_session: session.id.clone(),
             archived_in: String::new(),
             fork_on_pick: false,
+            mode_on_pick: None,
             side: None,
             archived: false,
             side_from_turn: None,
@@ -1304,7 +1322,6 @@ impl TuiContext {
             &mut self.scroll_buffer,
             input,
             &mut self.session,
-            (&mut self.mode, &self.sandbox),
             &mut self.renderer,
             &self.project_root,
             &mut self.pending_command,

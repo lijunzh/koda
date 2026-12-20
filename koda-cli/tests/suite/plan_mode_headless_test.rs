@@ -144,3 +144,61 @@ async fn plan_runs_reads_and_refuses_the_rest() {
         "expected two refusals: {after}"
     );
 }
+
+/// A resumed session goes on in its own mode, stored from its first run, and
+/// `--mode` or `-c mode=` wins over it: a run asked to be read-only is, in a
+/// session that could write until then, and stays so for the next resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_keeps_its_mode_unless_the_flags_name_one() {
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |_| final_text())
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let exec = async |args: &[&str]| {
+        let output = tokio::time::timeout(
+            Duration::from_secs(120),
+            tokio::process::Command::new(koda_bin())
+                .arg("exec")
+                .args(args)
+                .args(["--provider", "lmstudio", "--model", "stub"])
+                .args(["--base-url", &server.url()])
+                .arg("--project-root")
+                .arg(&project)
+                .env("XDG_CONFIG_HOME", tmp.path())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("koda hung")
+        .expect("failed to run koda");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "stderr: {stderr}");
+        let calls = server.received_requests().await;
+        let last = calls
+            .iter()
+            .rfind(|r| r.url.path().ends_with("/chat/completions"));
+        // The notes stay in the history, so the last one says the mode.
+        let sent = String::from_utf8_lossy(&last.unwrap().body).into_owned();
+        sent.rfind("Read-only session") > sent.rfind("## Plan mode ended")
+    };
+
+    assert!(!exec(&["Change it"]).await, "a new session runs in Auto");
+    let resume = ["resume", "--last"];
+    assert!(exec(&[&resume[..], &["--mode", "plan", "Look"]].concat()).await);
+    assert!(
+        exec(&[&resume[..], &["Look again"]].concat()).await,
+        "the session is in Plan from then on"
+    );
+    assert!(!exec(&[&resume[..], &["-c", "mode=auto", "Change it"]].concat()).await);
+    assert!(
+        exec(&["--mode", "plan", "Only look"]).await,
+        "a new session in Plan"
+    );
+    assert!(
+        exec(&[&resume[..], &["Look again"]].concat()).await,
+        "one started in Plan is resumed in it"
+    );
+}

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--mode` works on a resume.** `koda exec resume <id> --mode plan` ignored the flag for a session whose mode had ever been switched, so a run asked to be read-only could write. The flag, or `-c mode=`, now wins over the session's own mode there, in `koda resume`, and in their forks, and the session stays in it.
+- **A resumed session keeps its own mode, as in Codex.** The mode was stored only once it was switched: a session started in Plan by a flag or the config file opened in Auto, and one never switched took the mode of the window that resumed it, so looking in from Plan on a session at work in another window switched it to Plan there too. It is now stored from the start, and the TUI takes it from the session it opens.
+
 ## [0.9.3] - 2026-12-19
 
 ### Fixed

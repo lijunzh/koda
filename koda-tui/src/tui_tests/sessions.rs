@@ -206,6 +206,37 @@ async fn a_plan_session_picked_stays_in_plan() {
     assert_eq!(mode.as_deref(), Some("plan"));
 }
 
+/// A resumed session goes on in its own mode, as in Codex, not the TUI's: by
+/// id and from the picker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_goes_on_in_its_own_mode() {
+    for by_id in [true, false] {
+        let tui = TestTui::start(vec![text("All done."); 2]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let tui = TestTui::start_again(driver, None).await;
+        tui.run(async |driver: Driver| {
+            driver.submit("/plan").await;
+            driver.wait_for_screen("PLAN").await;
+            if by_id {
+                driver.submit(&format!("/resume {bravo}")).await;
+            } else {
+                driver.submit("/resume").await;
+                driver.wait_for_screen("Sessions").await;
+                driver.press(KeyCode::Down);
+                driver.press(KeyCode::Enter);
+            }
+            driver.wait_for_screen("AUTO").await;
+            driver.submit_and_finish("carry on", "All done.").await;
+            let sent = driver.model_call(2).await;
+            assert!(sent.contains("bravo session words"), "{sent}");
+            assert!(!sent.contains("Read-only session"), "{sent}");
+            driver
+        })
+        .await;
+    }
+}
+
 /// A side conversation goes back to the main session, not to another:
 /// the commands that switch sessions are refused there, as in Codex. Going back
 /// deletes the side's own fork and no other session.

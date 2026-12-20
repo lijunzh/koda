@@ -87,6 +87,9 @@ pub struct Named {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// The mode `--mode` or `-c mode=` gave, which a resumed session goes
+    /// on in instead of its own.
+    pub mode: Option<koda_config::TrustMode>,
 }
 
 /// Run a single prompt and exit. `resume` is an earlier session's id, or
@@ -292,7 +295,7 @@ async fn start_turn(
                 .chain(attached)
                 .collect(),
             client_user_message_id: None,
-            mode: None,
+            mode: run.named.mode,
             output_schema: run.output_schema.clone(),
         })
         .await?

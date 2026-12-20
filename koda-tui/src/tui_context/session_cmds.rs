@@ -67,6 +67,7 @@ impl TuiContext {
                     .clone()
                     .unwrap_or_else(|| self.settings.model.clone()),
             ),
+            mode: None,
         };
         let opened = super::open_host_session(&self.client, None, &named).await;
         let (opened, _, settings) = match opened {
@@ -144,7 +145,7 @@ impl TuiContext {
             id: forked.id.clone(),
             instruction_sources: forked.instruction_sources.clone().unwrap_or_default(),
         };
-        if let Some(mode) = forked.mode {
+        if let Some(mode) = self.mode_on_pick.take().or(forked.mode) {
             self.mode = mode;
         }
         self.mcp_stale = true;

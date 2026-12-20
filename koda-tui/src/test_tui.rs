@@ -117,6 +117,7 @@ impl TestTui {
             provider: Some("lmstudio".to_string()),
             base_url: Some(server.url()),
             model: Some("stub-model".to_string()),
+            mode: None,
         };
         // Canonical, as `koda` hands it over (`/var` is `/private/var` on
         // macOS): sessions are listed by the root they were stored under.

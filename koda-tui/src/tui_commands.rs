@@ -12,7 +12,6 @@ use crate::mouse_select::copy_to_clipboard;
 use crate::scroll_buffer::ScrollBuffer;
 use crate::tui_output;
 use crate::tui_render::TuiRenderer;
-use koda_client::protocol::state::{SandboxState, TrustMode};
 
 use crate::tui_context::TuiSession;
 use ratatui::text::{Line, Span};
@@ -42,7 +41,6 @@ pub async fn handle_slash_command(
     buffer: &mut ScrollBuffer,
     input: &str,
     session: &mut TuiSession,
-    mode: (&mut TrustMode, &SandboxState),
     renderer: &mut TuiRenderer,
     project_root: &std::path::Path,
     pending_command: &mut Option<String>,
@@ -162,13 +160,13 @@ pub async fn handle_slash_command(
                 }
                 Some(sub) if sub.starts_with("resume ") => {
                     let id = sub.strip_prefix("resume ").unwrap().trim().to_string();
-                    handle_resume_session(buffer, session, client, &id, mode, renderer).await;
+                    handle_resume_session(buffer, session, client, &id, renderer).await;
                 }
                 // Bare ID shorthand: /resume <hex-id>
                 Some(id)
                     if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') =>
                 {
-                    handle_resume_session(buffer, session, client, id, mode, renderer).await;
+                    handle_resume_session(buffer, session, client, id, renderer).await;
                 }
                 _ => {} // no-op: session list is opened by the TUI context
             }
@@ -365,7 +363,6 @@ async fn handle_resume_session(
     session: &mut TuiSession,
     client: &koda_client::InProcessClient,
     id: &str,
-    mode: (&mut TrustMode, &SandboxState),
     renderer: &mut TuiRenderer,
 ) {
     use tui_output::GREEN;
@@ -403,10 +400,6 @@ async fn handle_resume_session(
                                 Span::styled(detail, DIM),
                             ]),
                         );
-                        // Its stored mode (#590).
-                        if let Some(stored) = target.mode {
-                            *mode.0 = stored;
-                        }
                         // Its earlier turns, as they were drawn live.
                         crate::tui_context::show_earlier_turns(
                             client, &target.id, renderer, buffer,

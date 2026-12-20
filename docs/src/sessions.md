@@ -79,6 +79,11 @@ happened to a refused or blocked call, and how long each turn worked. A
 interrupted; type `continue` to pick it up. `koda resume`, `koda -s`,
 `/resume` and the sessions picker all show them.
 
+It goes on in its own mode, Auto or Plan, as in Codex, whatever mode you were
+in: another window may have it open, or it may be at work. `--mode` on
+`koda resume`, `koda fork`, `koda exec resume` or `koda exec fork` puts it in
+that mode from then on.
+
 Sessions stored before 0.6.5 are rebuilt from their messages, so they show
 less: no reasoning, and no time on a sub-agent's summary.
 

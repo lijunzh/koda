@@ -86,7 +86,8 @@ impl TuiContext {
 
     /// A session the TUI has just switched to: mirror what its start,
     /// resume or fork answer says it runs with, and give it the TUI's mode
-    /// if it runs in another, which the host checks against its rules.
+    /// if it runs in another, as after `/new`. A resumed session's mode is
+    /// the TUI's by then (`sync_host_session`).
     pub(crate) async fn opened(&mut self, settings: Option<Box<SessionSettings>>) {
         let mode = self.mode;
         match settings {
@@ -264,6 +265,9 @@ pub struct Named {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// For a resumed session or a fork, which otherwise goes on in its own
+    /// mode; the host gives a new one the same from the flags.
+    pub mode: Option<koda_client::protocol::state::TrustMode>,
 }
 
 /// Save the session's provider and model as the choice a new session

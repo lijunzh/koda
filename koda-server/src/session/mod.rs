@@ -351,8 +351,17 @@ pub(crate) async fn open(
 
     let (probe, notice) = probe_window(&mut config).await;
 
-    let (id, writer) =
-        claim_session(&db, resume, writer, &config, &project_root, &origin, alias).await?;
+    let (id, writer) = claim_session(
+        &db,
+        resume,
+        writer,
+        &config,
+        mode,
+        &project_root,
+        &origin,
+        alias,
+    )
+    .await?;
 
     // Every session's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
@@ -671,12 +680,14 @@ async fn apply_choice(
 }
 
 /// The session's id (the stored one, or a new one) and its writer lock,
-/// with the model it runs on recorded.
+/// with the model and the mode it runs in recorded.
+#[allow(clippy::too_many_arguments)]
 async fn claim_session(
     db: &Database,
     resume: Option<String>,
     writer: Option<koda_state::writer_lock::WriterLockGuard>,
     config: &KodaConfig,
+    mode: koda_core::trust::TrustMode,
     project_root: &std::path::Path,
     origin: &koda_state::session_store::SessionOrigin,
     alias: Option<&str>,
@@ -706,6 +717,10 @@ async fn claim_session(
     )
     .await
     .map_err(|e| internal(format!("couldn't record the session's model: {e:#}")))?;
+    // Resuming it goes on in its mode, whatever new sessions start in then.
+    db.set_session_mode(&id, mode.as_str())
+        .await
+        .map_err(|e| internal(format!("couldn't record the session's mode: {e:#}")))?;
     store_effort(db, &id, config).await?;
     Ok((id, writer))
 }
@@ -1588,9 +1603,17 @@ impl SessionTask {
             let mode = core_mode(mode);
             // Said like any other change of settings: another client of
             // the session shows its mode too.
-            let changed = mode != self.session.mode();
-            self.session.set_mode(mode);
-            if changed {
+            if mode != self.session.mode() {
+                use koda_state::session_store::SessionStore;
+                let stored = self
+                    .session
+                    .db
+                    .set_session_mode(&self.session.id, mode.as_str());
+                if let Err(e) = stored.await {
+                    let _ = reply.send(Err(internal(format!("couldn't record the mode: {e:#}"))));
+                    return Next::Idle;
+                }
+                self.session.set_mode(mode);
                 self.report_settings();
             }
         }
