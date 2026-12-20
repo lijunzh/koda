@@ -234,9 +234,11 @@ impl TuiContext {
         self.archived_in.clear();
         self.reopen_archived = false;
         // The resumed session's own model and mode, as in Codex: another
-        // window may have it open, or it may be at work.
-        if let Some(settings) = &settings {
-            self.mode = settings.mode;
+        // window may have it open, or it may be at work. A mode asked for
+        // holds: a session another window opened first is joined in its own,
+        // and sent this one.
+        if let Some(mode) = mode.or(settings.as_ref().map(|settings| settings.mode)) {
+            self.mode = mode;
         }
         self.opened(settings).await;
         Ok(turns

@@ -351,17 +351,8 @@ pub(crate) async fn open(
 
     let (probe, notice) = probe_window(&mut config).await;
 
-    let (id, writer) = claim_session(
-        &db,
-        resume,
-        writer,
-        &config,
-        mode,
-        &project_root,
-        &origin,
-        alias,
-    )
-    .await?;
+    let (id, writer) =
+        claim_session(&db, resume, writer, &config, &project_root, &origin, alias).await?;
 
     // Every session's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
@@ -374,6 +365,18 @@ pub(crate) async fn open(
     session.title_set = resumed;
 
     let mcp = start_mcp(&mut session, &context_file, &events, &id, resumed).await?;
+
+    // Resuming it goes on in this mode, whatever new sessions start in then.
+    // Stored once nothing can refuse the session any more: one that didn't
+    // open keeps the mode it had.
+    {
+        use koda_state::session_store::SessionStore;
+        session
+            .db
+            .set_session_mode(&id, mode.as_str())
+            .await
+            .map_err(|e| internal(format!("couldn't record the session's mode: {e:#}")))?;
+    }
 
     let stored = stored_session(&session, &id).await?;
     mark_idle(&statuses, &id);
@@ -684,14 +687,12 @@ async fn apply_choice(
 }
 
 /// The session's id (the stored one, or a new one) and its writer lock,
-/// with the model and the mode it runs in recorded.
-#[allow(clippy::too_many_arguments)]
+/// with the model it runs on recorded.
 async fn claim_session(
     db: &Database,
     resume: Option<String>,
     writer: Option<koda_state::writer_lock::WriterLockGuard>,
     config: &KodaConfig,
-    mode: koda_core::trust::TrustMode,
     project_root: &std::path::Path,
     origin: &koda_state::session_store::SessionOrigin,
     alias: Option<&str>,
@@ -721,10 +722,6 @@ async fn claim_session(
     )
     .await
     .map_err(|e| internal(format!("couldn't record the session's model: {e:#}")))?;
-    // Resuming it goes on in its mode, whatever new sessions start in then.
-    db.set_session_mode(&id, mode.as_str())
-        .await
-        .map_err(|e| internal(format!("couldn't record the session's mode: {e:#}")))?;
     store_effort(db, &id, config).await?;
     Ok((id, writer))
 }

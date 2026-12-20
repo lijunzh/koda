@@ -402,6 +402,11 @@ impl TuiContext {
     /// it, which the host answers a moment later
     /// ([`Self::show_found_sessions`]).
     pub(crate) async fn open_session_picker(&mut self) {
+        // Back from the archived list, the mode that one had.
+        let open_in = self.mode_on_pick.take().or(match &self.menu {
+            MenuContent::Session(picker) => picker.open_in,
+            _ => None,
+        });
         match crate::tui_commands::list_sessions(&self.client, 10).await {
             Ok(sessions) if !sessions.is_empty() => {
                 let items = sessions
@@ -415,18 +420,16 @@ impl TuiContext {
                 };
                 self.session_search.clear();
                 self.menu = MenuContent::Session(crate::widgets::session_menu::SessionPicker::new(
-                    items, title,
+                    items, title, open_in,
                 ));
             }
             Ok(_) => {
-                self.mode_on_pick = None;
                 self.scroll_buffer.push(Line::styled(
                     "  No other sessions found.",
                     Style::default().fg(Color::DarkGray),
                 ));
             }
             Err(e) => {
-                self.mode_on_pick = None;
                 self.scroll_buffer.push(Line::styled(
                     format!("  \u{2717} Error: {e}"),
                     Style::default().fg(Color::Red),
@@ -445,6 +448,7 @@ impl TuiContext {
             self.open_session_picker().await;
             return;
         }
+        let open_in = picker.open_in;
         match crate::tui_commands::list_project_sessions(&self.client, 50, true).await {
             Ok(sessions) => {
                 let items = sessions
@@ -453,7 +457,7 @@ impl TuiContext {
                     .collect();
                 self.session_search.clear();
                 self.menu = MenuContent::Session(
-                    crate::widgets::session_menu::SessionPicker::archived(items),
+                    crate::widgets::session_menu::SessionPicker::archived(items, open_in),
                 );
             }
             Err(e) => crate::tui_output::err_msg(
@@ -723,7 +727,6 @@ impl TuiContext {
             KeyCode::Esc => {
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;
-                self.mode_on_pick = None;
                 if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
                     self.prompt_mode = PromptMode::Chat;
                     self.provider_wizard = None;
@@ -826,17 +829,16 @@ impl TuiContext {
             }
             MenuContent::Session(picker) if self.fork_on_pick => {
                 let picked = picker.dropdown.selected_item().map(|item| item.id.clone());
+                let mode = picker.open_in;
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;
-                let mode = self.mode_on_pick.take();
                 if let Some(source) = picked {
                     self.fork_from(&source, true, mode).await;
                 }
                 return;
             }
             MenuContent::Session(_) => {
-                let mode = self.mode_on_pick.take();
-                self.select_session_item(mode).await;
+                self.select_session_item().await;
             }
             MenuContent::ProviderModels(dd, provider) => {
                 if let Some(item) = dd.selected_item() {
@@ -925,8 +927,7 @@ impl TuiContext {
     }
 
     /// Enter in the `/resume` picker: restore an archived session if need be, then switch to it.
-    /// `mode` is the one it opens in, if not its own.
-    async fn select_session_item(&mut self, mode: Option<TrustMode>) {
+    async fn select_session_item(&mut self) {
         let MenuContent::Session(picker) = &self.menu else {
             return;
         };
@@ -954,7 +955,7 @@ impl TuiContext {
                 }
             }
             if item.is_current {
-                self.reopen_archived = true;
+                self.reopen_archived = self.host_session.is_empty();
                 self.scroll_buffer.push(Line::styled(
                     "  Already in this session.",
                     Style::default().fg(Color::DarkGray),
@@ -963,7 +964,7 @@ impl TuiContext {
                 let target_id = item.id.clone();
                 let short = item.short_id.clone();
                 self.session.id = target_id.clone();
-                self.resume_in = mode;
+                self.resume_in = picker.open_in;
                 self.scroll_buffer.push(Line::from(vec![
                     Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
                     Span::raw("Resumed session "),

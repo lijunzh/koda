@@ -460,38 +460,57 @@ async fn a_mode_chosen_while_archived_holds_once_it_opens_again() {
 }
 
 /// The mode `koda resume --mode` gives goes to the session picked from the
-/// list it opens, and to no later one: not after a pick that opened nothing.
+/// list it opens, by way of the archived ones too, and to no later list:
+/// not after a pick that opened nothing, nor once Ctrl+R has replaced it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_flags_mode_goes_no_further_than_the_first_pick() {
+async fn a_flags_mode_goes_no_further_than_the_first_list() {
     use koda_client::protocol::state::TrustMode;
     use koda_state::session_store::SessionStore;
-    let tui = TestTui::start(vec![text("All done."); 2]).await;
-    let (driver, bravo) = one_turn(tui, "bravo session words").await;
-    let db = driver.db().await;
-    db.set_session_mode(&bravo, "plan").await.unwrap();
-    let mut tui = TestTui::start_again(driver, None).await;
-    // As `koda resume --mode auto` starts.
-    tui.ctx.mode_on_pick = Some(TrustMode::Auto);
-    tui.run(async |driver: Driver| {
-        driver.submit("/resume").await;
-        driver.wait_for_screen("Sessions").await;
-        driver.press(KeyCode::Enter);
-        driver.wait_for_screen("Already in this session").await;
-        driver.submit("/resume").await;
-        driver.wait_for_screen("bravo session words").await;
+    let pick_bravo = async |driver: &Driver| {
         driver.press(KeyCode::Down);
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("session resumed").await;
-        driver.wait_for_screen("PLAN").await;
-        driver.submit("/fork").await;
-        driver.wait_for_screen("Forked into").await;
-        driver.submit_and_finish("carry on", "All done.").await;
-        let sent = driver.model_call(2).await;
-        assert!(sent.contains("Read-only session"), "{sent}");
-        driver
-    })
-    .await;
+    };
+    for (first, expected) in [("enter", "PLAN"), ("ctrl+r", "PLAN"), ("tab", "AUTO")] {
+        let tui = TestTui::start(vec![text("All done.")]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let db = driver.db().await;
+        db.set_session_mode(&bravo, "plan").await.unwrap();
+        let mut tui = TestTui::start_again(driver, None).await;
+        // As `koda resume --mode auto` starts.
+        tui.ctx.mode_on_pick = Some(TrustMode::Auto);
+        tui.run(async |driver: Driver| {
+            driver.submit("/resume").await;
+            driver.wait_for_screen("Sessions").await;
+            match first {
+                "enter" => {
+                    driver.press(KeyCode::Enter);
+                    driver.wait_for_screen("Already in this session").await;
+                }
+                "ctrl+r" => {
+                    driver.key(ctrl('r'));
+                    driver.wait_for_screen_without("Sessions").await;
+                    driver.key(esc());
+                }
+                _ => {
+                    driver.press(KeyCode::Tab);
+                    driver.wait_for_screen("Archived").await;
+                    driver.press(KeyCode::Tab);
+                }
+            }
+            if first != "tab" {
+                driver.submit("/resume").await;
+            }
+            driver.wait_for_screen("bravo session words").await;
+            pick_bravo(&driver).await;
+            driver.wait_for_screen(expected).await;
+            driver
+        })
+        .await;
+        let mode = db.get_session_mode(&bravo).await.unwrap();
+        assert_eq!(mode, Some(expected.to_lowercase()), "{first}");
+    }
 }
 
 /// Typing in the `/resume` picker searches what was said: a session whose

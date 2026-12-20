@@ -266,3 +266,63 @@ async fn a_goal_in_plan_is_refused() {
         assert_eq!(turns.count(), 0, "{args:?}");
     }
 }
+
+/// A resume that fails leaves the session in the mode it had: here a
+/// required MCP server doesn't start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_fails_changes_no_mode() {
+    let server = answering_model().await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(read_only(&server, tmp.path(), &["--mode", "plan", "Look"]).await);
+    let args = [
+        "resume",
+        "--last",
+        "--mode",
+        "auto",
+        "-c",
+        "mcp_servers.gone.command=/nonexistent/server",
+        "-c",
+        "mcp_servers.gone.required=true",
+        "Change it",
+    ];
+    let output = exec(&server, tmp.path(), &args).await;
+    assert!(!output.status.success());
+    assert!(read_only(&server, tmp.path(), &["resume", "--last", "Look"]).await);
+}
+
+/// A read-only run in a session with an active goal ends once its own work
+/// does: in Plan Koda starts no turn on the goal to wait for, though a
+/// background command's end starts one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_run_waits_for_no_goal() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let server = FakeLlmServer::spawn().await;
+    let turns = AtomicUsize::new(0);
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            if turns.fetch_add(1, Ordering::SeqCst) == 1 {
+                sse(&[
+                    json!({"choices": [{"delta": {"tool_calls": [
+                        call(0, "Bash", json!({"command": "sleep 1", "background": true})),
+                    ]}}]}),
+                    json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+                ])
+            } else {
+                final_text()
+            }
+        })
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!read_only(&server, tmp.path(), &["Change it"]).await);
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(tmp.path().join("project")).unwrap();
+    let session = db.list_sessions(10, &project).await.unwrap().remove(0).id;
+    db.replace_goal(&session, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let args = ["resume", "--last", "--mode", "plan", "Run the tests"];
+    assert!(read_only(&server, tmp.path(), &args).await);
+}

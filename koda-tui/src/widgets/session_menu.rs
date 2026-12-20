@@ -7,6 +7,7 @@
 //! match ([`SessionPicker`]).
 
 use super::dropdown::{DropdownItem, DropdownState};
+use koda_client::protocol::state::TrustMode;
 
 /// The picker's title while it lists the archived sessions.
 pub const ARCHIVED_TITLE: &str = "Archived sessions";
@@ -142,6 +143,8 @@ pub fn row_snippet(snippet: &str, term: &str) -> String {
 /// between Active and Archived.
 pub struct SessionPicker {
     pub dropdown: DropdownState<SessionItem>,
+    /// The mode the session picked opens in, instead of its own.
+    pub open_in: Option<TrustMode>,
     /// It lists the archived sessions: Enter brings one back and opens it.
     archived: bool,
     /// What has been typed.
@@ -167,9 +170,10 @@ enum Search {
 
 impl SessionPicker {
     /// A picker over `loaded`, the current session selected.
-    pub fn new(loaded: Vec<SessionItem>, title: &'static str) -> Self {
+    pub fn new(loaded: Vec<SessionItem>, title: &'static str, open_in: Option<TrustMode>) -> Self {
         let mut picker = Self {
             dropdown: DropdownState::new(Vec::new(), title),
+            open_in,
             archived: false,
             query: String::new(),
             title,
@@ -185,8 +189,8 @@ impl SessionPicker {
     }
 
     /// A picker over the archived sessions `loaded`.
-    pub fn archived(loaded: Vec<SessionItem>) -> Self {
-        let mut picker = Self::new(loaded, ARCHIVED_TITLE);
+    pub fn archived(loaded: Vec<SessionItem>, open_in: Option<TrustMode>) -> Self {
+        let mut picker = Self::new(loaded, ARCHIVED_TITLE, open_in);
         picker.archived = true;
         picker.rebuild();
         picker
@@ -381,7 +385,7 @@ mod tests {
     #[test]
     fn typing_narrows_the_sessions_and_the_answer_adds_what_mentions_it() {
         let loaded = vec![session("a", "Retry budget"), session("b", "Parser work")];
-        let mut picker = SessionPicker::new(loaded, "Sessions");
+        let mut picker = SessionPicker::new(loaded, "Sessions", None);
         assert_eq!(ids(&picker), ["a", "b"]);
         assert_eq!(picker.dropdown.title, "Sessions");
 
@@ -412,7 +416,7 @@ mod tests {
     /// shows, and the picker still waits for its own.
     #[test]
     fn an_answer_for_an_older_query_is_dropped() {
-        let mut picker = SessionPicker::new(vec![session("a", "Parser work")], "Sessions");
+        let mut picker = SessionPicker::new(vec![session("a", "Parser work")], "Sessions", None);
         picker.set_query("ze".into());
         picker.set_query("zebra".into());
         assert!(!picker.answered("ze", Ok(vec![found("old", "Zen", "ze")])));
@@ -431,7 +435,7 @@ mod tests {
     #[test]
     fn the_answer_keeps_the_selected_row() {
         let loaded = vec![session("a", "Retry one"), session("b", "Retry two")];
-        let mut picker = SessionPicker::new(loaded, "Sessions");
+        let mut picker = SessionPicker::new(loaded, "Sessions", None);
         picker.set_query("retry".into());
         picker.dropdown.down();
         picker.answered("retry", Ok(vec![found("c", "Other", "a retry")]));
@@ -441,7 +445,7 @@ mod tests {
     /// A failed search says so and keeps the sessions matched by name.
     #[test]
     fn a_failed_search_keeps_the_name_matches() {
-        let mut picker = SessionPicker::new(vec![session("a", "Retry one")], "Sessions");
+        let mut picker = SessionPicker::new(vec![session("a", "Retry one")], "Sessions", None);
         picker.set_query("retry".into());
         assert!(picker.answered("retry", Err("server gone".into())));
         assert_eq!(ids(&picker), ["a"]);

@@ -2510,6 +2510,61 @@ async fn resuming_a_session_at_work_keeps_its_mode() {
     }
 }
 
+/// Plan chosen while the session was archived holds for the next prompt, also
+/// when another window opened the session first, so that the prompt joins it.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_chosen_while_archived_holds_in_a_session_opened_elsewhere() {
+    let server = scripted_model(vec![]).await;
+    let home = home();
+    let _stop = StopServer(home.path());
+    let koda = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_koda"))
+            .arg("--project-root")
+            .arg(home.path())
+            .args(args)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let mut first = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
+    first.submit_and_finish("remember the colour", "All done.");
+    let session = {
+        use koda_state::session_store::SessionStore;
+        let project = std::fs::canonicalize(home.path()).unwrap();
+        let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
+            .await
+            .unwrap();
+        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+    };
+    koda(&["archive", &session[..8]]);
+    first.wait_for_screen("This session was archived");
+    first.type_text("\x1b[Z");
+    first.wait_for_screen("PLAN");
+    koda(&["unarchive", &session[..8]]);
+    let mut second = Tui::start_shared(
+        home.path(),
+        &server.url(),
+        &["resume", "--last"],
+        "session resumed",
+    );
+    second.wait_for_screen("AUTO");
+
+    first.submit("only look around");
+    let sent = wait_for_model_call(&server, 2).await;
+    assert!(sent.contains("Read-only session"), "{sent}");
+    for tui in [&first, &second] {
+        tui.wait_for_screen("PLAN");
+    }
+    first.wait_for_screen_without(BUSY_PROMPT);
+    for tui in [&mut first, &mut second] {
+        tui.type_text("/exit\r");
+        assert!(tui.exits());
+    }
+}
+
 /// Koda runs one version. A newer server isn't used or touched; an older
 /// one is replaced, at once when nothing runs in it, and after asking when
 /// a turn does: restarting now or waiting for it. A server from before

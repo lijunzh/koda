@@ -163,8 +163,8 @@ pub(crate) struct TuiContext {
     /// it (`koda fork` without a session).
     pub(crate) fork_on_pick: bool,
     /// The mode the flags gave for the session picked from the list
-    /// `koda resume` or `koda fork` opens, instead of its own. The list's
-    /// first answer, whatever it is, takes it.
+    /// `koda resume` or `koda fork` opens, instead of its own. That list
+    /// takes it, so no later one has it.
     pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
     /// The mode the session `/resume` or the list chose opens in, instead
     /// of its own: taken as the TUI opens it.
@@ -1304,6 +1304,7 @@ impl TuiContext {
         }
         // The archived session it is in, asked for by name: opened again.
         if let Some(id) = input.strip_prefix("/resume ")
+            && self.host_session.is_empty()
             && self.archived_in.starts_with(id.trim())
         {
             self.reopen_archived = true;

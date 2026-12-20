@@ -153,7 +153,8 @@ pub async fn run_headless(
     // active, as `claude -p "/goal …"` runs the loop to completion.
     let goal = goal_objective(&run.prompt);
     // Koda starts no turn on a goal in Plan, so the run would wait forever.
-    if goal.is_some() && opened.mode == Some(koda_config::TrustMode::Plan) {
+    let plan = opened.mode == Some(koda_config::TrustMode::Plan);
+    if goal.is_some() && plan {
         client.shutdown().await;
         anyhow::bail!(
             "A goal doesn't run in Plan mode: add `--mode auto`, or send a plain prompt."
@@ -181,6 +182,7 @@ pub async fn run_headless(
         last: None,
         // Whether the goal set above is still being worked on.
         goal_active: goal.is_some(),
+        plan,
     }
     .run()
     .await?;
@@ -325,6 +327,9 @@ struct TurnLoop<'a> {
     running: Option<String>,
     last: Option<Turn>,
     goal_active: bool,
+    /// In Plan, where Koda starts no turn on the session's goal: the run
+    /// doesn't wait for one.
+    plan: bool,
 }
 
 impl TurnLoop<'_> {
@@ -361,7 +366,7 @@ impl TurnLoop<'_> {
         }
         match message {
             ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
-                if update.session_id == self.session_id =>
+                if update.session_id == self.session_id && !self.plan =>
             {
                 self.goal_active = update.goal.status == GoalStatus::Active;
                 !self.goal_active

@@ -1670,6 +1670,32 @@ async fn the_host_enforces_the_mode_rules() {
     client.shutdown().await;
 }
 
+/// A mode a turn names is the session's from then on, stored with it as one
+/// `session/settings/update` sets is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_mode_is_stored_with_its_session() {
+    let server = model(vec![text("Looked.")]).await;
+    let mut koda = Koda::start(config(&server)).await;
+    let params = TurnStartParams {
+        session_id: koda.session.clone(),
+        input: vec![UserInput::text("look".to_string())],
+        client_user_message_id: None,
+        mode: Some(TrustMode::Plan),
+        output_schema: None,
+    };
+    koda.client
+        .request::<methods::TurnStart>(params)
+        .await
+        .unwrap();
+    koda.until("turn/completed").await;
+    let listed = koda
+        .client
+        .request::<methods::SessionList>(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(listed.data[0].mode, Some(TrustMode::Plan));
+}
+
 /// `session/delete` closes an open session first, stopping its turn, then
 /// deletes it and says so with `session/deleted`, as Codex's `thread/delete`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
