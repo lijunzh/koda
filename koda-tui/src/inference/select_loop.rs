@@ -166,7 +166,9 @@ impl TuiContext {
     pub(crate) async fn open_resumed_session(&mut self) {
         // A sub-agent's session is looked at with the main one open, and one
         // archived while the TUI was in it waits for the next prompt.
-        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
+        let archived = self.host_session.is_empty()
+            && self.archived_in == self.session.id
+            && !self.reopen_archived;
         if self.side.is_some() || self.offline || archived {
             return;
         }
@@ -181,7 +183,9 @@ impl TuiContext {
                 } else {
                     self.session.id = self.archived_in.clone();
                 }
-                self.mode = self.settings.mode;
+                self.reopen_archived = false;
+                // The flag's mode, for the session opened instead.
+                self.mode_on_pick = self.resume_in.take().or(self.mode_on_pick);
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,
@@ -199,11 +203,24 @@ impl TuiContext {
         if self.session.id == self.host_session {
             return Ok(None);
         }
+        // A session archived while the TUI was in it and unarchived since
+        // opens again in a mode chosen here meanwhile, which never reached
+        // the host.
+        let chosen = self.host_session.is_empty()
+            && self.archived_in == self.session.id
+            && self.mode != self.settings.mode;
+        let mode = self
+            .resume_in
+            .or(self.mode_on_pick)
+            .or(chosen.then_some(self.mode));
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,
             Some(self.session.id.clone()),
-            &crate::tui_context::settings::Named::default(),
+            &crate::tui_context::settings::Named {
+                mode,
+                ..Default::default()
+            },
         )
         .await?;
         // Left only now: a session the TUI stays in if this one can't be
@@ -219,7 +236,17 @@ impl TuiContext {
         }
         self.session = opened;
         self.mcp_stale = true;
-        // The resumed session's own model, and the TUI's mode for it.
+        self.archived_in.clear();
+        self.reopen_archived = false;
+        self.resume_in = None;
+        self.mode_on_pick = None;
+        // The resumed session's own model and mode, as in Codex: another
+        // window may have it open, or it may be at work. A mode asked for
+        // holds: a session another window opened first is joined in its own,
+        // and sent this one.
+        if let Some(mode) = mode.or(settings.as_ref().map(|settings| settings.mode)) {
+            self.mode = mode;
+        }
         self.opened(settings).await;
         Ok(turns
             .last()

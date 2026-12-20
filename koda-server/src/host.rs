@@ -2540,6 +2540,10 @@ impl Host {
             provider: params.model_provider,
             base_url: params.base_url,
             model: params.model,
+            mode_named: params
+                .config
+                .as_ref()
+                .is_some_and(|config| config.contains_key("mode")),
         };
         let resuming = resume.is_some();
         // A new session in a worktree of its own: made first, in Koda's
@@ -3041,6 +3045,33 @@ mod tests {
             .unwrap();
         assert_eq!(reopened["session"]["id"], failing.as_str());
         assert!(!host.is_finished());
+    }
+
+    /// A session opens again in its own mode, and in the one the request's
+    /// `config` names over it, as Codex's `thread/resume` takes overrides; so
+    /// does a fork's copy, which leaves the source's alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mode_named_on_resume_or_fork_wins_over_the_stored_one() {
+        let (tx, _host, _dir, _events) = host_with_events().await;
+        ask(&tx, "initialize", initialize()).await.unwrap();
+        let started = ask(&tx, "session/start", json!({})).await.unwrap();
+        let id = started["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(started["session"]["mode"], "auto");
+        let plan = json!({"mode": "plan"});
+
+        let params = json!({"sessionId": id, "config": plan});
+        let forked = ask(&tx, "session/fork", params.clone()).await.unwrap();
+        assert_eq!(forked["session"]["mode"], "plan");
+        for (params, mode) in [
+            (json!({"sessionId": id}), "auto"),
+            (params, "plan"),
+            (json!({"sessionId": id}), "plan"),
+        ] {
+            let closed = json!({"sessionId": id});
+            ask(&tx, "session/unsubscribe", closed).await.unwrap();
+            let resumed = ask(&tx, "session/resume", params).await.unwrap();
+            assert_eq!(resumed["session"]["mode"], mode);
+        }
     }
 
     /// The store gives a search its candidates a page at a time, and a

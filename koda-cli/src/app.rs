@@ -701,6 +701,9 @@ pub(crate) async fn run() -> Result<()> {
         provider: inv.session.provider.take(),
         base_url: inv.session.base_url.take(),
         model: inv.session.model.take(),
+        mode: user_config
+            .flag_value("mode")
+            .and_then(|mode| mode.clone().try_into().ok()),
     };
 
     let launch = Launch {
@@ -1292,6 +1295,7 @@ async fn run_exec(
         provider: named.provider,
         base_url: named.base_url,
         model: named.model,
+        mode: named.mode,
     };
     // An unknown id stops the run before its turn (`session_id`). A new
     // session is the host's to create.

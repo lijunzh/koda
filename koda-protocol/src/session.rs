@@ -293,7 +293,9 @@ pub struct SessionResumeParams {
     /// is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Config values for this session only, as on `session/start`.
+    /// Config values for this session only, as on `session/start`. A `mode`
+    /// among them is the session's from then on, instead of its own. Ignored
+    /// for a session already open, which the client joins as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
@@ -843,7 +845,8 @@ pub struct SessionForkParams {
     /// belongs to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Config values for the copy only, as `session/start` takes them.
+    /// Config values for the copy only, as `session/start` takes them. A
+    /// `mode` among them is the copy's, instead of the source's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<std::collections::BTreeMap<String, serde_json::Value>>,
     /// A copy not meant to be kept, such as a side conversation: see

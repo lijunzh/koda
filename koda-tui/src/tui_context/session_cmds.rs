@@ -5,6 +5,7 @@
 use super::{CommandOutcome, TuiContext, TurnInput, settings};
 use crate::tui_output;
 use koda_client::protocol::methods;
+use koda_client::protocol::state::TrustMode;
 use ratatui::text::{Line, Span};
 
 /// The instruction files `/init` won't overwrite: Koda reads either.
@@ -58,6 +59,7 @@ impl TuiContext {
     /// `/new` and Claude Code's `/clear` start one. The one left stays
     /// stored, for `/resume`.
     pub(crate) async fn start_new_session(&mut self) {
+        self.mode_on_pick = None;
         let named = settings::Named {
             provider: Some(self.settings.model_provider.clone()),
             base_url: Some(self.settings.base_url.clone()),
@@ -67,6 +69,7 @@ impl TuiContext {
                     .clone()
                     .unwrap_or_else(|| self.settings.model.clone()),
             ),
+            mode: None,
         };
         let opened = super::open_host_session(&self.client, None, &named).await;
         let (opened, _, settings) = match opened {
@@ -106,18 +109,20 @@ impl TuiContext {
     /// Codex's `/fork` does. The one left stays stored, for `/resume`.
     pub(crate) async fn fork_session(&mut self) {
         let source = self.session.id.clone();
-        self.fork_from(&source, false).await;
+        self.fork_from(&source, false, None).await;
     }
 
     /// Fork `source` on the host (`session/fork`) and switch to the copy.
     /// With `draw`, its earlier turns are drawn, as when the sessions
     /// picker or `koda fork` opens one; after `/fork` they're on screen.
-    pub(crate) async fn fork_from(&mut self, source: &str, draw: bool) {
+    /// `mode` is the copy's, if not the source's.
+    pub(crate) async fn fork_from(&mut self, source: &str, draw: bool, mode: Option<TrustMode>) {
         use koda_client::protocol::session::SessionForkParams;
         let forked = self
             .client
             .request::<methods::SessionFork>(SessionForkParams {
                 session_id: source.to_string(),
+                config: settings::mode_config(mode),
                 ..Default::default()
             })
             .await;
@@ -128,6 +133,7 @@ impl TuiContext {
                     &mut self.scroll_buffer,
                     format!("Couldn't fork the session: {e}"),
                 );
+                self.mode_on_pick = mode;
                 return;
             }
         };

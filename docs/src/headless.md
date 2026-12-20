@@ -17,7 +17,8 @@ turns until it's no longer active: complete, blocked, or out of budget
 stream carries each `session/goal/updated` (and, with
 `goal_judge = "evaluator"`, each `session/goal/judged`); text output shows
 them as `Goal (…)` and `Goal check:` lines on stderr. Ctrl+C stops the turn
-running, or the wait between turns. A goal on hold after eight turns that
+running, or the wait between turns. In Plan Koda starts no turn on a goal, so
+there the prompt is refused. A goal on hold after eight turns that
 call no tool ends the run, since nobody is there to send the next message. A
 turn that `turn_token_budget` stopped doesn't: the goal stays active and the
 run goes on with its next turn, as in the TUI, so `turn_token_budget` caps each
@@ -322,17 +323,21 @@ choice in `~/.config/koda/config.toml`, as `codex exec` starts from
 takes none of the saved model). Whichever provider runs, its endpoint comes
 from `[model_providers.<id>] base_url` unless `--base-url` names one.
 
-A resumed run keeps the session's own provider, endpoint, model and
-reasoning effort (unless `--model` names another or `--effort` sets one), as
+A resumed run keeps the session's own provider, endpoint, model, mode (unless
+`--mode` gives one) and reasoning effort (unless `--model` names another or
+`--effort` sets one), as
 `codex exec resume` does: a model chosen by alias (`claude-opus`) moves to its
-line's newest. `--provider`, `--base-url` or `--model` override them for this
-run and from then on.
+line's newest. `--base-url`, `--model` or `--mode` override them for this run and
+from then on; the provider stays. `mode` in `config.toml` is for new sessions: a
+scheduled `koda exec resume` or `koda exec fork` that must only look needs `--mode plan`, or a
+session already in Plan.
 
 ## Forking a session in headless mode
 
 `koda exec fork <id> "<prompt>"` runs the prompt in a copy of the session, as
 `codex exec fork` does: the copy has the whole history and the session's
-provider and model (flags override them), and the original stays as it was.
+provider, model and mode (flags override them), and the original stays as it
+was.
 The id may be the start of one; `-` reads the prompt from stdin. Without a
 prompt Koda only forks and prints the copy's id (with `--json`,
 `session/started`), so a script can continue it later with `koda exec

@@ -4590,7 +4590,7 @@
         },
         "config": {
           "additionalProperties": true,
-          "description": "Config values for the copy only, as `session/start` takes them.",
+          "description": "Config values for the copy only, as `session/start` takes them. A\n`mode` among them is the copy's, instead of the source's.",
           "type": [
             "object",
             "null"
@@ -5104,7 +5104,7 @@
         },
         "config": {
           "additionalProperties": true,
-          "description": "Config values for this session only, as on `session/start`.",
+          "description": "Config values for this session only, as on `session/start`. A `mode`\namong them is the session's from then on, instead of its own. Ignored\nfor a session already open, which the client joins as it is.",
           "type": [
             "object",
             "null"

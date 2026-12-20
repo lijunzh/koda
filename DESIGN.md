@@ -373,8 +373,8 @@ and `model`, and switching provider means a new session.
 within that provider, the effort and the mode for the turns after it; one sent
 during a turn is checked at once and applied when the turn ends, and
 `session/settings/updated` reports every setting. The session records its
-provider, endpoint and model choice, an alias kept as an alias, and a resume
-reopens on them unless the client names others, as Codex's `thread/resume`
+provider, endpoint, mode and model choice, an alias kept as an alias, and a
+resume reopens on them unless the client names others, as Codex's `thread/resume`
 restores a thread's; an alias then moves to its line's newest model. `model/list`
 gives a provider's models (for Anthropic, the newest of each line) and
 `modelProvider/list` the providers, with whether a key is set. Config is the

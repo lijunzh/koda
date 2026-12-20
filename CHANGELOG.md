@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--mode` works on a resume and on a fork.** `koda exec resume <id> --mode plan` ignored the flag for a session whose mode had ever been switched, so a run asked to be read-only could write; so did `koda exec fork <id> --mode plan`, and `session/resume` and `session/fork` with `{"mode": "plan"}` in their `config`. The mode named now goes with the request and wins over the session's own, as Codex's `thread/resume` takes overrides, and the session stays in it. A request that joins a session already open on the server still changes nothing.
+- **A resumed session keeps its own mode, as in Codex.** The mode was stored only once it was switched: a session started in Plan by a flag, or by a config file changed since, opened in Auto, and one never switched took the mode of the window that resumed it, so looking in from Plan on a session at work in another window switched it to Plan there too. It is now stored from the start. `mode` in `config.toml` is therefore for new sessions alone: it no longer applies to resuming or forking one that was never switched. Sessions stored before this without a mode take it once, as they open.
+- **`koda exec "/goal …"` in Plan says that a goal doesn't run there,** rather than wait forever, and a run in Plan no longer waits for the goal its session already has.
+
 ## [0.9.3] - 2026-12-19
 
 ### Fixed

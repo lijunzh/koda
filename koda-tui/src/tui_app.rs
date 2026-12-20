@@ -15,7 +15,7 @@
 //! See #209 for the refactoring plan.
 
 use crate::tui_context::TuiContext;
-pub use crate::tui_context::settings::Named;
+pub use crate::tui_context::settings::{Named, mode_config};
 
 use anyhow::Result;
 use ratatui::{
@@ -65,6 +65,7 @@ pub async fn run(
         on_session,
         backend,
     } = start;
+    let mode = named.mode;
     let mut ctx = TuiContext::new(
         project_root,
         named,
@@ -134,6 +135,7 @@ pub async fn run(
     // `/resume` opens it; `koda fork`'s forks the session picked.
     if pick_session {
         ctx.fork_on_pick = fork;
+        ctx.mode_on_pick = mode;
         ctx.pending_command = Some("/resume".to_string());
     }
 

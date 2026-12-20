@@ -40,6 +40,7 @@ use koda_client::protocol::turn::{
 };
 use koda_client::protocol::{ServerNotification, ServerRequest, methods};
 use koda_client::{InProcessClient, StartArgs};
+use koda_config::TrustMode;
 use koda_tui::input;
 use koda_tui::protocol_text::{self, Tone};
 
@@ -87,6 +88,9 @@ pub struct Named {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// The mode `--mode` or `-c mode=` gave, which a resumed session goes
+    /// on in instead of its own.
+    pub mode: Option<TrustMode>,
 }
 
 /// Run a single prompt and exit. `resume` is an earlier session's id, or
@@ -101,6 +105,21 @@ pub async fn run_headless(
     run: Run,
     on_session: Option<koda_tui::tui_app::SessionHook>,
 ) -> Result<i32> {
+    // `/goal <objective>` sets the session's goal instead of sending a
+    // message, and the run follows the goal's turns until it's no longer
+    // active, as `claude -p "/goal …"` runs the loop to completion.
+    let goal = goal_objective(&run.prompt);
+    // In Plan Koda starts no turn on a goal, so the run would wait forever:
+    // refused here, or once the session says it is in Plan.
+    let refuse_goal = |mode: Option<TrustMode>| {
+        let refused = goal.is_some() && mode == Some(TrustMode::Plan);
+        anyhow::ensure!(
+            !refused,
+            "A goal doesn't run in Plan mode: add `--mode auto`, or send a plain prompt."
+        );
+        Ok(())
+    };
+    refuse_goal(run.named.mode)?;
     let (user_message, attached) = prompt_inputs(&run);
 
     let mut client = InProcessClient::start(StartArgs {
@@ -145,10 +164,10 @@ pub async fn run_headless(
     // From here a Ctrl+C asks the turn to stop instead of killing Koda.
     let ctrl_c = CtrlC::listen()?;
     let started = Instant::now();
-    // `/goal <objective>` sets the session's goal instead of sending a
-    // message, and the run follows the goal's turns until it's no longer
-    // active, as `claude -p "/goal …"` runs the loop to completion.
-    let goal = goal_objective(&run.prompt);
+    if let Err(refused) = refuse_goal(opened.mode) {
+        client.shutdown().await;
+        return Err(refused);
+    }
     let first_turn = match goal {
         Some(objective) => {
             set_goal(&client, &session_id, objective).await?;
@@ -171,6 +190,7 @@ pub async fn run_headless(
         last: None,
         // Whether the goal set above is still being worked on.
         goal_active: goal.is_some(),
+        plan: opened.mode == Some(TrustMode::Plan),
     }
     .run()
     .await?;
@@ -240,6 +260,7 @@ async fn open_session(
                     // Without one, the server opens the copy in the
                     // source's folder, as Codex's `thread/fork` does.
                     cwd: fork_cwd.map(|cwd| cwd.display().to_string()),
+                    config: koda_tui::tui_app::mode_config(run.named.mode),
                     ..Default::default()
                 })
                 .await?
@@ -247,7 +268,8 @@ async fn open_session(
         }
         // `koda exec resume`, Codex's `thread/resume`: given flags win;
         // without them the session keeps its own model, and always its
-        // provider.
+        // provider. The mode goes with the request, so it holds before a
+        // goal or a background agent of the session goes on.
         (_, Some(session_id)) => {
             client
                 .request::<methods::SessionResume>(SessionResumeParams {
@@ -255,6 +277,7 @@ async fn open_session(
                     base_url: run.named.base_url.clone(),
                     model: run.named.model.clone(),
                     approval_policy: Some(ApprovalPolicy::Never),
+                    config: koda_tui::tui_app::mode_config(run.named.mode),
                     ..Default::default()
                 })
                 .await?
@@ -312,6 +335,9 @@ struct TurnLoop<'a> {
     running: Option<String>,
     last: Option<Turn>,
     goal_active: bool,
+    /// In Plan, where Koda starts no turn on the session's goal: the run
+    /// doesn't wait for one.
+    plan: bool,
 }
 
 impl TurnLoop<'_> {
@@ -348,7 +374,7 @@ impl TurnLoop<'_> {
         }
         match message {
             ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
-                if update.session_id == self.session_id =>
+                if update.session_id == self.session_id && !self.plan =>
             {
                 self.goal_active = update.goal.status == GoalStatus::Active;
                 !self.goal_active

@@ -2458,17 +2458,25 @@ async fn a_background_agent_cut_off_by_an_update_goes_on_in_the_new_server() {
 /// An agent that ran in another mode than its session opens in now isn't
 /// continued, as Codex's recovery won't run an interrupted turn under a
 /// changed permission profile; the model is told instead, as of a finished
-/// agent. Here the session never chose a mode, and the new server's
-/// default is Plan.
+/// agent. Here the session's stored mode changed to Plan meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_background_agent_whose_mode_changed_is_not_continued() {
     let dir = tempfile::tempdir().unwrap();
     let server = model_for_a_cut_off_agent(vec![text("Never read.")]).await;
     let _gate = cut_off_by_an_update(dir.path(), &server).await;
 
-    let mut plan = config(&server);
-    plan.trust = koda_core::trust::TrustMode::Plan;
-    let koda = Server::start_in(dir.path(), plan, Duration::from_secs(60)).await;
+    {
+        use koda_state::session_store::SessionStore;
+        let db = koda_state::db::Database::init(&dir.path().join("config"))
+            .await
+            .unwrap();
+        let sessions = db.list_sessions(10, &dir.path().join("project")).await;
+        let sessions = sessions.unwrap();
+        let mut main = sessions.iter().filter(|s| s.parent_session_id.is_none());
+        let session = main.next().unwrap();
+        db.set_session_mode(&session.id, "plan").await.unwrap();
+    }
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
     let told = main_request_with(&server, "wasn't continued").await;
     let told = told["messages"].to_string();
     assert!(told.contains("it ran in auto mode"), "{told}");
