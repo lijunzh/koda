@@ -97,12 +97,13 @@ impl CredentialStore for FileStore {
         write_private(&self.path, &text).map_err(store_error)
     }
 
+    /// Keeps the file. rmcp clears a store when the authorization server it
+    /// finds isn't the one that issued the tokens, and a proxy that answers
+    /// 403 for the server looks like that too. It doesn't use the tokens then;
+    /// the next connection tries them again, the next sign-in replaces them,
+    /// and [`logout`] forgets them. Codex gives rmcp a copy to clear.
     async fn clear(&self) -> Result<(), AuthError> {
-        match tokio::fs::remove_file(&self.path).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(store_error(e)),
-        }
+        Ok(())
     }
 }
 

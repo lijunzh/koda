@@ -817,6 +817,60 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
     assert!(!crate::oauth::has_credentials("signed-in"));
 }
 
+/// A proxy that refuses everything for a while doesn't cost the server's
+/// sign-in: the stored tokens stay, and sign the next connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_outlives_a_proxys_refusals() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    koda_config::runtime_env::set("XDG_CONFIG_HOME", home.path().to_string_lossy());
+
+    let (listener, addr) = bind().await;
+    let base = format!("http://{addr}");
+    let (mcp, seen) = legacy_router("/mcp", "2025-06-18");
+    let refusing = Arc::new(AtomicBool::new(true));
+    let switch = refusing.clone();
+    let router = mcp
+        .merge(oauth_router(base.clone()))
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let refused = switch.load(Ordering::SeqCst);
+                async move {
+                    if refused {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    next.run(request).await
+                }
+            },
+        ));
+    serve(listener, router);
+
+    let stored = crate::oauth::credentials_path("flaky").unwrap();
+    std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+    let tokens = json!({
+        "client_id": "koda-test-client",
+        "token_response": {"access_token": "oauth-access-token", "token_type": "bearer"},
+        "issuer": base,
+    });
+    std::fs::write(&stored, tokens.to_string()).unwrap();
+
+    let config = http_config_without_token(format!("{base}/mcp"));
+    let mut client = McpClient::new("flaky".into(), config.clone());
+    connect_http(&mut client).await.expect_err("refused");
+    assert!(crate::oauth::has_credentials("flaky"));
+
+    refusing.store(false, Ordering::SeqCst);
+    seen.lock().unwrap().clear();
+    let mut client = McpClient::new("flaky".into(), config);
+    connect_http(&mut client)
+        .await
+        .unwrap_or_else(|e| panic!("the server is back: {e:#}"));
+    let seen = seen.lock().unwrap();
+    let mut calls = seen.iter().filter(|s| s.rpc_method.is_some()).peekable();
+    assert!(calls.peek().is_some());
+    assert!(calls.all(|s| s.authorization.as_deref() == Some("Bearer oauth-access-token")));
+}
+
 /// A server that answers 401 to a client with no sign-in says how to sign in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_connection_says_to_sign_in() {
