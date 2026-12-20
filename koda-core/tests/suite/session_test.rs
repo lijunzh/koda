@@ -448,7 +448,7 @@ async fn session_persists_messages_across_two_turns() {
 async fn early_stop_turn_end(
     responses: Vec<MockResponse>,
     images: Option<Vec<koda_core::providers::ImageData>>,
-    warn_text: &str,
+    warn_text: Option<&str>,
 ) -> TurnEndReason {
     let mut env = Env::new().await;
     // The subject is how the turn ends; retries would only wait out backoff.
@@ -472,12 +472,20 @@ async fn early_stop_turn_end(
     assert!(result.is_ok(), "early stop stays Ok: {:?}", result.err());
 
     let events = sink.events();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, EngineEvent::Warn { message } if message.contains(warn_text))),
-        "expected a warning containing {warn_text:?}: {events:?}"
-    );
+    let warnings: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::Warn { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    match warn_text {
+        Some(text) => assert!(
+            warnings.iter().any(|w| w.contains(text)),
+            "expected a warning containing {text:?}: {events:?}"
+        ),
+        None => assert!(warnings.is_empty(), "said twice: {warnings:?}"),
+    }
     match events.last() {
         Some(EngineEvent::TurnEnd { reason, .. }) => reason.clone(),
         other => panic!("last event must be TurnEnd, got {other:?}"),
@@ -497,7 +505,7 @@ async fn session_server_error_turn_ends_with_error() {
             1
         ],
         None,
-        "server error",
+        Some("server error"),
     )
     .await;
     match reason {
@@ -519,12 +527,41 @@ async fn session_image_rejection_turn_ends_with_error() {
             body: "this model does not support image input".into(),
         }],
         Some(vec![image]),
-        "rejected the image",
+        Some("rejected the image"),
     )
     .await;
     match reason {
         TurnEndReason::Error { message } => {
             assert!(message.contains("rejected the image"), "{message}")
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+/// A request the provider's safety checks declined: also an `Error`, which
+/// says why and is the only place that does, so clients show it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_declined_request_turn_ends_with_error() {
+    let reason = early_stop_turn_end(
+        vec![MockResponse::Declined {
+            partial_text: String::new(),
+            calls: vec![],
+            refusal: koda_core::providers::Refusal {
+                category: Some("cyber".into()),
+                explanation: Some("It could enable cyber harm.".into()),
+            },
+        }],
+        None,
+        None,
+    )
+    .await;
+    match reason {
+        TurnEndReason::Error { message } => {
+            assert!(
+                message.contains("declined this request (cyber)"),
+                "{message}"
+            );
+            assert!(message.contains("It could enable cyber harm."), "{message}");
         }
         other => panic!("expected Error, got {other:?}"),
     }
@@ -542,7 +579,7 @@ async fn session_network_drop_turn_ends_with_error() {
             1
         ],
         None,
-        "Stream failed",
+        Some("Stream failed"),
     )
     .await;
     match reason {

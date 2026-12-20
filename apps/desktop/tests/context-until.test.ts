@@ -19,6 +19,13 @@ describe("the Context card's compaction lines, as Claude Code's", () => {
         { startedAt: 20, items: [{ type: 'contextCompaction', startedAtMs: 21_000 }, { type: 'agentMessage' }] },
       ]),
     ).toBe(21_000);
+    for (const status of ['failed', 'skipped']) {
+      const items = [
+        { type: 'contextCompaction', status: 'completed', completedAtMs: 11_000 },
+        { type: 'contextCompaction', status, completedAtMs: 12_000 },
+      ];
+      expect(lastCompactedAt([{ startedAt: 10, items }])).toBe(11_000);
+    }
     expect(lastCompactedAt([{ startedAt: 30, items: [{ type: 'contextCompaction' }] }])).toBe(30_000);
   });
 

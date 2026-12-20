@@ -534,6 +534,7 @@ fn openai_reply(response: MockResponse, stream: bool) -> ResponseTemplate {
             MockResponse::ContextOverflow => {
                 return error(400, "prompt is too long, maximum context length exceeded");
             }
+            MockResponse::Declined { .. } => unreachable!("{DECLINED_IS_CLAUDES}"),
         };
         let calls: Vec<Value> = calls
             .into_iter()
@@ -572,6 +573,7 @@ fn openai_reply(response: MockResponse, stream: bool) -> ResponseTemplate {
         MockResponse::ContextOverflow => {
             return error(400, "prompt is too long, maximum context length exceeded");
         }
+        MockResponse::Declined { .. } => unreachable!("{DECLINED_IS_CLAUDES}"),
     };
     let mut body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
     if done {
@@ -581,6 +583,10 @@ fn openai_reply(response: MockResponse, stream: bool) -> ResponseTemplate {
         .insert_header("content-type", "text/event-stream")
         .set_body_string(body)
 }
+
+/// Why a script can't play [`MockResponse::Declined`] over HTTP.
+const DECLINED_IS_CLAUDES: &str = "this server speaks the OpenAI-compatible API, \
+     which has no such reply; mount the Claude API's events with `mount_sse`";
 
 /// The last chunk of a reply: why it ended, and its usage.
 fn finish(reason: &str) -> Value {

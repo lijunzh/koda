@@ -93,6 +93,9 @@ pub async fn suggest(
         text_chars: reply.text.len(),
     }
     .log();
+    if reply.usage.refusal.is_some() {
+        return None;
+    }
     suggestion_from_reply(&reply.text)
 }
 

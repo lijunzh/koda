@@ -70,6 +70,78 @@ async fn chat_reports_the_stop_reason() {
     assert_eq!(reply.usage.stop_reason, "max_tokens");
 }
 
+/// What `stop_details` says with a `stop_reason` of "refusal" comes with the
+/// usage, whole or in part; with any other stop reason there is no refusal.
+#[tokio::test]
+async fn a_declined_request_says_why_streamed_or_not() {
+    let declined = |category: Option<&str>, explanation: Option<&str>| {
+        Some(koda_providers::Refusal {
+            category: category.map(str::to_string),
+            explanation: explanation.map(str::to_string),
+        })
+    };
+    let cases = [
+        (
+            r#""stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"It could enable cyber harm."}"#,
+            declined(Some("cyber"), Some("It could enable cyber harm.")),
+        ),
+        (
+            r#""stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":null}"#,
+            declined(None, None),
+        ),
+        (r#""stop_reason":"refusal""#, declined(None, None)),
+        (r#""stop_reason":"end_turn","stop_details":null"#, None),
+    ];
+    for (stop, expected) in cases {
+        let server = FakeLlmServer::spawn().await;
+        let body =
+            format!(r#"{{"content":[],"usage":{{"input_tokens":412,"output_tokens":0}},{stop}}}"#);
+        server
+            .mount_ok(
+                "POST",
+                r".*/v1/messages$",
+                serde_json::from_str(&body).unwrap(),
+            )
+            .await;
+        let provider = AnthropicProvider::new("k".into(), Some(&server.url()));
+        let reply = provider
+            .chat(&[user_msg("hi")], &[], &settings())
+            .await
+            .unwrap();
+        assert_eq!(reply.usage.refusal, expected, "whole: {stop}");
+
+        let server = FakeLlmServer::spawn().await;
+        let delta = format!(
+            r#"{{"type":"message_delta","delta":{{{stop}}},"usage":{{"output_tokens":0}}}}"#
+        );
+        server
+            .mount_sse(
+                "POST",
+                r".*/v1/messages$",
+                &[
+                    r#"{"type":"message_start","message":{"usage":{"input_tokens":412,"output_tokens":0}}}"#,
+                    &delta,
+                    r#"{"type":"message_stop"}"#,
+                ],
+            )
+            .await;
+        let provider = AnthropicProvider::new("k".into(), Some(&server.url()));
+        let mut stream = provider
+            .chat_stream(&[user_msg("hi")], &[], &settings())
+            .await
+            .unwrap();
+        let mut usage = None;
+        while let Some(chunk) = stream.rx.recv().await {
+            if let StreamChunk::Done(done) = chunk {
+                usage = Some(done);
+            }
+        }
+        let usage = usage.expect("the stream ended without its usage");
+        assert_eq!(usage.refusal, expected, "streamed: {stop}");
+        assert_eq!(usage.prompt_tokens, 412, "streamed: {stop}");
+    }
+}
+
 #[tokio::test]
 async fn chat_skips_thinking_blocks_in_the_reply() {
     let server = FakeLlmServer::spawn().await;

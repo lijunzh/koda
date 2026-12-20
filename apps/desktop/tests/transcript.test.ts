@@ -58,6 +58,24 @@ function turn(items: object[], extra: Partial<TurnView> = {}): TurnView {
 const kinds = (rows: Row[]) => rows.map((r) => (r.kind === 'lookups' ? `${r.kind}:${r.label}` : r.kind));
 
 describe('rows', () => {
+  it('says what a compaction did, or why it changed nothing', () => {
+    const compaction = (status: string, reason: string | null, summaryTokens: number | null = null) => ({
+      type: 'contextCompaction', id: id(), trigger: 'auto', status, contextPercent: null,
+      messagesRemoved: 14, summaryTokens, reason,
+    });
+    for (const [item, text] of [
+      [compaction('inProgress', null), 'Compacting the conversation…'],
+      [compaction('completed', null, 90), 'Context compacted'],
+      [compaction('completed', null), 'Dropped 14 older messages without a summary'],
+      [compaction('failed', 'declined'), 'Compact failed: declined'],
+      [compaction('skipped', 'too_short'), 'Not compacting: too_short'],
+    ] as const) {
+      for (const view of ['normal', 'verbose'] as const) {
+        expect(turnRows(turn([item]), view)).toMatchObject([{ kind: 'compaction', text }]);
+      }
+    }
+  });
+
   it('folds tool work between two messages into one row, counted as Claude Code words it', () => {
     const rows = turnRows(
       turn(

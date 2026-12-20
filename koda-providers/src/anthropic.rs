@@ -433,6 +433,15 @@ struct MessagesResponse {
     usage: AnthropicUsage,
     #[serde(default)]
     stop_reason: Option<String>,
+    #[serde(default)]
+    stop_details: Option<super::Refusal>,
+}
+
+/// The refusal a stop reason says there was, with what `stop_details` adds.
+/// A refusal without details is still one, and the details of any other stop
+/// reason aren't.
+fn refusal(stop_reason: &str, details: Option<super::Refusal>) -> Option<super::Refusal> {
+    (stop_reason == "refusal").then(|| details.unwrap_or_default())
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -639,6 +648,9 @@ struct StreamDelta {
     /// Present on message_delta events: "end_turn", "max_tokens", "stop_sequence"
     #[serde(default)]
     stop_reason: Option<String>,
+    /// With a `stop_reason` of "refusal", why.
+    #[serde(default)]
+    stop_details: Option<super::Refusal>,
 }
 
 #[derive(Deserialize)]
@@ -876,10 +888,11 @@ impl ChunkParser for AnthropicChunkParser {
                         self.usage.thinking_tokens = details.thinking_tokens;
                     }
                 }
-                if let Some(delta) = &event.delta
-                    && let Some(reason) = &delta.stop_reason
+                if let Some(delta) = event.delta
+                    && let Some(reason) = delta.stop_reason
                 {
-                    self.usage.stop_reason = reason.clone();
+                    self.usage.refusal = refusal(&reason, delta.stop_details);
+                    self.usage.stop_reason = reason;
                 }
             }
             "message_start" => {
@@ -1044,6 +1057,7 @@ impl LlmProvider for AnthropicProvider {
 
         Self::log_cache_stats(&msg_resp.usage);
 
+        let stop_reason = msg_resp.stop_reason.unwrap_or_default();
         Ok(LlmResponse {
             content,
             tool_calls,
@@ -1053,7 +1067,8 @@ impl LlmProvider for AnthropicProvider {
                 completion_tokens: msg_resp.usage.output_tokens,
                 cache_read_tokens: msg_resp.usage.cache_read_input_tokens,
                 cache_creation_tokens: msg_resp.usage.cache_creation_input_tokens,
-                stop_reason: msg_resp.stop_reason.unwrap_or_default(),
+                refusal: refusal(&stop_reason, msg_resp.stop_details),
+                stop_reason,
                 ..Default::default()
             },
         })
@@ -1515,8 +1530,21 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
             .to_string(),
         ..Default::default()
     };
+    // A declined search found nothing, which isn't the same as no results.
+    let parts = if tokens.stop_reason == "refusal" {
+        let details: super::Refusal =
+            serde_json::from_value(response["stop_details"].clone()).unwrap_or_default();
+        let area = details
+            .category
+            .map_or_else(String::new, |area| format!(" ({area})"));
+        vec![super::SearchPart::Error(format!(
+            "the model's safety checks declined the search{area}"
+        ))]
+    } else {
+        search_parts(response)
+    };
     super::SearchAnswer {
-        parts: search_parts(response),
+        parts,
         context_tokens: tokens.prompt_tokens
             + tokens.cache_read_tokens
             + tokens.cache_creation_tokens,
@@ -1633,6 +1661,29 @@ mod web_search_tests {
         let empty = search_answer(&serde_json::json!({"content": []}));
         assert_eq!(empty.usage.prompt_tokens, 0);
         assert_eq!(empty.web_search_requests, 0);
+    }
+
+    /// A declined search says so, with the area when there is one, and not
+    /// that it found nothing; its tokens count.
+    #[test]
+    fn a_declined_search_is_an_error_not_an_empty_result() {
+        for (details, expected) in [
+            (
+                serde_json::json!({"type": "refusal", "category": "bio", "explanation": null}),
+                "the model's safety checks declined the search (bio)",
+            ),
+            (
+                serde_json::Value::Null,
+                "the model's safety checks declined the search",
+            ),
+        ] {
+            let answer = search_answer(&serde_json::json!({
+                "content": [{"type": "text", "text": "I will look"}],
+                "stop_reason": "refusal", "stop_details": details,
+                "usage": {"input_tokens": 12, "output_tokens": 3}}));
+            assert_eq!(answer.parts, vec![SearchPart::Error(expected.into())]);
+            assert_eq!(answer.usage.prompt_tokens, 12);
+        }
     }
 
     #[test]

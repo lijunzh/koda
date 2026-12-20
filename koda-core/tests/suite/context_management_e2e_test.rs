@@ -327,6 +327,38 @@ async fn overflow_recovery_propagates_when_session_too_short_to_compact() {
     );
 }
 
+/// When the summary that would save the turn is declined, the turn's error
+/// says so: the overflow alone gives no way out, since the next turn meets
+/// the same one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overflow_whose_summary_is_declined_says_so() {
+    let env = Env::builder().max_context_tokens(200_000).build().await;
+    for i in 0..6 {
+        env.insert_user_message(&format!("question {i}")).await;
+        env.insert_message(&Role::Assistant, &format!("answer {i}"))
+            .await;
+    }
+    env.insert_user_message("and now?").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::ContextOverflow,
+        MockResponse::Declined {
+            partial_text: "The user asked".into(),
+            calls: vec![],
+            refusal: koda_core::providers::Refusal {
+                category: Some("cyber".into()),
+                explanation: None,
+            },
+        },
+    ]);
+
+    let (result, events) = env.run_inference_result(&provider).await;
+
+    let error = format!("{:#}", result.expect_err("the turn can't go on"));
+    assert!(error.contains("declined this request (cyber)"), "{error}");
+    assert!(error.contains("use another model"), "{error}");
+    assert_eq!(provider.recorded_calls().len(), 2, "{events:?}");
+}
+
 /// Every call of a turn goes with the turn's call settings, as Codex
 /// compacts on the turn's context and retries with the turn's next request:
 /// the summary and the retry after a context overflow carry the MCP tools a

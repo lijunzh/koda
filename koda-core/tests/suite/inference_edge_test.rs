@@ -367,6 +367,148 @@ async fn an_empty_reply_stays_out_of_the_conversation() {
     assert!(blank.is_none(), "{context:?}");
 }
 
+// ── A request the provider's safety checks decline ───────────
+
+fn declined(partial_text: &str, calls: Vec<koda_core::providers::ToolCall>) -> MockResponse {
+    MockResponse::Declined {
+        partial_text: partial_text.into(),
+        calls,
+        refusal: koda_core::providers::Refusal {
+            category: Some("cyber".into()),
+            explanation: Some("It could enable cyber harm.".into()),
+        },
+    }
+}
+
+/// The turn ends there, whether the request declined was its first or one
+/// after a tool ran: the same model isn't asked again. `session_test` has
+/// what the turn's end says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_request_ends_the_turn_and_is_not_retried() {
+    let tool = || MockResponse::tool_call("Bash", serde_json::json!({"command": "echo hi"}));
+    for (script, calls, usage) in [
+        (vec![declined("", vec![])], 1, (10, 0)),
+        (vec![tool(), declined("", vec![])], 2, (20, 5)),
+    ] {
+        let env = Env::new().await;
+        env.insert_user_message("do something").await;
+        let mut script = script;
+        script.push(MockResponse::Text("asked again".into()));
+        let provider = MockProvider::new(script);
+        let (result, events) = env.run_inference_result(&provider).await;
+
+        assert!(result.is_ok(), "an early stop stays Ok: {result:?}");
+        assert_eq!(provider.recorded_calls().len(), calls, "{events:?}");
+        // The API bills some of these, so they count.
+        assert_eq!(turn_usage(&events), usage, "{events:?}");
+        let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
+        assert_eq!((stored.prompt_tokens, stored.completion_tokens), usage);
+    }
+}
+
+/// A reply declined partway is incomplete: its text isn't the turn's answer
+/// and stays out of the conversation, and a write it asked for doesn't run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_declined_partway_is_discarded_with_its_tool_calls() {
+    let env = Env::new().await;
+    env.insert_user_message("do something").await;
+    let write = koda_core::providers::ToolCall {
+        id: "call_1".into(),
+        function_name: "Write".into(),
+        arguments: serde_json::json!({"file_path": "written.txt", "content": "x"}).to_string(),
+        thought_signature: None,
+    };
+    let provider = MockProvider::new(vec![
+        declined("First, I will", vec![write]),
+        MockResponse::Text("asked again".into()),
+    ]);
+    let (_, events) = env.run_inference_result(&provider).await;
+
+    assert_eq!(provider.recorded_calls().len(), 1, "{events:?}");
+    assert!(!env.root.join("written.txt").exists(), "the write ran");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TextDone { tools_follow: None })),
+        "the part that came back reads as a finished reply: {events:?}"
+    );
+    let context = env.db.load_context(&env.session_id).await.unwrap();
+    assert!(
+        context.iter().all(|m| m.role != Role::Assistant),
+        "{context:?}"
+    );
+}
+
+/// The call that reformats a reply to the output schema says so too, rather
+/// than store an empty reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_reformat_fails_with_its_reason() {
+    let mut env = Env::new().await;
+    env.output_schema = Some(serde_json::json!({"type": "object"}));
+    env.insert_user_message("do something").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::Text("not JSON".into()),
+        declined("", vec![]),
+        MockResponse::Text("{}".into()),
+    ]);
+    let (result, events) = env.run_inference_result(&provider).await;
+
+    let error = format!("{:#}", result.expect_err("the reformat was declined"));
+    assert!(error.contains("It could enable cyber harm."), "{error}");
+    assert_eq!(provider.recorded_calls().len(), 2, "{events:?}");
+    let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
+    assert_eq!(
+        (stored.prompt_tokens, stored.completion_tokens),
+        turn_usage(&events)
+    );
+}
+
+/// A goal check declined partway gives no verdict, even after a whole one:
+/// the goal stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_goal_check_gives_no_verdict() {
+    use koda_state::db::goals::GoalStatus;
+    let verdict = r#"{"ok": true, "reason": "done"}"#;
+    for (check, status) in [
+        (MockResponse::Text(verdict.into()), GoalStatus::Complete),
+        (declined(verdict, vec![]), GoalStatus::Active),
+    ] {
+        let mut env = Env::new().await;
+        env.config.goals = true;
+        env.config.goal_judge = koda_config::GoalJudge::Evaluator;
+        env.insert_user_message("do it").await;
+        env.db
+            .replace_goal(&env.session_id, "do it", GoalStatus::Active, None)
+            .await
+            .unwrap();
+        let provider = MockProvider::new(vec![MockResponse::Text("Done.".into()), check]);
+        let events = env.run_inference(&provider).await;
+
+        let goal = env.db.get_goal(&env.session_id).await.unwrap().unwrap();
+        assert_eq!(goal.status, status, "{events:?}");
+        assert_eq!(provider.recorded_calls().len(), 2);
+    }
+}
+
+/// A suggested next prompt declined partway isn't suggested.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_prompt_suggestion_suggests_nothing() {
+    let env = Env::new().await;
+    let suggest = async |reply| {
+        let request = koda_core::prompt_suggestion::Request {
+            messages: vec![],
+            tool_defs: vec![],
+            settings: env.config.model_settings.clone(),
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        koda_core::prompt_suggestion::suggest(&MockProvider::new(vec![reply]), request, &cancel)
+            .await
+    };
+    let whole = MockResponse::Text("Run the tests".into());
+    assert_eq!(suggest(whole).await.as_deref(), Some("Run the tests"));
+    assert_eq!(suggest(declined("Run the", vec![])).await, None);
+}
+
 // ── max_tokens truncation ────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

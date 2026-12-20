@@ -798,6 +798,7 @@ async fn restore_usage(
                 cache_creation_tokens: usage.cache_creation_tokens,
                 thinking_tokens: usage.thinking_tokens,
                 stop_reason: String::new(),
+                refusal: None,
             };
             crate::events::breakdown_of(&koda_core::engine::UsageTotals::of_call(probe, &call))
         });
@@ -812,6 +813,7 @@ async fn restore_usage(
                     cache_creation_tokens: usage.cache_creation_tokens,
                     thinking_tokens: usage.thinking_tokens,
                     stop_reason: String::new(),
+                    refusal: None,
                 };
                 let totals = koda_core::engine::UsageTotals {
                     api_calls: usage.api_calls,

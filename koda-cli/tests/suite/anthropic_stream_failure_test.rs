@@ -3,6 +3,7 @@
 //! The stream has already returned HTTP 200 by then, so the failure can only
 //! arrive as an `error` event or as a stream that stops short. Either way the
 //! partial reply must not count as finished, and its tool calls must not run.
+//! A request declined partway is discarded the same way.
 
 use koda_test_utils::network::FakeLlmServer;
 use serde_json::{Value, json};
@@ -97,4 +98,27 @@ async fn a_stream_with_no_message_stop_discards_the_reply_and_its_tool_calls() {
     let tmp = tempfile::tempdir().unwrap();
     let output = run(&partial_reply(), tmp.path()).await;
     assert_discarded(&output, tmp.path(), "message_stop");
+}
+
+/// The same for a request the API's safety checks decline partway, which
+/// ends the stream as a finished one does; the run fails and says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_request_discards_the_reply_and_its_tool_calls() {
+    let mut chunks = partial_reply();
+    chunks.push(
+        json!({"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details":
+            {"type": "refusal", "category": "frontier_llm", "explanation": "Declined, it says."}},
+            "usage": {"output_tokens": 9}})
+        .to_string(),
+    );
+    chunks.push(json!({"type": "message_stop"}).to_string());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let output = run(&chunks, tmp.path()).await;
+    assert_discarded(
+        &output,
+        tmp.path(),
+        "declined this request (frontier_llm). It said: Declined, it says.",
+    );
+    assert!(!output.status.success(), "{:?}", output.status);
 }

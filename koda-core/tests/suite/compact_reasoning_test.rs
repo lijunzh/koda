@@ -32,7 +32,11 @@ async fn env_with_history(max_context_tokens: usize) -> Env {
 }
 
 async fn compact_with(env: &Env, provider: &MockProvider) -> CompactResult {
-    compact::compact_session_with_provider(
+    try_compact_with(env, provider).await.unwrap()
+}
+
+async fn try_compact_with(env: &Env, provider: &MockProvider) -> anyhow::Result<CompactResult> {
+    let outcome = compact::compact_session_with_provider(
         &env.db,
         &env.session_id,
         env.config.max_context_tokens,
@@ -40,9 +44,8 @@ async fn compact_with(env: &Env, provider: &MockProvider) -> CompactResult {
         provider,
         None,
     )
-    .await
-    .unwrap()
-    .unwrap()
+    .await?;
+    Ok(outcome.unwrap_or_else(|skip| panic!("not compacted: {}", skip.reason())))
 }
 
 async fn history_text(env: &Env) -> String {
@@ -271,6 +274,41 @@ async fn compact_retries_a_cut_off_reply_that_has_partial_text() {
         "the preamble is not stored"
     );
     assert!(!is_compact_circuit_broken(&env.session_id));
+}
+
+/// A summary the provider's safety checks decline partway is no summary,
+/// plain or tagged: the compaction fails with the reason, the history stays
+/// whole, and the same model isn't asked again.
+#[tokio::test]
+async fn a_declined_summary_fails_and_keeps_the_history() {
+    for partial_text in [
+        "First, I will look at the",
+        "<summary>The user asked for a fix to",
+        "",
+    ] {
+        let env = env_with_history(100_000).await;
+        let before = history_text(&env).await;
+        let provider = MockProvider::new(vec![
+            MockResponse::Declined {
+                partial_text: partial_text.into(),
+                calls: vec![],
+                refusal: koda_core::providers::Refusal {
+                    category: Some("cyber".into()),
+                    explanation: None,
+                },
+            },
+            MockResponse::Text("<summary>Asked again, and answered.</summary>".into()),
+        ]);
+
+        let result = try_compact_with(&env, &provider).await;
+
+        let Err(error) = result else {
+            panic!("a declined summary was stored: {partial_text:?}");
+        };
+        assert!(format!("{error:#}").contains("(cyber)"), "{error:#}");
+        assert_eq!(history_text(&env).await, before, "{partial_text:?}");
+        assert_eq!(provider.recorded_max_tokens().len(), 1, "{partial_text:?}");
+    }
 }
 
 #[tokio::test]

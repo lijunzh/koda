@@ -40,6 +40,28 @@ include:
    (the session id is on the crash line).
 3. Your provider and model (e.g. `anthropic claude-sonnet-4-5`).
 
+## "…'s safety checks declined this request"
+
+The Claude API runs safety checks on some models. When one declines a request,
+the turn ends with its policy area (`cyber`, `frontier_llm` and others) and
+the API's explanation. The checks also catch ordinary work at times. Koda
+doesn't send the request to the same model again or switch to another by
+itself.
+
+The request stays in the conversation, so the next one may be declined too:
+
+- `/rewind` to before it, and rephrase.
+- `/model` to another model, or `/provider` to another provider.
+- Start a new session. With `koda exec`, do this instead of resuming.
+
+An automatic compaction sends the conversation to be summarized, so it can be
+declined as well. It fails without changing the history, and a later request may
+try it again. If the conversation is past the model's window by then, its
+oldest messages are dropped, as whenever a summary can't be had.
+
+Some areas are billed even when nothing comes back. See Anthropic's
+[Refusals and fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
+
 ## Koda's terminal looks corrupted after a crash
 
 Koda installs a panic hook that **restores the terminal** (disables raw

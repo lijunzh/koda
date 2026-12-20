@@ -61,6 +61,16 @@ pub enum MockResponse {
         /// Error message for the network failure.
         error: String,
     },
+    /// The Claude API's safety checks declining the request, maybe partway:
+    /// `calls` come after the text, as blocks that had finished.
+    Declined {
+        /// Text streamed before the request was declined.
+        partial_text: String,
+        /// Tool calls asked for before that.
+        calls: Vec<ToolCall>,
+        /// Why, as the API says it.
+        refusal: koda_core::providers::Refusal,
+    },
 }
 
 impl MockResponse {
@@ -243,6 +253,16 @@ impl LlmProvider for MockProvider {
                 "prompt is too long, maximum context length exceeded",
             )),
             MockResponse::NetworkError { .. } => Err(anyhow::anyhow!("network error")),
+            MockResponse::Declined {
+                partial_text,
+                calls,
+                refusal,
+            } => Ok(LlmResponse {
+                content: (!partial_text.is_empty()).then_some(partial_text),
+                tool_calls: calls,
+                reasoning: None,
+                usage: declined_usage(refusal),
+            }),
         }
     }
 
@@ -344,6 +364,19 @@ impl LlmProvider for MockProvider {
                     }
                     let _ = tx.send(StreamChunk::NetworkError(error)).await;
                 }
+                MockResponse::Declined {
+                    partial_text,
+                    calls,
+                    refusal,
+                } => {
+                    if !partial_text.is_empty() {
+                        let _ = tx.send(StreamChunk::TextDelta(partial_text)).await;
+                    }
+                    for call in calls {
+                        let _ = tx.send(StreamChunk::ToolCallReady(call)).await;
+                    }
+                    let _ = tx.send(StreamChunk::Done(declined_usage(refusal))).await;
+                }
                 MockResponse::Error(_)
                 | MockResponse::Http { .. }
                 | MockResponse::RateLimit
@@ -364,6 +397,16 @@ impl LlmProvider for MockProvider {
 
     fn provider_name(&self) -> &str {
         "mock"
+    }
+}
+
+/// What a declined request used: the API counts its prompt all the same.
+fn declined_usage(refusal: koda_core::providers::Refusal) -> TokenUsage {
+    TokenUsage {
+        prompt_tokens: 10,
+        stop_reason: "refusal".into(),
+        refusal: Some(refusal),
+        ..Default::default()
     }
 }
 

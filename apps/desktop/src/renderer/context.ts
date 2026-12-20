@@ -125,16 +125,17 @@ export function untilAutoCompact(
 /**
  * When the session last compacted, in milliseconds, as Claude Code's
  * "Compacted 4 hours ago": the last compaction item's end, else its start,
- * else its turn's start; null when it never has.
+ * else its turn's start; null when it never has. One that failed or was
+ * skipped changed nothing, so it doesn't count.
  */
 export function lastCompactedAt(
-  turns: ReadonlyArray<{ startedAt: number | null; items: ReadonlyArray<{ type: string; startedAtMs?: number; completedAtMs?: number }> }>,
+  turns: ReadonlyArray<{ startedAt: number | null; items: ReadonlyArray<{ type: string; status?: string; startedAtMs?: number; completedAtMs?: number }> }>,
 ): number | null {
   for (let t = turns.length - 1; t >= 0; t--) {
     const turn = turns[t];
     for (let i = turn.items.length - 1; i >= 0; i--) {
       const item = turn.items[i];
-      if (item.type !== 'contextCompaction') continue;
+      if (item.type !== 'contextCompaction' || item.status === 'failed' || item.status === 'skipped') continue;
       return item.completedAtMs ?? item.startedAtMs ?? (turn.startedAt !== null ? turn.startedAt * 1000 : null);
     }
   }
