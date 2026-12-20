@@ -129,7 +129,10 @@ impl Defs<'_> {
     }
 
     /// A tagged union's alternatives, by the value of their `type`, which
-    /// Koda writes as `const` and Codex as a one-value `enum`.
+    /// Koda writes as `const` and Codex as a one-value `enum`. An
+    /// alternative without a tag that is a tagged union itself counts with
+    /// its own: Codex's `ThreadListItem` is a `ThreadItem` or a shorter form
+    /// of one.
     fn variants<'s>(&'s self, schema: &'s Value) -> BTreeMap<String, &'s Value> {
         let schema = self.resolve(schema);
         let mut out = BTreeMap::new();
@@ -148,6 +151,32 @@ impl Defs<'_> {
                     .and_then(Value::as_str);
                 if let Some(value) = value {
                     out.insert(value.to_string(), part);
+                } else {
+                    for (value, nested) in self.variants(part) {
+                        out.entry(value).or_insert(nested);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The fields a tagged union has beside its variants, in itself or in
+    /// the unions [`Self::variants`] looks into.
+    fn fields_beside_variants(&self, schema: &Value) -> BTreeSet<String> {
+        let schema = self.resolve(schema);
+        let own = schema.get("properties").and_then(Value::as_object);
+        let mut out: BTreeSet<String> = own.into_iter().flatten().map(|(k, _)| k.clone()).collect();
+        for key in ["oneOf", "anyOf"] {
+            for part in schema
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let part = self.resolve(part);
+                if part["properties"].get("type").is_none() {
+                    out.extend(self.fields_beside_variants(part));
                 }
             }
         }
@@ -295,15 +324,9 @@ impl Walk {
         if !koda_variants.is_empty() {
             // The fields a union has beside its variants (a stored item's
             // times), then each variant by its tag.
-            let ours = koda.resolve(k).get("properties").and_then(Value::as_object);
-            let theirs = codex
-                .resolve(c)
-                .get("properties")
-                .and_then(Value::as_object);
-            for field in ours.into_iter().flatten().map(|(field, _)| field) {
-                let matched = theirs
-                    .is_some_and(|t| t.contains_key(&codex_name(field)) || t.contains_key(field));
-                if !matched {
+            let theirs = codex.fields_beside_variants(c);
+            for field in koda.fields_beside_variants(k) {
+                if !theirs.contains(&codex_name(&field)) && !theirs.contains(&field) {
                     self.differences
                         .insert(("fields".into(), format!("{name}.{field}")), String::new());
                 }
@@ -558,6 +581,61 @@ fn a_renamed_field_or_a_missing_variant_is_a_difference() {
             "fields: SessionReadParams.withTurns",
             "methods: koda/only",
             "variants: SessionStatus.sleeping",
+        ]
+    );
+}
+
+/// A union inside a union, as Codex's `ThreadListItem` (a `ThreadItem` or a
+/// shorter form of one): its variants and the fields beside them are found,
+/// and one Koda has and Codex lacks is still a difference.
+#[test]
+fn a_union_inside_a_union_is_compared_by_its_tags() {
+    let koda = serde_json::json!({
+        "methods": {},
+        "notifications": {
+            "item/completed": {"params": {"$ref": "#/$defs/ItemCompletedNotification"}}
+        },
+        "serverRequests": {},
+        "$defs": {
+            "ItemCompletedNotification": {"properties": {
+                "item": {"$ref": "#/$defs/TurnItem"}
+            }},
+            "TurnItem": {
+                "properties": {"startedAtMs": {}, "lastedMs": {}},
+                "oneOf": [
+                    {"properties": {"type": {"const": "reasoning"}, "text": {}}},
+                    {"properties": {"type": {"const": "toolCall"}}}
+                ]
+            }
+        }
+    });
+    let codex = serde_json::json!({"definitions": {
+        "ServerNotification": {"oneOf": [{"properties": {
+            "method": {"enum": ["item/completed"]},
+            "params": {"$ref": "#/definitions/v2/ItemCompletedNotification"}
+        }}]},
+        "v2": {
+            "ItemCompletedNotification": {"properties": {
+                "item": {"$ref": "#/definitions/v2/ThreadListItem"}
+            }},
+            "ThreadListItem": {"anyOf": [
+                {"$ref": "#/definitions/v2/ThreadItem"},
+                {"oneOf": [{"properties": {"type": {"enum": ["userMessage"]}}}]}
+            ]},
+            "ThreadItem": {
+                "properties": {"startedAtMs": {}},
+                "oneOf": [{"properties": {"type": {"enum": ["reasoning"]}, "summary": {}}}]
+            }
+        }
+    }});
+    let found = differences_between(&koda, &codex);
+    let found: Vec<String> = found.keys().map(|(k, at)| format!("{k}: {at}")).collect();
+    assert_eq!(
+        found,
+        [
+            "fields: TurnItem.lastedMs",
+            "fields: TurnItem.reasoning.text",
+            "variants: TurnItem.toolCall",
         ]
     );
 }

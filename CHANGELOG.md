@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-19
+
 ### Fixed
 
 - **`/rewind`, `/goal`, `/context` and `/model` work right after `/resume`.** The TUI opened the chosen session on the host only with the next prompt, so `/rewind` and `/goal` failed with "no open session", `/model` too, and `/context` showed the session you had left. It now opens as soon as you choose it, as in Codex, and the one you left closes then, as `/new` closes it: with a TUI that runs its own host (`--no-daemon`, `--oss`), its background commands stop. A session that can't be opened, one another Koda process has open, leaves you where you were. As in a session opened with `koda --resume`, an active goal goes on once a command has run there, so to rewind such a session, stop its turn with Esc first. A session picked from the list takes on the mode it was last switched to, as one named by its id does; one never switched goes on in the mode you are in.
