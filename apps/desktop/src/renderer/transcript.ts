@@ -768,11 +768,13 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   return rows;
 }
 
-/** What a compaction's line says; one that changed nothing says why, in the TUI's words. */
+/** What a compaction's line says; one that changed nothing says why, and one with no summary says so, in the TUI's words. */
 function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>): string {
   const reason = item.reason ?? 'no reason given';
   if (item.status === 'failed') return `Compact failed: ${reason}`;
   if (item.status === 'skipped') return `Not compacting: ${reason}`;
+  if (item.status === 'inProgress') return 'Compacting the conversation…';
+  if (item.summaryTokens == null) return `Dropped ${item.messagesRemoved ?? 0} older messages without a summary`;
   return 'Context compacted';
 }
 

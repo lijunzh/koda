@@ -657,7 +657,7 @@ impl ModelCall<'_> {
 /// Whether a provider stop reason means the model failed to answer, rather
 /// than finished or hit its token cap. Gemini reports these as a normal reply
 /// with no content, so they need the reason to be told from a quiet model;
-/// the Claude API's `refusal` comes the same way ([`refusal_reason`]).
+/// the Claude API's `refusal` comes the same way (`refusal_reason`).
 pub fn is_failed_stop(stop_reason: &str) -> bool {
     matches!(
         stop_reason,
