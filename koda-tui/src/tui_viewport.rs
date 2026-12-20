@@ -209,7 +209,7 @@ fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
         } => ask_user_menu_height(
             question,
             options,
-            ask_user_suffix(form.is_some()),
+            ask_user_suffix(form.as_deref()),
             area.width,
             area.height,
         ),
@@ -513,7 +513,7 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             form,
             ..
         } => {
-            let lines = ask_user_lines(question, options, ask_user_suffix(form.is_some()));
+            let lines = ask_user_lines(question, options, ask_user_suffix(form.as_deref()));
             // `Wrap { trim: false }` mirrors the height calculation in
             // `ask_user_menu_height` so what we draw matches what we
             // reserved space for. See #1024.
@@ -813,13 +813,14 @@ fn outside_sandbox_request(detail: &str) -> Option<(&str, &str)> {
     )
 }
 
-/// What Esc does in the question dialog: stop the turn, or decline an MCP
-/// server's form.
-fn ask_user_suffix(form: bool) -> &'static str {
-    if form {
-        "  \u{00b7} Esc to decline"
-    } else {
-        "  \u{00b7} Esc to stop"
+/// What Esc does in the question dialog: stop the turn, or answer an MCP
+/// server's request.
+fn ask_user_suffix(form: Option<&crate::elicitation_form::ElicitationForm>) -> &'static str {
+    use koda_client::protocol::mcp::McpServerElicitationAction;
+    match form.map(|form| form.on_esc()) {
+        Some(McpServerElicitationAction::Decline) => "  \u{00b7} Esc to decline",
+        Some(_) => "  \u{00b7} Esc to cancel",
+        None => "  \u{00b7} Esc to stop",
     }
 }
 
@@ -1317,7 +1318,7 @@ mod ask_user_height_tests {
     /// Same as the legacy hardcoded value, so existing layouts don't shift.
     #[test]
     fn short_question_yields_two_rows() {
-        let h = ask_user_menu_height("Continue?", &[], ask_user_suffix(false), 80, 24);
+        let h = ask_user_menu_height("Continue?", &[], ask_user_suffix(None), 80, 24);
         assert_eq!(h, 2);
     }
 
@@ -1330,7 +1331,7 @@ mod ask_user_height_tests {
                  modules to the new architecture, including the \
                  deprecated bits and the experimental ones nobody \
                  remembers writing in the first place?";
-        let h = ask_user_menu_height(q, &[], ask_user_suffix(false), 80, 24);
+        let h = ask_user_menu_height(q, &[], ask_user_suffix(None), 80, 24);
         assert!(
             h > 2,
             "long question should grow the menu beyond 2 rows, got {h}"
@@ -1352,7 +1353,7 @@ mod ask_user_height_tests {
         //   Row 4: trailing — depends on word-wrap re-flow accounting
         // We don't pin the exact integer here (the algorithm has subtle
         // word-relocation semantics); we just bound it.
-        let h = ask_user_menu_height(&q, &[], ask_user_suffix(false), 80, 24);
+        let h = ask_user_menu_height(&q, &[], ask_user_suffix(None), 80, 24);
         assert!(
             (4..=6).contains(&h),
             "expected 4..=6 rows for 200-char question at width 80, got {h}"
@@ -1364,7 +1365,7 @@ mod ask_user_height_tests {
     #[test]
     fn many_options_grow_the_hint_row() {
         let opts: Vec<String> = (0..12).map(|i| format!("option-{i}")).collect();
-        let h = ask_user_menu_height("Pick one:", &opts, ask_user_suffix(false), 80, 24);
+        let h = ask_user_menu_height("Pick one:", &opts, ask_user_suffix(None), 80, 24);
         // Hint becomes "Choices: [1] option-0  [2] option-1  …" which is
         // > 80 chars → at least 2 hint rows + 1 question row.
         assert!(h >= 3, "many options must wrap the hint row, got {h}");
@@ -1375,7 +1376,7 @@ mod ask_user_height_tests {
     #[test]
     fn height_is_capped_to_half_viewport() {
         let q = "x".repeat(10_000);
-        let h = ask_user_menu_height(&q, &[], ask_user_suffix(false), 80, 20);
+        let h = ask_user_menu_height(&q, &[], ask_user_suffix(None), 80, 20);
         assert!(h <= 10, "must not exceed half viewport, got {h} > 10");
     }
 
@@ -1383,7 +1384,7 @@ mod ask_user_height_tests {
     /// (question + hint), matching the legacy minimum.
     #[test]
     fn minimum_height_is_two_rows() {
-        let h = ask_user_menu_height("Q", &[], ask_user_suffix(false), 80, 4);
+        let h = ask_user_menu_height("Q", &[], ask_user_suffix(None), 80, 4);
         assert_eq!(h, 2);
     }
 
@@ -1392,7 +1393,7 @@ mod ask_user_height_tests {
     #[test]
     fn narrow_terminal_wraps_short_question() {
         let q = "a".repeat(60);
-        let h = ask_user_menu_height(&q, &[], ask_user_suffix(false), 30, 24);
+        let h = ask_user_menu_height(&q, &[], ask_user_suffix(None), 30, 24);
         assert!(
             h >= 3,
             "60 chars at width 30 should be ≥2 q-rows + 1 hint, got {h}"
