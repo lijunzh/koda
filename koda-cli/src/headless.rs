@@ -40,6 +40,7 @@ use koda_client::protocol::turn::{
 };
 use koda_client::protocol::{ServerNotification, ServerRequest, methods};
 use koda_client::{InProcessClient, StartArgs};
+use koda_config::TrustMode;
 use koda_tui::input;
 use koda_tui::protocol_text::{self, Tone};
 
@@ -89,7 +90,7 @@ pub struct Named {
     pub model: Option<String>,
     /// The mode `--mode` or `-c mode=` gave, which a resumed session goes
     /// on in instead of its own.
-    pub mode: Option<koda_config::TrustMode>,
+    pub mode: Option<TrustMode>,
 }
 
 /// Run a single prompt and exit. `resume` is an earlier session's id, or
@@ -104,6 +105,21 @@ pub async fn run_headless(
     run: Run,
     on_session: Option<koda_tui::tui_app::SessionHook>,
 ) -> Result<i32> {
+    // `/goal <objective>` sets the session's goal instead of sending a
+    // message, and the run follows the goal's turns until it's no longer
+    // active, as `claude -p "/goal …"` runs the loop to completion.
+    let goal = goal_objective(&run.prompt);
+    // In Plan Koda starts no turn on a goal, so the run would wait forever:
+    // refused here, or once the session says it is in Plan.
+    let refuse_goal = |mode: Option<TrustMode>| {
+        let refused = goal.is_some() && mode == Some(TrustMode::Plan);
+        anyhow::ensure!(
+            !refused,
+            "A goal doesn't run in Plan mode: add `--mode auto`, or send a plain prompt."
+        );
+        Ok(())
+    };
+    refuse_goal(run.named.mode)?;
     let (user_message, attached) = prompt_inputs(&run);
 
     let mut client = InProcessClient::start(StartArgs {
@@ -148,17 +164,9 @@ pub async fn run_headless(
     // From here a Ctrl+C asks the turn to stop instead of killing Koda.
     let ctrl_c = CtrlC::listen()?;
     let started = Instant::now();
-    // `/goal <objective>` sets the session's goal instead of sending a
-    // message, and the run follows the goal's turns until it's no longer
-    // active, as `claude -p "/goal …"` runs the loop to completion.
-    let goal = goal_objective(&run.prompt);
-    // Koda starts no turn on a goal in Plan, so the run would wait forever.
-    let plan = opened.mode == Some(koda_config::TrustMode::Plan);
-    if goal.is_some() && plan {
+    if let Err(refused) = refuse_goal(opened.mode) {
         client.shutdown().await;
-        anyhow::bail!(
-            "A goal doesn't run in Plan mode: add `--mode auto`, or send a plain prompt."
-        );
+        return Err(refused);
     }
     let first_turn = match goal {
         Some(objective) => {
@@ -182,7 +190,7 @@ pub async fn run_headless(
         last: None,
         // Whether the goal set above is still being worked on.
         goal_active: goal.is_some(),
-        plan,
+        plan: opened.mode == Some(TrustMode::Plan),
     }
     .run()
     .await?;

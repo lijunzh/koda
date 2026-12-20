@@ -59,6 +59,7 @@ impl TuiContext {
     /// `/new` and Claude Code's `/clear` start one. The one left stays
     /// stored, for `/resume`.
     pub(crate) async fn start_new_session(&mut self) {
+        self.mode_on_pick = None;
         let named = settings::Named {
             provider: Some(self.settings.model_provider.clone()),
             base_url: Some(self.settings.base_url.clone()),
@@ -132,6 +133,7 @@ impl TuiContext {
                     &mut self.scroll_buffer,
                     format!("Couldn't fork the session: {e}"),
                 );
+                self.mode_on_pick = mode;
                 return;
             }
         };

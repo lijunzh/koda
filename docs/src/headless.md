@@ -329,14 +329,15 @@ A resumed run keeps the session's own provider, endpoint, model, mode (unless
 `codex exec resume` does: a model chosen by alias (`claude-opus`) moves to its
 line's newest. `--base-url`, `--model` or `--mode` override them for this run and
 from then on; the provider stays. `mode` in `config.toml` is for new sessions: a
-scheduled `koda exec resume` that must only look needs `--mode plan`, or a
+scheduled `koda exec resume` or `koda exec fork` that must only look needs `--mode plan`, or a
 session already in Plan.
 
 ## Forking a session in headless mode
 
 `koda exec fork <id> "<prompt>"` runs the prompt in a copy of the session, as
 `codex exec fork` does: the copy has the whole history and the session's
-provider and model (flags override them), and the original stays as it was.
+provider, model and mode (flags override them), and the original stays as it
+was.
 The id may be the start of one; `-` reads the prompt from stdin. Without a
 prompt Koda only forks and prints the copy's id (with `--json`,
 `session/started`), so a script can continue it later with `koda exec

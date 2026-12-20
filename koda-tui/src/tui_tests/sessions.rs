@@ -513,6 +513,44 @@ async fn a_flags_mode_goes_no_further_than_the_first_list() {
     }
 }
 
+/// A session picked with `koda resume --mode plan` that can't be opened yet,
+/// as one the shared server still holds, opens in Plan when tried again, by
+/// id or from the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_flags_mode_outlives_a_pick_that_was_refused() {
+    for by_id in [true, false] {
+        let tui = TestTui::start(vec![text("All done."); 2]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let held = driver.db().await.acquire_writer(&bravo).await.unwrap();
+        let mut tui = TestTui::start_again(driver, None).await;
+        tui.ctx.mode_on_pick = Some(koda_client::protocol::state::TrustMode::Plan);
+        tui.run(async |driver: Driver| {
+            let pick = async || {
+                driver.submit("/resume").await;
+                driver.wait_for_screen("Sessions").await;
+                driver.press(KeyCode::Down);
+                driver.press(KeyCode::Enter);
+            };
+            pick().await;
+            driver.wait_for_screen("still in this one").await;
+            drop(held);
+            if by_id {
+                driver.submit(&format!("/resume {bravo}")).await;
+            } else {
+                pick().await;
+            }
+            driver.wait_for_screen("session resumed").await;
+            driver.wait_for_screen("PLAN").await;
+            driver.submit_and_finish("look", "All done.").await;
+            let sent = driver.model_call(2).await;
+            assert!(sent.contains("Read-only session"), "by id {by_id}: {sent}");
+            driver
+        })
+        .await;
+    }
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.

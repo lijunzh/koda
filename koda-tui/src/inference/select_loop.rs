@@ -184,6 +184,8 @@ impl TuiContext {
                     self.session.id = self.archived_in.clone();
                 }
                 self.reopen_archived = false;
+                // The flag's mode, for the session opened instead.
+                self.mode_on_pick = self.resume_in.take().or(self.mode_on_pick);
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,
@@ -207,7 +209,10 @@ impl TuiContext {
         let chosen = self.host_session.is_empty()
             && self.archived_in == self.session.id
             && self.mode != self.settings.mode;
-        let mode = self.resume_in.take().or(chosen.then_some(self.mode));
+        let mode = self
+            .resume_in
+            .or(self.mode_on_pick)
+            .or(chosen.then_some(self.mode));
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,
@@ -233,6 +238,8 @@ impl TuiContext {
         self.mcp_stale = true;
         self.archived_in.clear();
         self.reopen_archived = false;
+        self.resume_in = None;
+        self.mode_on_pick = None;
         // The resumed session's own model and mode, as in Codex: another
         // window may have it open, or it may be at work. A mode asked for
         // holds: a session another window opened first is joined in its own,

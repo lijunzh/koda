@@ -1284,6 +1284,8 @@ async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
         (&["resume", "--last", "--mode", "plan"][..], "PLAN"),
         (&["resume", "--last"], "PLAN"),
         (&["resume", "--last", "--mode", "auto"], "AUTO"),
+        (&["fork", "--last", "--mode", "plan"], "PLAN"),
+        (&["resume", "--last", "--mode", "auto"], "AUTO"),
     ] {
         let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "session resumed");
         tui.wait_for_screen(mode);

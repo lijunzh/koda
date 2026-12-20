@@ -164,7 +164,8 @@ pub(crate) struct TuiContext {
     pub(crate) fork_on_pick: bool,
     /// The mode the flags gave for the session picked from the list
     /// `koda resume` or `koda fork` opens, instead of its own. That list
-    /// takes it, so no later one has it.
+    /// takes it, so no later one has it; a pick that couldn't be opened
+    /// gives it back, for the next one.
     pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
     /// The mode the session `/resume` or the list chose opens in, instead
     /// of its own: taken as the TUI opens it.

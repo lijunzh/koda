@@ -72,7 +72,7 @@ Codex's `thread/start` does: `cwd`, an absolute path to an existing folder
 (the server's own when left out), and `config`, a map of dotted keys to
 values, as `-c` sets them for that session only (`{"mode": "plan"}`).
 `session/resume` takes it too; one that joins a session already open ignores
-what it names, as Codex does for a running thread. A key
+what it names, as Codex does for a thread with a client or a turn. A key
 Koda doesn't know, or a folder that isn't one, is refused. So one shared
 server serves every project. `session/fork` takes both for the copy, which
 belongs to its `cwd`. Without one the copy opens in the source's folder, as

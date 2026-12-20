@@ -950,6 +950,7 @@ impl TuiContext {
                         &mut self.scroll_buffer,
                         format!("Failed to restore archived session: {e}"),
                     );
+                    self.mode_on_pick = picker.open_in;
                     self.menu = MenuContent::None;
                     return;
                 }

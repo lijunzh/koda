@@ -265,6 +265,12 @@ async fn a_goal_in_plan_is_refused() {
         let turns = sent.filter(|r| r.url.path().ends_with("/chat/completions"));
         assert_eq!(turns.count(), 0, "{args:?}");
     }
+    // The refused resume left the session as it was, in Auto.
+    assert!(!read_only(&server, tmp.path(), &["resume", "--last", "Go on"]).await);
+    // One in Plan already is refused once it has opened.
+    assert!(read_only(&server, tmp.path(), &["--mode", "plan", "Look"]).await);
+    let output = exec(&server, tmp.path(), &["resume", "--last", "/goal Write it"]).await;
+    assert!(!output.status.success());
 }
 
 /// A resume that fails leaves the session in the mode it had: here a
