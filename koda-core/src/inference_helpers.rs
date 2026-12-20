@@ -656,7 +656,8 @@ impl ModelCall<'_> {
 
 /// Whether a provider stop reason means the model failed to answer, rather
 /// than finished or hit its token cap. Gemini reports these as a normal reply
-/// with no content, so they need the reason to be told from a quiet model.
+/// with no content, so they need the reason to be told from a quiet model;
+/// the Claude API's `refusal` comes the same way ([`refusal_reason`]).
 pub fn is_failed_stop(stop_reason: &str) -> bool {
     matches!(
         stop_reason,
@@ -673,6 +674,7 @@ pub fn is_failed_stop(stop_reason: &str) -> bool {
             | "spii"
             | "image_safety"
             | "other"
+            | "refusal"
     )
 }
 
@@ -681,6 +683,15 @@ pub fn is_failed_stop(stop_reason: &str) -> bool {
 /// usually gets the same answer, so nothing retries it. The advice names no
 /// slash command: `koda exec` and a sub-agent's caller read it too.
 pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String> {
+    let reason = refusal_reason(model, usage)?;
+    Some(format!(
+        "{reason} Rephrase it, use another model, or start a new session: while it \
+         stays in this one, the next request may be declined too."
+    ))
+}
+
+/// The same without the advice, for a call the user didn't write.
+pub(crate) fn refusal_reason(model: &str, usage: &TokenUsage) -> Option<String> {
     let refusal = usage.refusal.as_ref()?;
     let given = |part: &Option<String>| {
         part.as_deref()
@@ -692,9 +703,7 @@ pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String>
     let explanation =
         given(&refusal.explanation).map_or_else(String::new, |why| format!(" It said: {why}"));
     Some(format!(
-        "{model}'s safety checks declined this request{category}.{explanation} \
-         Rephrase it, use another model, or start a new session: while it \
-         stays in this one, the next request may be declined too."
+        "{model}'s safety checks declined this request{category}.{explanation}"
     ))
 }
 
@@ -837,8 +846,7 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            let message = refusal_message("claude-x", &usage).unwrap();
-            message.split(" Rephrase").next().unwrap().to_string()
+            refusal_reason("claude-x", &usage).unwrap()
         };
         let start = "claude-x's safety checks declined this request";
         for (category, explanation, expected) in [

@@ -463,6 +463,33 @@ async fn a_declined_reformat_fails_with_its_reason() {
     );
 }
 
+/// A goal check declined partway gives no verdict, even after a whole one:
+/// the goal stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_goal_check_gives_no_verdict() {
+    use koda_state::db::goals::GoalStatus;
+    let verdict = r#"{"ok": true, "reason": "done"}"#;
+    for (check, status) in [
+        (MockResponse::Text(verdict.into()), GoalStatus::Complete),
+        (declined(verdict, vec![]), GoalStatus::Active),
+    ] {
+        let mut env = Env::new().await;
+        env.config.goals = true;
+        env.config.goal_judge = koda_config::GoalJudge::Evaluator;
+        env.insert_user_message("do it").await;
+        env.db
+            .replace_goal(&env.session_id, "do it", GoalStatus::Active, None)
+            .await
+            .unwrap();
+        let provider = MockProvider::new(vec![MockResponse::Text("Done.".into()), check]);
+        let events = env.run_inference(&provider).await;
+
+        let goal = env.db.get_goal(&env.session_id).await.unwrap().unwrap();
+        assert_eq!(goal.status, status, "{events:?}");
+        assert_eq!(provider.recorded_calls().len(), 2);
+    }
+}
+
 /// A suggested next prompt declined partway isn't suggested.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declined_prompt_suggestion_suggests_nothing() {

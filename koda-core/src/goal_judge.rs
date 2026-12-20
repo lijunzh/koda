@@ -170,5 +170,9 @@ async fn ask(
         text_chars: text.len(),
     }
     .log();
+    // Declined partway, even a whole verdict isn't one.
+    if let Some(reason) = crate::inference_helpers::refusal_reason(&settings.model, &usage) {
+        anyhow::bail!("{reason}");
+    }
     Ok(Some(text))
 }

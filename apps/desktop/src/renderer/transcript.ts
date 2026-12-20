@@ -746,7 +746,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       else if (item.type === 'agentMessage') {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
-        rows.push({ kind: 'compaction', key: item.id, text: 'Context compacted' });
+        rows.push({ kind: 'compaction', key: item.id, text: compactionText(item) });
       } else if (item.type === 'enteredReviewMode') {
         rows.push({ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` });
       } else if (item.type === 'exitedReviewMode') {
@@ -768,6 +768,14 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   return rows;
 }
 
+/** What a compaction's line says; one that changed nothing says why, in the TUI's words. */
+function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>): string {
+  const reason = item.reason ?? 'no reason given';
+  if (item.status === 'failed') return `Compact failed: ${reason}`;
+  if (item.status === 'skipped') return `Not compacting: ${reason}`;
+  return 'Context compacted';
+}
+
 function verboseRows(item: ItemView, children: (id: string) => ToolCall[], reviewHint: string | null): Row[] {
   switch (item.type) {
     case 'userMessage':
@@ -779,7 +787,7 @@ function verboseRows(item: ItemView, children: (id: string) => ToolCall[], revie
     case 'toolCall':
       return [{ kind: 'tool', key: item.id, call: item, children: children(item.id) }];
     case 'contextCompaction':
-      return [{ kind: 'compaction', key: item.id, text: 'Context compacted' }];
+      return [{ kind: 'compaction', key: item.id, text: compactionText(item) }];
     case 'enteredReviewMode':
       return [{ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` }];
     case 'exitedReviewMode':

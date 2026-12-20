@@ -852,13 +852,18 @@ async fn try_overflow_recovery(
         }),
     };
     if let Some(status) = status {
+        let why = match &status {
+            CompactionStatus::Failed { error } => format!(": {error}"),
+            _ => String::new(),
+        };
         turn.sink.emit(EngineEvent::Compaction {
             trigger: CompactionTrigger::Overflow,
             status,
             notice: None,
         });
-        return Err(original_err)
-            .context("LLM inference failed (context overflow, compaction unsuccessful)");
+        return Err(original_err).context(format!(
+            "LLM inference failed (context overflow, compaction unsuccessful{why})"
+        ));
     }
 
     let (messages, _) = assemble_context(turn).await?;

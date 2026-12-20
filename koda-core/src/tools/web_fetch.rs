@@ -1145,7 +1145,7 @@ mod tests {
 
     /// A page the reading model's safety checks decline fails the call with
     /// that, rather than answer with nothing.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_the_reader_declines_says_so() {
         let server = koda_test_utils::network::FakeLlmServer::spawn().await;
         let declined = serde_json::json!({
