@@ -2419,8 +2419,8 @@ async fn resuming_a_session_with_a_running_turn_follows_it() {
 }
 
 /// A session at work in another window keeps its mode when `/resume` looks in
-/// on it from Plan, as in Claude Code. Only the shared server can have a
-/// session's turn running when a TUI opens it.
+/// on it from Plan, as in Codex. Only the shared server can have a session's
+/// turn running when a TUI opens it.
 #[tokio::test(flavor = "multi_thread")]
 async fn resuming_a_session_at_work_keeps_its_mode() {
     let wait = (

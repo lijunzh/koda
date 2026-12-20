@@ -79,10 +79,8 @@ happened to a refused or blocked call, and how long each turn worked. A
 interrupted; type `continue` to pick it up. `koda resume`, `koda -s`,
 `/resume` and the sessions picker all show them.
 
-`/resume` and the picker go on in the mode you are in, as in Claude Code,
-except that a session you put in Plan opens in Plan, and one with a turn
-running keeps its mode. `koda resume <id>` and `--last` go on in the mode the
-session was in.
+A resumed session goes on in its own mode, Auto or Plan, as in Codex,
+whatever mode you were in. It may be open in another window, or at work.
 
 Sessions stored before 0.6.5 are rebuilt from their messages, so they show
 less: no reasoning, and no time on a sub-agent's summary.

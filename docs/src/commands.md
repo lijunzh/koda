@@ -129,8 +129,7 @@ new files git doesn't track yet, as Codex's `/diff` includes them. Then offers:
 
 Named `/sessions` before; that name still works and says the new one. A
 resumed session reopens on its own provider, model and reasoning effort, as
-in Codex, and goes on in
-[the mode you are in](./sessions.md#what-a-resumed-session-shows).
+in Codex, and in its own mode.
 
 In the picker, as in Codex's: **Tab** shows the archived sessions instead
 (Tab again goes back), and Enter on one brings it back and opens it;

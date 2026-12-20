@@ -181,7 +181,6 @@ impl TuiContext {
                 } else {
                     self.session.id = self.archived_in.clone();
                 }
-                self.mode = self.settings.mode;
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,
@@ -199,6 +198,8 @@ impl TuiContext {
         if self.session.id == self.host_session {
             return Ok(None);
         }
+        // Archived while the TUI was in it, and unarchived since.
+        let reopened = self.host_session.is_empty() && self.archived_in == self.session.id;
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,
@@ -223,12 +224,12 @@ impl TuiContext {
             .last()
             .filter(|turn| turn.status == koda_client::protocol::turn::TurnStatus::InProgress)
             .map(|turn| turn.id.clone());
-        // One at work, in another window or on its own, keeps its mode, as in
-        // Claude Code: looking in on it doesn't stop it writing.
-        if let (Some(_), Some(settings)) = (&running, &settings) {
+        // The resumed session's own model and mode, as in Codex: another
+        // window may have it open, or it may be at work. The one the TUI is
+        // in, opened again, takes a mode chosen here meanwhile.
+        if let Some(settings) = settings.as_ref().filter(|_| !reopened) {
             self.mode = settings.mode;
         }
-        // The resumed session's own model, and the TUI's mode for it.
         self.opened(settings).await;
         Ok(running)
     }
