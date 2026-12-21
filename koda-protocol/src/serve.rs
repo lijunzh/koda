@@ -71,6 +71,12 @@ pub struct ServeStopResponse {
     /// Whether it is waiting for that work to finish before it stops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draining: bool,
+    /// Asked with `forUpdate`: whether the server comes back by itself once
+    /// it has stopped, since something outside Koda keeps it running
+    /// (`koda serve --managed`). The client then waits for it, and starts
+    /// no server of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarts: bool,
 }
 
 /// `serve/updating`: the server is stopping to make way for a newer Koda,

@@ -814,6 +814,261 @@ async fn serve_start_replaces_only_an_older_server() {
     stop().await;
 }
 
+/// `koda serve --managed` on `root`'s config folder, as a service manager
+/// runs it.
+#[cfg(unix)]
+fn managed_server(root: &std::path::Path) -> Child {
+    tokio::process::Command::new(koda_bin())
+        .args(["serve", "--managed", "--project-root"])
+        .arg(root)
+        .env("XDG_CONFIG_HOME", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+/// Ask the server at `socket`, once it listens, to stop (`serve/stop`).
+#[cfg(unix)]
+async fn ask_to_stop(socket: &std::path::Path, params: Value) -> Value {
+    let deadline = std::time::Instant::now() + WAIT;
+    let stream = loop {
+        if let Ok(stream) = tokio::net::UnixStream::connect(socket).await {
+            break stream;
+        }
+        assert!(std::time::Instant::now() < deadline, "no socket");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let (output, mut input) = stream.into_split();
+    let hello = json!({"clientInfo": {"name": "stop-test", "version": "0"}});
+    for (id, method, params) in [(1, "initialize", hello), (2, "serve/stop", params)] {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        input
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let mut lines = BufReader::new(output).lines();
+    loop {
+        let line = tokio::time::timeout(WAIT, lines.next_line())
+            .await
+            .expect("no answer to serve/stop")
+            .unwrap()
+            .expect("the server hung up before it answered");
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == 2 {
+            return message["result"].clone();
+        }
+    }
+}
+
+/// `koda serve --managed` tells its service manager by its exit code
+/// whether to start it again: 75 after it made way for a newer Koda, 0
+/// when it was stopped.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_server_exits_with_75_only_for_an_update() {
+    for (params, code) in [(json!({"forUpdate": "99.0.0"}), 75), (json!({}), 0)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut server = managed_server(root.path());
+        let answer = ask_to_stop(&root.path().join("koda/serve/koda.sock"), params.clone()).await;
+        assert_eq!(answer["stopped"], true, "{answer}");
+        let status = tokio::time::timeout(WAIT, server.wait())
+            .await
+            .expect("the server didn't exit")
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{params}");
+    }
+}
+
+/// An older server that says it comes back by itself is waited for: `koda`
+/// uses the one its service manager starts, and starts none of its own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
+    use super::old_server::{OldServer, old_server};
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("koda/serve/koda.sock");
+    let older = old_server(
+        &socket,
+        "0.0.1",
+        OldServer::Restarts,
+        std::sync::Arc::default(),
+    );
+    let (start, server) = tokio::join!(serve_start(root.path(), &[]), async {
+        older.await.unwrap();
+        // The service manager takes a moment, which a `koda` that started a
+        // server of its own would use.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        managed_server(root.path())
+    });
+    let (code, answer) = start;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["status"], "restarted", "{answer}");
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let listening = stream.peer_cred().unwrap().pid().unwrap();
+    assert_eq!(u32::try_from(listening).ok(), server.id(), "{answer}");
+}
+
+/// Koda's server as a launchd service in `root`, the home and config
+/// folder, running `program`; and a `launchctl` that stands in for macOS's,
+/// so no test touches the user's own services. It writes down what it was
+/// asked in `launchctl.log`, loads and starts the service, and doesn't
+/// start one that isn't loaded.
+#[cfg(target_os = "macos")]
+struct FakeLaunchd {
+    root: tempfile::TempDir,
+}
+
+#[cfg(target_os = "macos")]
+impl FakeLaunchd {
+    fn new(program: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let this = Self { root };
+        let agents = this.path("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let socket = this.socket();
+        std::fs::write(
+            agents.join("io.github.lijunzh.koda.serve.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>io.github.lijunzh.koda.serve</string>
+<key>ProgramArguments</key><array>
+<string>{program}</string><string>serve</string><string>--managed</string>
+<string>--listen</string><string>unix://{}</string>
+</array></dict></plist>"#,
+                socket.display()
+            ),
+        )
+        .unwrap();
+        this.script(
+            "bin/launchctl",
+            &format!(
+                r#"echo "$1" >> "{root}/launchctl.log"
+if [ "$1" = bootstrap ]; then touch "{root}/loaded"; fi
+if [ ! -e "{root}/loaded" ]; then echo "Could not find service" >&2; exit 113; fi
+"{program}" serve --managed --listen "unix://{socket}" >/dev/null 2>&1 &"#,
+                root = this.root.path().display(),
+                socket = socket.display(),
+            ),
+        );
+        this
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn socket(&self) -> std::path::PathBuf {
+        self.path("koda/serve/koda.sock")
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.path(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    /// What launchctl was asked since the last time.
+    fn asked(&self) -> Vec<String> {
+        let log = self.path("launchctl.log");
+        let asked = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        asked.lines().map(str::to_string).collect()
+    }
+
+    /// `koda serve --start` with this launchd.
+    async fn start(&self) -> (Option<i32>, Value) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let output = tokio::process::Command::new(koda_bin())
+            .args(["serve", "--start", "--project-root"])
+            .arg(self.root.path())
+            .env("HOME", self.root.path())
+            .env("XDG_CONFIG_HOME", self.root.path())
+            .env("PATH", format!("{}:{path}", self.path("bin").display()))
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        (
+            output.status.code(),
+            serde_json::from_slice(&output.stdout).unwrap(),
+        )
+    }
+}
+
+/// Where launchd runs Koda's server, `koda` has launchd start it, loading
+/// the service first if it isn't, and after an update too; it starts no
+/// server of its own.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_start_has_launchd_start_its_service() {
+    use super::old_server::{OldServer, old_server};
+    let launchd = FakeLaunchd::new(&koda_bin());
+    let managed = async || {
+        let answer = ask_to_stop(&launchd.socket(), json!({"forUpdate": "99.0.0"})).await;
+        assert_eq!(answer["restarts"], true, "not the service's: {answer}");
+        let gone = koda_client::ensure::wait_until_gone(&launchd.socket(), None, Some(WAIT)).await;
+        assert!(gone, "the server didn't stop");
+    };
+
+    let (code, answer) = launchd.start().await;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["status"], "started", "{answer}");
+    assert_eq!(launchd.asked(), ["kickstart", "bootstrap"]);
+    managed().await;
+
+    let older = old_server(
+        &launchd.socket(),
+        "0.0.1",
+        OldServer::Stops,
+        std::sync::Arc::default(),
+    );
+    let (code, answer) = launchd.start().await;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(answer["status"], "restarted", "{answer}");
+    older.await.unwrap();
+    assert_eq!(launchd.asked(), ["kickstart"]);
+    managed().await;
+}
+
+/// A service whose `koda` is older than this one would only bring an older
+/// server back: `koda` says which one to update, and asks neither launchd
+/// nor the server for anything.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_start_leaves_a_service_of_an_older_koda_alone() {
+    use super::old_server::{OldServer, old_server};
+    let scripts = tempfile::tempdir().unwrap();
+    let older_koda = scripts.path().join("koda");
+    let launchd = FakeLaunchd::new(older_koda.to_str().unwrap());
+    launchd.script(older_koda.to_str().unwrap(), "echo koda 0.0.1");
+    let asked = std::sync::Arc::default();
+    let server = old_server(
+        &launchd.socket(),
+        "0.0.1",
+        OldServer::Stops,
+        std::sync::Arc::clone(&asked),
+    );
+    let (code, answer) = launchd.start().await;
+    assert_eq!(code, Some(1), "{answer}");
+    assert_eq!(answer["status"], "failed", "{answer}");
+    let said = answer["message"].as_str().unwrap();
+    assert!(
+        said.contains(older_koda.to_str().unwrap()) && said.contains("which is version 0.0.1"),
+        "{said}"
+    );
+    assert!(asked.lock().unwrap().is_empty(), "the server was asked");
+    assert_eq!(launchd.asked(), [""; 0]);
+    server.abort();
+}
+
 /// A real `koda serve` listening beside Koda's socket at
 /// [`super::old_server::NEXT_SOCKET`], which an
 /// [`super::old_server::OldServer::Replaced`] server puts in its own place

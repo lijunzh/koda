@@ -55,8 +55,10 @@ A session is in one of three states, which every window can see:
   the minute counts from when the last of them ends. A goal waiting for its
   next turn stops when the session closes; to keep it going with no window
   open, as on an always-on machine, set `session_unload_delay_secs` (a day
-  is `86400`) and run `koda serve` yourself: the server `koda` starts stops
-  after ten minutes with no window and no work, closing its sessions.
+  is `86400`) and run `koda serve` yourself, or have a service manager run
+  [`koda serve --managed`](./serve.md#koda-serve---managed): the server
+  `koda` starts stops after ten minutes with no window and no work, closing
+  its sessions.
 - **An approval nobody answers** is refused after a day
   (`approval_wait_timeout_secs`).
 - **An archived session** (`koda archive <id>`) is stored but left out of the

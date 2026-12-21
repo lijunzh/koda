@@ -41,7 +41,7 @@ use std::future::Future;
 use std::ops::ControlFlow;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -193,22 +193,47 @@ pub struct Options {
     /// server the TUI started does (`koda serve --idle-exit-secs`); `None`
     /// runs until stopped.
     pub idle_exit: Option<Duration>,
+    /// Whether something outside Koda keeps the server running
+    /// ([`Lifetime::Managed`]).
+    pub managed: bool,
     /// How long a request waits for an answer; the config file's when
     /// `None`.
     pub approval_wait: Option<Duration>,
 }
 
-/// Listen at `socket` until `stop` completes, then stop every session and
-/// remove the socket. New sessions start from the config file.
-///
-/// With `idle_exit`, it also stops once it has had no client and no work
-/// that long, as a server the TUI started does.
+/// How long a server runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifetime {
+    /// Until it is stopped: `koda serve` in a terminal.
+    UntilStopped,
+    /// Until it has had no client and no work this long, too, as a server
+    /// the TUI starts.
+    UntilIdle(Duration),
+    /// Until it is stopped, and something outside Koda (launchd) starts it
+    /// again when it goes in any other way: `koda serve --managed`. Asked to
+    /// make way for a newer Koda it says that it comes back, so the client
+    /// waits for it instead of starting a server in its place.
+    Managed,
+}
+
+/// Why a server ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It was stopped, or had been idle long enough.
+    Stopped,
+    /// It made way for a newer Koda.
+    ForUpdate,
+}
+
+/// Listen at `socket` until `stop` completes, a client asks it to stop or
+/// its `lifetime` is over, then stop every session and remove the socket.
+/// New sessions start from the config file.
 pub async fn serve(
     args: ServeArgs,
     socket: PathBuf,
-    idle_exit: Option<Duration>,
+    lifetime: Lifetime,
     stop: impl Future<Output = ()> + Send,
-) -> Result<(), ServeError> {
+) -> Result<Ended, ServeError> {
     // Every session's MCP servers, files and clients count against one
     // process; macOS's default of 256 is reached with 15 to 25 sessions
     // running MCP servers. Codex's app-server daemon raises it the same way.
@@ -216,7 +241,11 @@ pub async fn serve(
         tracing::warn!("koda serve: couldn't raise the open-file limit: {e}");
     }
     let options = Options {
-        idle_exit,
+        idle_exit: match lifetime {
+            Lifetime::UntilIdle(idle) => Some(idle),
+            Lifetime::UntilStopped | Lifetime::Managed => None,
+        },
+        managed: lifetime == Lifetime::Managed,
         ..Options::default()
     };
     serve_on(args, None, socket, options, stop).await
@@ -263,7 +292,7 @@ pub async fn serve_with_config(
     socket: PathBuf,
     options: Options,
     stop: impl Future<Output = ()> + Send,
-) -> Result<(), ServeError> {
+) -> Result<Ended, ServeError> {
     serve_on(args, Some(config), socket, options, stop).await
 }
 
@@ -273,7 +302,7 @@ async fn serve_on(
     socket: PathBuf,
     options: Options,
     stop: impl Future<Output = ()> + Send,
-) -> Result<(), ServeError> {
+) -> Result<Ended, ServeError> {
     let (listener, _lock) = bind(&socket)?;
     // Its sessions' commands run as the user too, and must not be clients.
     koda_sandbox::protect_socket(&socket);
@@ -288,8 +317,15 @@ async fn serve_on(
         None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
     };
     let update_grace = update_grace(file.as_ref().and_then(|c| c.shutdown_grace_secs))?;
-    let (router, launched, initialized) =
-        start_router(args, config, unload_delay, approval_wait, update_grace).await?;
+    let (router, launched, initialized) = start_router(
+        args,
+        config,
+        &options,
+        unload_delay,
+        approval_wait,
+        update_grace,
+    )
+    .await?;
     let handle = launched.requests.clone();
     let pump = spawn_pump(Arc::clone(&router), launched.events);
 
@@ -312,16 +348,20 @@ async fn serve_on(
             .max(Duration::from_millis(10)),
     );
     let mut idle_since: Option<std::time::Instant> = None;
-    loop {
+    let ended = loop {
         // In this order: a stop, then a client connecting or leaving, and
         // the idle check last, so a client that connects as the idle limit
         // passes is served, not shut out.
         tokio::select! {
             biased;
-            () = &mut stop => break,
+            () = &mut stop => break Ended::Stopped,
             () = router.stop_requested.notified() => {
                 tracing::info!("koda serve: a client asked it to stop");
-                break;
+                break if router.plain_stop.load(Ordering::Relaxed) {
+                    Ended::Stopped
+                } else {
+                    Ended::ForUpdate
+                };
             }
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
@@ -347,15 +387,15 @@ async fn serve_on(
             _ = idle_check.tick(), if options.idle_exit.is_some() => {
                 let idle = connections.is_empty() && router.busy_reason(None).is_none();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
-                    break;
+                    break Ended::Stopped;
                 }
             }
         }
-    }
+    };
 
     shutdown(&router, launched.host, handle, pump, connections).await;
     let _ = std::fs::remove_file(&socket);
-    Ok(())
+    Ok(ended)
 }
 
 /// Open the host, say `initialize` to it as a client of its own, and build
@@ -364,6 +404,7 @@ async fn serve_on(
 async fn start_router(
     args: ServeArgs,
     config: Option<KodaConfig>,
+    options: &Options,
     unload_delay: Duration,
     approval_wait: Duration,
     update_grace: Duration,
@@ -401,8 +442,10 @@ async fn start_router(
         unload_delay,
         approval_wait,
         update_grace,
+        managed: options.managed,
         stopping: tokio::sync::watch::Sender::new(false),
         stop_requested: tokio::sync::Notify::new(),
+        plain_stop: AtomicBool::new(false),
         #[cfg(test)]
         at_the_lock: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -623,10 +666,17 @@ struct Router {
     /// How long, making way for a newer Koda, background work holds it
     /// (`shutdown_grace_secs`, [`UPDATE_GRACE`] when unset).
     update_grace: Duration,
+    /// Whether the server comes back by itself after making way
+    /// ([`Lifetime::Managed`]).
+    managed: bool,
     /// Set once the server stops: every connection ends.
     stopping: tokio::sync::watch::Sender<bool>,
-    /// A client asked the server to stop (`serve/stop`).
+    /// A client asked the server to stop (`serve/stop`): see
+    /// [`Router::request_stop`].
     stop_requested: tokio::sync::Notify,
+    /// Whether a client asked for a plain stop, not to make way for a newer
+    /// Koda.
+    plain_stop: AtomicBool,
     /// How many threads are taking the state's lock, for a test that has to
     /// know another thread has reached it.
     #[cfg(test)]
@@ -910,7 +960,7 @@ impl Router {
         // ([`Router::watch_drain`]): what the router last heard of that work
         // may be stale, as the turn just ended may have started an agent.
         if state.update.is_some() && state.grace_over && working(&state) == 0 {
-            self.stop_requested.notify_one();
+            self.request_stop(Ended::ForUpdate);
         }
         if TOLD_TO_EVERYONE.contains(&method) {
             match method {
@@ -1279,6 +1329,16 @@ impl Router {
         }
     }
 
+    /// Stop the server: `why` is what [`serve`] returns. A plain stop
+    /// outranks making way, whichever is asked for first: the user wants
+    /// the server gone, and one that makes way may come back.
+    fn request_stop(&self, why: Ended) {
+        if why == Ended::Stopped {
+            self.plain_stop.store(true, Ordering::Relaxed);
+        }
+        self.stop_requested.notify_one();
+    }
+
     /// `serve/stop` with `forUpdate`: make way for Koda `version`. Clients
     /// don't hold the server back, since none can go on with a server of
     /// another version; running turns, waiting requests and background
@@ -1314,6 +1374,7 @@ impl Router {
                 reason: waiting(working),
                 working,
                 draining: true,
+                ..Default::default()
             };
             return (answer, false);
         }
@@ -1322,7 +1383,7 @@ impl Router {
                 stopped: false,
                 reason: waiting(working),
                 working,
-                draining: false,
+                ..Default::default()
             };
             return (answer, false);
         }
@@ -1340,15 +1401,15 @@ impl Router {
                 reason: waiting(working),
                 working,
                 draining: true,
+                ..Default::default()
             };
             return (answer, false);
         }
         tracing::info!("koda serve: making way for Koda {version}");
         let answer = ServeStopResponse {
             stopped: true,
-            reason: None,
             working,
-            draining: false,
+            ..Default::default()
         };
         (answer, true)
     }
@@ -1412,14 +1473,14 @@ impl Router {
                         );
                     }
                     if working(&state) == 0 {
-                        router.stop_requested.notify_one();
+                        router.request_stop(Ended::ForUpdate);
                     }
                     return;
                 }
                 router.ask_about_background().await;
                 let clear = working(&router.lock()) == 0;
                 if clear && clear_before {
-                    router.stop_requested.notify_one();
+                    router.request_stop(Ended::ForUpdate);
                     return;
                 }
                 clear_before = clear;
@@ -1742,7 +1803,8 @@ impl Connection {
         let for_update = params
             .and_then(|p| p["forUpdate"].as_str())
             .map(str::to_string);
-        let (result, stop) = match for_update {
+        let updating = for_update.is_some();
+        let (mut result, stop) = match for_update {
             Some(version) => router.make_way(&version, if_idle, flag("afterTurns")).await,
             None => {
                 let busy = if if_idle {
@@ -1759,6 +1821,7 @@ impl Connection {
                 (result, stop)
             }
         };
+        result.restarts = updating && router.managed;
         self.outbox.push(
             serde_json::to_string(&rpc::Response::new(
                 request.id.clone(),
@@ -1767,7 +1830,11 @@ impl Connection {
             .unwrap_or_default(),
         );
         if stop {
-            router.stop_requested.notify_one();
+            router.request_stop(if updating {
+                Ended::ForUpdate
+            } else {
+                Ended::Stopped
+            });
         }
     }
 
@@ -2346,8 +2413,10 @@ mod tests {
             unload_delay,
             approval_wait: Duration::from_secs(60),
             update_grace: UPDATE_GRACE,
+            managed: false,
             stopping: tokio::sync::watch::Sender::new(false),
             stop_requested: tokio::sync::Notify::new(),
+            plain_stop: AtomicBool::new(false),
             at_the_lock: std::sync::atomic::AtomicUsize::new(0),
         });
         (router, host)

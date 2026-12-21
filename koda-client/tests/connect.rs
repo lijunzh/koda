@@ -81,7 +81,7 @@ fn serve(
     dir: &std::path::Path,
     socket: &std::path::Path,
     stopped: tokio::sync::oneshot::Receiver<()>,
-) -> tokio::task::JoinHandle<Result<(), koda_client::socket::ServeError>> {
+) -> tokio::task::JoinHandle<Result<koda_client::socket::Ended, koda_client::socket::ServeError>> {
     let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
     config.base_url = "http://127.0.0.1:9/v1".into();
     config.model = "stub".into();

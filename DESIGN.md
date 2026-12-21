@@ -440,6 +440,19 @@ messages it; Koda's background agents are the session's own work and report
 to it, so they are continued. Commands can't move between processes and are
 reported as stopped.
 
+**An always-on server belongs to launchd.** Codex's daemon is a detached
+process that its next client starts again after a crash or a reboot; a Mac
+that works unattended has no next client. `koda serve --managed` leaves that
+to a service manager and tells it by the exit code whether to start the
+server again: yes after an update or a crash, no after a stop. Clients keep
+Codex's rule that a client doesn't stand in for a server it doesn't own:
+where a LaunchAgent serves Koda's socket they have launchd start it, and
+after an update they wait for it. The server still makes way when a newer
+client asks, where Codex's clients only show a notice, because Koda's client
+and server run one version. A client changes nothing when the service's own
+`koda` is the older one, since stopping the server would only bring the
+older version back.
+
 ### Extensibility: Thin Core + First-Party Libraries (P1, P2)
 
 The core binary contains only essential tools (file ops, shell, search, web

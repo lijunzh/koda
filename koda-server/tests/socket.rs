@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use koda_core::config::{KodaConfig, ProviderType};
-use koda_server::socket::{Options, ServeError, serve_with_config};
+use koda_server::socket::{Ended, Options, ServeError, serve_with_config};
 use koda_server::stdio::ServeArgs;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, tool_call, usage};
@@ -181,7 +181,7 @@ fn streamed(lines: &[Value], item: &str) -> String {
 struct Server {
     socket: PathBuf,
     stop: Option<oneshot::Sender<()>>,
-    served: JoinHandle<Result<(), ServeError>>,
+    served: JoinHandle<Result<Ended, ServeError>>,
     _dir: Option<tempfile::TempDir>,
 }
 
@@ -220,6 +220,7 @@ impl Server {
             Options {
                 unload_delay: Some(unload_delay),
                 idle_exit: None,
+                managed: false,
                 approval_wait: Some(approval_wait),
             },
         )
@@ -707,6 +708,7 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
         Options {
             unload_delay: None,
             idle_exit: None,
+            managed: false,
             approval_wait: Some(Duration::from_secs(60)),
         },
     )
@@ -2151,6 +2153,67 @@ async fn a_newer_koda_replaces_a_server_whose_clients_are_idle() {
     assert!(!koda.socket.exists());
 }
 
+/// A server that something outside Koda keeps running says, as it makes way
+/// for a newer Koda, that it comes back by itself, and ends so that it is
+/// started again. A plain stop is for good, also while it waits to make
+/// way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_server_comes_back_after_an_update_and_not_after_a_stop() {
+    let update = json!({"forUpdate": "9.9.9"});
+    let update_after_turns = json!({"forUpdate": "9.9.9", "afterTurns": true});
+    let stop = json!({});
+    for (asks, answer, ended) in [
+        (
+            vec![&update],
+            json!({"stopped": true, "restarts": true}),
+            Ended::ForUpdate,
+        ),
+        (vec![&stop], json!({"stopped": true}), Ended::Stopped),
+        (
+            vec![&update_after_turns, &stop],
+            json!({"stopped": true}),
+            Ended::Stopped,
+        ),
+    ] {
+        let server = model(vec![write_file("w1", "a.txt")]).await;
+        let mut koda = Server::start_with(
+            config(&server),
+            Options {
+                managed: true,
+                ..Options::default()
+            },
+        )
+        .await;
+        let mut client = Client::ready(&koda).await;
+        let (last, before) = asks.split_last().unwrap();
+        if !before.is_empty() {
+            // A turn that waits for an approval nobody gives: working.
+            let session = client.start_session().await;
+            client
+                .request(
+                    "turn/start",
+                    json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+                )
+                .await
+                .unwrap();
+            client.until_method("item/toolCall/requestApproval").await;
+        }
+        for ask in before {
+            let waits = client.request("serve/stop", (*ask).clone()).await.unwrap();
+            assert_eq!(waits["draining"], true, "{waits}");
+            assert_eq!(waits["restarts"], true, "{waits}");
+        }
+        let said = client.request("serve/stop", (*last).clone()).await.unwrap();
+        assert_eq!(said, answer, "{asks:?}");
+        let how = tokio::time::timeout(WAIT, &mut koda.served)
+            .await
+            .expect("koda serve didn't stop")
+            .unwrap()
+            .unwrap();
+        assert_eq!(how, ended, "{asks:?}");
+    }
+}
+
 /// A running turn holds it back: asked only if idle, the server says how
 /// many sessions are working and changes nothing; asked to wait, it
 /// refuses new turns with Codex's draining error, tells every client, and
@@ -3570,6 +3633,7 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
             // Also the time the client below has to connect once the server
             // is up, so not a short one.
             idle_exit: Some(Duration::from_secs(2)),
+            managed: false,
             approval_wait: None,
         },
     )

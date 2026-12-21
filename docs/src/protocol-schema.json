@@ -4191,6 +4191,10 @@
             "null"
           ]
         },
+        "restarts": {
+          "description": "Asked with `forUpdate`: whether the server comes back by itself once\nit has stopped, since something outside Koda keeps it running\n(`koda serve --managed`). The client then waits for it, and starts\nno server of its own.",
+          "type": "boolean"
+        },
         "stopped": {
           "description": "Whether it is stopping now.",
           "type": "boolean"

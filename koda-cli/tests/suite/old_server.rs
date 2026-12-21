@@ -21,6 +21,9 @@ pub(super) enum OldServer {
     /// started the next one at once looks like this to anyone waiting for
     /// the socket to go.
     Replaced,
+    /// Nothing is running: it stops, and says something outside Koda starts
+    /// it again.
+    Restarts,
 }
 
 /// Where the server that takes a [`OldServer::Replaced`] one's place
@@ -68,6 +71,10 @@ pub(super) fn old_server(
                             OldServer::Stops | OldServer::Replaced => {
                                 stop = Some(Duration::ZERO);
                                 serde_json::json!({"stopped": true})
+                            }
+                            OldServer::Restarts => {
+                                stop = Some(Duration::ZERO);
+                                serde_json::json!({"stopped": true, "restarts": true})
                             }
                             OldServer::Busy if flag("ifIdle") => serde_json::json!(
                                 {"stopped": false, "working": 1, "reason": "1 session(s) working"}
