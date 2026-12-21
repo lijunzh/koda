@@ -680,49 +680,46 @@ async fn a_mode_chosen_while_archived_goes_to_a_copy() {
 }
 
 /// Back from a side conversation, the main session is in a mode another
-/// window gave it meanwhile: the TUI doesn't send its own back.
+/// window gave it meanwhile: the TUI doesn't send its own back. The test
+/// hands the side conversation the main session's settings report itself,
+/// as it arrives there, so the return can't come first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
-    use koda_client::protocol::methods::SessionSettingsUpdate;
-    use koda_client::protocol::session::SessionSettingsUpdateParams;
+    use koda_client::protocol::ServerNotification;
+    use koda_client::protocol::session::SessionSettingsUpdatedNotification;
     use koda_client::protocol::state::TrustMode;
-    let server = FakeLlmServer::spawn().await;
-    server
-        .mount_fn("POST", r".*/chat/completions$", move |request| {
-            let body = String::from_utf8_lossy(&request.body);
-            if body.contains("You are in a side conversation") {
-                return text("Side answer.");
-            }
-            text("Main done.")
-        })
-        .await;
-    let tui = TestTui::start_on(server).await;
-    let requests = tui.ctx.client.request_handle();
+    let mut tui = TestTui::start(vec![text("All done."), text("Side answer.")]).await;
     let main = tui.ctx.session.id.clone();
-    tui.run(async |driver: Driver| {
-        driver.submit_and_finish("first prompt", "Main done.").await;
-        driver.submit("/side what now").await;
-        driver.wait_for_screen("Side answer.").await;
-        // As another window would.
-        let plan = SessionSettingsUpdateParams {
-            session_id: main.clone(),
-            mode: Some(TrustMode::Plan),
-            ..Default::default()
-        };
-        requests
-            .request::<SessionSettingsUpdate>(plan)
-            .await
-            .unwrap();
-        driver.key(ctrl('c'));
-        driver.wait_for_screen("Back in the main session").await;
-        driver.wait_for_screen("PLAN").await;
-        driver.submit_and_finish("and next", "Main done.").await;
-        let sent = driver.model_call(3).await;
-        assert!(sent.contains("Read-only session"), "{sent}");
-        driver
+    super::start_turn(&tui.ctx, "pick a colour").await;
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(ServerNotification::TurnCompleted(_))
+        )
     })
     .await;
+    tui.ctx.enter_side("", None).await;
+    assert!(tui.ctx.side.is_some(), "no side conversation");
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+
+    // Another window switched the main session to Plan.
+    let mut settings = tui.ctx.side.as_ref().unwrap().main_settings.clone();
+    settings.mode = TrustMode::Plan;
+    let report = koda_client::ServerEvent::Notification(
+        ServerNotification::SessionSettingsUpdated(SessionSettingsUpdatedNotification {
+            session_id: main.clone(),
+            session_settings: settings,
+        }),
+    );
+    assert!(tui.ctx.note_main_session(&report));
+    tui.ctx.leave_side().await;
+    assert_eq!(tui.ctx.session.id, main);
+    assert_eq!(
+        tui.ctx.mode,
+        TrustMode::Plan,
+        "the TUI's own mode went back"
+    );
 }
 
 /// Reconnected, the TUI shows the mode the session runs in on the server: a
@@ -980,12 +977,19 @@ async fn a_reconnect_in_a_side_conversation_deletes_its_fork() {
     let fork = tui.ctx.session.id.clone();
     assert_ne!(fork, main);
     assert!(stored(&tui.ctx, &fork).await, "no fork to delete");
+    // Switched in the side conversation, which goes with it.
+    tui.ctx.mode = koda_client::protocol::state::TrustMode::Plan;
 
     let left = tui
         .ctx
         .leave_side_for_reconnect()
         .expect("it left the side");
     assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    assert_eq!(
+        tui.ctx.mode,
+        koda_client::protocol::state::TrustMode::Auto,
+        "the side conversation's mode stayed"
+    );
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(tui.ctx.side.is_none());
     assert!(!stored(&tui.ctx, &fork).await, "the fork was kept");

@@ -160,6 +160,11 @@ impl TuiContext {
     /// was on its way there or back went with the connection too.
     pub(crate) fn leave_side_for_reconnect(&mut self) -> Option<LeftSide> {
         let (side, fork) = self.step_out_of_side()?;
+        // The main session's settings and mode as the TUI left them, while
+        // the reconnect is tried and if it fails; a reconnect takes the
+        // server's.
+        self.adopt(side.main_settings.clone());
+        self.mode = side.main_mode;
         // An archived main session stays closed, as leaving the side
         // conversation leaves it.
         self.host_session = if side.main_archived {
