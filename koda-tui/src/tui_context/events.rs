@@ -36,6 +36,7 @@ impl TuiContext {
     }
 
     pub(crate) fn handle_idle_paste(&mut self, text: &str) {
+        self.close_rewind_list();
         // Text typed just before the paste may still be held as a possible
         // paste of its own (the burst): it goes in first, as it does before
         // a key, so the paste lands after it. Codex's `handle_paste` flushes
@@ -73,6 +74,7 @@ impl TuiContext {
     /// cursor (Ctrl+V or Alt+V, as Claude Code and Codex bind it), or say
     /// why there is none.
     pub(crate) fn paste_clipboard_image(&mut self) {
+        self.close_rewind_list();
         match crate::clipboard_image::read() {
             Ok(image) => self.attach_image(image),
             Err(e) => self.scroll_buffer.push(Line::from(vec![
@@ -95,6 +97,10 @@ impl TuiContext {
         &mut self,
         key: crossterm::event::KeyEvent,
     ) -> anyhow::Result<bool> {
+        // An Esc that arms the rewind list counts only if the next key is
+        // the second Esc and reaches it: whatever else takes a key, a menu's
+        // Esc included, disarms it.
+        let armed = self.rewind_armed_at.take();
         // Non-bracketed paste-burst integration (#1186). Any modified key
         // (Ctrl/Alt + something, special keys, etc.) commits whatever's
         // accumulated so the user's modifier sequence acts on the full
@@ -133,7 +139,14 @@ impl TuiContext {
                 self.idle_down();
             }
             (KeyCode::Esc, _) => {
-                self.idle_escape();
+                // Not while a wizard waits on the input box (an API key):
+                // the prompt picked would go back into it.
+                let chat = matches!(self.prompt_mode, PromptMode::Chat);
+                if self.idle_escape(armed) && chat {
+                    // As if `/rewind` were typed, so it is refused where
+                    // commands are.
+                    self.pending_command = Some("/rewind".to_string());
+                }
             }
             (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.idle_ctrl_c();
@@ -286,8 +299,20 @@ impl TuiContext {
         self.history_down();
     }
 
-    /// Esc: clear the composer.
-    fn idle_escape(&mut self) {
+    /// Close the list of prompts to rewind to, if it is open: what goes in
+    /// the input box is a new prompt, which Enter then sends, and a picked
+    /// prompt would go back only to an empty box.
+    pub(crate) fn close_rewind_list(&mut self) {
+        if matches!(self.menu, MenuContent::Rewind(_)) {
+            self.menu = MenuContent::None;
+        }
+    }
+
+    /// Esc with nothing open: clear the prompt, or, pressed twice on an
+    /// empty one, say the list of prompts to rewind to opens (`true`), as
+    /// Claude Code's Esc Esc does. `armed` is when the Esc before this key
+    /// armed it, if it did.
+    fn idle_escape(&mut self, armed: Option<std::time::Instant>) -> bool {
         // #1216: Esc is the *contextual* cancel — dismiss
         // the thing you're in. Popup-Esc is already handled
         // upstream by `handle_menu_key`, so by the time we
@@ -303,7 +328,14 @@ impl TuiContext {
         if !self.textarea.text().trim().is_empty() {
             self.textarea.set_text_clearing_elements("");
             self.history_idx = None;
+            return false;
         }
+        let now = std::time::Instant::now();
+        let second = armed.is_some_and(|at| now.duration_since(at) <= self.rewind_window);
+        if !second {
+            self.rewind_armed_at = Some(now);
+        }
+        second
     }
 
     /// Ctrl+C: clear the composer, or go back from a side conversation, or arm quit.

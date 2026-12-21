@@ -660,9 +660,13 @@ impl TuiContext {
         // overlay above the status bar; Esc and Ctrl+C cancel all of it.)
 
         // Typing while "Implement this plan?" is up is a reply to the
-        // model: the menu goes and the key reaches the input box.
-        if matches!(self.menu, MenuContent::PlanImplement(_))
-            && matches!(key.code, KeyCode::Char(_))
+        // model: the menu goes and the key reaches the input box. So does
+        // typing in the rewind list, whose prompt would go back only to an
+        // empty box.
+        if matches!(
+            self.menu,
+            MenuContent::PlanImplement(_) | MenuContent::Rewind(_)
+        ) && matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.contains(KeyModifiers::CONTROL)
         {
             self.menu = MenuContent::None;
@@ -759,6 +763,7 @@ impl TuiContext {
             MenuContent::Feedback { dropdown, .. } => nav!(dropdown),
             MenuContent::PlanImplement(dd) => nav!(dd),
             MenuContent::ArchiveConfirm(dd) => nav!(dd),
+            MenuContent::Rewind(dd) => nav!(dd),
             MenuContent::Session(picker) => nav!(picker.dropdown),
             MenuContent::File { dropdown: dd, .. } => nav!(dd),
             MenuContent::Approval { .. }
@@ -821,6 +826,15 @@ impl TuiContext {
                 self.menu = MenuContent::None;
                 if archive {
                     self.archive_current().await;
+                }
+                return;
+            }
+            MenuContent::Rewind(dd) => {
+                let picked = dd.selected_item().cloned();
+                self.menu = MenuContent::None;
+                if let Some(picked) = picked {
+                    self.rewind_to(&picked.turn_id, picked.after + 1, Some(picked.prompt))
+                        .await;
                 }
                 return;
             }

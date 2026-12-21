@@ -57,6 +57,9 @@ interface Props {
   suggestion?: string | null;
 }
 
+/** How soon a second Esc must follow the first to open the rewind list, as the TUI's. */
+const DOUBLE_ESC_MS = 1500;
+
 const NO_COMMANDS: readonly Command[] = [];
 
 /** A setter for one field of a draft, as `useState`'s takes a value or a change. */
@@ -127,6 +130,10 @@ export function Composer({
   const queued = draft.queued;
   const setQueued = fieldSetter(edit, 'queued');
   const box = useRef<HTMLTextAreaElement>(null);
+  // `/rewind`, which Esc twice runs, where the box offers it.
+  const rewind = commands.find((command) => command.name === 'rewind');
+  // When Esc was pressed on the empty box, for a second to open the rewind list.
+  const escAt = useRef<number | null>(null);
   const now = useClock(running !== undefined);
   const attach = useAttachments({ sessionId }, box, {
     attachments: draft.attachments,
@@ -377,6 +384,8 @@ export function Composer({
             menu.close();
           }}
           onKeyDown={(e) => {
+            const firstEsc = escAt.current;
+            escAt.current = null;
             const listed = menu.listKey(e, text) || attach.listKey(e, text);
             if (listed !== false) {
               e.preventDefault();
@@ -423,6 +432,15 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
+            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any) {
+              // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
+              const now = Date.now();
+              if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {
+                e.preventDefault();
+                setError(notHere(rewind) ?? onCommand(rewind, ''));
+              } else {
+                escAt.current = now;
+              }
             }
           }}
         />

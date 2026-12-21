@@ -130,6 +130,32 @@ with `Enter`. A turn that is stopped or fails sends nothing queued: the queued
 messages come back to the input box with any steering text the model didn't
 get. To stop first, press `Esc`.
 
+## Going back to an earlier prompt
+
+`/rewind`, or `Esc` twice on an empty prompt, lists the prompts you sent in
+this session, newest first, as Claude Code's rewind menu does:
+
+```
+  Rewind the conversation to before…
+  › fix the parser test
+    add a test for empty input  and the 1 after it
+    read the parser             and the 2 after it
+  ↑/↓ navigate · enter rewind · esc cancel
+```
+
+`Enter` takes that prompt's turn and every later one out of the conversation
+and puts the prompt back in the input box, to edit or send again. `Esc`
+closes the list and changes nothing, and so does typing or pasting: what
+is in the input box is then a new prompt. Turns the goal started, and
+reviews, aren't listed; they go with an earlier prompt you pick. Nor are
+prompts from before a compaction, whose summary replaced them. `/rewind N` takes the
+last `N` turns out without the list. In a side conversation, go back to the
+main session first.
+
+Only the conversation goes back: files those turns changed stay as they
+are. Use git to undo them. See [`/rewind`](commands.md#rewind-n) for what
+can't be rewound.
+
 ## Side conversations
 
 `/side` (or `/btw`) asks a question about the work without adding it to the

@@ -199,6 +199,9 @@ pub enum MenuContent {
     ArchiveConfirm(
         crate::widgets::dropdown::DropdownState<crate::widgets::archive_menu::ArchiveChoice>,
     ),
+    /// `/rewind` alone, or Esc twice on an empty prompt: your prompts in
+    /// this session, newest first, to rewind to before one.
+    Rewind(crate::widgets::dropdown::DropdownState<crate::widgets::rewind_menu::RewindItem>),
     /// "Implement this plan?", after a Plan turn that proposed one.
     PlanImplement(crate::widgets::dropdown::DropdownState<crate::widgets::plan_menu::PlanChoice>),
     /// File picker dropdown (auto-appears when the user types `@`).

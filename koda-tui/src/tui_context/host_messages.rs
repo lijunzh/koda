@@ -63,6 +63,13 @@ impl TuiContext {
     /// (the session's, one about no session, the config's) are shown. A
     /// turn starting is the caller's to follow, before this.
     pub(crate) fn absorb_idle_message(&mut self, message: ServerEvent) {
+        // Another client rewound the session: the prompts listed to rewind
+        // to may be gone.
+        if let ServerEvent::Notification(ServerNotification::SessionReverted(reverted)) = &message
+            && reverted.session_id == self.session.id
+        {
+            self.close_rewind_list();
+        }
         if self.note_main_session(&message) {
             return;
         }
