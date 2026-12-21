@@ -804,9 +804,13 @@ app (the desktop app included) follows the same rule:
   in the server's config file changes the minute, as Codex's daemon's
   `shutdownGraceSeconds` does: 0 to 300 seconds, where 0 stops as soon as
   the turns have ended; another value stops `koda serve` from starting.
-  It's read when the server starts, from `config.toml` (the file a server
-  the TUI or the app starts reads) or `-c shutdown_grace_secs=N` on a
-  `koda serve` you run yourself; `serve/stop` has no field for it.
+  A server that something outside Koda keeps running
+  ([`koda serve --managed`](#koda-serve---managed)) adds `"restarts": true`
+  to its answers: wait for the next one at the socket instead of starting
+  one. `shutdown_grace_secs` is read when the server starts, from
+  `config.toml` (the file a server the TUI or the app starts reads) or
+  `-c shutdown_grace_secs=N` on a `koda serve` you run yourself;
+  `serve/stop` has no field for it.
 - **Background agents cut off go on in the next server.** When a server
   stops (for an update, or stopped) with background agents or commands
   still running, it records them with their session. The next server opens
@@ -876,8 +880,44 @@ $ koda serve --start
 {"cliVersion":"0.8.1","serverVersion":"0.8.1","socketPath":"/Users/me/.config/koda/serve/koda.sock","status":"started"}
 ```
 
+Where launchd runs Koda's server ([below](#koda-serve---managed)), `--start`
+has launchd start it, and starts none of its own. If launchd runs an older
+`koda` than this one, it changes nothing and answers `failed`, naming the
+one to update; a newer one, `newerServer`. That server doesn't stop for being
+idle, and has the environment its property list gives it, not that of the
+client that had it started.
+
 No client owns the server: closing one stops nothing, and the last one to go
 leaves it to its idle exit.
+
+### `koda serve --managed`
+
+For a server that a service manager keeps running, as on an always-on Mac:
+it never stops for being idle, and its exit code says whether to start it
+again.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Stopped: `koda serve --stop`, `serve/stop`, `SIGTERM` or Ctrl+C. Leave it stopped |
+| 75 | It made way for a newer Koda. Start it again |
+| Anything else, or a signal | It failed. Start it again |
+
+In a launchd property list that is `KeepAlive` with `SuccessfulExit` false;
+in a systemd unit, `Restart=on-failure`. Give it a path to `koda` that stays
+the same across updates (`/opt/homebrew/bin/koda`, not the versioned one
+behind it), so that it comes back as the new version.
+
+On macOS, clients know the service by its name and socket: a LaunchAgent
+`~/Library/LaunchAgents/io.github.lijunzh.koda.serve.plist` whose
+`ProgramArguments` have `--listen` and `unix://` with the socket's full path
+as two entries. When no server answers there, `koda` and the desktop app have
+launchd start it (loading it first if it isn't loaded). Under another service
+manager only an update is waited for: after a crash, a `koda` that finds no
+server starts one, and the service manager's fails until that one has gone.
+A LaunchAgent runs once you're logged in, so an always-on Mac needs automatic
+login to have its server back after a restart. Codex's daemon has
+no such service: its next client starts it again after a crash or a restart
+of the Mac.
 
 **What stays the same across versions** is only what two versions need to
 speak to each other for this: `initialize` and the `serverInfo.version` in

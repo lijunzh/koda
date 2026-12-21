@@ -47,6 +47,8 @@ pub use koda_server::{earlier_input_history, feedback, stdio, tool_summary};
 /// Making sure the shared server is up at this client's version.
 pub mod ensure;
 
+pub mod launchd;
+
 /// Getting back to the shared server after losing it, as Codex's TUI does.
 pub mod reconnect;
 

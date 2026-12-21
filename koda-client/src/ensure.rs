@@ -15,6 +15,12 @@
 //!   clients are connected; otherwise only once the caller says what to do
 //!   with that work ([`RunningTurns`](crate::ensure::RunningTurns)), which it asks its user, as Codex's TUI
 //!   confirms a restart that "may interrupt active or queued work".
+//! - **A server that something else keeps running isn't competed with.**
+//!   Where launchd runs Koda's server ([`crate::launchd`]), launchd is asked
+//!   to start it, and after an update brings it back; no client starts one
+//!   of its own there, as Codex's clients never stand in for a server its
+//!   daemon manager doesn't own. A server that says it comes back by itself
+//!   (`restarts`) is waited for in the same way.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,6 +29,7 @@ use koda_protocol::initialize::ClientInfo;
 use koda_protocol::methods::ServeStop;
 use koda_protocol::serve::ServeStopParams;
 
+use crate::launchd::Service;
 use crate::version::{self, ServerVersion};
 use crate::{InProcessClient, RequestError};
 
@@ -200,7 +207,7 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
             });
         }
         Err(_) => {
-            let server = start_server(how)?;
+            let server = start_server(how, service_for(how).await?.as_ref()).await?;
             (wait_for(how, server).await?, Status::Started)
         }
     };
@@ -226,8 +233,21 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
         }
         ServerVersion::Older => {}
     }
-    make_way(connected, how, &theirs, &ours).await?;
-    let server = start_server(how)?;
+    // Before anything in it is stopped: a service that would bring back a
+    // Koda this client can't use is left as it is.
+    let service = match service_for(how).await {
+        Ok(service) => service,
+        Err(e) => {
+            connected.shutdown().await;
+            return Err(e);
+        }
+    };
+    let restarts = make_way(connected, how, &theirs, &ours).await?;
+    let server = if service.is_none() && restarts {
+        None
+    } else {
+        start_server(how, service.as_ref()).await?
+    };
     let replaced = wait_for(how, server).await?;
     let now = replaced.server().server_info.version.clone();
     if now != ours {
@@ -241,15 +261,40 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
     Ok((replaced, status))
 }
 
+/// The service that runs the server at `how.socket`, if one does. An error
+/// when the `koda` it runs is another version than this client, as after an
+/// update of one of two installed copies: starting or restarting it would
+/// never give this client a server it can use, and would stop the one
+/// others do.
+async fn service_for(how: &Ensure<'_>) -> Result<Option<Service>, NotReady> {
+    let Some(service) = Service::at(how.socket).await else {
+        return Ok(None);
+    };
+    let ours = &how.client_info.version;
+    let runs = service.version().await.map_err(NotReady::failed)?;
+    match version::compare(&runs, ours) {
+        ServerVersion::Same => Ok(Some(service)),
+        ServerVersion::Newer => Err(NotReady::Newer { version: runs }),
+        ServerVersion::Older => Err(NotReady::Failed {
+            message: format!(
+                "launchd runs Koda's server from {}, which is version {runs}; this koda is \
+                 {ours}. Update that one, or run this one with --no-daemon.",
+                service.program().display()
+            ),
+            retry: false,
+        }),
+    }
+}
+
 /// Ask the older server on `connected` to make way for version `ours`, and
 /// wait until it has gone: at once when no turn runs in it; otherwise as
-/// `how.running_turns` says.
+/// `how.running_turns` says. Whether it comes back by itself.
 async fn make_way(
     connected: InProcessClient,
     how: &Ensure<'_>,
     theirs: &str,
     ours: &str,
-) -> Result<(), NotReady> {
+) -> Result<bool, NotReady> {
     // Which process it is, before it is asked to go: another client may
     // start the next server at this socket as soon as it has.
     let server = server_pid(how.socket).await;
@@ -281,7 +326,8 @@ async fn make_way(
     };
     if answer.stopped {
         connected.shutdown().await;
-        return gone(Some(READY_WAIT)).await;
+        gone(Some(READY_WAIT)).await?;
+        return Ok(answer.restarts);
     }
     let busy = NotReady::Busy {
         version: theirs.to_string(),
@@ -297,17 +343,20 @@ async fn make_way(
     // server stops after those turns all the same.
     if answer.draining {
         connected.shutdown().await;
-        return gone(None).await;
+        gone(None).await?;
+        return Ok(answer.restarts);
     }
     let answer = ask(false, turns == RunningTurns::Wait).await;
     connected.shutdown().await;
     let answer =
         answer.map_err(|e| NotReady::failed(format!("Koda's server didn't make way: {e}")))?;
-    if answer.draining {
-        gone(None).await
+    gone(if answer.draining {
+        None
     } else {
-        gone(Some(STOP_WAIT)).await
-    }
+        Some(STOP_WAIT)
+    })
+    .await?;
+    Ok(answer.restarts)
 }
 
 async fn connect(how: &Ensure<'_>) -> Result<InProcessClient, RequestError> {
@@ -319,10 +368,18 @@ async fn connect(how: &Ensure<'_>) -> Result<InProcessClient, RequestError> {
     .await
 }
 
-/// Start `koda serve` on the socket in the background, in its own process
-/// group so a signal to the caller's terminal doesn't reach it, stopping
-/// once idle.
-fn start_server(how: &Ensure<'_>) -> Result<tokio::process::Child, NotReady> {
+/// Have `service` start the server, or without one start `koda serve` on
+/// the socket in the background, in its own process group so a signal to
+/// the caller's terminal doesn't reach it, stopping once idle. The process
+/// started here, if one was.
+async fn start_server(
+    how: &Ensure<'_>,
+    service: Option<&Service>,
+) -> Result<Option<tokio::process::Child>, NotReady> {
+    if let Some(service) = service {
+        service.start().await.map_err(NotReady::failed)?;
+        return Ok(None);
+    }
     let mut command = tokio::process::Command::new(&how.koda);
     command
         .arg("serve")
@@ -340,17 +397,18 @@ fn start_server(how: &Ensure<'_>) -> Result<tokio::process::Child, NotReady> {
     command.process_group(0);
     command
         .spawn()
+        .map(Some)
         .map_err(|e| NotReady::failed(format!("couldn't start koda serve: {e}")))
 }
 
 /// Connect once a server answers at `how.socket`: `server`, just started
-/// here, or one another koda started at the same moment. Codex's
+/// here, or one another koda, or launchd, started. Codex's
 /// `wait_until_ready` waits the same way, and stops waiting when its
 /// server has exited; Koda waits a little longer then, since nothing keeps
 /// two kodas from starting a server at once.
 async fn wait_for(
     how: &Ensure<'_>,
-    mut server: tokio::process::Child,
+    mut server: Option<tokio::process::Child>,
 ) -> Result<InProcessClient, NotReady> {
     let mut deadline = Instant::now() + READY_WAIT;
     let mut exited = None;
@@ -380,6 +438,7 @@ async fn wait_for(
             )));
         }
         if exited.is_none()
+            && let Some(server) = &mut server
             && let Ok(Some(status)) = server.try_wait()
         {
             exited = Some(status);

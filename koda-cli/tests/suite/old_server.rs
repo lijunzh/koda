@@ -21,11 +21,18 @@ pub(super) enum OldServer {
     /// started the next one at once looks like this to anyone waiting for
     /// the socket to go.
     Replaced,
+    /// Nothing is running: it stops, and says something outside Koda starts
+    /// it again. The `koda` at [`ASKING_KODA`] beside it is removed first,
+    /// so one run from there can't start a server of its own.
+    Restarts,
 }
 
 /// Where the server that takes a [`OldServer::Replaced`] one's place
 /// listens until it does.
 pub(super) const NEXT_SOCKET: &str = "next.sock";
+
+/// The `koda` that a [`OldServer::Restarts`] one removes.
+pub(super) const ASKING_KODA: &str = "asking-koda";
 
 /// A server of version `version` on Koda's socket, as an update leaves one:
 /// it answers `initialize`, and `serve/stop` as `kind` says, keeping each
@@ -68,6 +75,11 @@ pub(super) fn old_server(
                             OldServer::Stops | OldServer::Replaced => {
                                 stop = Some(Duration::ZERO);
                                 serde_json::json!({"stopped": true})
+                            }
+                            OldServer::Restarts => {
+                                std::fs::remove_file(socket.with_file_name(ASKING_KODA)).unwrap();
+                                stop = Some(Duration::ZERO);
+                                serde_json::json!({"stopped": true, "restarts": true})
                             }
                             OldServer::Busy if flag("ifIdle") => serde_json::json!(
                                 {"stopped": false, "working": 1, "reason": "1 session(s) working"}

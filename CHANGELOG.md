@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`koda serve --managed` runs the background server under launchd, or another service manager, that keeps it running.** It never stops for being idle. It exits with 0 when it is stopped and with 75 when it made way for a newer Koda, so the service manager starts it again after an update or a crash and not after `koda serve --stop`. Where a LaunchAgent named `io.github.lijunzh.koda.serve` runs the server, `koda` and the desktop app have launchd start it rather than start one of their own. Before, the first `koda` after an update replaced a server you kept running yourself with one that stopped after ten idle minutes. Over the protocol, `serve/stop` with `forUpdate` answers `restarts: true` when the server comes back by itself.
+
 ## [0.9.4] - 2026-12-21
 
 ### Added

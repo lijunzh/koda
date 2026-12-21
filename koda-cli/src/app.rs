@@ -467,9 +467,21 @@ struct ServeArgs {
     #[arg(long, hide = true, value_name = "SECS", conflicts_with = "stdio")]
     idle_exit_secs: Option<u64>,
 
+    /// Run as a service that launchd, or another service manager, keeps running.
+    ///
+    /// Exits with 0 when it is stopped, and with 75 when it made way for a
+    /// newer koda: the service manager starts it again after any exit but 0,
+    /// and koda waits for that instead of starting a server of its own.
+    #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "idle_exit_secs"])]
+    managed: bool,
+
     #[command(flatten)]
     flags: ConfigFlags,
 }
+
+/// The exit code of a `koda serve --managed` that made way for a newer Koda:
+/// not 0, so its service manager starts it again (`EX_TEMPFAIL`).
+const UPDATED_EXIT: i32 = 75;
 
 /// `koda exec`'s flags: its own, and the same session and config flags as
 /// `koda`'s.
@@ -1184,6 +1196,7 @@ async fn serve_command(
     config_dir: PathBuf,
     logging: crate::logging::Logging,
 ) -> Result<()> {
+    use koda_client::socket::{Ended, Lifetime};
     let args = koda_client::stdio::ServeArgs {
         config_file: koda_tui::user_config::file()?,
         project_root,
@@ -1193,9 +1206,10 @@ async fn serve_command(
         Listen::Stdio => {
             koda_client::stdio::serve(args, tokio::io::stdin(), tokio::io::stdout(), stop_signal())
                 .await
+                .map(|()| Ended::Stopped)
                 .map_err(|e| e.to_string())
         }
-        Listen::Unix(socket) if serve.stop => stop_server(&socket).await,
+        Listen::Unix(socket) if serve.stop => stop_server(&socket).await.map(|()| Ended::Stopped),
         Listen::Unix(socket) if serve.start => {
             let ready = start_server(&socket, &args.project_root, &serve).await;
             crate::logging::flush().await;
@@ -1207,7 +1221,11 @@ async fn serve_command(
             koda_client::socket::serve(
                 args,
                 socket,
-                serve.idle_exit_secs.map(std::time::Duration::from_secs),
+                match serve.idle_exit_secs {
+                    _ if serve.managed => Lifetime::Managed,
+                    Some(secs) => Lifetime::UntilIdle(std::time::Duration::from_secs(secs)),
+                    None => Lifetime::UntilStopped,
+                },
                 stop_signal(),
             )
             .await
@@ -1219,7 +1237,8 @@ async fn serve_command(
     // `exit`, since a client may hold stdin open after a signal, and
     // Tokio's stdin reader would keep the process waiting for it.
     match served {
-        Ok(()) => std::process::exit(0),
+        Ok(Ended::ForUpdate) if serve.managed => std::process::exit(UPDATED_EXIT),
+        Ok(_) => std::process::exit(0),
         Err(e) => {
             eprintln!("error: {e}");
             std::process::exit(1);
