@@ -766,12 +766,16 @@ impl TuiContext {
 /// takes `tui.vim_mode_default`: on in Insert mode when the config says so,
 /// off otherwise, whatever `/vim` made it in the session before.
 pub(crate) fn start_vim_mode(textarea: &mut TextArea) {
-    if crate::user_config::tui().vim_mode_default.unwrap_or(false) {
-        textarea.set_vim_enabled(true);
-        textarea.enter_vim_insert_mode();
-    } else {
-        textarea.set_vim_enabled(false);
-    }
+    textarea.restore_vim_state(starting_vim_state());
+}
+
+/// The vim editing a session's input box starts with: `[tui]
+/// vim_mode_default`, read again each time, so an edit to the file applies
+/// to the next session.
+pub(crate) fn starting_vim_state() -> crate::composer::textarea::VimState {
+    crate::composer::textarea::VimState::starting(
+        crate::user_config::tui().vim_mode_default.unwrap_or(false),
+    )
 }
 
 /// The host's file and session search, and the completer that uses the first.

@@ -555,9 +555,11 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
 }
 
 /// A sub-agent's session has an input box of its own, as Codex keeps each
-/// agent's thread view: it starts as `[tui] vim_mode_default` says, `/vim`
-/// there leaves the main session's as it was, and going back to the agent
-/// gives its box back as it was left.
+/// agent's thread view: it starts as `[tui] vim_mode_default` says, a switch
+/// there (as `/vim` makes) leaves the main session's as it was, and going
+/// back to the agent gives its box back as it was left. The test leaves the
+/// view the way a lost connection does, the one this host in the test's
+/// process allows; Ctrl+C takes the same step out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_sub_agents_session_has_its_own_vim_mode() {

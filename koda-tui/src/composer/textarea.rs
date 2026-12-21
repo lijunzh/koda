@@ -257,6 +257,17 @@ pub(crate) struct VimState {
     normal: bool,
 }
 
+impl VimState {
+    /// Vim editing on in Insert mode, or off: how a session's input box
+    /// starts, as Codex's `enable_vim_in_insert_mode` or `set_vim_enabled(false)`.
+    pub(crate) fn starting(enabled: bool) -> Self {
+        Self {
+            enabled,
+            normal: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VimMode {
     /// Normal mode routes printable keys to movement, operators, and mode transitions.

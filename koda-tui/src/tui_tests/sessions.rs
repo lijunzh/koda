@@ -1783,14 +1783,19 @@ async fn the_picker_archives_lists_archived_and_brings_one_back() {
 }
 
 /// `[tui] vim_mode_default` starts each session's input box in vim's Insert
-/// mode, as Codex builds each session's composer: `/vim` turns it off in
-/// that session only. A side conversation's box is its own, and the main
-/// session's is as it was on the way back; `/new` and `/fork` start in it.
+/// mode, as Codex builds each session's composer: `/vim` switches it in that
+/// session only. A side conversation's box is its own, and the main
+/// session's comes back as it was, in Insert mode; `/fork` and `/new` start
+/// as the config says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn vim_mode_default_starts_each_session_in_vim() {
-    let server =
-        koda_test_utils::openai::model(vec![text("All done."), text("Side answer.")]).await;
+    let server = koda_test_utils::openai::model(vec![
+        text("All done."),
+        text("Side answer."),
+        text("Second side answer."),
+    ])
+    .await;
     let tui = TestTui::start_with(
         server,
         tempfile::tempdir().unwrap(),
@@ -1800,15 +1805,25 @@ async fn vim_mode_default_starts_each_session_in_vim() {
     tui.run(async |driver: Driver| {
         driver.wait_for_screen("VIM:Insert").await;
         driver.submit_and_finish("pick a colour", "All done.").await;
-        driver.submit("/vim").await;
-        driver.wait_for_screen("Vim mode: OFF").await;
-        driver.wait_for_screen_without("VIM:").await;
 
+        // The side conversation's box starts afresh; `/vim` there leaves
+        // the main session's on, in Insert mode.
         driver.submit("/side which colour was it").await;
         driver.wait_for_screen("Side answer.").await;
         driver.wait_for_screen("VIM:Insert").await;
+        driver.submit("/vim").await;
+        driver.wait_for_screen_without("VIM:").await;
         driver.key(ctrl('c'));
         driver.wait_for_screen("Back in the main session").await;
+        driver.wait_for_screen("VIM:Insert").await;
+
+        // With the main session's off, a side conversation still starts on.
+        driver.submit("/vim").await;
+        driver.wait_for_screen_without("VIM:").await;
+        driver.submit("/side and the shade").await;
+        driver.wait_for_screen("Second side answer.").await;
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.key(ctrl('c'));
         driver.wait_for_screen_without("VIM:").await;
 
         driver.submit("/fork").await;
@@ -1823,12 +1838,12 @@ async fn vim_mode_default_starts_each_session_in_vim() {
     .await;
 }
 
-/// The session the TUI is in, archived elsewhere and opened again by the
-/// next prompt, starts its input box as the config says, as Codex builds
-/// the composer of a thread it resumes after an unarchive.
+/// The session the TUI is in, archived elsewhere, starts its input box as
+/// the config says, as Codex builds the composer of a thread it resumes; a
+/// `/vim` after that holds when the next prompt opens it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn vim_mode_starts_afresh_when_an_archived_session_opens_again() {
+async fn vim_mode_starts_afresh_when_the_session_is_archived() {
     use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
     use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
     let server = koda_test_utils::openai::model(vec![text("All done."), text("Again.")]).await;
@@ -1850,13 +1865,17 @@ async fn vim_mode_starts_afresh_when_an_archived_session_opens_again() {
         };
         requests.request::<SessionArchive>(archive).await.unwrap();
         driver.wait_for_screen("This session was archived").await;
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.submit("/vim").await;
+        driver.wait_for_screen_without("VIM:").await;
         let unarchive = SessionUnarchiveParams { session_id };
         requests
             .request::<SessionUnarchive>(unarchive)
             .await
             .unwrap();
         driver.submit_and_finish("carry on", "Again.").await;
-        driver.wait_for_screen("VIM:Insert").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("VIM:"), "{screen}");
         driver
     })
     .await;

@@ -119,8 +119,10 @@ impl TuiContext {
                     self.back_in_main_after_reconnect(left).await;
                 }
                 // The input box starts as the config says, as Codex builds
-                // the session's composer anew on a reconnect.
+                // the session's composer anew on a reconnect, and drops the
+                // agents' views it kept.
                 super::start_vim_mode(&mut self.textarea);
+                self.agent_vim.clear();
                 dim_msg(
                     &mut self.scroll_buffer,
                     "Reconnected to Koda's server.".into(),

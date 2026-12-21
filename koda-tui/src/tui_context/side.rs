@@ -309,6 +309,8 @@ impl TuiContext {
             // Another client archived it: the host has closed it.
             ServerEvent::Notification(ServerNotification::SessionArchived(_)) => {
                 side.main_archived = true;
+                // Its input box starts afresh, as in the main session.
+                side.main_vim = super::starting_vim_state();
                 side.main_turn = None;
                 side.waiting.clear();
                 tui_output::warn_msg(
@@ -406,13 +408,7 @@ impl TuiContext {
         }
         self.session = side.main.clone();
         self.textarea.restore_vim_state(side.main_vim);
-        // An archived main session's box starts afresh as it opens again,
-        // as Codex builds the composer of a thread it resumes.
-        self.input_session = if side.main_archived {
-            String::new()
-        } else {
-            side.main.id.clone()
-        };
+        self.input_session = side.main.id.clone();
         let fork = side.fork.take();
         Some((side, fork))
     }

@@ -518,8 +518,10 @@ own, which starts as `[tui] vim_mode_default` says (off unless it is
 [Configuration](./configuration.md)). Another session (`/new`,
 `/resume`, `/fork`), a side conversation and a sub-agent's session start
 that way; the main session's box is as you left it on the way back from
-the last two, and a sub-agent's is when you go back to it. A reconnect,
-and a session archived elsewhere and opened again, start it afresh.
+the last two, and a sub-agent's is when you go back to it. A reconnect
+starts it afresh, and so does an archive of the session from elsewhere,
+as soon as Koda hears of it (Codex does it as the session is unarchived,
+which Koda only notices when it opens the session again).
 
 See also: [Keybindings → Vim mode](./keybindings.md#vim-mode).
 
