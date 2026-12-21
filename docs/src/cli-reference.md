@@ -52,6 +52,8 @@ Coming from 0.6, where `koda -p` and `--output-format` ran a prompt, see
 | `koda serve --stdio` | The [client protocol](serve.md) to one program on stdin and stdout, one JSON-RPC message per line: it starts sessions, runs turns and answers approvals. Runs until stdin closes or a signal stops it |
 | `koda serve --stop` | Stop the background server at the socket (`--listen` names another). Its open sessions close and stay saved. Exits 1 when none is listening |
 | `koda app` | Open Koda's desktop app (macOS): the one installed beside koda, as Homebrew installs it, else `/Applications/Koda.app` or `~/Applications/Koda.app`. It works on the same [background server](background-server.md), so a session is in the app and the TUI at once. See [The desktop app](desktop-app.md) |
+| `koda serve --install` | macOS: have launchd run the background server, from login on, and start it again after a crash or an update. Takes no `-c`. See [Always on](background-server.md#always-on) |
+| `koda serve --uninstall` | Stop the server that `--install` set up, and remove it |
 | `koda serve --managed` | The background server run by a service manager that keeps it running, such as launchd: never stops for being idle, exits 0 when stopped and 75 when it made way for a newer koda. See [`koda serve --managed`](serve.md#koda-serve---managed) |
 | `koda serve --start [--running-turns wait\|stop]` | Make sure the background server runs this koda's version, starting or replacing it as `koda` does, then print one JSON object saying how it stands and exit; for other clients, such as the desktop app. Takes no `-c`. See [`koda serve --start`](serve.md#koda-serve---start) |
 | `koda --version` | Print the version |

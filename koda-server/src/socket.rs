@@ -553,6 +553,24 @@ fn own_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Wait until no server holds `socket`, as one that found it in use. It
+/// looks at the lock, not through a connection, which would count as a
+/// client and keep the other server from ever being idle.
+pub async fn wait_until_free(socket: &Path) {
+    let lock = socket.with_file_name(LOCK_FILE);
+    let held = || {
+        std::fs::File::open(&lock).is_ok_and(|file| {
+            matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        })
+    };
+    while held() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// Make the socket's folder private, take the lock, clear a stale socket and
 /// listen, as Codex's `bind_private_daemon_socket` does. The lock is held
 /// until the returned file drops.

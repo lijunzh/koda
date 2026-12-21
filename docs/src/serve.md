@@ -861,14 +861,15 @@ socket (or the one `--listen` names), then prints one JSON object and exits:
 | `status` | Exit | Meaning |
 |---|---|---|
 | `alreadyRunning` | 0 | A server of this version was running |
-| `started` | 0 | None answered, so one was started; it stops after ten minutes with no client and no work |
+| `started` | 0 | None answered, so one was started; it stops after ten minutes with no client and no work, unless launchd runs it |
 | `restarted` | 0 | An older one was replaced |
 | `busy` | 1 | An older one has `working` sessions (a turn, a waiting request, or background agents or commands running), and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. `draining: true` means it already waits for them, so only `wait` is left |
 | `newerServer` | 1 | Koda was updated since this `koda` was installed: start the updated one |
 | `failed` | 1 | It couldn't be reached or started |
 
 Every answer has `socketPath` and `cliVersion`, `serverVersion` when a server
-answered, and `message` to show a person when it isn't ready. With
+answered (with `newerServer`, it can be the version launchd would start), and
+`message` to show a person when it isn't ready. With
 `--running-turns wait` it returns once that work has finished (background
 work gets `shutdown_grace_secs`, a minute by default) and the new server is
 up, which can take as long as the turns do. A server it starts has 30
@@ -890,6 +891,12 @@ client that had it started.
 No client owns the server: closing one stops nothing, and the last one to go
 leaves it to its idle exit.
 
+**What stays the same across versions** is only what two versions need to
+speak to each other for this: `initialize` and the `serverInfo.version` in
+its answer, `serve/stop` with its fields and answer, and `serve/updating`.
+Anything else in the protocol may change in any release, with the client
+and server changing together.
+
 ### `koda serve --managed`
 
 For a server that a service manager keeps running, as on an always-on Mac:
@@ -899,7 +906,7 @@ again.
 | Exit | Meaning |
 |---|---|
 | 0 | Stopped: `koda serve --stop`, `serve/stop`, `SIGTERM` or Ctrl+C. Leave it stopped |
-| 75 | It made way for a newer Koda. Start it again |
+| 75 | It made way for a newer Koda, or waited for another server to go. Start it again |
 | Anything else, or a signal | It failed. Start it again |
 
 In a launchd property list that is `KeepAlive` with `SuccessfulExit` false;
@@ -913,17 +920,17 @@ On macOS, clients know the service by its name and socket: a LaunchAgent
 as two entries. When no server answers there, `koda` and the desktop app have
 launchd start it (loading it first if it isn't loaded). Under another service
 manager only an update is waited for: after a crash, a `koda` that finds no
-server starts one, and the service manager's fails until that one has gone.
+server starts one, and the service manager's waits until that one has gone.
 A LaunchAgent runs once you're logged in, so an always-on Mac needs automatic
 login to have its server back after a restart. Codex's daemon has
 no such service: its next client starts it again after a crash or a restart
 of the Mac.
 
-**What stays the same across versions** is only what two versions need to
-speak to each other for this: `initialize` and the `serverInfo.version` in
-its answer, `serve/stop` with its fields and answer, and `serve/updating`.
-Anything else in the protocol may change in any release, with the client
-and server changing together.
+[`koda serve --install`](./background-server.md#always-on) writes that
+LaunchAgent and loads it.
+
+A managed server that finds another `koda serve` at its socket waits for it
+to go, then exits with 75, so that the version installed by then starts.
 
 ## The TUI on the shared server
 

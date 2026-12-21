@@ -475,6 +475,19 @@ struct ServeArgs {
     #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "idle_exit_secs"])]
     managed: bool,
 
+    /// Install the server as a macOS service: always running, from login on.
+    ///
+    /// launchd starts it at login, after a crash and after an update. It
+    /// keeps this shell's PATH, and reads API keys saved with /key.
+    #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs"])]
+    install: bool,
+
+    /// Stop the service that --install made, and remove it.
+    ///
+    /// Running turns end, as with --stop; the sessions stay saved.
+    #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs", "install", "listen"])]
+    uninstall: bool,
+
     #[command(flatten)]
     flags: ConfigFlags,
 }
@@ -934,6 +947,13 @@ impl Invocation {
             std::process::exit(2);
         }
         args.flags.inherit(flags);
+        if args.install && args.flags.project_root.is_some() {
+            eprintln!(
+                "error: koda serve --install runs one server for all your projects; leave out \
+                 --project-root"
+            );
+            std::process::exit(2);
+        }
         *flags = std::mem::take(&mut args.flags);
         *serving = Some(args);
     }
@@ -1111,9 +1131,14 @@ fn apply_config_overrides(
     // A run with `-c` values (or flags that are ones) keeps its host in this
     // process, as Codex's TUI does: the shared server's config is its own.
     let run_overrides = !overrides.is_empty();
-    if run_overrides && inv.serving.as_ref().is_some_and(|serve| serve.start) {
+    let started_elsewhere = inv.serving.as_ref().and_then(|serve| {
+        (serve.start.then_some("--start")).or(serve.install.then_some("--install"))
+    });
+    if let Some(flag) = started_elsewhere
+        && run_overrides
+    {
         eprintln!(
-            "error: koda serve --start starts the shared server with the config file, as koda \
+            "error: koda serve {flag} starts the shared server with the config file, as koda \
              does; -c and the config flags don't reach it"
         );
         std::process::exit(2);
@@ -1196,7 +1221,7 @@ async fn serve_command(
     config_dir: PathBuf,
     logging: crate::logging::Logging,
 ) -> Result<()> {
-    use koda_client::socket::{Ended, Lifetime};
+    use koda_client::socket::{Ended, Lifetime, ServeError};
     let args = koda_client::stdio::ServeArgs {
         config_file: koda_tui::user_config::file()?,
         project_root,
@@ -1210,6 +1235,10 @@ async fn serve_command(
                 .map_err(|e| e.to_string())
         }
         Listen::Unix(socket) if serve.stop => stop_server(&socket).await.map(|()| Ended::Stopped),
+        Listen::Unix(socket) if serve.install => install_server(&socket, &args.project_root)
+            .await
+            .map(|()| Ended::Stopped),
+        _ if serve.uninstall => uninstall_server().await.map(|()| Ended::Stopped),
         Listen::Unix(socket) if serve.start => {
             let ready = start_server(&socket, &args.project_root, &serve).await;
             crate::logging::flush().await;
@@ -1218,18 +1247,24 @@ async fn serve_command(
         }
         Listen::Unix(socket) => {
             eprintln!("Koda is listening at {}", socket.display());
-            koda_client::socket::serve(
+            let mut stop = std::pin::pin!(stop_signal());
+            let served = koda_client::socket::serve(
                 args,
-                socket,
+                socket.clone(),
                 match serve.idle_exit_secs {
                     _ if serve.managed => Lifetime::Managed,
                     Some(secs) => Lifetime::UntilIdle(std::time::Duration::from_secs(secs)),
                     None => Lifetime::UntilStopped,
                 },
-                stop_signal(),
+                &mut stop,
             )
-            .await
-            .map_err(|e| e.to_string())
+            .await;
+            match served {
+                Err(ServeError::InUse(_)) if serve.managed => {
+                    Ok(wait_for_our_turn(&socket, stop).await)
+                }
+                served => served.map_err(|e| e.to_string()),
+            }
         }
     };
     crate::logging::flush().await;
@@ -1495,10 +1530,15 @@ fn listen_at(args: &ServeArgs, home: &Path) -> Result<Listen, String> {
 fn serve_refusal(args: &ServeArgs, session: &SessionFlags, prompt: bool) -> Option<String> {
     match listen_at(args, Path::new("")) {
         Err(error) => return Some(error),
-        Ok(Listen::Stdio) if args.start => {
-            return Some(
-                "koda serve --start is for the shared server on a socket, not stdio".into(),
-            );
+        Ok(Listen::Stdio) if args.start || args.install || args.managed => {
+            let flag = match (args.start, args.install) {
+                (true, _) => "--start",
+                (_, true) => "--install",
+                _ => "--managed",
+            };
+            return Some(format!(
+                "koda serve {flag} is for the shared server on a socket, not stdio"
+            ));
         }
         Ok(_) => {}
     }
@@ -1698,6 +1738,7 @@ fn tui_backend(
 async fn stop_server(socket: &Path) -> Result<(), String> {
     // Which process listens there, before it is asked to go.
     let server = koda_client::ensure::server_pid(socket).await;
+    let is_service = koda_client::launchd::Service::at(socket).await.is_some();
     let client = koda_client::InProcessClient::connect(
         socket,
         std::env::current_dir().unwrap_or_default(),
@@ -1730,7 +1771,146 @@ async fn stop_server(socket: &Path) -> Result<(), String> {
         ));
     }
     eprintln!("Stopped koda serve at {}", socket.display());
+    if is_service {
+        eprintln!(
+            "Koda's server is installed as a service: it starts again at login or when a koda \
+             needs it, and now if it was waiting for this one to stop. To remove it: koda serve \
+             --uninstall"
+        );
+    }
     Ok(())
+}
+
+/// `koda serve --managed` where another server has the socket, as one a
+/// `koda` started before the service was installed: wait until it has gone,
+/// rather than fail and be started again every ten seconds. Then this ends
+/// as after an update, so the service manager starts the `koda` that is
+/// installed by then, which may be newer than this one.
+async fn wait_for_our_turn(
+    socket: &Path,
+    stop: impl std::future::Future<Output = ()>,
+) -> koda_client::socket::Ended {
+    use koda_client::socket::{Ended, wait_until_free};
+    eprintln!("Another koda serve has the socket: waiting for it to stop");
+    tokio::select! {
+        biased;
+        () = stop => Ended::Stopped,
+        () = wait_until_free(socket) => Ended::ForUpdate,
+    }
+}
+
+/// The `koda` a service should run: this one, by a path that stays the same
+/// across updates. Homebrew keeps each version in a folder of its own under
+/// `Cellar` and links the current one from its `bin`.
+fn lasting_path(exe: &Path) -> PathBuf {
+    let linked = exe
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "Cellar"))
+        .and_then(Path::parent)
+        .zip(exe.file_name())
+        .map(|(prefix, name)| prefix.join("bin").join(name));
+    match linked {
+        Some(linked) if linked.exists() => linked,
+        _ => exe.to_path_buf(),
+    }
+}
+
+/// The home folder, for a command that manages the macOS service.
+fn service_home(flag: &str) -> Result<PathBuf, String> {
+    if !cfg!(target_os = "macos") {
+        return Err(format!(
+            "koda serve {flag} is for macOS; elsewhere, have your service manager run koda \
+             serve --managed"
+        ));
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME isn't set".to_string())
+}
+
+/// `koda serve --install`: have launchd run the server at `socket`, and
+/// wait until it answers. A server already there isn't stopped: it may be
+/// working, and the service takes over once it goes.
+async fn install_server(socket: &Path, project_root: &Path) -> Result<(), String> {
+    use koda_client::{ensure, launchd};
+    let home = service_home("--install")?;
+    let exe = std::env::current_exe().map_err(|e| format!("couldn't find koda: {e}"))?;
+    let environment = ["PATH", "XDG_CONFIG_HOME", "LANG", "LC_ALL", "LC_CTYPE"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect();
+    let program = lasting_path(&exe);
+    let running = ensure::server_pid(socket).await.is_some();
+    let installed = launchd::install(&launchd::Install {
+        home: &home,
+        program: &program,
+        socket,
+        environment,
+    })
+    .await?;
+    let plist = launchd::plist_path(&home);
+    if installed == launchd::Installed::Already {
+        eprintln!("Koda's server is a service already ({})", plist.display());
+    } else {
+        eprintln!(
+            "Installed Koda's server as a service, which runs {} from login on ({})",
+            program.display(),
+            plist.display()
+        );
+    }
+    if running {
+        if installed == launchd::Installed::New {
+            eprintln!(
+                "The server running now goes on, and the service takes over once it stops. To \
+                 switch now: koda serve --stop, which ends running turns."
+            );
+        }
+        return Ok(());
+    }
+    let ours = env!("CARGO_PKG_VERSION");
+    let how = ensure::Ensure {
+        socket,
+        project_root,
+        koda: exe,
+        manage: true,
+        running_turns: None,
+        client_info: koda_client::protocol::initialize::ClientInfo {
+            name: "koda-serve-install".to_string(),
+            version: ours.to_string(),
+            title: None,
+        },
+    };
+    match ensure::ensure(&how).await {
+        Ok((client, _)) => {
+            client.shutdown().await;
+            Ok(())
+        }
+        Err(not_ready) => {
+            let why = not_ready.message(ours, socket);
+            // launchd would go on trying, now and at every login.
+            if installed == launchd::Installed::Already {
+                return Err(why);
+            }
+            Err(match launchd::uninstall(&home).await {
+                Ok(_) => format!("{why} The service was removed again."),
+                Err(e) => format!(
+                    "{why} The service is still installed ({e}); to remove it: koda serve \
+                     --uninstall"
+                ),
+            })
+        }
+    }
+}
+
+/// `koda serve --uninstall`: stop the service's server and remove it.
+async fn uninstall_server() -> Result<(), String> {
+    let home = service_home("--uninstall")?;
+    if koda_client::launchd::uninstall(&home).await? {
+        eprintln!("Removed Koda's service; koda starts its server when it needs one");
+        Ok(())
+    } else {
+        Err("Koda's server isn't installed as a service".into())
+    }
 }
 
 /// The desktop app `koda app` keeps up to date: `~/Applications/Koda.app`.
@@ -2186,6 +2366,23 @@ mod tests {
         };
         let error = serve_refusal(args, &cli.session, false).unwrap();
         assert!(error.contains("--resume"), "{error}");
+    }
+
+    /// A service runs `koda` by Homebrew's link to the current version, not
+    /// from the folder of the version that installed it, which an update
+    /// removes.
+    #[test]
+    fn a_service_runs_koda_by_a_path_that_outlives_an_update() {
+        let prefix = tempfile::tempdir().unwrap();
+        let version = prefix.path().join("Cellar/koda/0.9.5/bin");
+        std::fs::create_dir_all(&version).unwrap();
+        let exe = version.join("koda");
+        assert_eq!(lasting_path(&exe), exe, "nothing links it");
+        let linked = prefix.path().join("bin/koda");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::fs::write(&linked, "").unwrap();
+        assert_eq!(lasting_path(&exe), linked);
+        assert_eq!(lasting_path(&linked), linked);
     }
 
     /// `koda resume` and `koda exec resume` read their arguments as Codex's

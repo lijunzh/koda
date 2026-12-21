@@ -46,6 +46,9 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const EXITED_WAIT: Duration = Duration::from_secs(5);
 /// How long to wait for a server stopping its running turns to be gone.
 const STOP_WAIT: Duration = Duration::from_secs(60);
+/// How often to ask launchd again while waiting for its server: asked while
+/// the last one is still exiting after a stop, it does nothing.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
 
 /// What to do with the turns running in an older server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,8 +210,12 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
             });
         }
         Err(_) => {
-            let server = start_server(how, service_for(how).await?.as_ref()).await?;
-            (wait_for(how, server).await?, Status::Started)
+            let service = service_for(how).await?;
+            let server = start_server(how, service.as_ref()).await?;
+            (
+                wait_for(how, server, service.as_ref()).await?,
+                Status::Started,
+            )
         }
     };
     let theirs = connected.server().server_info.version.clone();
@@ -248,7 +255,7 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
     } else {
         start_server(how, service.as_ref()).await?
     };
-    let replaced = wait_for(how, server).await?;
+    let replaced = wait_for(how, server, service.as_ref()).await?;
     let now = replaced.server().server_info.version.clone();
     if now != ours {
         replaced.shutdown().await;
@@ -409,7 +416,9 @@ async fn start_server(
 async fn wait_for(
     how: &Ensure<'_>,
     mut server: Option<tokio::process::Child>,
+    service: Option<&Service>,
 ) -> Result<InProcessClient, NotReady> {
+    let mut asked = Instant::now();
     let mut deadline = Instant::now() + READY_WAIT;
     let mut exited = None;
     loop {
@@ -423,6 +432,15 @@ async fn wait_for(
         };
         if Instant::now() >= deadline {
             let socket = how.socket.display();
+            if service.is_some() {
+                let log = how.socket.with_file_name("serve.log");
+                return Err(NotReady::failed(format!(
+                    "launchd's koda serve didn't start at {socket} within {} s: {why}. {} may \
+                     say why; to work without the background server, rerun with --no-daemon.",
+                    READY_WAIT.as_secs(),
+                    log.display()
+                )));
+            }
             let what = match exited {
                 Some(status) => {
                     format!("koda serve exited ({status}) before it answered at {socket}: {why}")
@@ -443,6 +461,14 @@ async fn wait_for(
         {
             exited = Some(status);
             deadline = deadline.min(Instant::now() + EXITED_WAIT);
+        }
+        if let Some(service) = service
+            && asked.elapsed() >= ASK_AGAIN
+        {
+            // Started already, it isn't started twice.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let _ = tokio::time::timeout(left, service.start()).await;
+            asked = Instant::now();
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

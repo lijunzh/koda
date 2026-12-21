@@ -893,6 +893,75 @@ async fn a_managed_server_exits_with_75_only_for_an_update() {
     }
 }
 
+/// A managed server that finds another at its socket waits for it to go,
+/// then ends as one to start again, so the service manager runs the `koda`
+/// installed by then; stopped while it waits, it is done.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_server_waits_for_the_one_that_has_the_socket() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("koda/serve/koda.sock");
+    let serve = |args: &[&str]| {
+        tokio::process::Command::new(koda_bin())
+            .arg("serve")
+            .args(args)
+            .arg("--project-root")
+            .arg(root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let waiting = async || {
+        let mut managed = serve(&["--managed"]);
+        let mut lines = BufReader::new(managed.stderr.take().unwrap()).lines();
+        tokio::time::timeout(WAIT, async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains("waiting for it to stop") {
+                    return;
+                }
+            }
+            panic!("it ended instead of waiting");
+        })
+        .await
+        .expect("it never said it waits");
+        managed
+    };
+    let ended = async |mut server: Child| {
+        tokio::time::timeout(WAIT, server.wait())
+            .await
+            .expect("it didn't exit")
+            .unwrap()
+            .code()
+    };
+
+    // The other server, as far as a koda can tell: its lock and its socket.
+    let folder = socket.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let lock = std::fs::File::create(folder.join("koda-serve.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stopped = waiting().await;
+    let pid = stopped.id().unwrap().to_string();
+    let kill = std::process::Command::new("kill").arg(pid).status();
+    assert!(kill.unwrap().success());
+    assert_eq!(ended(stopped).await, Some(0));
+
+    let next = waiting().await;
+    drop(lock);
+    assert_eq!(ended(next).await, Some(75));
+    let came = listener.accept();
+    assert!(
+        came.is_err(),
+        "it connected, which keeps the other server from ever being idle"
+    );
+}
+
 /// An older server that says it comes back by itself is waited for: `koda`
 /// uses the one its service manager starts, and starts none of its own,
 /// which here would fail at once.
@@ -924,17 +993,33 @@ async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
 /// so no test touches the user's own services. It writes down what it was
 /// asked in `launchctl.log`, loads and starts the service, and doesn't
 /// start one that isn't loaded. With a file `raced`, another koda loads the
-/// service just before this one does.
+/// service just before this one does. With a file `exiting`, the server
+/// asked for is still exiting, so launchd starts none. With a file
+/// `broken`, it loads the service and can't start it. With a file
+/// `unsure`, it can't say whether the service is loaded. With a file
+/// `reconnects`, an open koda looks for its server as soon as it is lost.
 #[cfg(target_os = "macos")]
 struct FakeLaunchd {
     root: tempfile::TempDir,
 }
 
+/// A managed server has no idle exit: one a failed test leaves would stay.
+#[cfg(target_os = "macos")]
+impl Drop for FakeLaunchd {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(self.path("pid")) {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.trim())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl FakeLaunchd {
     fn new(program: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let this = Self { root };
+        let this = Self::empty(program);
         let agents = this.path("Library/LaunchAgents");
         std::fs::create_dir_all(&agents).unwrap();
         let socket = this.socket();
@@ -952,6 +1037,13 @@ impl FakeLaunchd {
             ),
         )
         .unwrap();
+        this
+    }
+
+    /// With no service installed.
+    fn empty(program: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let this = Self { root };
         this.script(
             "bin/launchctl",
             &format!(
@@ -959,9 +1051,25 @@ impl FakeLaunchd {
 if [ "$1" = bootstrap ]; then touch "{root}/loaded"; fi
 if [ ! -e "{root}/loaded" ]; then echo "Could not find service" >&2; exit 113; fi
 if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5" >&2; exit 5; fi
-"{program}" serve --managed --listen "unix://{socket}" >/dev/null 2>&1 &"#,
+case "$1" in
+print) if [ -e "{root}/unsure" ]; then exit 1; fi; exit 0 ;;
+bootout)
+  rm "{root}/loaded"; kill "$(cat "{root}/pid")"
+  while kill -0 "$(cat "{root}/pid")" 2>/dev/null; do sleep 0.05; done
+  if [ -e "{root}/reconnects" ]; then "{koda}" serve --start >/dev/null 2>&1; fi
+  exit 36 ;;
+esac
+if [ -e "{root}/broken" ]; then
+  if [ ! -e "{root}/tried" ]; then touch "{root}/tried"; exit 0; fi
+  echo "it is broken" >&2; exit 5
+fi
+if [ -e "{root}/exiting" ]; then rm "{root}/exiting"; exit 0; fi
+if kill -0 "$(cat "{root}/pid" 2>/dev/null)" 2>/dev/null; then exit 0; fi
+"{program}" serve --managed --listen "unix://{socket}" >/dev/null 2>&1 &
+echo $! > "{root}/pid""#,
                 root = this.root.path().display(),
-                socket = socket.display(),
+                socket = this.socket().display(),
+                koda = koda_bin(),
             ),
         );
         this
@@ -991,12 +1099,19 @@ if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5
         asked.lines().map(str::to_string).collect()
     }
 
-    /// `koda serve --start` with this launchd.
-    async fn start(&self) -> (Option<i32>, Value) {
+    /// Check what launchctl was asked first; a server slow to answer is
+    /// asked for again.
+    fn asked_first(&self, first: &[&str]) {
+        let asked = self.asked();
+        assert_eq!(asked.get(..first.len()).unwrap_or(&asked), first);
+    }
+
+    /// `koda serve` with `flag`, and this launchd.
+    async fn koda_serve(&self, flag: &str) -> std::process::Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        let output = tokio::process::Command::new(koda_bin())
-            .args(["serve", "--start", "--project-root"])
-            .arg(self.root.path())
+        tokio::process::Command::new(koda_bin())
+            .args(["serve", flag])
+            .current_dir(self.root.path())
             .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.root.path())
             .env("PATH", format!("{}:{path}", self.path("bin").display()))
@@ -1004,7 +1119,12 @@ if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5
             .kill_on_drop(true)
             .output()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// `koda serve --start` with this launchd.
+    async fn start(&self) -> (Option<i32>, Value) {
+        let output = self.koda_serve("--start").await;
         (
             output.status.code(),
             serde_json::from_slice(&output.stdout).unwrap(),
@@ -1025,19 +1145,39 @@ async fn serve_start_has_launchd_start_its_service() {
         assert_eq!(answer["restarts"], true, "not the service's: {answer}");
         let gone = koda_client::ensure::wait_until_gone(&launchd.socket(), None, Some(WAIT)).await;
         assert!(gone, "the server didn't stop");
+        // The process goes a moment after its socket.
+        let pid = std::fs::read_to_string(launchd.path("pid")).unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        while std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            assert!(std::time::Instant::now() < deadline, "it didn't exit");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     };
 
     let (code, answer) = launchd.start().await;
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(answer["status"], "started", "{answer}");
-    assert_eq!(launchd.asked(), ["kickstart", "bootstrap"]);
+    launchd.asked_first(&["kickstart", "bootstrap"]);
     managed().await;
 
     std::fs::remove_file(launchd.path("loaded")).unwrap();
     std::fs::write(launchd.path("raced"), "").unwrap();
     let (code, answer) = launchd.start().await;
     assert_eq!(code, Some(0), "{answer}");
-    assert_eq!(launchd.asked(), ["kickstart", "bootstrap", "kickstart"]);
+    launchd.asked_first(&["kickstart", "bootstrap", "kickstart"]);
+    managed().await;
+
+    // The last server was still exiting when launchd was asked.
+    std::fs::write(launchd.path("exiting"), "").unwrap();
+    let (code, answer) = launchd.start().await;
+    assert_eq!(code, Some(0), "{answer}");
+    launchd.asked_first(&["kickstart", "kickstart"]);
     managed().await;
 
     let older = old_server(
@@ -1050,8 +1190,107 @@ async fn serve_start_has_launchd_start_its_service() {
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(answer["status"], "restarted", "{answer}");
     older.await.unwrap();
-    assert_eq!(launchd.asked(), ["kickstart"]);
+    launchd.asked_first(&["kickstart"]);
     managed().await;
+}
+
+/// `koda serve --install` has launchd run the server, and says so when it
+/// does already; `--uninstall` stops it and leaves nothing behind.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_is_installed_and_removed() {
+    let launchd = FakeLaunchd::empty(&koda_bin());
+    // An open koda loads it just before --install does.
+    std::fs::write(launchd.path("raced"), "").unwrap();
+    let plist = launchd.path("Library/LaunchAgents/io.github.lijunzh.koda.serve.plist");
+    let said = |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).to_string();
+    let pid = || std::fs::read_to_string(launchd.path("pid")).unwrap();
+
+    let installed = launchd.koda_serve("--install").await;
+    assert!(installed.status.success(), "{}", said(&installed));
+    let json = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&plist)
+        .output()
+        .unwrap();
+    let job: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let home = launchd.root.path().to_str().unwrap();
+    let listens = format!("unix://{}", launchd.socket().display());
+    assert_eq!(
+        job["ProgramArguments"],
+        json!([
+            koda_bin(),
+            "serve",
+            "--managed",
+            "--listen",
+            listens,
+            "--project-root",
+            home
+        ])
+    );
+    assert_eq!(job["KeepAlive"], json!({"SuccessfulExit": false}));
+    assert_eq!(job["EnvironmentVariables"]["XDG_CONFIG_HOME"], home);
+    let path = job["EnvironmentVariables"]["PATH"].as_str().unwrap();
+    assert!(path.starts_with(&format!("{home}/bin:")), "{path}");
+    let (_, answer) = launchd.start().await;
+    assert_eq!(answer["status"], "alreadyRunning", "{answer}");
+    let first = pid();
+
+    let again = launchd.koda_serve("--install").await;
+    assert!(again.status.success(), "{}", said(&again));
+    assert!(said(&again).contains("already"), "{}", said(&again));
+    assert_eq!(pid(), first, "it was started again");
+
+    // Not knowing whether it is loaded isn't knowing that it isn't.
+    std::fs::write(launchd.path("unsure"), "").unwrap();
+    let unsure = launchd.koda_serve("--uninstall").await;
+    assert_eq!(unsure.status.code(), Some(1), "{}", said(&unsure));
+    assert!(plist.exists(), "removed with its server still running");
+    std::fs::remove_file(launchd.path("unsure")).unwrap();
+    // Nor is a service from another home stopped from this one.
+    let kept = launchd.path("kept.plist");
+    std::fs::rename(&plist, &kept).unwrap();
+    for flag in ["--uninstall", "--install"] {
+        let other = launchd.koda_serve(flag).await;
+        assert_eq!(other.status.code(), Some(1), "{}", said(&other));
+        assert!(said(&other).contains("other than"), "{}", said(&other));
+    }
+    assert!(launchd.path("loaded").exists(), "it was stopped");
+    std::fs::rename(&kept, &plist).unwrap();
+    assert_eq!(pid(), first, "it was started again");
+
+    // An uninstall cut off halfway is finished by the next one.
+    std::fs::rename(&plist, plist.with_extension("removed")).unwrap();
+
+    // An open koda that loses the server starts one of its own, and doesn't
+    // bring the service back.
+    std::fs::write(launchd.path("reconnects"), "").unwrap();
+    let removed = launchd.koda_serve("--uninstall").await;
+    assert!(removed.status.success(), "{}", said(&removed));
+    assert!(!launchd.path("loaded").exists(), "it was loaded again");
+    let left = std::fs::read_dir(plist.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 0, "something is left of the service");
+    let answer = ask_to_stop(&launchd.socket(), json!({"forUpdate": "99.0.0"})).await;
+    assert_eq!(answer["stopped"], true, "{answer}");
+    assert!(answer.get("restarts").is_none(), "{answer}");
+    let none = launchd.koda_serve("--uninstall").await;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(said(&none).contains("isn't installed"), "{}", said(&none));
+}
+
+/// A service whose server can't start isn't left for launchd to try again
+/// and again: `koda serve --install` removes it and says why.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_cant_start_isnt_left_installed() {
+    let launchd = FakeLaunchd::empty(&koda_bin());
+    std::fs::write(launchd.path("broken"), "").unwrap();
+    let installed = launchd.koda_serve("--install").await;
+    let said = String::from_utf8_lossy(&installed.stderr);
+    assert_eq!(installed.status.code(), Some(1), "{said}");
+    assert!(said.contains("it is broken"), "{said}");
+    assert!(said.contains("removed again"), "{said}");
+    assert!(!launchd.path("loaded").exists());
 }
 
 /// A service whose `koda` is another version than this one would only bring
@@ -1199,15 +1438,28 @@ fn serve_start_refuses_what_wouldnt_reach_the_server() {
             .arg("serve")
             .args(args)
             .env("XDG_CONFIG_HOME", root.path())
+            // Were it not refused, --install would find no launchctl here,
+            // and never the user's own services.
+            .env("HOME", root.path())
+            .env("PATH", root.path())
             .output()
             .unwrap()
     };
-    let stdio = koda(&["--start", "--listen", "stdio://"]);
-    assert_eq!(stdio.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&stdio.stderr).contains("not stdio"));
-    let overrides = koda(&["--start", "-c", "model=x"]);
-    assert_eq!(overrides.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&overrides.stderr).contains("-c"));
+    for flag in ["--start", "--install", "--managed"] {
+        let stdio = koda(&[flag, "--listen", "stdio://"]);
+        assert_eq!(stdio.status.code(), Some(2), "{flag}");
+        let said = String::from_utf8_lossy(&stdio.stderr);
+        assert!(said.contains(flag) && said.contains("not stdio"), "{said}");
+    }
+    let project = koda(&["--install", "--project-root", "/"]);
+    assert_eq!(project.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&project.stderr).contains("--project-root"));
+    for flag in ["--start", "--install"] {
+        let overrides = koda(&[flag, "-c", "model=x"]);
+        assert_eq!(overrides.status.code(), Some(2), "{flag}");
+        let said = String::from_utf8_lossy(&overrides.stderr);
+        assert!(said.contains(flag) && said.contains("-c"), "{said}");
+    }
     let alone = koda(&["--running-turns", "wait"]);
     assert_eq!(alone.status.code(), Some(2));
     assert!(!root.path().join("koda/serve/koda.sock").exists());

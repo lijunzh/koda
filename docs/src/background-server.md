@@ -37,7 +37,51 @@ window, the server and a restart of the Mac.
 
 A server that [a service manager runs](./serve.md#koda-serve---managed)
 doesn't stop on its own, and after an update or a crash the service manager
-starts the next one.
+starts the next one: see [Always on](#always-on).
+
+## Always on
+
+On a Mac that should have its server at all times, such as one that runs
+agents while you're away, let macOS keep it running:
+
+```bash
+koda serve --install
+```
+
+launchd then starts the server when you log in, and again after a crash or an
+update; it never stops for being idle. `koda` and the desktop app use it as
+they use the one they would start.
+
+- **After `brew upgrade koda`** the next `koda` you run asks the server to make
+  way, as always, and launchd brings it back as the new version. That can
+  take ten seconds, launchd's limit on starting a program again.
+- **A server already running** when you install goes on; the service takes
+  over once it stops.
+- **`koda serve --stop`** stops it until you next log in or a `koda` needs it.
+  `koda serve --uninstall` stops it and removes the service. Do that before
+  you uninstall koda. Both end running turns.
+- **Its environment** is the few variables launchd sets, with the `PATH`, the
+  locale and `XDG_CONFIG_HOME` of the shell you installed it from. Save API
+  keys with `/key`: a key that exists only in a shell doesn't reach it. After
+  a change to your `PATH`, uninstall it and install it again.
+- **After a restart of the Mac** it starts once you're logged in, so a Mac
+  nobody sits at needs automatic login (System Settings, Users & Groups).
+- **Sessions with no window** still close after a minute with nothing going
+  on. `session_unload_delay_secs` in `config.toml` keeps them open longer, so
+  a goal waiting for its next turn goes on.
+- **Network access:** a sandboxed command that needs a host waits for you to
+  allow it. List the hosts it may reach without you in
+  [`[sandbox.network.domains]`](./sandbox.md#allowing-or-denying-hosts-in-your-config).
+- **Folders macOS protects** (Documents, Desktop, Downloads, network volumes):
+  a program launchd runs is subject to macOS's privacy settings, and access
+  you gave your terminal may not cover it. If the server can't read one,
+  allow `koda` under Privacy & Security in System Settings.
+- **Its messages** are in `~/.config/koda/serve/serve.log`, if it doesn't
+  start; everything else is in `koda-logs`.
+
+The service is `~/Library/LaunchAgents/io.github.lijunzh.koda.serve.plist`.
+On Linux, have your service manager run
+[`koda serve --managed`](./serve.md#koda-serve---managed).
 
 ## Sessions on the server
 
@@ -59,8 +103,7 @@ A session is in one of three states, which every window can see:
   the minute counts from when the last of them ends. A goal waiting for its
   next turn stops when the session closes; to keep it going with no window
   open, as on an always-on machine, set `session_unload_delay_secs` (a day
-  is `86400`) and run `koda serve` yourself, or have a service manager run
-  [`koda serve --managed`](./serve.md#koda-serve---managed): the server
+  is `86400`) and keep the server [always on](#always-on): the one
   `koda` starts stops after ten minutes with no window and no work, closing
   its sessions.
 - **An approval nobody answers** is refused after a day
@@ -90,6 +133,8 @@ both show everything as it happens.
 |---|---|
 | Start it, or check that it runs your version | `koda serve --start` |
 | Stop it | `koda serve --stop` |
+| Keep it running, from login on (macOS) | `koda serve --install` |
+| Undo that | `koda serve --uninstall` |
 | Run it in this terminal, to watch it | `koda serve` (Ctrl+C stops it) |
 | See whether one is running | `pgrep -fl "koda serve"` |
 | Read what it logged | `koda-logs --follow` |
@@ -129,7 +174,8 @@ version of the one at your socket, but starts one if none answers.
   saved with `/key` works everywhere; a key that exists only in one shell's
   environment reaches the server only if that shell started it. To give a
   running server a new environment, `koda serve --stop`, then run `koda` from
-  that shell.
+  that shell; one that's [always on](#always-on) gets its environment when you
+  install it.
 - **Config changes:** `-c` values, and flags that set one (`--mode`,
   `--reasoning-effort`, `--agent`, …), can't change the running server's
   config, so a `koda` given one runs in its own process instead. Changes saved
