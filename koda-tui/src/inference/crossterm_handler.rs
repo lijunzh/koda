@@ -568,8 +568,8 @@ async fn submit_steer(
             stop.stop_background(scroll_buffer).await;
             return;
         }
-        // `/goal` runs mid-turn: an interrupt stops the turn, not
-        // the goal, so pausing it must be possible while it runs.
+        // `/goal` runs mid-turn: the goal can be paused, or changed,
+        // without stopping the turn.
         if let Some(arg) = text
             .trim()
             .strip_prefix("/goal")

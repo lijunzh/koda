@@ -2388,6 +2388,55 @@ async fn a_newer_koda_waits_for_a_background_agent() {
     assert!(told, "the server went before the agent's finish was told");
 }
 
+/// A goal under the evaluator isn't judged while a background agent runs,
+/// as Claude Code waits for background work: the agent's finish starts a
+/// turn, and that one is judged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
+    let server = model_with_agent(
+        vec![
+            background_agent("Audit the code."),
+            text("Started."),
+            text("The audit is in."),
+            text(r#"{"ok": true, "reason": "audited"}"#),
+        ],
+        vec![text("Audit done.")],
+    )
+    .await;
+    let gate = server.gate(TASK_AGENT).await;
+    let mut config = config_at(gate.url());
+    config.goal_judge = koda_config::GoalJudge::Evaluator;
+    let koda = Server::start(config, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "session/goal/set",
+            json!({"sessionId": session, "objective": "Audit the code"}),
+        )
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    gate.release();
+    let done = client
+        .until(|l| {
+            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] != "active"
+        })
+        .await;
+    let goal = &done.last().unwrap()["params"]["goal"];
+    assert_eq!(goal["status"], "complete", "{goal}");
+    let judged: Vec<usize> = chat_requests(&server)
+        .await
+        .iter()
+        .filter(|body| !koda_test_utils::openai::is_sub_agent_request(body))
+        .enumerate()
+        .filter(|(_, body)| body.to_string().contains("only judge whether the goal"))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(judged, [3], "judged while the agent ran");
+    koda.stop().await;
+}
+
 /// Write `text` as the config file of a server whose state is in `dir`.
 fn write_config_file(dir: &Path, text: &str) {
     let file = dir.join("config").join("config.toml");

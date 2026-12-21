@@ -30,7 +30,7 @@ A goal set with `/goal` shows above the prompt box as Claude Code shows one,
 **Pause**, **Resume** and **Clear**. Opening a session whose goal is active
 goes on with it at once, as Codex does; stopping a turn (Stop, or Esc in the
 box, at an approval or at the step limit) pauses the goal, as Codex's TUI does,
-until you resume it.
+until you resume it. The step-limit card's own Stop ends only the turn.
 
 **Cmd+F** finds in the conversation, as Codex's app finds in a thread: a bar
 over its top right says how many matches there are and which one is shown;

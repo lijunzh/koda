@@ -821,6 +821,14 @@ impl BgRegistry {
         self.any_running() || self.agents.running() > 0
     }
 
+    /// Whether the session's background work isn't done with: some is still
+    /// going, or its end is still to be told to the model, which starts a
+    /// turn. Until then a goal isn't judged, an idle session looks in on
+    /// it, and the session stays open.
+    pub fn is_awaited(&self) -> bool {
+        self.any_working() || self.has_notices()
+    }
+
     /// Whether something is due to be told to the model: a command's exit,
     /// a monitor's events, or a background agent's finish. What an idle
     /// session starts a turn for.
@@ -1124,8 +1132,10 @@ mod tests {
 
         until_exited(&reg).await;
         assert!(!reg.any_running(), "settled: the exit is due instead");
+        assert!(reg.is_awaited(), "and the model is still to be told");
         assert_eq!(reg.take_exits().len(), 1);
         assert!(!reg.any_running());
+        assert!(!reg.is_awaited());
         drop(held);
     }
 

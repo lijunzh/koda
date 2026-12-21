@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **With `goal_judge = "evaluator"`, a goal is judged only once its background work is done and the model has been told,** as Claude Code waits for background work. A goal could be judged while a background agent still worked on it, or in the moment before a finished command's exit was told, and so be marked complete or not met too early. A background command still running already held it.
+
 ### Added
 
 - **`koda serve --install` keeps the background server running on macOS, and `--uninstall` undoes it.** launchd starts it when you log in, and again after a crash or an update, with the `PATH` of the shell you installed it from. A server already running goes on, and the service takes over once it stops. See [Always on](docs/src/background-server.md#always-on).

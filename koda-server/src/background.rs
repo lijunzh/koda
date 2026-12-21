@@ -65,7 +65,7 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
     agents.sort_by_key(|a| a.started_at);
     BackgroundTerminalsListResponse {
         data: data.into_iter().map(|(_, terminal)| terminal).collect(),
-        waiting: registry.any_working() || registry.has_notices(),
+        waiting: registry.is_awaited(),
         agents,
     }
 }

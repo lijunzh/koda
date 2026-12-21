@@ -996,6 +996,8 @@ async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
 /// service just before this one does. With a file `exiting`, the server
 /// asked for is still exiting, so launchd starts none. With a file
 /// `broken`, it loads the service and can't start it. With a file
+/// `loggedout`, nobody is logged in at the screen. With a file `hangs`, it
+/// loads the service without saying so, then can't say whether it did. With a file
 /// `unsure`, it can't say whether the service is loaded. With a file
 /// `reconnects`, an open koda looks for its server as soon as it is lost.
 #[cfg(target_os = "macos")]
@@ -1048,6 +1050,13 @@ impl FakeLaunchd {
             "bin/launchctl",
             &format!(
                 r#"echo "$1" >> "{root}/launchctl.log"
+if [ -e "{root}/loggedout" ]; then
+  if [ "$1" = print ]; then exit 112; fi
+  echo "Domain does not support specified action" >&2; exit 125
+fi
+if [ "$1" = bootstrap ] && [ -e "{root}/hangs" ]; then
+  touch "{root}/loaded" "{root}/unsure"; echo "no answer" >&2; exit 5
+fi
 if [ "$1" = bootstrap ]; then touch "{root}/loaded"; fi
 if [ ! -e "{root}/loaded" ]; then echo "Could not find service" >&2; exit 113; fi
 if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5" >&2; exit 5; fi
@@ -1109,8 +1118,15 @@ echo $! > "{root}/pid""#,
     /// `koda serve` with `flag`, and this launchd.
     async fn koda_serve(&self, flag: &str) -> std::process::Output {
         let path = std::env::var("PATH").unwrap_or_default();
-        tokio::process::Command::new(koda_bin())
-            .args(["serve", flag])
+        // A umask that lets the group write, which launchd refuses in a
+        // property list.
+        tokio::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"umask 002; exec "$0" serve "$1""#,
+                &koda_bin(),
+                flag,
+            ])
             .current_dir(self.root.path())
             .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.root.path())
@@ -1208,6 +1224,8 @@ async fn the_service_is_installed_and_removed() {
 
     let installed = launchd.koda_serve("--install").await;
     assert!(installed.status.success(), "{}", said(&installed));
+    let mode = std::os::unix::fs::PermissionsExt::mode(&plist.metadata().unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o644);
     let json = std::process::Command::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-"])
         .arg(&plist)
@@ -1276,6 +1294,33 @@ async fn the_service_is_installed_and_removed() {
     let none = launchd.koda_serve("--uninstall").await;
     assert_eq!(none.status.code(), Some(1));
     assert!(said(&none).contains("isn't installed"), "{}", said(&none));
+}
+
+/// Installing where launchd can't take the service: with nobody logged in at
+/// the screen, nothing is left behind and there is nothing to uninstall;
+/// where launchd doesn't say whether it took it, the property list stays
+/// for `--uninstall`, which needs it.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_install_leaves_what_uninstall_needs() {
+    for (why, says, stays) in [
+        ("loggedout", "Domain does not support", false),
+        ("hangs", "To remove it: koda serve --uninstall", true),
+    ] {
+        let launchd = FakeLaunchd::empty(&koda_bin());
+        std::fs::write(launchd.path(why), "").unwrap();
+        let plist = launchd.path("Library/LaunchAgents/io.github.lijunzh.koda.serve.plist");
+        let installed = launchd.koda_serve("--install").await;
+        let said = String::from_utf8_lossy(&installed.stderr);
+        assert_eq!(installed.status.code(), Some(1), "{why}: {said}");
+        assert!(said.contains(says), "{why}: {said}");
+        assert_eq!(plist.exists(), stays, "{why}");
+        if !stays {
+            let removed = launchd.koda_serve("--uninstall").await;
+            let said = String::from_utf8_lossy(&removed.stderr);
+            assert!(said.contains("isn't installed"), "{why}: {said}");
+        }
+    }
 }
 
 /// A service whose server can't start isn't left for launchd to try again

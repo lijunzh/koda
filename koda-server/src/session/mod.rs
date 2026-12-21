@@ -1240,8 +1240,7 @@ impl SessionTask {
                 None => {
                     // While the model's background commands run, look in on
                     // them: an exit starts a turn that tells the model.
-                    let watching =
-                        self.background().any_working() || self.background().has_notices();
+                    let watching = self.background().is_awaited();
                     tokio::select! {
                         command = self.commands.recv() => match command {
                             Some(command) => command,

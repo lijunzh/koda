@@ -2836,6 +2836,31 @@ async fn goal_pause_mid_turn_stops_the_goal() {
     );
 }
 
+/// Ctrl+D during a goal's turn pauses the goal before Koda quits, as Codex
+/// pauses it before it exits, so the session resumed doesn't go on with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_d_during_a_goals_turn_pauses_the_goal() {
+    let server = scripted_model(vec![text_reply("Never read.")]).await;
+    // Never released: the turn runs until it is stopped.
+    let gate = server
+        .gate("Continue working toward the active thread goal")
+        .await;
+    let home = home();
+    let mut tui = Tui::start_with_model(home.path(), &gate.url());
+    tui.submit("/goal Keep the docs current");
+    wait_for_model_call(&server, 1).await;
+    tui.wait_for_screen(BUSY_PROMPT);
+    tui.type_text(CTRL_D);
+    assert!(tui.exits(), "koda stayed up after Ctrl+D during a turn");
+    let session = resume_hint_session_id(&tui);
+
+    let mut tui =
+        Tui::start_with_args(home.path(), &gate.url(), &["--resume", &session], IDLE_HINT);
+    tui.wait_for_screen("session resumed");
+    tui.submit("/goal");
+    tui.wait_for_screen("paused");
+}
+
 /// `$` opens a list of skills, as Codex's picker does; picking one puts
 /// `$name` in the message, and the model gets the skill's instructions
 /// with it.
