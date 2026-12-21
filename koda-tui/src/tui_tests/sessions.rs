@@ -460,11 +460,12 @@ async fn a_mode_chosen_while_archived_holds_once_it_opens_again() {
 }
 
 /// The mode `koda resume --mode` gives goes to the session picked from the
-/// list it opens, by way of the archived ones too, and to no later list:
-/// not after a pick that opened nothing, nor once Ctrl+R has replaced it.
+/// list it opens, by way of the archived ones too, and to every later list,
+/// as Codex applies its launch flags to each resume: after a pick that
+/// opened nothing, and once Ctrl+R has replaced the list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_flags_mode_goes_no_further_than_the_first_list() {
+async fn a_flags_mode_holds_for_every_later_list() {
     use koda_client::protocol::state::TrustMode;
     use koda_state::session_store::SessionStore;
     let pick_bravo = async |driver: &Driver| {
@@ -472,7 +473,7 @@ async fn a_flags_mode_goes_no_further_than_the_first_list() {
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("session resumed").await;
     };
-    for (first, expected) in [("enter", "PLAN"), ("ctrl+r", "PLAN"), ("tab", "AUTO")] {
+    for first in ["enter", "ctrl+r", "tab"] {
         let tui = TestTui::start(vec![text("All done.")]).await;
         let (driver, bravo) = one_turn(tui, "bravo session words").await;
         let db = driver.db().await;
@@ -480,6 +481,7 @@ async fn a_flags_mode_goes_no_further_than_the_first_list() {
         let mut tui = TestTui::start_again(driver, None).await;
         // As `koda resume --mode auto` starts.
         tui.ctx.mode_on_pick = Some(TrustMode::Auto);
+        tui.ctx.launch_mode = Some(TrustMode::Auto);
         tui.run(async |driver: Driver| {
             driver.submit("/resume").await;
             driver.wait_for_screen("Sessions").await;
@@ -504,12 +506,12 @@ async fn a_flags_mode_goes_no_further_than_the_first_list() {
             }
             driver.wait_for_screen("bravo session words").await;
             pick_bravo(&driver).await;
-            driver.wait_for_screen(expected).await;
+            driver.wait_for_screen("AUTO").await;
             driver
         })
         .await;
         let mode = db.get_session_mode(&bravo).await.unwrap();
-        assert_eq!(mode, Some(expected.to_lowercase()), "{first}");
+        assert_eq!(mode.as_deref(), Some("auto"), "{first}");
     }
 }
 

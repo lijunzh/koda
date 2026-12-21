@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **`--mode` given at launch holds for every session the TUI's sessions list opens later in that run,** as Codex applies its launch flags to each resume. `koda resume --mode plan` gave it to the first session picked only, and Esc on the list shown after a session couldn't be opened lost it. `/fork` keeps the mode you're in, as before.
+
 ### Fixed
 
 - **A backtick or angle bracket in the query of an MCP server's address no longer lets the rest of it into an error.** The query was cut there, so a key with one in it showed past it, to you and to the model. A query now runs to the next blank or double quote, and a backtick or angle bracket the address was written in stays.

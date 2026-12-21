@@ -402,11 +402,16 @@ impl TuiContext {
     /// it, which the host answers a moment later
     /// ([`Self::show_found_sessions`]).
     pub(crate) async fn open_session_picker(&mut self) {
-        // Back from the archived list, the mode that one had.
-        let open_in = self.mode_on_pick.take().or(match &self.menu {
-            MenuContent::Session(picker) => picker.open_in,
-            _ => None,
-        });
+        // Back from the archived list, the mode that one had; else the
+        // launch flags'.
+        let open_in = self
+            .mode_on_pick
+            .take()
+            .or(match &self.menu {
+                MenuContent::Session(picker) => picker.open_in,
+                _ => None,
+            })
+            .or(self.launch_mode);
         match crate::tui_commands::list_sessions(&self.client, 10).await {
             Ok(sessions) if !sessions.is_empty() => {
                 let items = sessions
