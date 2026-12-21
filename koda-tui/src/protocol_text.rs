@@ -39,7 +39,8 @@ pub fn compaction_started(item: &Item) -> Option<(Tone, String)> {
 }
 
 /// What a `contextCompaction` item says once it is over. Nothing for a
-/// `/compact` that failed: its turn fails, and the turn's error says why.
+/// failed one whose turn fails with it, `/compact`'s or one after a context
+/// overflow: the turn's error says why.
 pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
     let Item::ContextCompaction {
         trigger,
@@ -67,7 +68,14 @@ pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
             ),
         },
         CompactionStatus::Skipped => (Tone::Info, format!("Not compacting: {reason}")),
-        CompactionStatus::Failed if *trigger == CompactionTrigger::Manual => return None,
+        CompactionStatus::Failed
+            if matches!(
+                trigger,
+                CompactionTrigger::Manual | CompactionTrigger::Overflow
+            ) =>
+        {
+            return None;
+        }
         CompactionStatus::Failed => (Tone::Warn, format!("Compact failed: {reason}")),
     })
 }
@@ -186,12 +194,14 @@ mod tests {
         );
     }
 
-    /// A failed `/compact` is said once, by its turn's error; one a turn
-    /// started says so itself, as its turn goes on.
+    /// A failed `/compact`, or one after a context overflow, is said once,
+    /// by its turn's error; one a turn started before or after a request
+    /// says so itself, as its turn goes on.
     #[test]
     fn a_failed_compaction_is_said_once() {
         for (trigger, said) in [
             (CompactionTrigger::Manual, false),
+            (CompactionTrigger::Overflow, false),
             (CompactionTrigger::Threshold, true),
             (CompactionTrigger::PostTurn, true),
         ] {

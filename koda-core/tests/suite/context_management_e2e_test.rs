@@ -394,6 +394,10 @@ async fn a_failed_overflow_compaction_counts_toward_the_breaker() {
         is_compact_circuit_broken(&env.session_id),
         "the failed summary wasn't counted"
     );
+    let said = events.iter().any(
+        |e| matches!(e, EngineEvent::Warn { message } if message.contains("Auto-compact disabled")),
+    );
+    assert!(said, "turning it off went unsaid: {events:?}");
     koda_core::compact::reset_compact_failures(&env.session_id);
 }
 

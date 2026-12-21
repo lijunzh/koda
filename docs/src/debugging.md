@@ -237,6 +237,9 @@ One line per turn. Written by `TurnStats::log` (`koda-core/src/inference.rs`).
 | `max_tokens` | Three replies in a row were cut off at the token cap |
 | `loop_guard` | The loop detector stopped it: the model repeated a tool call after its warning, or five replies in a row repeated themselves |
 | `aborted` | Stopped on a warning: server error, image rejection or dropped connection |
+| `declined` | Claude's safety checks declined the request |
+| `token_budget` | Spent its `turn_token_budget` |
+| `abandoned` | Cancelled, and still running five seconds later, so dropped |
 | `error` | Any other error |
 | `cancelled` | The user or a signal cancelled it |
 | `stopped` | Ended with no final reply and none of the above, such as a window too small for the system prompt |

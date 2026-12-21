@@ -769,6 +769,16 @@ pub(crate) async fn try_with_rate_limit(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Retries exhausted")))
 }
 
+/// Count a compaction after a context overflow that failed, saying so if
+/// that turns automatic compaction off, as the pre-flight does.
+fn overflow_compaction_failed(turn: &TurnState<'_>) {
+    if crate::compact::record_compact_failure(turn.session_id) {
+        turn.sink.emit(EngineEvent::Warn {
+            message: "Auto-compact disabled after repeated failures.".into(),
+        });
+    }
+}
+
 /// Recover from a context overflow error: compact the session, re-assemble
 /// context, and retry the provider call once.
 ///
@@ -848,14 +858,14 @@ async fn try_overflow_recovery(
             // As the pre-flight counts them: a history too large to
             // summarize fails every time.
             if matches!(skip, crate::compact::CompactSkip::HistoryTooLarge) {
-                crate::compact::record_compact_failure(turn.session_id);
+                overflow_compaction_failed(turn);
             }
             Some(CompactionStatus::Skipped {
                 reason: skip.reason().to_string(),
             })
         }
         Err(e) => {
-            crate::compact::record_compact_failure(turn.session_id);
+            overflow_compaction_failed(turn);
             Some(CompactionStatus::Failed {
                 error: format!("{e:#}"),
             })

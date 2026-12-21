@@ -768,9 +768,9 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   return rows;
 }
 
-/** A `/compact` that failed: its turn fails, and the turn's error says why, so it has no line of its own, as in the TUI. */
+/** A failed compaction whose turn fails with it, `/compact`'s or one after a context overflow: the turn's error says why, so it has no line of its own, as in the TUI. */
 function saidByTurnError(item: Extract<ItemView, { type: 'contextCompaction' }>): boolean {
-  return item.trigger === 'manual' && item.status === 'failed';
+  return (item.trigger === 'manual' || item.trigger === 'overflow') && item.status === 'failed';
 }
 
 /** What a compaction's line says; one that changed nothing says why, and one with no summary says so, in the TUI's words. */
