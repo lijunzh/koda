@@ -919,6 +919,12 @@ login to have its server back after a restart. Codex's daemon has
 no such service: its next client starts it again after a crash or a restart
 of the Mac.
 
+[`koda serve --install`](./background-server.md#always-on) writes that
+LaunchAgent and loads it.
+
+A managed server that finds another `koda serve` at its socket waits for it
+to go, then exits with 75, so that the version installed by then starts.
+
 **What stays the same across versions** is only what two versions need to
 speak to each other for this: `initialize` and the `serverInfo.version` in
 its answer, `serve/stop` with its fields and answer, and `serve/updating`.

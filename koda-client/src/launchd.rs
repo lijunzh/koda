@@ -9,13 +9,21 @@
 //! socket it serves, so a client of another socket (another config folder,
 //! a test) has nothing to do with it. A client never runs a server of its
 //! own at that socket: it asks launchd to ([`Service::start`]).
+//! [`install`] writes the property list and loads it; [`uninstall`] stops
+//! the server and removes it.
 //!
 //! `launchctl` is taken from the `PATH`, where every Mac has it.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 /// The service's name.
 pub const LABEL: &str = "io.github.lijunzh.koda.serve";
+
+/// How long launchd gives the server to stop before it kills it: as long
+/// as a client replacing one waits for its running turns to end.
+const EXIT_SECS: u64 = 60;
 
 /// Koda's server as launchd runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,13 +43,7 @@ impl Service {
         if !plist.exists() {
             return None;
         }
-        let read = tokio::process::Command::new("/usr/bin/plutil")
-            .args(["-convert", "json", "-o", "-", "--"])
-            .arg(&plist)
-            .output()
-            .await
-            .ok()?;
-        let job: serde_json::Value = serde_json::from_slice(&read.stdout).ok()?;
+        let job = read(&plist).await?;
         let program = program_serving(&job, socket)?;
         Some(Self { plist, program })
     }
@@ -57,14 +59,15 @@ impl Service {
         let failed = |why: String| {
             format!(
                 "launchd runs Koda's server from {}, which doesn't run: {why}. The service is \
-                 {}; to work without it, rerun with --no-daemon.",
+                 {}: remove it with koda serve --uninstall, or work without it with \
+                 --no-daemon.",
                 self.program.display(),
                 self.plist.display()
             )
         };
         let out = tokio::process::Command::new(&self.program)
             .arg("--version")
-            .stdin(std::process::Stdio::null())
+            .stdin(Stdio::null())
             .output()
             .await
             .map_err(|e| failed(e.to_string()))?;
@@ -81,24 +84,196 @@ impl Service {
     /// A service that isn't loaded (it was installed since login, or
     /// unloaded by hand) is loaded, which starts it.
     pub async fn start(&self) -> Result<(), String> {
-        let domain = domain();
-        let service = format!("{domain}/{LABEL}");
-        if launchctl(&["kickstart", &service]).await.is_ok() {
+        if launchctl(&["kickstart", &target()]).await.is_ok() {
             return Ok(());
         }
-        let plist = self.plist.to_string_lossy();
-        let Err(e) = launchctl(&["bootstrap", &domain, &plist]).await else {
+        let Err(e) = load(&self.plist).await else {
             return Ok(());
         };
         // Another koda may have loaded it since, which launchd refuses to do
         // twice.
-        launchctl(&["kickstart", &service]).await.map_err(|_| {
+        launchctl(&["kickstart", &target()])
+            .await
+            .map_err(|_| format!("{e}. To work without it, rerun with --no-daemon."))
+    }
+}
+
+/// What the service runs.
+pub struct Install<'a> {
+    /// The user's home folder.
+    pub home: &'a Path,
+    /// The `koda` to run, at a path that stays the same across updates.
+    pub program: &'a Path,
+    /// The server's socket.
+    pub socket: &'a Path,
+    /// Environment variables it needs beyond launchd's few (`PATH`). The
+    /// property list is a plain file, so no keys.
+    pub environment: Vec<(String, String)>,
+}
+
+/// How [`install`] left things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    /// The service is new, and loaded.
+    New,
+    /// It was installed just so already; it is loaded.
+    Already,
+}
+
+/// Install Koda's server as a service, and load it, which starts it. One
+/// installed in another way is left as it is, with an error: replacing it
+/// would stop the server and the work in it.
+pub async fn install(what: &Install<'_>) -> Result<Installed, String> {
+    let plist = plist_path(what.home);
+    let job = property_list(what);
+    let existing = if plist.exists() {
+        read(&plist).await
+    } else {
+        None
+    };
+    if existing.as_ref() == Some(&job) {
+        if !loaded().await {
+            load(&plist).await?;
+        }
+        return Ok(Installed::Already);
+    }
+    if plist.exists() || loaded().await {
+        return Err(format!(
+            "Koda's server is installed already, with other settings ({}). To install it \
+             again, first run koda serve --uninstall, which stops it.",
+            plist.display()
+        ));
+    }
+    // launchd opens the log before the server makes this folder.
+    let folder = what.socket.parent().unwrap_or(Path::new("/"));
+    private_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    write(&plist, &job).await?;
+    if let Err(e) = load(&plist).await {
+        let _ = std::fs::remove_file(&plist);
+        return Err(e);
+    }
+    Ok(Installed::New)
+}
+
+/// Stop the server the service runs, unload it and remove it. Whether one
+/// was installed.
+pub async fn uninstall(home: &Path) -> Result<bool, String> {
+    let plist = plist_path(home);
+    let was_loaded = loaded().await;
+    if was_loaded {
+        // It may answer before the server has gone, with an error that says
+        // so; whether the service is still loaded tells.
+        let said = launchctl(&["bootout", &target()]).await;
+        let deadline = Instant::now() + Duration::from_secs(EXIT_SECS + 5);
+        while loaded().await {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "launchd didn't stop Koda's server: {}",
+                    said.err().unwrap_or_else(|| "it is still loaded".into())
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    match std::fs::remove_file(&plist) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(was_loaded),
+        Err(e) => Err(format!("{}: {e}", plist.display())),
+    }
+}
+
+/// The service's property list, as launchd.plist(5) describes it.
+fn property_list(what: &Install<'_>) -> serde_json::Value {
+    let log = what.socket.with_file_name("serve.log");
+    let environment: serde_json::Map<String, serde_json::Value> = what
+        .environment
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_str().into()))
+        .collect();
+    serde_json::json!({
+        "Label": LABEL,
+        "ProgramArguments": [
+            what.program,
+            "serve",
+            "--managed",
+            "--listen",
+            format!("unix://{}", what.socket.display()),
+            "--project-root",
+            what.home,
+        ],
+        "EnvironmentVariables": environment,
+        "RunAtLoad": true,
+        // Started again after an update (75), a failure or a crash, and not
+        // after a stop (0).
+        "KeepAlive": {"SuccessfulExit": false},
+        // Without it launchd slows down the CPU and disk use of the server
+        // and of every command it runs.
+        "ProcessType": "Interactive",
+        "ExitTimeOut": EXIT_SECS,
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    })
+}
+
+/// Make `folder` one only the user can use, unless it exists.
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
+/// The property list at `plist`, as JSON.
+async fn read(plist: &Path) -> Option<serde_json::Value> {
+    let read = tokio::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "--"])
+        .arg(plist)
+        .output()
+        .await
+        .ok()?;
+    serde_json::from_slice(&read.stdout).ok()
+}
+
+/// Write `job` as the property list at `plist`.
+async fn write(plist: &Path, job: &serde_json::Value) -> Result<(), String> {
+    let failed = |e: String| format!("couldn't write {}: {e}", plist.display());
+    if let Some(folder) = plist.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
+    }
+    std::fs::write(plist, job.to_string()).map_err(|e| failed(e.to_string()))?;
+    let converted = tokio::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "xml1", "--"])
+        .arg(plist)
+        .output()
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if converted.status.success() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(plist);
+    Err(failed(
+        String::from_utf8_lossy(&converted.stdout)
+            .trim()
+            .to_string(),
+    ))
+}
+
+/// Load the service at `plist`, which starts it.
+async fn load(plist: &Path) -> Result<(), String> {
+    launchctl(&["bootstrap", &domain(), &plist.to_string_lossy()])
+        .await
+        .map_err(|e| {
             format!(
-                "launchd didn't start Koda's server ({plist}): {e}. To work without it, rerun \
-                 with --no-daemon."
+                "launchd didn't start Koda's server ({}): {e}",
+                plist.display()
             )
         })
-    }
+}
+
+/// Whether launchd has the service loaded, running or not.
+async fn loaded() -> bool {
+    launchctl(&["print", &target()]).await.is_ok()
 }
 
 /// Where the service's property list is, under the user's home folder.
@@ -123,11 +298,16 @@ fn domain() -> String {
     format!("gui/{}", unsafe { libc::getuid() })
 }
 
+/// The service, as `launchctl` names it.
+fn target() -> String {
+    format!("{}/{LABEL}", domain())
+}
+
 /// Run `launchctl` with `args`: what it said, when it failed.
 async fn launchctl(args: &[&str]) -> Result<(), String> {
     let out = tokio::process::Command::new("launchctl")
         .args(args)
-        .stdin(std::process::Stdio::null())
+        .stdin(Stdio::null())
         .output()
         .await
         .map_err(|e| format!("couldn't run launchctl: {e}"))?;
