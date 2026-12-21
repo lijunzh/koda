@@ -21,10 +21,13 @@ running, or the wait between turns. In Plan Koda starts no turn on a goal, so
 there the prompt is refused. A goal on hold after eight turns that
 call no tool ends the run, since nobody is there to send the next message.
 `koda exec resume` on a session whose goal is active, outside Plan, follows
-the goal too: Koda goes on with it as the session opens, as Codex does, and a
-prompt that finds the goal's turn already running joins it, as `codex exec`'s
-does. A prompt with images, `@` mentions or `--output-schema` can't join a
-running turn and fails then. A
+the goal too, after its prompt, as `codex exec` does: Koda goes on with the
+goal as the session opens, and a prompt that finds the goal's turn already
+running joins it, as `codex exec`'s does. A prompt with images, `@` mentions
+or `--output-schema` can't join a running turn and fails then. A run with
+`--output-schema` doesn't follow the goal, whose turns don't take the schema.
+If no goal turn starts within 30 seconds of the last, while no background
+command is running, the run ends. A
 turn that `turn_token_budget` stopped doesn't: the goal stays active and the
 run goes on with its next turn, as in the TUI, so `turn_token_budget` caps each
 turn and `max_goal_token_budget` the goal. A goal that never finishes, because the model keeps working without marking it

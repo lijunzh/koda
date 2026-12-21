@@ -187,6 +187,13 @@ pub async fn run_headless(
         client.shutdown().await;
         return Err(refused);
     }
+    // A resumed session's active goal is followed after the prompt, as
+    // `codex exec` follows one: Koda goes on with it outside Plan. Not with an
+    // output schema, which the goal's turns don't take.
+    let follow_goal = goal.is_some()
+        || (opened.mode != Some(TrustMode::Plan)
+            && run.output_schema.is_none()
+            && goal_is_active(&client, &session_id).await);
     let first_turn = match goal {
         Some(objective) => {
             set_goal(&client, &session_id, objective).await?;
@@ -207,8 +214,10 @@ pub async fn run_headless(
         // waiting.
         running: first_turn.map(|turn| turn.id),
         last: None,
-        // Whether the goal set above is still being worked on.
-        goal_active: goal.is_some(),
+        // Whether the goal set above, or the one the session had, is
+        // still being worked on.
+        goal_active: follow_goal,
+        next_goal_turn: None,
         plan: opened.mode == Some(TrustMode::Plan),
     }
     .run()
@@ -445,6 +454,10 @@ struct TurnLoop<'a> {
     running: Option<String>,
     last: Option<Turn>,
     goal_active: bool,
+    /// When the run stops waiting for the goal's next turn, as `codex exec`
+    /// gives the server 30 seconds to start it: one that never comes (goals
+    /// turned off in config.toml) doesn't hold the run forever.
+    next_goal_turn: Option<tokio::time::Instant>,
     /// In Plan, where Koda starts no turn on the session's goal: the run
     /// doesn't wait for one.
     plan: bool,
@@ -468,6 +481,10 @@ impl TurnLoop<'_> {
                         return Ok(done);
                     }
                 }
+                () = sleep_until(self.next_goal_turn), if self.next_goal_turn.is_some() => {
+                    eprintln!("\x1b[33mTimed out waiting for the goal's next turn to start.\x1b[0m");
+                    return self.last.take().context("no turn to end the run with");
+                }
             }
         }
     }
@@ -481,6 +498,7 @@ impl TurnLoop<'_> {
             && started.session_id == self.session_id
         {
             self.running = Some(started.turn.id.clone());
+            self.next_goal_turn = None;
         }
         match message {
             ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
@@ -544,6 +562,11 @@ impl TurnLoop<'_> {
         // this one.
         if self.goal_active {
             self.last = Some(done);
+            // A goal waiting on background commands starts its turn when
+            // they end, however long they take.
+            let waiting = background(self.client, self.session_id).await?.waiting;
+            self.next_goal_turn = (!waiting)
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
             return Ok(None);
         }
         if done.status != TurnStatus::Completed {
@@ -808,6 +831,27 @@ fn goal_objective(prompt: &str) -> Option<&str> {
         .strip_prefix("/goal ")
         .map(str::trim)
         .filter(|objective| !objective.is_empty())
+}
+
+/// Whether the session's goal is active.
+async fn goal_is_active(client: &InProcessClient, session_id: &str) -> bool {
+    use koda_client::protocol::goal::SessionGoalGetParams;
+    client
+        .request::<methods::SessionGoalGet>(SessionGoalGetParams {
+            session_id: session_id.to_string(),
+        })
+        .await
+        .ok()
+        .and_then(|got| got.goal)
+        .is_some_and(|goal| goal.status == GoalStatus::Active)
+}
+
+/// Wait until `deadline`; never without one.
+async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Set the session's goal to `objective`, replacing any it has, as the

@@ -368,32 +368,26 @@ async fn a_plan_run_waits_for_no_goal() {
     assert!(read_only(&server, tmp.path(), &args).await);
 }
 
-/// A run that resumes a session with an active goal, outside Plan, succeeds
-/// with its prompt delivered, whether the prompt goes first (a client's
-/// command does) or Koda has already started the goal's turn, which the
-/// prompt then joins, as `codex exec`'s does.
+/// A run that resumes a session with an active goal, outside Plan, delivers
+/// its prompt and then follows the goal until it ends, as `codex exec`
+/// follows one: whether the prompt goes first (a client's command does) or
+/// joins the goal's turn Koda has already started.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_run_joins_the_goal_its_session_goes_on_with() {
+async fn a_resumed_run_follows_the_goal_its_session_goes_on_with() {
     use koda_state::db::goals::GoalStatus;
     use koda_state::session_store::SessionStore;
     let server = FakeLlmServer::spawn().await;
     server
         .mount_fn("POST", r".*/chat/completions$", |request| {
             let body = String::from_utf8_lossy(&request.body);
-            if body.contains("Run the tests") {
-                if body.contains("\"tool_call_id\":\"call_0\"") {
-                    return final_text();
-                }
+            let on_goal = body.contains("Continue working toward the active thread goal");
+            if on_goal && !body.contains("\"tool_call_id\":\"call_0\"") {
                 return sse(&[
                     json!({"choices": [{"delta": {"tool_calls": [
                         call(0, "UpdateGoal", json!({"status": "complete"})),
                     ]}}]}),
                     json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
                 ]);
-            }
-            // The goal's turn, slow enough for the prompt to join it.
-            if body.contains("Continue working toward the active thread goal") {
-                std::thread::sleep(Duration::from_millis(1500));
             }
             final_text()
         })
@@ -411,8 +405,9 @@ async fn a_resumed_run_joins_the_goal_its_session_goes_on_with() {
     let output = exec(&server, tmp.path(), &["resume", "--last", "Run the tests"]).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
-    let calls = server.received_requests().await;
-    let sent: Vec<String> = calls
+    let sent: Vec<String> = server
+        .received_requests()
+        .await
         .iter()
         .filter(|r| r.url.path().ends_with("/chat/completions"))
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
@@ -421,4 +416,6 @@ async fn a_resumed_run_joins_the_goal_its_session_goes_on_with() {
         sent.iter().any(|body| body.contains("Run the tests")),
         "{stderr}"
     );
+    let goal = db.get_goal(&session).await.unwrap().unwrap();
+    assert_eq!(goal.status, GoalStatus::Complete, "{stderr}");
 }
