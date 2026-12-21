@@ -144,7 +144,8 @@ impl TuiContext {
             }
         };
         let left = std::mem::replace(&mut self.host_session, forked.id.clone());
-        if left != forked.id {
+        // None when the source was archived, and the host had closed it.
+        if !left.is_empty() && left != forked.id {
             let _ = self
                 .client
                 .request::<methods::SessionUnsubscribe>(

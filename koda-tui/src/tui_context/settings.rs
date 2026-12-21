@@ -109,8 +109,13 @@ impl TuiContext {
     pub(crate) fn mode_chosen_while_archived(
         &self,
     ) -> Option<koda_client::protocol::state::TrustMode> {
-        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
-        (archived && self.mode != self.settings.mode).then_some(self.mode)
+        (self.closed_by_archive() && self.mode != self.settings.mode).then_some(self.mode)
+    }
+
+    /// The session the TUI is in was archived while it was there, and the
+    /// host closed it: nothing is sent to it until it opens again.
+    pub(crate) fn closed_by_archive(&self) -> bool {
+        self.host_session.is_empty() && self.archived_in == self.session.id
     }
 
     /// The TUI's mode, from Shift+Tab or a command; the host applies it,

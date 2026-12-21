@@ -180,7 +180,7 @@ impl TuiContext {
         )]);
         // A mode chosen while the session was archived, which the host never
         // heard; the main session gets it as it opens again.
-        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
+        let archived = self.closed_by_archive();
         config.extend(
             super::settings::mode_config(self.mode_chosen_while_archived()).unwrap_or_default(),
         );
@@ -215,6 +215,7 @@ impl TuiContext {
         );
         self.host_session = forked.id.clone();
         let mut state = SideState::new(main, self.settings.clone(), main_turn);
+        // As the TUI left it, which may be ahead of the settings reported.
         state.main_mode = self.mode;
         // Closed on the host: it stays so on the way back.
         state.main_archived = archived;
@@ -292,9 +293,11 @@ impl TuiContext {
                 side.waiting
                     .retain(|request| request.id() != &resolved.request_id);
             }
-            // A change made during its turn, applied once it ended.
+            // A change made during its turn, applied once it ended, or one
+            // another window made: the mode the TUI goes back to.
             ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(updated)) => {
                 side.main_settings = updated.session_settings.clone();
+                side.main_mode = updated.session_settings.mode;
             }
             // Another client archived it: the host has closed it.
             ServerEvent::Notification(ServerNotification::SessionArchived(_)) => {

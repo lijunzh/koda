@@ -166,9 +166,7 @@ impl TuiContext {
     pub(crate) async fn open_resumed_session(&mut self) {
         // A sub-agent's session is looked at with the main one open, and one
         // archived while the TUI was in it waits for the next prompt.
-        let archived = self.host_session.is_empty()
-            && self.archived_in == self.session.id
-            && !self.reopen_archived;
+        let archived = self.closed_by_archive() && !self.reopen_archived;
         if self.side.is_some() || self.offline || archived {
             return;
         }
