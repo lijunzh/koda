@@ -87,6 +87,7 @@
 "ConfigWriteResponse.config" = "The settings as saved, -c values included, so a client needn't follow a write with config/read; Codex's answer has only status, version and filePath"
 "KodaConfigValues.agent" = "config/read gives Koda's config file, whose keys aren't Codex's"
 "KodaConfigValues.file_mentions" = "config/read gives Koda's config file"
+"KodaConfigValues.goals" = "config/read gives Koda's config file: whether Koda works on goals by itself, which Codex sets as a feature flag (`[features] goals`)"
 "KodaConfigValues.prompt_suggestions" = "config/read gives Koda's config file: Claude Code's prompt suggestions, which Codex has no setting for"
 "KodaConfigValues.mcp_servers" = "config/read gives Koda's config file"
 "KodaConfigValues.mode" = "config/read gives Koda's config file"

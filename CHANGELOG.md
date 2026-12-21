@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-21
+
 ### Added
 
 - **`[tui] vim_mode_default = true` starts the input box in vim mode, as Codex's does:** on, in Insert mode, as Koda starts, in each session it opens (`/new`, `/resume`, `/fork`, a side conversation, a sub-agent's session) and after a reconnect. As in Codex, each session's input box is its own: `/vim` switches it in that session alone, the main session's comes back as you left it from a side conversation or a sub-agent's session, and a sub-agent's comes back as you left it when you go back to it. A session archived from elsewhere starts its box afresh as Koda hears of it, and a reconnect does too. Before, a `/vim` lasted the whole run, across every session.
