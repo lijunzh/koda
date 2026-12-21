@@ -738,7 +738,20 @@ fn new_composer_textarea() -> TextArea {
     // can either ask the textarea for it or rebuild defaults on the fly.
     let mut textarea = TextArea::new();
     textarea.set_keymap_bindings(&RuntimeKeymap::defaults());
+    start_vim_mode(&mut textarea);
     textarea
+}
+
+/// The input box's vim editing as a session starts, as Codex's composer
+/// takes `tui.vim_mode_default`: on in Insert mode when the config says so,
+/// off otherwise, whatever `/vim` made it in the session before.
+pub(crate) fn start_vim_mode(textarea: &mut TextArea) {
+    if crate::user_config::tui().vim_mode_default.unwrap_or(false) {
+        textarea.set_vim_enabled(true);
+        textarea.enter_vim_insert_mode();
+    } else {
+        textarea.set_vim_enabled(false);
+    }
 }
 
 /// The host's file and session search, and the completer that uses the first.

@@ -548,6 +548,11 @@ pub struct TuiToml {
     /// saves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_mode: Option<ViewMode>,
+    /// Start the input box with vim editing on, in Insert mode, as Codex's
+    /// `tui.vim_mode_default`; off when unset. Applied as the TUI starts and
+    /// as it opens another session; `/vim` switches it until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim_mode_default: Option<bool>,
 }
 
 /// `[tui] view_mode`, as Claude Code's `viewMode`.

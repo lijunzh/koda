@@ -69,8 +69,9 @@ These keys appear when the agent asks to execute a tool:
 
 ## Vim mode
 
-Toggle with [`/vim`](./commands.md#vim). Once enabled, the input
-composer behaves like a single-buffer vi.
+Toggle with [`/vim`](./commands.md#vim), or start every session in it
+with `vim_mode_default = true` under `[tui]` in `config.toml`, as in
+Codex. Once enabled, the input composer behaves like a single-buffer vi.
 
 **Modes:** Insert (default after toggle) ↔ Normal (`Esc`).
 

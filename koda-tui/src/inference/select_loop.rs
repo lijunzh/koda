@@ -229,6 +229,8 @@ impl TuiContext {
                 )
                 .await;
         }
+        // A session the TUI opens starts its input box as the config says.
+        crate::tui_context::start_vim_mode(&mut self.textarea);
         self.session = opened;
         self.mcp_stale = true;
         self.archived_in.clear();

@@ -1740,6 +1740,32 @@ async fn the_picker_archives_lists_archived_and_brings_one_back() {
     assert!(driver.sessions().await.contains(&bravo));
 }
 
+/// `[tui] vim_mode_default` starts the input box in vim's Insert mode, as
+/// Codex's does; `/vim` turns it off until another session opens, which
+/// starts as the config says again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn vim_mode_default_starts_each_session_in_vim() {
+    let server = koda_test_utils::openai::model(vec![]).await;
+    let tui = TestTui::start_with(
+        server,
+        tempfile::tempdir().unwrap(),
+        "[tui]\nvim_mode_default = true\n",
+    )
+    .await;
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.submit("/vim").await;
+        driver.wait_for_screen("Vim mode: OFF").await;
+        driver.wait_for_screen_without("VIM:").await;
+        driver.submit("/new").await;
+        driver.wait_for_screen("new session").await;
+        driver.wait_for_screen("VIM:Insert").await;
+        driver
+    })
+    .await;
+}
+
 /// `/side` as Codex's: refused before the session's first message, and the
 /// side conversation keeps the user's own developer instructions, with the
 /// side ones after them.

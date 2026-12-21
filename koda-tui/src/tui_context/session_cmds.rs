@@ -89,6 +89,8 @@ impl TuiContext {
                 koda_client::protocol::session::SessionUnsubscribeParams { session_id: left },
             )
             .await;
+        // A session the TUI opens starts its input box as the config says.
+        crate::tui_context::start_vim_mode(&mut self.textarea);
         self.session = opened;
         self.renderer.forget_replies();
         self.context_left = 100;
@@ -153,6 +155,8 @@ impl TuiContext {
                 )
                 .await;
         }
+        // A session the TUI opens starts its input box as the config says.
+        crate::tui_context::start_vim_mode(&mut self.textarea);
         self.session = super::TuiSession {
             id: forked.id.clone(),
             instruction_sources: forked.instruction_sources.clone().unwrap_or_default(),
