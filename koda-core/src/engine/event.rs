@@ -848,6 +848,14 @@ pub enum TurnEndReason {
         /// What the user is told.
         message: String,
     },
+    /// The provider's safety checks declined the turn's request (the
+    /// Claude API's `refusal`).
+    Declined {
+        /// What the user is told.
+        message: String,
+        /// The policy area the provider named, such as `cyber` or `bio`.
+        category: Option<String>,
+    },
 }
 
 // ── Client → Engine ──────────────────────────────────────────────────────

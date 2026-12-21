@@ -18,6 +18,39 @@ const WAIT: Duration = Duration::from_secs(30);
 /// turn's request, and what a gate holds it by.
 const EXTRACTS: &str = "You are one step of Koda's memory system";
 
+/// An extraction the provider declines partway is no answer, even with
+/// what reads as a whole one: memories read from it would be a fragment's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extraction_declined_partway_is_an_error() {
+    use koda_test_utils::mock::{MockProvider, MockResponse};
+    let whole = json!({"session_summary": "partial", "session_slug": "p"}).to_string();
+    let extraction = Extraction {
+        provider: Box::new(MockProvider::new(vec![MockResponse::Declined {
+            partial_text: whole,
+            calls: vec![],
+            refusal: koda_core::providers::Refusal {
+                category: Some("cyber".into()),
+                explanation: None,
+            },
+        }])),
+        settings: koda_core::config::ModelSettings::defaults_for(
+            "claude-haiku-5-5",
+            &ProviderType::Anthropic,
+        ),
+        token_limit: 10_000,
+        concurrency: 1,
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let messages = [koda_core::providers::ChatMessage::text("user", "rows")];
+    let error = ask(&extraction, &messages, &cancel)
+        .await
+        .expect_err("a declined answer was read");
+    assert!(
+        format!("{error:#}").contains("declined this request (cyber)"),
+        "{error:#}"
+    );
+}
+
 /// A model's answer to an extraction request.
 fn summary(summary: &str, slug: &str) -> ResponseTemplate {
     text(&json!({"session_summary": summary, "session_slug": slug}).to_string())

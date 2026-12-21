@@ -464,7 +464,7 @@ async fn a_declined_reformat_fails_with_its_reason() {
 }
 
 /// A goal check declined partway gives no verdict, even after a whole one:
-/// the goal stays as it was.
+/// the goal stays as it was, and the user is told why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declined_goal_check_gives_no_verdict() {
     use koda_state::db::goals::GoalStatus;
@@ -487,6 +487,12 @@ async fn a_declined_goal_check_gives_no_verdict() {
         let goal = env.db.get_goal(&env.session_id).await.unwrap().unwrap();
         assert_eq!(goal.status, status, "{events:?}");
         assert_eq!(provider.recorded_calls().len(), 2);
+        let said = events.iter().any(|e| {
+            matches!(e, EngineEvent::Warn { message }
+                if message.starts_with("The goal check failed")
+                    && message.contains("declined this request (cyber)"))
+        });
+        assert_eq!(said, status == GoalStatus::Active, "{events:?}");
     }
 }
 

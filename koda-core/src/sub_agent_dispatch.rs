@@ -1377,7 +1377,8 @@ fn run_sub_agent<'a>(
                 return Ok(CANCELLED_BY_PARENT.to_string());
             }
             if let crate::inference::TurnOutcome::Aborted(message)
-            | crate::inference::TurnOutcome::BudgetSpent(message) = outcome
+            | crate::inference::TurnOutcome::BudgetSpent(message)
+            | crate::inference::TurnOutcome::Declined { message, .. } = outcome
             {
                 anyhow::bail!("{message}");
             }

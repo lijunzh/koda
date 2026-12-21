@@ -769,6 +769,16 @@ pub(crate) async fn try_with_rate_limit(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Retries exhausted")))
 }
 
+/// Count a compaction after a context overflow that failed, saying so if
+/// that turns automatic compaction off, as the pre-flight does.
+fn overflow_compaction_failed(turn: &TurnState<'_>) {
+    if crate::compact::record_compact_failure(turn.session_id) {
+        turn.sink.emit(EngineEvent::Warn {
+            message: "Auto-compact disabled after repeated failures.".into(),
+        });
+    }
+}
+
 /// Recover from a context overflow error: compact the session, re-assemble
 /// context, and retry the provider call once.
 ///
@@ -844,12 +854,22 @@ async fn try_overflow_recovery(
             turn.compacted();
             None
         }
-        Ok(Err(skip)) => Some(CompactionStatus::Skipped {
-            reason: skip.reason().to_string(),
-        }),
-        Err(e) => Some(CompactionStatus::Failed {
-            error: format!("{e:#}"),
-        }),
+        Ok(Err(skip)) => {
+            // As the pre-flight counts them: a history too large to
+            // summarize fails every time.
+            if matches!(skip, crate::compact::CompactSkip::HistoryTooLarge) {
+                overflow_compaction_failed(turn);
+            }
+            Some(CompactionStatus::Skipped {
+                reason: skip.reason().to_string(),
+            })
+        }
+        Err(e) => {
+            overflow_compaction_failed(turn);
+            Some(CompactionStatus::Failed {
+                error: format!("{e:#}"),
+            })
+        }
     };
     if let Some(status) = status {
         let why = match &status {
@@ -1328,6 +1348,14 @@ pub enum TurnOutcome {
     /// The turn spent its token budget and stopped before its next model
     /// call, with this message ([`crate::budget`]).
     BudgetSpent(String),
+    /// The provider's safety checks declined the request: what the user is
+    /// told, and the policy area the provider named, if any.
+    Declined {
+        /// What the user is told.
+        message: String,
+        /// The policy area, such as `cyber` or `bio`.
+        category: Option<String>,
+    },
 }
 
 /// How long a cancelled turn gets to stop before it's dropped. Not everything
@@ -1365,6 +1393,7 @@ impl TurnStats {
     fn outcome(&self, result: &Result<()>, cancelled: bool) -> &'static str {
         match result {
             Err(e) if e.is::<TurnAborted>() => "aborted",
+            Err(e) if e.is::<TurnDeclined>() => "declined",
             Err(e) if e.is::<TurnAbandoned>() => "abandoned",
             Err(e) if e.is::<TurnBudgetSpent>() => "token_budget",
             Err(_) => "error",
@@ -1404,6 +1433,22 @@ impl std::fmt::Display for TurnBudgetSpent {
 }
 
 impl std::error::Error for TurnBudgetSpent {}
+
+/// Marker error for a request the provider declined: like [`TurnAborted`],
+/// [`inference_loop_outcome`] turns it back into [`TurnOutcome::Declined`].
+#[derive(Debug)]
+struct TurnDeclined {
+    message: String,
+    category: Option<String>,
+}
+
+impl std::fmt::Display for TurnDeclined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TurnDeclined {}
 
 /// Marker error for a turn [`until_abandoned`] gave up on: like
 /// [`TurnAborted`], it never reaches callers.
@@ -1453,6 +1498,12 @@ pub async fn inference_loop_outcome(ctx: InferenceContext<'_>) -> Result<TurnOut
         Err(e) if e.is::<TurnAbandoned>() => Ok(TurnOutcome::Abandoned),
         Err(e) if e.is::<TurnBudgetSpent>() => match e.downcast::<TurnBudgetSpent>() {
             Ok(TurnBudgetSpent(message)) => Ok(TurnOutcome::BudgetSpent(message)),
+            Err(e) => Err(e),
+        },
+        Err(e) if e.is::<TurnDeclined>() => match e.downcast::<TurnDeclined>() {
+            Ok(TurnDeclined { message, category }) => {
+                Ok(TurnOutcome::Declined { message, category })
+            }
             Err(e) => Err(e),
         },
         Err(e) => match e.downcast::<TurnAborted>() {
@@ -2319,7 +2370,12 @@ async fn read_reply(
         tracing::debug!("Discarded a declined reply:\n{}", stream_result.text);
         store_usage_alone(env.db, env.session_id, &stream_result.usage).await?;
         // Said once, by the failed turn's line.
-        return Err(TurnAborted(message).into());
+        let category = stream_result
+            .usage
+            .refusal
+            .as_ref()
+            .and_then(|refusal| refusal.category.clone());
+        return Err(TurnDeclined { message, category }.into());
     }
 
     // The reply was repeating itself. Discard it, as a failed stream's

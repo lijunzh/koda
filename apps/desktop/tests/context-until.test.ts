@@ -26,6 +26,12 @@ describe("the Context card's compaction lines, as Claude Code's", () => {
       ];
       expect(lastCompactedAt([{ startedAt: 10, items }])).toBe(11_000);
     }
+    // Still running: it hasn't compacted anything yet.
+    const running = [
+      { type: 'contextCompaction', status: 'completed', completedAtMs: 11_000 },
+      { type: 'contextCompaction', status: 'inProgress', startedAtMs: 12_000 },
+    ];
+    expect(lastCompactedAt([{ startedAt: 10, items: running }])).toBe(11_000);
     expect(lastCompactedAt([{ startedAt: 30, items: [{ type: 'contextCompaction' }] }])).toBe(30_000);
   });
 

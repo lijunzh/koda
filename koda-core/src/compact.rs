@@ -98,13 +98,13 @@ pub fn is_compact_circuit_broken(session_id: &str) -> bool {
     consecutive_failures(session_id) >= MAX_CONSECUTIVE_FAILURES
 }
 
-/// Record a compaction failure for the session. Returns true if its circuit
-/// breaker is now tripped.
+/// Record a compaction failure for the session. Returns true if this one
+/// tripped its circuit breaker, so that is said once.
 pub fn record_compact_failure(session_id: &str) -> bool {
     let mut failures = failures();
     let count = failures.entry(session_id.to_owned()).or_default();
     *count += 1;
-    *count >= MAX_CONSECUTIVE_FAILURES
+    *count == MAX_CONSECUTIVE_FAILURES
 }
 
 /// Record a compaction success — resets the session's failure counter.
