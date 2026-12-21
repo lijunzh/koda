@@ -367,3 +367,58 @@ async fn a_plan_run_waits_for_no_goal() {
     let args = ["resume", "--last", "--mode", "plan", "Run the tests"];
     assert!(read_only(&server, tmp.path(), &args).await);
 }
+
+/// A run that resumes a session with an active goal, outside Plan, succeeds
+/// with its prompt delivered, whether the prompt goes first (a client's
+/// command does) or Koda has already started the goal's turn, which the
+/// prompt then joins, as `codex exec`'s does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_joins_the_goal_its_session_goes_on_with() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |request| {
+            let body = String::from_utf8_lossy(&request.body);
+            if body.contains("Run the tests") {
+                if body.contains("\"tool_call_id\":\"call_0\"") {
+                    return final_text();
+                }
+                return sse(&[
+                    json!({"choices": [{"delta": {"tool_calls": [
+                        call(0, "UpdateGoal", json!({"status": "complete"})),
+                    ]}}]}),
+                    json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+                ]);
+            }
+            // The goal's turn, slow enough for the prompt to join it.
+            if body.contains("Continue working toward the active thread goal") {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            final_text()
+        })
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!read_only(&server, tmp.path(), &["Change it"]).await);
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(tmp.path().join("project")).unwrap();
+    let session = db.list_sessions(10, &project).await.unwrap().remove(0).id;
+    db.replace_goal(&session, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let output = exec(&server, tmp.path(), &["resume", "--last", "Run the tests"]).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    let calls = server.received_requests().await;
+    let sent: Vec<String> = calls
+        .iter()
+        .filter(|r| r.url.path().ends_with("/chat/completions"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        sent.iter().any(|body| body.contains("Run the tests")),
+        "{stderr}"
+    );
+}

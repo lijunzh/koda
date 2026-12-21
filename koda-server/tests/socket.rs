@@ -552,6 +552,71 @@ async fn a_connection_opts_out_of_notifications_it_names() {
     koda.stop().await;
 }
 
+/// A session resumed with its goal active goes on with it as soon as the
+/// client has the answer, as Codex's `thread/resume` runs its idle step: no
+/// other request is needed, and the client hears the goal's turn from its
+/// start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_session_goes_on_with_its_active_goal() {
+    let server = model(vec![
+        tool_call("call_1", "UpdateGoal", json!({"status": "complete"})),
+        text("Done: the goal is complete."),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_millis(300)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    // Set in Plan, where Koda starts no turn on a goal.
+    client
+        .request(
+            "session/settings/update",
+            json!({"sessionId": session, "mode": "plan"}),
+        )
+        .await
+        .unwrap();
+    client
+        .request(
+            "session/goal/set",
+            json!({"sessionId": session, "objective": "Ship it"}),
+        )
+        .await
+        .unwrap();
+    client
+        .request("session/unsubscribe", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    client
+        .until(|l| {
+            l["method"] == "session/status/changed"
+                && session_of(l) == Some(session.as_str())
+                && l["params"]["status"]["type"] == "notLoaded"
+        })
+        .await;
+    assert!(chat_requests(&server).await.is_empty());
+
+    client
+        .request(
+            "session/resume",
+            json!({"sessionId": session, "config": {"mode": "auto"}}),
+        )
+        .await
+        .unwrap();
+    let lines = client.until_method("turn/completed").await;
+    assert!(
+        lines.iter().any(|l| l["method"] == "turn/started"),
+        "{lines:?}"
+    );
+    let requests = chat_requests(&server).await;
+    assert!(
+        requests[0]
+            .to_string()
+            .contains("Continue working toward the active thread goal"),
+        "{}",
+        requests[0]
+    );
+    koda.stop().await;
+}
+
 /// A session outlives the client that opened it: another client attaches
 /// to it as it runs, as Codex subscribes a client that resumes a loaded
 /// thread. Once it has had no client and no turn for the unload delay it

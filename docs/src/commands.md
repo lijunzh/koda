@@ -239,9 +239,10 @@ which every goal set without a budget gets, and which no budget may pass.
 Claude Code: the goal stays active, and Koda goes on with it after your next
 message, or at once on `/goal resume`. `/goal pause` works while a turn runs,
 and stops the goal once that turn ends. Text you send while Koda works on the goal joins the
-running turn. A `/goal <objective>` replaces any goal the session has; in Plan
-mode, no turn starts by itself. `goals = false` in `config.toml` turns goals
-off.
+running turn. A session you resume with its goal active goes on with it at
+once, as in Codex; to rewind it first, stop that turn with Esc. A
+`/goal <objective>` replaces any goal the session has; in Plan mode, no turn
+starts by itself. `goals = false` in `config.toml` turns goals off.
 
 **A goal waits for background commands**, as Claude Code's does: while one the
 model started is running, Koda starts no turn on the goal (and runs no

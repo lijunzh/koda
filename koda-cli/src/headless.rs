@@ -341,7 +341,10 @@ async fn mode_ahead(client: &InProcessClient, target: Option<&str>) -> Option<Tr
         .mode
 }
 
-/// Send the run's prompt as the session's first turn.
+/// Send the run's prompt as the session's first turn. A turn Koda started on
+/// the session's goal as it was resumed takes it as steering text instead,
+/// as Codex's `turn/start` joins a running turn and `codex exec` follows the
+/// goal from there.
 async fn start_turn(
     client: &InProcessClient,
     session_id: &str,
@@ -349,18 +352,84 @@ async fn start_turn(
     user_message: String,
     attached: Vec<UserInput>,
 ) -> Result<Turn> {
-    Ok(client
-        .request::<methods::TurnStart>(TurnStartParams {
-            session_id: session_id.to_string(),
-            input: std::iter::once(UserInput::text(user_message))
-                .chain(attached)
-                .collect(),
-            client_user_message_id: None,
-            mode: None,
-            output_schema: run.output_schema.clone(),
+    let params = TurnStartParams {
+        session_id: session_id.to_string(),
+        input: std::iter::once(UserInput::text(user_message.clone()))
+            .chain(attached)
+            .collect(),
+        client_user_message_id: None,
+        mode: None,
+        output_schema: run.output_schema.clone(),
+    };
+    // A turn that ends as the prompt joins it: the next start goes through.
+    for _ in 0..3 {
+        match client.request::<methods::TurnStart>(params.clone()).await {
+            Ok(started) => return Ok(started.turn),
+            Err(koda_client::RequestError::Server { error, .. })
+                if error.message == "a turn is already running" =>
+            {
+                if let Some(turn) = join_goal_turn(client, &params, &user_message).await? {
+                    return Ok(turn);
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("a turn is already running in this session")
+}
+
+/// Give the prompt to the turn running in the session (Koda's, on its goal)
+/// as steering text; `None` when that turn ended first.
+async fn join_goal_turn(
+    client: &InProcessClient,
+    params: &TurnStartParams,
+    text: &str,
+) -> Result<Option<Turn>> {
+    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::turn::TurnSteerParams;
+    // Codex refuses a schema the running turn wasn't given; steering
+    // reaches the model as text.
+    if params.output_schema.is_some() {
+        anyhow::bail!(
+            "Koda is working on this session's goal, and a prompt with --output-schema \
+             can't join its turn; run again once the goal's turn has ended"
+        );
+    }
+    if params.input.len() > 1 {
+        anyhow::bail!(
+            "Koda is working on this session's goal, and only text can join its turn; \
+             run again without images or @-mentions, or once the goal's turn has ended"
+        );
+    }
+    let read = client
+        .request::<methods::SessionRead>(SessionReadParams {
+            session_id: params.session_id.clone(),
+            include_turns: true,
         })
-        .await?
-        .turn)
+        .await?;
+    let Some(turn) = read
+        .session
+        .turns
+        .into_iter()
+        .last()
+        .filter(|turn| turn.status == TurnStatus::InProgress)
+    else {
+        return Ok(None);
+    };
+    let steered = client
+        .request::<methods::TurnSteer>(TurnSteerParams {
+            session_id: params.session_id.clone(),
+            expected_turn_id: turn.id.clone(),
+            input: vec![UserInput::text(text.to_string())],
+            client_user_message_id: None,
+        })
+        .await;
+    match steered {
+        Ok(_) => Ok(Some(turn)),
+        // It ended, or another started: start again.
+        Err(koda_client::RequestError::Server { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The run's wait for its turn to end: what the host sends, and Ctrl+C.

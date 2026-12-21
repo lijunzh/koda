@@ -95,6 +95,9 @@ pub(crate) type Statuses = Arc<Mutex<HashMap<String, koda_protocol::session::Ses
 
 /// What a session's task is asked to do.
 pub(crate) enum SessionCommand {
+    /// A client has the answer to its `session/resume`: the idle step a
+    /// command between turns ends with, which goes on with an active goal.
+    Resumed,
     /// `turn/start`.
     StartTurn {
         params: TurnStartParams,
@@ -203,7 +206,8 @@ impl SessionCommand {
             Self::Join { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
-            Self::Respond { .. }
+            Self::Resumed
+            | Self::Respond { .. }
             | Self::ReloadMcp { .. }
             | Self::AutoCompactLimit { .. }
             | Self::Shutdown { .. }
@@ -1098,6 +1102,7 @@ impl SessionTask {
     async fn run_command(&mut self, command: SessionCommand) -> Option<Next> {
         match command {
             SessionCommand::StartTurn { params, reply } => Some(self.turn(params, reply).await),
+            SessionCommand::Resumed => Some(Next::Idle),
             SessionCommand::StartReview { params, reply } => Some(self.review(params, reply).await),
             SessionCommand::Compact { reply } => Some(self.compact(reply).await),
             SessionCommand::ReadContext { reply } => {
@@ -2027,6 +2032,8 @@ impl TurnLive<'_> {
             ..
         } = *self;
         match command {
+            // The turn running goes on with the goal after it, as ever.
+            Some(SessionCommand::Resumed) => {}
             Some(
                 SessionCommand::StartTurn { reply, .. } | SessionCommand::StartReview { reply, .. },
             ) => {

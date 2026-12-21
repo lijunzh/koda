@@ -206,6 +206,48 @@ async fn a_plan_session_picked_stays_in_plan() {
     assert_eq!(mode.as_deref(), Some("plan"));
 }
 
+/// A session resumed with its goal active goes on with it at once, as Codex
+/// goes on with a thread's goal at `thread/resume`: by id at start-up and
+/// from the picker, before anything else is typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_resumed_session_goes_on_with_its_goal_at_once() {
+    use koda_state::db::goals::GoalStatus;
+    for at_start in [true, false] {
+        let tui = TestTui::start(vec![
+            text("All done."),
+            tool_calls(&[("call_1", "UpdateGoal", json!({"status": "complete"}))]),
+            text("The goal is complete."),
+        ])
+        .await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        driver
+            .db()
+            .await
+            .replace_goal(&bravo, "Ship it", GoalStatus::Active, None)
+            .await
+            .unwrap();
+        let resume = at_start.then(|| crate::session_id::Resume::Id(bravo.clone()));
+        let tui = TestTui::start_again(driver, resume).await;
+        tui.run(async |driver: Driver| {
+            if !at_start {
+                driver.submit("/resume").await;
+                driver.wait_for_screen("Sessions").await;
+                driver.press(KeyCode::Down);
+                driver.press(KeyCode::Enter);
+            }
+            let sent = driver.model_call(2).await;
+            assert!(
+                sent.contains("Continue working toward"),
+                "{at_start}: {sent}"
+            );
+            driver.wait_for_screen("The goal is complete.").await;
+            driver
+        })
+        .await;
+    }
+}
+
 /// A resumed session goes on in its own mode, as in Codex, not the TUI's: by
 /// id and from the picker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

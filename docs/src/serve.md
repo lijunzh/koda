@@ -65,7 +65,9 @@ with `session/resume` and its `sessionId`, as Codex's `thread/resume`; it
 takes the same fields, and keeps its own provider, its reasoning effort
 unless it names another model, and its mode unless `config` names one; a fork
 keeps them too. Without a `cwd` it opens in
-the folder it was started in, as Codex's does.
+the folder it was started in, as Codex's does. Once the client has the answer,
+a session resumed with its goal active goes on with it, outside Plan, as
+Codex's `thread/resume` does; a fork waits for its next turn.
 
 `session/start` also takes the session's folder and its own config, as
 Codex's `thread/start` does: `cwd`, an absolute path to an existing folder

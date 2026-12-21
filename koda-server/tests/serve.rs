@@ -835,6 +835,57 @@ async fn a_goal_goes_on_until_the_model_completes_it() {
     wire.finish().await;
 }
 
+/// A session resumed with its goal active goes on with it once the client
+/// has the answer, as Codex's `thread/resume` runs its idle step: here the
+/// goal was set in Plan, where Koda starts no turn on it, and the session
+/// resumed in Auto.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_session_goes_on_with_its_active_goal() {
+    let server = model(vec![
+        tool_call("call_1", "UpdateGoal", json!({"status": "complete"})),
+        text("Done: the goal is complete."),
+    ])
+    .await;
+    let mut wire = Wire::open(config(&server)).await;
+    let session = wire.session.clone();
+    wire.call(
+        "session/settings/update",
+        json!({"sessionId": session, "mode": "plan"}),
+    )
+    .await
+    .unwrap();
+    wire.set_goal(json!({"objective": "Ship it"})).await;
+    wire.call("session/unsubscribe", json!({"sessionId": session}))
+        .await
+        .unwrap();
+    assert!(chat_requests(&server).await.is_empty());
+
+    let resumed = wire
+        .send_request(
+            "session/resume",
+            json!({"sessionId": session, "config": {"mode": "auto"}}),
+        )
+        .await;
+    let lines = wire.until_both(resumed, "turn/completed").await;
+    // The answer first, then the goal's turn.
+    let answered = lines
+        .iter()
+        .position(|l| l["id"] == resumed && l.get("method").is_none())
+        .unwrap();
+    let started = lines
+        .iter()
+        .position(|l| l["method"] == "turn/started")
+        .unwrap_or_else(|| panic!("no turn/started in {lines:?}"));
+    assert!(answered < started, "{lines:?}");
+    let requests = chat_requests(&server).await;
+    assert!(
+        requests[0]
+            .to_string()
+            .contains("Continue working toward the active thread goal")
+    );
+    wire.finish().await;
+}
+
 /// `session/revert` to a turn Koda started on the goal takes the message
 /// that started it out too: it was stored before the turn ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

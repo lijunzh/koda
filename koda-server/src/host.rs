@@ -204,6 +204,17 @@ const MAX_SESSION_NAME: usize = 100;
 /// A request's answer: the method's response as JSON, or an error.
 pub(crate) type Answer = Result<Value, ErrorObject>;
 
+/// What a transport tells the host once a client has the answer `result`
+/// to its `method`: a session it resumed goes on
+/// ([`HostCommand::Resumed`]).
+pub(crate) fn after_answer(method: &str, result: &Value) -> Option<HostCommand> {
+    if method != <koda_protocol::methods::SessionResume as koda_protocol::Method>::NAME {
+        return None;
+    }
+    let session_id = result["session"]["id"].as_str()?.to_string();
+    Some(HostCommand::Resumed { session_id })
+}
+
 /// What a client sends the host.
 pub(crate) enum HostCommand {
     /// Answer `request` on `reply`. `client` is the name the connection
@@ -219,6 +230,11 @@ pub(crate) enum HostCommand {
     /// Make session `session_id`'s task panic, for testing how that ends.
     #[cfg(test)]
     PanicSession { session_id: String },
+    /// The client that resumed session `session_id` has the answer: the
+    /// session takes its idle step, so an active goal goes on at once, as
+    /// Codex's `thread/resume` runs its idle hook after answering. Sent by
+    /// the transport, which knows when the client can hear the turn.
+    Resumed { session_id: String },
     /// A client asked to join the open session `session_id`: have the
     /// session put itself, as it stands, on the message queue under
     /// `token`. An error on `reply` if it isn't open here.
@@ -368,6 +384,12 @@ async fn run(
                 Some(HostCommand::PanicSession { session_id }) => {
                     if let Some(session) = host.sessions.lock().await.get(&session_id) {
                         let _ = session.send(SessionCommand::Panic);
+                    }
+                }
+                Some(HostCommand::Resumed { session_id }) => {
+                    let open = host.sessions.lock().await.get(&session_id).cloned();
+                    if let Some(commands) = open {
+                        let _ = commands.send(SessionCommand::Resumed);
                     }
                 }
                 Some(HostCommand::Join { session_id, token, reply }) => {

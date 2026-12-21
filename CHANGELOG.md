@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A session resumed with its goal active goes on with it at once,** as Codex goes on with a thread's goal at `thread/resume`. Koda waited until a command had run there, so even `/context` started it. To rewind such a session first, stop the goal's turn with Esc. A fork still waits for its next turn, as in Codex. `koda exec resume` follows the goal too, and a prompt that finds the goal's turn already running joins it, as `codex exec`'s does.
+
 ### Fixed
 
 - **A backtick or angle bracket in the query of an MCP server's address no longer lets the rest of it into an error.** The query was cut there, so a key with one in it showed past it, to you and to the model. A query now runs to the next blank or double quote, and a backtick or angle bracket the address was written in stays.

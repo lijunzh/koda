@@ -226,6 +226,7 @@ async fn take_line(
                 return true;
             }
             let (reply, answer) = oneshot::channel();
+            let method = request.method.clone();
             let sent = commands
                 .send(HostCommand::Request {
                     request,
@@ -235,9 +236,14 @@ async fn take_line(
                 .await
                 .is_ok();
             let outbox = Arc::clone(outbox);
+            let commands = commands.clone();
             let respond = async move {
+                let mut after = None;
                 let line = match answer.await {
-                    Ok(Ok(result)) => serde_json::to_string(&rpc::Response::new(id, result)),
+                    Ok(Ok(result)) => {
+                        after = crate::host::after_answer(&method, &result);
+                        serde_json::to_string(&rpc::Response::new(id, result))
+                    }
                     Ok(Err(error)) => error_line(Some(id), error),
                     Err(_) => error_line(
                         Some(id),
@@ -246,6 +252,10 @@ async fn take_line(
                 };
                 if let Ok(line) = line {
                     outbox.push(line);
+                }
+                // Once the client has the answer.
+                if let Some(command) = after {
+                    let _ = commands.send(command).await;
                 }
             };
             if initialize {
