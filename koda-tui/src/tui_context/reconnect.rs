@@ -214,16 +214,20 @@ impl TuiContext {
         started: &SessionResumeResponse,
     ) -> Option<String> {
         if let Some(settings) = started.session.settings.clone() {
-            // A switch made here while the connection was down: said, as
+            // A switch made here that never reached the server: said, as
             // Codex says an unconfirmed permission change, and the prompt
-            // waits.
-            if settings.mode != self.mode {
+            // waits. Another window's switch, or one the server queued for
+            // a running turn, is taken without a word.
+            if self
+                .mode_unsent
+                .is_some_and(|unsent| unsent != settings.mode)
+            {
                 self.mode_dropped = true;
                 warn_msg(
                     &mut self.scroll_buffer,
                     format!(
-                        "The mode you switched to while disconnected didn't reach Koda's \
-                         server, which runs this session in {}. Check the mode before sending.",
+                        "The mode you switched to didn't reach Koda's server, which runs this \
+                         session in {}. Check the mode before sending.",
                         crate::mode::label(settings.mode).to_uppercase()
                     ),
                 );

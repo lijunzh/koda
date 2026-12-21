@@ -520,6 +520,8 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
         session: Some(agent.clone()),
         id: None,
     };
+    // A switch made during the turn, which the host applies as it ends.
+    tui.ctx.mode = koda_client::protocol::state::TrustMode::Plan;
     tui.ctx.enter_agent(target, None).await;
     assert!(tui.ctx.in_agent_view());
 
@@ -528,6 +530,11 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
         .leave_side_for_reconnect()
         .expect("it left the view");
     assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    assert_eq!(
+        tui.ctx.mode,
+        koda_client::protocol::state::TrustMode::Plan,
+        "the switch made before the agent's view was undone"
+    );
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(tui.ctx.side.is_none());
     assert_eq!(tui.ctx.host_session, main);
