@@ -76,11 +76,42 @@ impl TurnCommand {
 /// Stops the running turn: sends `turn/interrupt` without waiting, since
 /// the host answers once the turn has stopped and the TUI keeps drawing
 /// meanwhile. Pressing it again sends another, which the host refuses
-/// harmlessly once the turn has ended.
+/// harmlessly once the turn has ended. An active goal is paused first, as
+/// Codex's TUI pauses it when you stop a turn or quit during one, so a later
+/// resume doesn't go on with it by itself.
 pub(crate) struct TurnStop {
     requests: koda_client::RequestHandle,
     session_id: String,
     turn_id: String,
+}
+
+/// Pause the session's goal if it is active: Codex's
+/// `pause_active_goal_for_interrupt`.
+async fn pause_active_goal(requests: &koda_client::RequestHandle, session_id: &str) {
+    use koda_client::protocol::goal::{GoalStatus, SessionGoalGetParams, SessionGoalSetParams};
+    use koda_client::protocol::methods::{SessionGoalGet, SessionGoalSet};
+    let active = requests
+        .request::<SessionGoalGet>(SessionGoalGetParams {
+            session_id: session_id.to_string(),
+        })
+        .await
+        .ok()
+        .and_then(|got| got.goal)
+        .is_some_and(|goal| goal.status == GoalStatus::Active);
+    if !active {
+        return;
+    }
+    let paused = requests
+        .request::<SessionGoalSet>(SessionGoalSetParams {
+            session_id: session_id.to_string(),
+            objective: None,
+            status: Some(GoalStatus::Paused),
+            token_budget: None,
+        })
+        .await;
+    if let Err(e) = paused {
+        tracing::debug!("pausing the goal: {e}");
+    }
 }
 
 impl TurnStop {
@@ -92,6 +123,7 @@ impl TurnStop {
         };
         tokio::spawn(async move {
             use koda_client::protocol::methods::TurnInterrupt;
+            pause_active_goal(&requests, &params.session_id).await;
             if let Err(e) = requests.request::<TurnInterrupt>(params).await {
                 tracing::debug!("turn/interrupt: {e}");
             }

@@ -27,7 +27,7 @@ running joins it, as `codex exec`'s does. A prompt with images, `@` mentions
 or `--output-schema` can't join a running turn and fails then. A run with
 `--output-schema` doesn't follow the goal, whose turns don't take the schema.
 If no goal turn starts within 30 seconds of the last, while no background
-command is running, the run ends. A
+command is running, the run fails, as `codex exec`'s does. A
 turn that `turn_token_budget` stopped doesn't: the goal stays active and the
 run goes on with its next turn, as in the TUI, so `turn_token_budget` caps each
 turn and `max_goal_token_budget` the goal. A goal that never finishes, because the model keeps working without marking it

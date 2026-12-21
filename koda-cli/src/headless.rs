@@ -481,9 +481,9 @@ impl TurnLoop<'_> {
                         return Ok(done);
                     }
                 }
+                // A failure, as `codex exec`'s: the goal isn't done.
                 () = sleep_until(self.next_goal_turn), if self.next_goal_turn.is_some() => {
-                    eprintln!("\x1b[33mTimed out waiting for the goal's next turn to start.\x1b[0m");
-                    return self.last.take().context("no turn to end the run with");
+                    anyhow::bail!("timed out waiting for the goal's next turn to start");
                 }
             }
         }

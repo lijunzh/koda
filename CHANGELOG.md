@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **A session resumed with its goal active goes on with it at once,** as Codex goes on with a thread's goal at `thread/resume`. Koda waited until a command had run there, so even `/context` started it. To rewind such a session first, stop the goal's turn with Esc. `koda exec resume` with a prompt now follows the session's active goal after the prompt, as `codex exec` does, unless the run is in Plan or has `--output-schema`; it ended with the prompt's turn. A prompt that finds the goal's turn already running joins it, as `codex exec`'s does. If no goal turn starts within 30 seconds of the last (goals turned off in config.toml), the run ends, as `codex exec`'s does.
+- **A session resumed with its goal active goes on with it at once,** as Codex goes on with a thread's goal at `thread/resume`. Koda waited until a command had run there, so even `/context` started it. To rewind such a session first, stop the goal's turn with Esc. `koda exec resume` with a prompt now follows the session's active goal after the prompt, as `codex exec` does, unless the run is in Plan or has `--output-schema`; it ended with the prompt's turn. A prompt that finds the goal's turn already running joins it, as `codex exec`'s does. If no goal turn starts within 30 seconds of the last (goals turned off in config.toml), the run fails, as `codex exec`'s does.
+- **Stopping a turn while the session's goal is active pauses the goal,** as Codex's TUI does: Esc, Ctrl+C or quitting with Ctrl+D during a turn in the TUI, and Stop in the app. The goal stayed active, as in Claude Code, and went on after your next message; with goals now going on at resume, a later resume would have started it again by itself. `/goal resume`, or Resume in the app, goes on with it. `koda exec`'s Ctrl+C leaves the goal active, as `codex exec`'s does.
 
 ### Fixed
 
