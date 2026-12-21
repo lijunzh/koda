@@ -57,6 +57,10 @@ pub(crate) struct TuiContext {
     // ── UI state ────────────────────────────────────────────
     pub terminal: Term,
     pub textarea: TextArea,
+    /// The session whose input box `textarea` is: Codex builds each
+    /// session's composer anew, so another session's starts as
+    /// `[tui] vim_mode_default` says ([`Self::input_box_for`]).
+    pub(crate) input_session: String,
     pub renderer: TuiRenderer,
     pub scroll_buffer: ScrollBuffer,
     pub crossterm_events: crate::tui_types::Events,
@@ -742,6 +746,18 @@ fn new_composer_textarea() -> TextArea {
     textarea
 }
 
+impl TuiContext {
+    /// The input box for session `id`: as `[tui] vim_mode_default` starts
+    /// it when it is another session's, as Codex builds each session's
+    /// composer anew; as it was when it is the same session's, opened again.
+    pub(crate) fn input_box_for(&mut self, id: &str) {
+        if self.input_session != id {
+            start_vim_mode(&mut self.textarea);
+            self.input_session = id.to_string();
+        }
+    }
+}
+
 /// The input box's vim editing as a session starts, as Codex's composer
 /// takes `tui.vim_mode_default`: on in Insert mode when the config says so,
 /// off otherwise, whatever `/vim` made it in the session before.
@@ -897,6 +913,7 @@ impl TuiContext {
             side_from_turn: None,
             agent_from_turn: None,
             leave_side_requested: false,
+            input_session: session.id.clone(),
             session,
             client,
             held,

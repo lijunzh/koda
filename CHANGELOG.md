@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **`[tui] vim_mode_default = true` starts the input box in vim mode, as Codex's does:** on, in Insert mode, as Koda starts and each time it opens another session (`/new`, `/resume`, `/fork`). `/vim` switches it until the next session, which starts as the config says again; before, a `/vim` lasted the whole run.
+- **`[tui] vim_mode_default = true` starts the input box in vim mode, as Codex's does:** on, in Insert mode, as Koda starts, in each session it opens (`/new`, `/resume`, `/fork`, a side conversation, a sub-agent's session) and after a reconnect. As in Codex, each session's input box is its own: `/vim` switches it in that session alone, and the main session's comes back as you left it from a side conversation or a sub-agent's session. Before, a `/vim` lasted the whole run, across every session.
 
 - **`/rewind` lists your prompts to go back to, as Claude Code's does,** in the TUI and the app: alone, or with `Esc` twice on an empty prompt, it shows the prompts you sent in this session, newest first. `Enter` takes the one picked and every later turn out of the conversation and puts the prompt back in the input box to edit or send again; `Esc` closes the list. A goal's turns, reviews and prompts from before a compaction, which can't be rewound to, aren't listed. `/rewind` alone took the last turn out; `/rewind 1` still does, and `/rewind N` is unchanged. Only the conversation goes back: files stay as they are. In a side conversation `/rewind` is now refused, as Codex refuses its backtrack there: it could take out the question that marks where the side conversation starts.
 

@@ -1740,13 +1740,15 @@ async fn the_picker_archives_lists_archived_and_brings_one_back() {
     assert!(driver.sessions().await.contains(&bravo));
 }
 
-/// `[tui] vim_mode_default` starts the input box in vim's Insert mode, as
-/// Codex's does; `/vim` turns it off until another session opens, which
-/// starts as the config says again.
+/// `[tui] vim_mode_default` starts each session's input box in vim's Insert
+/// mode, as Codex builds each session's composer: `/vim` turns it off in
+/// that session only. A side conversation's box is its own, and the main
+/// session's is as it was on the way back; `/new` and `/fork` start in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn vim_mode_default_starts_each_session_in_vim() {
-    let server = koda_test_utils::openai::model(vec![]).await;
+    let server =
+        koda_test_utils::openai::model(vec![text("All done."), text("Side answer.")]).await;
     let tui = TestTui::start_with(
         server,
         tempfile::tempdir().unwrap(),
@@ -1755,12 +1757,64 @@ async fn vim_mode_default_starts_each_session_in_vim() {
     .await;
     tui.run(async |driver: Driver| {
         driver.wait_for_screen("VIM:Insert").await;
+        driver.submit_and_finish("pick a colour", "All done.").await;
         driver.submit("/vim").await;
         driver.wait_for_screen("Vim mode: OFF").await;
+        driver.wait_for_screen_without("VIM:").await;
+
+        driver.submit("/side which colour was it").await;
+        driver.wait_for_screen("Side answer.").await;
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main session").await;
+        driver.wait_for_screen_without("VIM:").await;
+
+        driver.submit("/fork").await;
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.submit("/vim").await;
         driver.wait_for_screen_without("VIM:").await;
         driver.submit("/new").await;
         driver.wait_for_screen("new session").await;
         driver.wait_for_screen("VIM:Insert").await;
+        driver
+    })
+    .await;
+}
+
+/// The session the TUI is in, archived elsewhere and opened again by the
+/// next prompt, keeps its input box as it was: it is the same session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn vim_mode_holds_when_an_archived_session_opens_again() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    let server = koda_test_utils::openai::model(vec![text("All done."), text("Again.")]).await;
+    let tui = TestTui::start_with(
+        server,
+        tempfile::tempdir().unwrap(),
+        "[tui]\nvim_mode_default = true\n",
+    )
+    .await;
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first words", "All done.").await;
+        driver.submit("/vim").await;
+        driver.wait_for_screen_without("VIM:").await;
+        let archive = SessionArchiveParams {
+            session_id: session_id.clone(),
+            discard_worktree_changes: None,
+        };
+        requests.request::<SessionArchive>(archive).await.unwrap();
+        driver.wait_for_screen("This session was archived").await;
+        let unarchive = SessionUnarchiveParams { session_id };
+        requests
+            .request::<SessionUnarchive>(unarchive)
+            .await
+            .unwrap();
+        driver.submit_and_finish("carry on", "Again.").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("VIM:"), "{screen}");
         driver
     })
     .await;

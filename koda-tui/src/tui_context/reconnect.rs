@@ -118,6 +118,9 @@ impl TuiContext {
                 if let Some(left) = left_side {
                     self.back_in_main_after_reconnect(left).await;
                 }
+                // The input box starts as the config says, as Codex builds
+                // the session's composer anew on a reconnect.
+                super::start_vim_mode(&mut self.textarea);
                 dim_msg(
                     &mut self.scroll_buffer,
                     "Reconnected to Koda's server.".into(),

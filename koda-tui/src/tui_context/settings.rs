@@ -251,8 +251,7 @@ impl TuiContext {
             .request::<methods::SessionUnsubscribe>(SessionUnsubscribeParams { session_id: left })
             .await;
         let instruction_sources = started.session.instruction_sources.unwrap_or_default();
-        // A session the TUI opens starts its input box as the config says.
-        crate::tui_context::start_vim_mode(&mut self.textarea);
+        self.input_box_for(&started.session.id);
         self.session = TuiSession {
             id: started.session.id,
             instruction_sources,

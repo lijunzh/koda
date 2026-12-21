@@ -61,6 +61,10 @@ pub(crate) struct SideState {
     /// A sub-agent's session the TUI shows ([`super::agent_view`]), by the
     /// agent's name: not a fork, so nothing to delete on the way back.
     pub(crate) agent: Option<String>,
+    /// The main session's input box's vim editing, given back on the way
+    /// back: the side conversation's or the agent's box is its own, as
+    /// Codex's.
+    pub(crate) main_vim: crate::composer::textarea::VimState,
 }
 
 impl SideState {
@@ -81,6 +85,7 @@ impl SideState {
             main_archived: false,
             fork: None,
             agent: None,
+            main_vim: Default::default(),
         }
     }
 }
@@ -220,7 +225,9 @@ impl TuiContext {
         // Closed on the host: it stays so on the way back.
         state.main_archived = archived;
         state.fork = Some(forked.id.clone());
+        state.main_vim = self.textarea.vim_state();
         self.side = Some(state);
+        self.input_box_for(&forked.id);
         if let Some(mode) = forked.mode {
             self.mode = mode;
         }
@@ -394,6 +401,8 @@ impl TuiContext {
     pub(super) fn step_out_of_side(&mut self) -> Option<(SideState, Option<String>)> {
         let mut side = self.side.take()?;
         self.session = side.main.clone();
+        self.textarea.restore_vim_state(side.main_vim);
+        self.input_session = side.main.id.clone();
         let fork = side.fork.take();
         Some((side, fork))
     }
