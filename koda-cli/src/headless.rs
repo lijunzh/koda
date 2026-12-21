@@ -188,11 +188,12 @@ pub async fn run_headless(
         return Err(refused);
     }
     // A resumed session's active goal is followed after the prompt, as
-    // `codex exec` follows one: Koda goes on with it outside Plan. Not with an
-    // output schema, which the goal's turns don't take.
+    // `codex exec` follows one: Koda goes on with it outside Plan, with goals
+    // on. Not with an output schema, which the goal's turns don't take.
     let follow_goal = goal.is_some()
         || (opened.mode != Some(TrustMode::Plan)
             && run.output_schema.is_none()
+            && goals_on(&client).await
             && goal_is_active(&client, &session_id).await);
     let first_turn = match goal {
         Some(objective) => {
@@ -831,6 +832,15 @@ fn goal_objective(prompt: &str) -> Option<&str> {
         .strip_prefix("/goal ")
         .map(str::trim)
         .filter(|objective| !objective.is_empty())
+}
+
+/// Whether Koda keeps goals going (`goals` in config.toml, on when unset).
+async fn goals_on(client: &InProcessClient) -> bool {
+    use koda_client::protocol::config::ConfigReadParams;
+    client
+        .request::<methods::ConfigRead>(ConfigReadParams::default())
+        .await
+        .map_or(true, |read| read.config.goals != Some(false))
 }
 
 /// Whether the session's goal is active.

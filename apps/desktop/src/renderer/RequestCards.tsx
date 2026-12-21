@@ -278,7 +278,8 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
 }
 
 function LoopCap({ params, send }: { params: Extract<Pending, { method: 'turn/loopCap/requestDecision' }>['params']; send: Send }) {
-  useEscape(() => void send({ decision: 'stop' }));
+  // Esc ends the turn, pausing an active goal first, as the TUI's Esc does.
+  useEscape(() => void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'stop' })));
   return (
     <>
       <div className="request-head">

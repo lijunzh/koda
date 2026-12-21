@@ -121,8 +121,9 @@ impl TurnStop {
             session_id: self.session_id.clone(),
             turn_id: self.turn_id.clone(),
         };
-        // The interrupt first, as Codex sends it: the host holds the goal
-        // from then on, so the pause can't come too late for its next turn.
+        // Both at once, Codex's interrupt and pause: whichever lands first,
+        // no other turn starts on the goal, since the host holds it after an
+        // interrupt and a pause is taken while the turn runs.
         let pausing = requests.clone();
         let session_id = params.session_id.clone();
         tokio::spawn(async move {

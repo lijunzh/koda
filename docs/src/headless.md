@@ -26,7 +26,8 @@ goal as the session opens, and a prompt that finds the goal's turn already
 running joins it, as `codex exec`'s does. On such a session the goal's turn
 usually starts first, so a prompt with images or `@` mentions, which only text
 can join, fails, as does one with `--output-schema`. A run with
-`--output-schema` doesn't follow the goal, whose turns don't take the schema.
+`--output-schema` doesn't follow the goal, whose turns don't take the schema,
+and nor does one with `goals = false`.
 If no goal turn starts within 30 seconds of the last, while no background
 command is running, the run fails, as `codex exec`'s does. A
 turn that `turn_token_budget` stopped doesn't: the goal stays active and the
