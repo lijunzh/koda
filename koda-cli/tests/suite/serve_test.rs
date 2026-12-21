@@ -677,7 +677,17 @@ async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
 /// `koda serve --start` and its JSON answer, on a scratch config folder.
 #[cfg(unix)]
 async fn serve_start(root: &std::path::Path, args: &[&str]) -> (Option<i32>, Value) {
-    let output = tokio::process::Command::new(koda_bin())
+    serve_start_with(koda_bin().as_ref(), root, args).await
+}
+
+/// [`serve_start`] of the `koda` at `koda`.
+#[cfg(unix)]
+async fn serve_start_with(
+    koda: &std::path::Path,
+    root: &std::path::Path,
+    args: &[&str],
+) -> (Option<i32>, Value) {
+    let output = tokio::process::Command::new(koda)
         .args(["serve", "--start", "--project-root"])
         .arg(root)
         .args(args)
@@ -884,11 +894,12 @@ async fn a_managed_server_exits_with_75_only_for_an_update() {
 }
 
 /// An older server that says it comes back by itself is waited for: `koda`
-/// uses the one its service manager starts, and starts none of its own.
+/// uses the one its service manager starts, and starts none of its own,
+/// which here would fail at once.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
-    use super::old_server::{OldServer, old_server};
+    use super::old_server::{ASKING_KODA, OldServer, old_server};
     let root = tempfile::tempdir().unwrap();
     let socket = root.path().join("koda/serve/koda.sock");
     let older = old_server(
@@ -897,26 +908,23 @@ async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
         OldServer::Restarts,
         std::sync::Arc::default(),
     );
-    let (start, server) = tokio::join!(serve_start(root.path(), &[]), async {
+    let asking = socket.with_file_name(ASKING_KODA);
+    std::fs::copy(koda_bin(), &asking).unwrap();
+    let (start, _server) = tokio::join!(serve_start_with(&asking, root.path(), &[]), async {
         older.await.unwrap();
-        // The service manager takes a moment, which a `koda` that started a
-        // server of its own would use.
-        tokio::time::sleep(Duration::from_secs(1)).await;
         managed_server(root.path())
     });
     let (code, answer) = start;
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(answer["status"], "restarted", "{answer}");
-    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
-    let listening = stream.peer_cred().unwrap().pid().unwrap();
-    assert_eq!(u32::try_from(listening).ok(), server.id(), "{answer}");
 }
 
 /// Koda's server as a launchd service in `root`, the home and config
 /// folder, running `program`; and a `launchctl` that stands in for macOS's,
 /// so no test touches the user's own services. It writes down what it was
 /// asked in `launchctl.log`, loads and starts the service, and doesn't
-/// start one that isn't loaded.
+/// start one that isn't loaded. With a file `raced`, another koda loads the
+/// service just before this one does.
 #[cfg(target_os = "macos")]
 struct FakeLaunchd {
     root: tempfile::TempDir,
@@ -950,6 +958,7 @@ impl FakeLaunchd {
                 r#"echo "$1" >> "{root}/launchctl.log"
 if [ "$1" = bootstrap ]; then touch "{root}/loaded"; fi
 if [ ! -e "{root}/loaded" ]; then echo "Could not find service" >&2; exit 113; fi
+if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5" >&2; exit 5; fi
 "{program}" serve --managed --listen "unix://{socket}" >/dev/null 2>&1 &"#,
                 root = this.root.path().display(),
                 socket = socket.display(),
@@ -1024,6 +1033,13 @@ async fn serve_start_has_launchd_start_its_service() {
     assert_eq!(launchd.asked(), ["kickstart", "bootstrap"]);
     managed().await;
 
+    std::fs::remove_file(launchd.path("loaded")).unwrap();
+    std::fs::write(launchd.path("raced"), "").unwrap();
+    let (code, answer) = launchd.start().await;
+    assert_eq!(code, Some(0), "{answer}");
+    assert_eq!(launchd.asked(), ["kickstart", "bootstrap", "kickstart"]);
+    managed().await;
+
     let older = old_server(
         &launchd.socket(),
         "0.0.1",
@@ -1038,35 +1054,40 @@ async fn serve_start_has_launchd_start_its_service() {
     managed().await;
 }
 
-/// A service whose `koda` is older than this one would only bring an older
-/// server back: `koda` says which one to update, and asks neither launchd
-/// nor the server for anything.
+/// A service whose `koda` is another version than this one would only bring
+/// back a server this one can't use: `koda` says which one is behind, and
+/// asks neither launchd nor the server for anything.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
-async fn serve_start_leaves_a_service_of_an_older_koda_alone() {
+async fn serve_start_leaves_a_service_of_another_koda_alone() {
     use super::old_server::{OldServer, old_server};
-    let scripts = tempfile::tempdir().unwrap();
-    let older_koda = scripts.path().join("koda");
-    let launchd = FakeLaunchd::new(older_koda.to_str().unwrap());
-    launchd.script(older_koda.to_str().unwrap(), "echo koda 0.0.1");
-    let asked = std::sync::Arc::default();
-    let server = old_server(
-        &launchd.socket(),
-        "0.0.1",
-        OldServer::Stops,
-        std::sync::Arc::clone(&asked),
-    );
-    let (code, answer) = launchd.start().await;
-    assert_eq!(code, Some(1), "{answer}");
-    assert_eq!(answer["status"], "failed", "{answer}");
-    let said = answer["message"].as_str().unwrap();
-    assert!(
-        said.contains(older_koda.to_str().unwrap()) && said.contains("which is version 0.0.1"),
-        "{said}"
-    );
-    assert!(asked.lock().unwrap().is_empty(), "the server was asked");
-    assert_eq!(launchd.asked(), [""; 0]);
-    server.abort();
+    for (version, status, says) in [
+        ("0.0.1", "failed", "which is version 0.0.1"),
+        ("99.0.0", "newerServer", "Koda was updated to 99.0.0"),
+    ] {
+        let scripts = tempfile::tempdir().unwrap();
+        let other_koda = scripts.path().join("koda");
+        let launchd = FakeLaunchd::new(other_koda.to_str().unwrap());
+        launchd.script(
+            other_koda.to_str().unwrap(),
+            &format!("echo koda {version}"),
+        );
+        let asked = std::sync::Arc::default();
+        let server = old_server(
+            &launchd.socket(),
+            "0.0.1",
+            OldServer::Stops,
+            std::sync::Arc::clone(&asked),
+        );
+        let (code, answer) = launchd.start().await;
+        assert_eq!(code, Some(1), "{answer}");
+        assert_eq!(answer["status"], status, "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(said.contains(says), "{said}");
+        assert!(asked.lock().unwrap().is_empty(), "the server was asked");
+        assert_eq!(launchd.asked(), [""; 0]);
+        server.abort();
+    }
 }
 
 /// A real `koda serve` listening beside Koda's socket at

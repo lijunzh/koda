@@ -883,7 +883,9 @@ $ koda serve --start
 Where launchd runs Koda's server ([below](#koda-serve---managed)), `--start`
 has launchd start it, and starts none of its own. If launchd runs an older
 `koda` than this one, it changes nothing and answers `failed`, naming the
-one to update.
+one to update; a newer one, `newerServer`. That server doesn't stop for being
+idle, and has the environment its property list gives it, not that of the
+client that had it started.
 
 No client owns the server: closing one stops nothing, and the last one to go
 leaves it to its idle exit.
@@ -909,7 +911,11 @@ On macOS, clients know the service by its name and socket: a LaunchAgent
 `~/Library/LaunchAgents/io.github.lijunzh.koda.serve.plist` whose
 `ProgramArguments` have `--listen` and `unix://` with the socket's full path
 as two entries. When no server answers there, `koda` and the desktop app have
-launchd start it (loading it first if it isn't loaded). Codex's daemon has
+launchd start it (loading it first if it isn't loaded). Under another service
+manager only an update is waited for: after a crash, a `koda` that finds no
+server starts one, and the service manager's fails until that one has gone.
+A LaunchAgent runs once you're logged in, so an always-on Mac needs automatic
+login to have its server back after a restart. Codex's daemon has
 no such service: its next client starts it again after a crash or a restart
 of the Mac.
 

@@ -233,8 +233,8 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
         }
         ServerVersion::Older => {}
     }
-    // Before anything in it is stopped: a service that would only bring an
-    // older Koda back is left as it is.
+    // Before anything in it is stopped: a service that would bring back a
+    // Koda this client can't use is left as it is.
     let service = match service_for(how).await {
         Ok(service) => service,
         Err(e) => {
@@ -262,26 +262,28 @@ pub async fn ensure(how: &Ensure<'_>) -> Result<(InProcessClient, Status), NotRe
 }
 
 /// The service that runs the server at `how.socket`, if one does. An error
-/// when the `koda` it runs isn't this client's version, as after an update
-/// of one of two installed copies: starting or restarting it would never
-/// give this client a server it can use, and would stop the one others do.
+/// when the `koda` it runs is another version than this client, as after an
+/// update of one of two installed copies: starting or restarting it would
+/// never give this client a server it can use, and would stop the one
+/// others do.
 async fn service_for(how: &Ensure<'_>) -> Result<Option<Service>, NotReady> {
     let Some(service) = Service::at(how.socket).await else {
         return Ok(None);
     };
     let ours = &how.client_info.version;
     let runs = service.version().await.map_err(NotReady::failed)?;
-    if version::compare(&runs, ours) == ServerVersion::Older {
-        return Err(NotReady::Failed {
+    match version::compare(&runs, ours) {
+        ServerVersion::Same => Ok(Some(service)),
+        ServerVersion::Newer => Err(NotReady::Newer { version: runs }),
+        ServerVersion::Older => Err(NotReady::Failed {
             message: format!(
                 "launchd runs Koda's server from {}, which is version {runs}; this koda is \
                  {ours}. Update that one, or run this one with --no-daemon.",
                 service.program().display()
             ),
             retry: false,
-        });
+        }),
     }
-    Ok(Some(service))
 }
 
 /// Ask the older server on `connected` to make way for version `ours`, and

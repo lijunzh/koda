@@ -1,5 +1,6 @@
 //! Koda's shared server as a launchd service: macOS starts it at login and
-//! again after a crash, so it is there with no client around. Codex's
+//! again after a crash, so it is there with no client around (once the
+//! user is logged in, which is when macOS loads LaunchAgents). Codex's
 //! daemon is a detached process its next client starts again; an always-on
 //! Mac needs one that comes back after a reboot on its own.
 //!
@@ -81,21 +82,22 @@ impl Service {
     /// unloaded by hand) is loaded, which starts it.
     pub async fn start(&self) -> Result<(), String> {
         let domain = domain();
-        if launchctl(&["kickstart", &format!("{domain}/{LABEL}")])
-            .await
-            .is_ok()
-        {
+        let service = format!("{domain}/{LABEL}");
+        if launchctl(&["kickstart", &service]).await.is_ok() {
             return Ok(());
         }
         let plist = self.plist.to_string_lossy();
-        launchctl(&["bootstrap", &domain, &plist])
-            .await
-            .map_err(|e| {
-                format!(
-                    "launchd didn't start Koda's server ({plist}): {e}. To work without it, \
-                     rerun with --no-daemon."
-                )
-            })
+        let Err(e) = launchctl(&["bootstrap", &domain, &plist]).await else {
+            return Ok(());
+        };
+        // Another koda may have loaded it since, which launchd refuses to do
+        // twice.
+        launchctl(&["kickstart", &service]).await.map_err(|_| {
+            format!(
+                "launchd didn't start Koda's server ({plist}): {e}. To work without it, rerun \
+                 with --no-daemon."
+            )
+        })
     }
 }
 

@@ -35,6 +35,10 @@ window, the server and a restart of the Mac.
   model is told. See
   [One version, and updates](./serve.md#one-version-and-updates).
 
+A server that [a service manager runs](./serve.md#koda-serve---managed)
+doesn't stop on its own, and after an update or a crash the service manager
+starts the next one.
+
 ## Sessions on the server
 
 A session is in one of three states, which every window can see:
