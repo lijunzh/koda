@@ -46,8 +46,9 @@ pub struct DiscoveredTool {
     pub original_name: String,
 }
 
-/// How long a server gets to stop as it disconnects, Codex's
-/// `PROCESS_GROUP_TERM_GRACE_PERIOD`.
+/// How long Koda waits for a stdio server to stop as it disconnects: the
+/// two seconds Codex gives one between `SIGTERM` and a kill
+/// (`PROCESS_GROUP_TERM_GRACE_PERIOD`).
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Client for a single MCP server.
@@ -625,13 +626,18 @@ impl McpClient {
     /// Disconnect from the MCP server.
     pub async fn disconnect(&mut self) {
         if let Some(mut service) = self.service.take() {
-            // rmcp's close follows the MCP spec's stdio shutdown: stdin
-            // closes and the server gets time to exit, then `SIGTERM`, then
-            // a kill. Waited for up to Codex's grace period; one that takes
-            // longer goes on in the background and is killed if Koda exits
-            // first.
-            if let Ok(None) = service.close_with_timeout(STOP_GRACE).await {
-                tracing::warn!(server = %self.name, "MCP server still stopping after {STOP_GRACE:?}");
+            // rmcp's close follows the MCP spec's stdio shutdown: the
+            // server's input closes, and it gets three seconds to exit
+            // before `SIGTERM`, then a kill. Dropping the service started the
+            // same in the background, unwaited. A stdio server is waited for,
+            // as Codex waits for one; one slower than that goes on stopping
+            // in the background. An HTTP session is let go, as in Codex.
+            if matches!(self.config.transport, McpTransport::Stdio { .. }) {
+                if let Ok(None) = service.close_with_timeout(STOP_GRACE).await {
+                    tracing::warn!(server = %self.name, "MCP server still stopping after {STOP_GRACE:?}");
+                }
+            } else {
+                drop(service);
             }
         }
         self.tools.clear();

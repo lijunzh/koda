@@ -61,12 +61,17 @@ pub fn has_credentials(server: &str, url: &str) -> bool {
     credentials_path(server, url).is_ok_and(|path| path.is_file())
 }
 
-/// Forget `server`'s tokens for `url`. Returns whether there were any.
+/// Forget `server`'s tokens for `url`, and any an earlier Koda stored under
+/// the name alone. Returns whether there were any.
 pub fn logout(server: &str, url: &str) -> Result<bool> {
     let path = credentials_path(server, url)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let (name, _hash) = stem.rsplit_once('-').unwrap_or((&stem, ""));
+    let old = path.with_file_name(format!("{name}.json"));
+    let removed_old = std::fs::remove_file(&old).is_ok();
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(removed_old),
         Err(e) => Err(e).with_context(|| format!("couldn't remove {}", path.display())),
     }
 }
@@ -312,6 +317,24 @@ mod tests {
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(file.starts_with("___evil_server-"), "{file}");
         assert!(path.parent().unwrap().ends_with("mcp_oauth"));
+    }
+
+    /// Signing out also forgets a sign-in an earlier Koda stored under the
+    /// server's name alone, whose refresh token still works.
+    #[test]
+    fn logout_forgets_a_sign_in_stored_by_name_alone() {
+        let home = tempfile::tempdir().unwrap();
+        koda_config::runtime_env::set("XDG_CONFIG_HOME", home.path().to_string_lossy());
+        let url = "https://docs.test/mcp";
+        let current = credentials_path("my-docs", url).unwrap();
+        let old = current.with_file_name("my-docs.json");
+        write_private(&old, "{}").unwrap();
+        assert!(logout("my-docs", url).unwrap(), "nothing said removed");
+        assert!(!old.exists(), "the old sign-in stayed");
+        write_private(&current, "{}").unwrap();
+        assert!(logout("my-docs", url).unwrap());
+        assert!(!current.exists());
+        assert!(!logout("my-docs", url).unwrap());
     }
 
     /// A sign-in is the server's at its address, as Codex keys it: a name
