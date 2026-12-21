@@ -554,6 +554,95 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
     .await;
 }
 
+/// A sub-agent's session has an input box of its own, as Codex keeps each
+/// agent's thread view: it starts as `[tui] vim_mode_default` says, `/vim`
+/// there leaves the main session's as it was, and going back to the agent
+/// gives its box back as it was left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_sub_agents_session_has_its_own_vim_mode() {
+    use koda_client::protocol::methods::SessionList;
+    use koda_client::protocol::session::SessionListParams;
+    let server = model_with_a_sub_agent(
+        vec![delegate(
+            json!({"agent_name": "explore", "prompt": "look around"}),
+        )],
+        vec![sub_agent_call("sub_wait", "Bash", wait_for_go())],
+    )
+    .await;
+    let mut tui = TestTui::start_with(
+        server,
+        tempfile::tempdir().unwrap(),
+        "[tui]\nvim_mode_default = true\n",
+    )
+    .await;
+    let main = tui.ctx.session.id.clone();
+    start_turn(&tui.ctx, "first prompt").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let agent = loop {
+        let listed = tui
+            .ctx
+            .client
+            .request::<SessionList>(SessionListParams {
+                parent_session_id: Some(main.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if let Some(child) = listed.data.first() {
+            break child.id.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "no sub-agent session");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let target = || crate::child_activity::PanelTarget::Agent {
+        name: "explore".to_string(),
+        session: Some(agent.clone()),
+        id: None,
+    };
+    // The main session's box with vim off, as `/vim` leaves it.
+    tui.ctx.textarea.set_vim_enabled(false);
+    tui.ctx.enter_agent(target(), None).await;
+    assert!(tui.ctx.in_agent_view());
+    assert!(
+        tui.ctx.textarea.is_vim_enabled(),
+        "the agent's box starts as the config says"
+    );
+    // Off in the agent's box, as `/vim` there turns it.
+    tui.ctx.textarea.set_vim_enabled(false);
+    let left = tui
+        .ctx
+        .leave_side_for_reconnect()
+        .expect("it left the view");
+    tui.ctx.back_in_main_after_reconnect(left).await;
+    assert!(
+        !tui.ctx.textarea.is_vim_enabled(),
+        "the main session's box as it was"
+    );
+    tui.ctx.textarea.set_vim_enabled(true);
+    tui.ctx.enter_agent(target(), None).await;
+    assert!(
+        !tui.ctx.textarea.is_vim_enabled(),
+        "the agent's box as it was left"
+    );
+    let left = tui
+        .ctx
+        .leave_side_for_reconnect()
+        .expect("it left the view");
+    tui.ctx.back_in_main_after_reconnect(left).await;
+    assert!(
+        tui.ctx.textarea.is_vim_enabled(),
+        "the main session's box as it was"
+    );
+
+    tui.run(async |driver: Driver| {
+        go(&driver);
+        driver.wait_for_screen("All done.").await;
+        driver
+    })
+    .await;
+}
+
 /// `x` on a running sub-agent's row stops it alone, as Claude Code's
 /// panel does: the turn that called it goes on, told it was stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -514,8 +514,9 @@ own, which starts as `[tui] vim_mode_default` says (off unless it is
 `true`, and then on, in Insert mode; see
 [Configuration](./configuration.md)). Another session (`/new`,
 `/resume`, `/fork`), a side conversation and a sub-agent's session start
-that way, the main session's box is as you left it on the way back from
-the last two, and a reconnect starts it afresh.
+that way; the main session's box is as you left it on the way back from
+the last two, and a sub-agent's is when you go back to it. A reconnect,
+and a session archived elsewhere and opened again, start it afresh.
 
 See also: [Keybindings → Vim mode](./keybindings.md#vim-mode).
 

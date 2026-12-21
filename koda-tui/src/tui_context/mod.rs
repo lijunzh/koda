@@ -61,6 +61,10 @@ pub(crate) struct TuiContext {
     /// session's composer anew, so another session's starts as
     /// `[tui] vim_mode_default` says ([`Self::input_box_for`]).
     pub(crate) input_session: String,
+    /// The input boxes of the sub-agents' sessions shown this run, by the
+    /// session: going back to one gives its box back, as Codex keeps each
+    /// agent's thread view.
+    pub(crate) agent_vim: std::collections::HashMap<String, crate::composer::textarea::VimState>,
     pub renderer: TuiRenderer,
     pub scroll_buffer: ScrollBuffer,
     pub crossterm_events: crate::tui_types::Events,
@@ -914,6 +918,7 @@ impl TuiContext {
             agent_from_turn: None,
             leave_side_requested: false,
             input_session: session.id.clone(),
+            agent_vim: Default::default(),
             session,
             client,
             held,

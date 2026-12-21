@@ -1782,10 +1782,11 @@ async fn vim_mode_default_starts_each_session_in_vim() {
 }
 
 /// The session the TUI is in, archived elsewhere and opened again by the
-/// next prompt, keeps its input box as it was: it is the same session.
+/// next prompt, starts its input box as the config says, as Codex builds
+/// the composer of a thread it resumes after an unarchive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn vim_mode_holds_when_an_archived_session_opens_again() {
+async fn vim_mode_starts_afresh_when_an_archived_session_opens_again() {
     use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
     use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
     let server = koda_test_utils::openai::model(vec![text("All done."), text("Again.")]).await;
@@ -1813,8 +1814,7 @@ async fn vim_mode_holds_when_an_archived_session_opens_again() {
             .await
             .unwrap();
         driver.submit_and_finish("carry on", "Again.").await;
-        let screen = driver.screen();
-        assert!(!screen.contains("VIM:"), "{screen}");
+        driver.wait_for_screen("VIM:Insert").await;
         driver
     })
     .await;

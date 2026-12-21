@@ -400,9 +400,19 @@ impl TuiContext {
     /// the main session's records point at, so nothing is deleted.
     pub(super) fn step_out_of_side(&mut self) -> Option<(SideState, Option<String>)> {
         let mut side = self.side.take()?;
+        if side.agent.is_some() {
+            self.agent_vim
+                .insert(self.session.id.clone(), self.textarea.vim_state());
+        }
         self.session = side.main.clone();
         self.textarea.restore_vim_state(side.main_vim);
-        self.input_session = side.main.id.clone();
+        // An archived main session's box starts afresh as it opens again,
+        // as Codex builds the composer of a thread it resumes.
+        self.input_session = if side.main_archived {
+            String::new()
+        } else {
+            side.main.id.clone()
+        };
         let fork = side.fork.take();
         Some((side, fork))
     }

@@ -309,6 +309,9 @@ impl TuiContext {
             {
                 self.host_session.clear();
                 self.archived_in = self.session.id.clone();
+                // Opened again, its input box starts afresh, as Codex
+                // builds the composer of a thread it resumes.
+                self.input_session.clear();
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(
