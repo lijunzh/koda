@@ -781,20 +781,24 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
     while let Some(start) = next_url(rest) {
         let (before, url) = rest.split_at(start);
         out.push_str(before);
-        // Up to the next URL, blank or quote; with a query, to the next blank
-        // or double quote: it may hold a `,`, a `)`, a backtick, an angle
-        // bracket or a URL, and is left out whole.
+        // Up to the next URL, blank, quote, backtick or angle bracket; with a
+        // query, to the next blank or double quote: it may hold a `,`, a `)`,
+        // a backtick, an angle bracket or a URL, and is left out whole.
         let (_, past_scheme) = url.split_at(url.find("://").map_or(0, |at| at + 3));
         let scheme = url.len() - past_scheme.len();
         let next = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
         let (alone, _) = url.split_at(next);
         let closes = |c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>');
-        let end = match alone.find(|c: char| closes(c) || matches!(c, '?' | '#')) {
-            Some(query) => {
+        let stop = alone
+            .char_indices()
+            .find(|&(_, c)| closes(c) || matches!(c, '?' | '#'));
+        let end = match stop {
+            Some((query, '?' | '#')) => {
                 let (_, from_query) = url.split_at(query);
                 let ends = |c: char| c.is_whitespace() || c == '"';
                 query + from_query.find(ends).unwrap_or(from_query.len())
             }
+            Some((closed, _)) => closed,
             None => next,
         };
         let (url, after) = url.split_at(end);
@@ -984,6 +988,20 @@ mod tests {
         );
         let other = "404 for https://api.example/search?q=rust&page=2; see https://y.example/#a";
         assert_eq!(cut(other), other);
+        // Another address closed by a backtick or angle bracket ends there:
+        // the server's own after it is still cut.
+        for (text, clean) in [
+            (
+                "<https://other.example/x>https://x.example/mcp?apiKey=SECRET",
+                "<https://other.example/x>https://x.example/mcp",
+            ),
+            (
+                "`https://other.example/x`https://x.example/mcp?apiKey=SECRET",
+                "`https://other.example/x`https://x.example/mcp",
+            ),
+        ] {
+            assert_eq!(cut(text), clean, "{text}");
+        }
     }
 
     /// The model is told what is wrong with a server, not only that it isn't
