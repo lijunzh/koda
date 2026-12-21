@@ -779,7 +779,7 @@ async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
         driver.wait_for_screen("AUTO").await;
         let screen = driver.screen();
         assert_eq!(
-            screen.matches("didn't reach Koda's server").count(),
+            screen.matches("didn't confirm the mode").count(),
             1,
             "{screen}"
         );

@@ -122,11 +122,7 @@ impl TuiContext {
     /// The TUI's mode, from Shift+Tab or a command; the host applies it,
     /// after the running turn if there is one, and reports it.
     pub(crate) async fn send_mode(&mut self) {
-        let sent = self.request_settings(None, Some(self.mode)).await;
-        if sent.is_ok() {
-            self.confirmed_mode = self.mode;
-        }
-        if let Err(e) = sent {
+        if let Err(e) = self.request_settings(None, Some(self.mode)).await {
             crate::tui_output::warn_msg(
                 &mut self.scroll_buffer,
                 format!("The mode didn't reach Koda's host: {e:#}"),
@@ -143,7 +139,6 @@ impl TuiContext {
         let was = std::mem::replace(&mut self.mode, mode);
         self.request_settings(None, Some(mode))
             .await
-            .inspect(|()| self.confirmed_mode = mode)
             .inspect_err(|_| self.mode = was)
     }
 

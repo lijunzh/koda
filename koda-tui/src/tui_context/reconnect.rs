@@ -214,17 +214,17 @@ impl TuiContext {
         started: &SessionResumeResponse,
     ) -> Option<String> {
         if let Some(settings) = started.session.settings.clone() {
-            // A switch made here that the server never confirmed and doesn't
-            // have: said, as Codex says an unconfirmed permission change, and
-            // the prompt waits. Another window's switch, or one the server
-            // queued for a running turn and applied, is taken without a word.
+            // A switch made here that the server never applied and doesn't
+            // have: said in Codex's words for an unconfirmed permission
+            // change, and the prompt waits. Another window's switch is taken
+            // without a word.
             if self.mode != settings.mode && self.mode != self.confirmed_mode {
                 self.mode_dropped = true;
                 warn_msg(
                     &mut self.scroll_buffer,
                     format!(
-                        "The mode you switched to didn't reach Koda's server, which runs this \
-                         session in {}. Check the mode before sending.",
+                        "Koda's server didn't confirm the mode you switched to; it runs this session \
+                         in {}. Check the mode before sending.",
                         crate::mode::label(settings.mode).to_uppercase()
                     ),
                 );
