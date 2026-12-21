@@ -170,7 +170,8 @@ version of the one at your socket, but starts one if none answers.
   saved with `/key` works everywhere; a key that exists only in one shell's
   environment reaches the server only if that shell started it. To give a
   running server a new environment, `koda serve --stop`, then run `koda` from
-  that shell.
+  that shell; one that's [always on](#always-on) gets its environment when you
+  install it.
 - **Config changes:** `-c` values, and flags that set one (`--mode`,
   `--reasoning-effort`, `--agent`, …), can't change the running server's
   config, so a `koda` given one runs in its own process instead. Changes saved

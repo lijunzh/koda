@@ -451,8 +451,8 @@ where a LaunchAgent serves Koda's socket they have launchd start it, and
 after an update they wait for it. The server still makes way when a newer
 client asks, where Codex's clients only show a notice, because Koda's client
 and server run one version. A client changes nothing when the service's own
-`koda` is the older one, since stopping the server would only bring the
-older version back.
+`koda` is another version than its own, since stopping the server would only
+bring back one the client can't use.
 
 ### Extensibility: Thin Core + First-Party Libraries (P1, P2)
 

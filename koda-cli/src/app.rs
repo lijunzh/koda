@@ -1521,8 +1521,12 @@ fn listen_at(args: &ServeArgs, home: &Path) -> Result<Listen, String> {
 fn serve_refusal(args: &ServeArgs, session: &SessionFlags, prompt: bool) -> Option<String> {
     match listen_at(args, Path::new("")) {
         Err(error) => return Some(error),
-        Ok(Listen::Stdio) if args.start || args.install => {
-            let flag = if args.start { "--start" } else { "--install" };
+        Ok(Listen::Stdio) if args.start || args.install || args.managed => {
+            let flag = match (args.start, args.install) {
+                (true, _) => "--start",
+                (_, true) => "--install",
+                _ => "--managed",
+            };
             return Some(format!(
                 "koda serve {flag} is for the shared server on a socket, not stdio"
             ));
@@ -1725,7 +1729,7 @@ fn tui_backend(
 async fn stop_server(socket: &Path) -> Result<(), String> {
     // Which process listens there, before it is asked to go.
     let server = koda_client::ensure::server_pid(socket).await;
-    let answered_by_service = koda_client::launchd::Service::at(socket).await.is_some();
+    let is_service = koda_client::launchd::Service::at(socket).await.is_some();
     let client = koda_client::InProcessClient::connect(
         socket,
         std::env::current_dir().unwrap_or_default(),
@@ -1758,10 +1762,11 @@ async fn stop_server(socket: &Path) -> Result<(), String> {
         ));
     }
     eprintln!("Stopped koda serve at {}", socket.display());
-    if answered_by_service {
+    if is_service {
         eprintln!(
-            "It is a service: it starts again at login, or when a koda needs it. To remove it: \
-             koda serve --uninstall"
+            "Koda's server is installed as a service: it starts again at login or when a koda \
+             needs it, and now if it was waiting for this one to stop. To remove it: koda serve \
+             --uninstall"
         );
     }
     Ok(())

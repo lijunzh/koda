@@ -993,6 +993,19 @@ struct FakeLaunchd {
     root: tempfile::TempDir,
 }
 
+/// A managed server has no idle exit: one a failed test leaves would stay.
+#[cfg(target_os = "macos")]
+impl Drop for FakeLaunchd {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(self.path("pid")) {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.trim())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl FakeLaunchd {
     fn new(program: &str) -> Self {
@@ -1066,6 +1079,13 @@ echo $! > "{root}/pid""#,
         asked.lines().map(str::to_string).collect()
     }
 
+    /// Check what launchctl was asked first; a server slow to answer is
+    /// asked for again.
+    fn asked_first(&self, first: &[&str]) {
+        let asked = self.asked();
+        assert_eq!(asked.get(..first.len()).unwrap_or(&asked), first);
+    }
+
     /// `koda serve` with `flag`, and this launchd.
     async fn koda_serve(&self, flag: &str) -> std::process::Output {
         let path = std::env::var("PATH").unwrap_or_default();
@@ -1123,14 +1143,14 @@ async fn serve_start_has_launchd_start_its_service() {
     let (code, answer) = launchd.start().await;
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(answer["status"], "started", "{answer}");
-    assert_eq!(launchd.asked(), ["kickstart", "bootstrap"]);
+    launchd.asked_first(&["kickstart", "bootstrap"]);
     managed().await;
 
     std::fs::remove_file(launchd.path("loaded")).unwrap();
     std::fs::write(launchd.path("raced"), "").unwrap();
     let (code, answer) = launchd.start().await;
     assert_eq!(code, Some(0), "{answer}");
-    assert_eq!(launchd.asked(), ["kickstart", "bootstrap", "kickstart"]);
+    launchd.asked_first(&["kickstart", "bootstrap", "kickstart"]);
     managed().await;
 
     let older = old_server(
@@ -1143,7 +1163,7 @@ async fn serve_start_has_launchd_start_its_service() {
     assert_eq!(code, Some(0), "{answer}");
     assert_eq!(answer["status"], "restarted", "{answer}");
     older.await.unwrap();
-    assert_eq!(launchd.asked(), ["kickstart"]);
+    launchd.asked_first(&["kickstart"]);
     managed().await;
 }
 
@@ -1350,9 +1370,12 @@ fn serve_start_refuses_what_wouldnt_reach_the_server() {
             .output()
             .unwrap()
     };
-    let stdio = koda(&["--start", "--listen", "stdio://"]);
-    assert_eq!(stdio.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&stdio.stderr).contains("not stdio"));
+    for flag in ["--start", "--install", "--managed"] {
+        let stdio = koda(&[flag, "--listen", "stdio://"]);
+        assert_eq!(stdio.status.code(), Some(2), "{flag}");
+        let said = String::from_utf8_lossy(&stdio.stderr);
+        assert!(said.contains(flag) && said.contains("not stdio"), "{said}");
+    }
     for flag in ["--start", "--install"] {
         let overrides = koda(&[flag, "-c", "model=x"]);
         assert_eq!(overrides.status.code(), Some(2), "{flag}");

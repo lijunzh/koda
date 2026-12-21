@@ -861,14 +861,15 @@ socket (or the one `--listen` names), then prints one JSON object and exits:
 | `status` | Exit | Meaning |
 |---|---|---|
 | `alreadyRunning` | 0 | A server of this version was running |
-| `started` | 0 | None answered, so one was started; it stops after ten minutes with no client and no work |
+| `started` | 0 | None answered, so one was started; it stops after ten minutes with no client and no work, unless launchd runs it |
 | `restarted` | 0 | An older one was replaced |
 | `busy` | 1 | An older one has `working` sessions (a turn, a waiting request, or background agents or commands running), and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. `draining: true` means it already waits for them, so only `wait` is left |
 | `newerServer` | 1 | Koda was updated since this `koda` was installed: start the updated one |
 | `failed` | 1 | It couldn't be reached or started |
 
 Every answer has `socketPath` and `cliVersion`, `serverVersion` when a server
-answered, and `message` to show a person when it isn't ready. With
+answered (with `newerServer`, it can be the version launchd would start), and
+`message` to show a person when it isn't ready. With
 `--running-turns wait` it returns once that work has finished (background
 work gets `shutdown_grace_secs`, a minute by default) and the new server is
 up, which can take as long as the turns do. A server it starts has 30
@@ -889,6 +890,12 @@ client that had it started.
 
 No client owns the server: closing one stops nothing, and the last one to go
 leaves it to its idle exit.
+
+**What stays the same across versions** is only what two versions need to
+speak to each other for this: `initialize` and the `serverInfo.version` in
+its answer, `serve/stop` with its fields and answer, and `serve/updating`.
+Anything else in the protocol may change in any release, with the client
+and server changing together.
 
 ### `koda serve --managed`
 
@@ -924,12 +931,6 @@ LaunchAgent and loads it.
 
 A managed server that finds another `koda serve` at its socket waits for it
 to go, then exits with 75, so that the version installed by then starts.
-
-**What stays the same across versions** is only what two versions need to
-speak to each other for this: `initialize` and the `serverInfo.version` in
-its answer, `serve/stop` with its fields and answer, and `serve/updating`.
-Anything else in the protocol may change in any release, with the client
-and server changing together.
 
 ## The TUI on the shared server
 

@@ -348,7 +348,7 @@ async fn serve_on(
             .max(Duration::from_millis(10)),
     );
     let mut idle_since: Option<std::time::Instant> = None;
-    let ended = loop {
+    let mut ended = loop {
         // In this order: a stop, then a client connecting or leaving, and
         // the idle check last, so a client that connects as the idle limit
         // passes is served, not shut out.
@@ -393,7 +393,16 @@ async fn serve_on(
         }
     };
 
-    shutdown(&router, launched.host, handle, pump, connections).await;
+    // A signal that comes while it closes for an update is for good, too.
+    let mut closing = std::pin::pin!(shutdown(&router, launched.host, handle, pump, connections));
+    tokio::select! {
+        biased;
+        () = &mut closing => {}
+        () = &mut stop, if ended == Ended::ForUpdate => {
+            ended = Ended::Stopped;
+            closing.await;
+        }
+    }
     let _ = std::fs::remove_file(&socket);
     Ok(ended)
 }

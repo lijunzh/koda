@@ -25,6 +25,9 @@ pub const LABEL: &str = "io.github.lijunzh.koda.serve";
 /// as a client replacing one waits for its running turns to end.
 const EXIT_SECS: u64 = 60;
 
+/// How long `launchctl`, `plutil` and `koda --version` have to answer.
+const COMMAND_WAIT: Duration = Duration::from_secs(30);
+
 /// Koda's server as launchd runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
@@ -65,10 +68,7 @@ impl Service {
                 self.plist.display()
             )
         };
-        let out = tokio::process::Command::new(&self.program)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
+        let out = run(tokio::process::Command::new(&self.program).arg("--version"))
             .await
             .map_err(|e| failed(e.to_string()))?;
         // `koda 0.9.5`
@@ -91,10 +91,17 @@ impl Service {
             return Ok(());
         };
         // Another koda may have loaded it since, which launchd refuses to do
-        // twice.
-        launchctl(&["kickstart", &target()])
-            .await
-            .map_err(|_| format!("{e}. To work without it, rerun with --no-daemon."))
+        // twice; and when it was loaded all along, that refusal isn't why it
+        // didn't start.
+        let Err(why) = launchctl(&["kickstart", &target()]).await else {
+            return Ok(());
+        };
+        let e = if loaded().await {
+            not_started(&self.plist, &why)
+        } else {
+            e
+        };
+        Err(format!("{e}. To work without it, rerun with --no-daemon."))
     }
 }
 
@@ -226,49 +233,62 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
 
 /// The property list at `plist`, as JSON.
 async fn read(plist: &Path) -> Option<serde_json::Value> {
-    let read = tokio::process::Command::new("/usr/bin/plutil")
+    let mut plutil = tokio::process::Command::new("/usr/bin/plutil");
+    plutil
         .args(["-convert", "json", "-o", "-", "--"])
-        .arg(plist)
-        .output()
-        .await
-        .ok()?;
+        .arg(plist);
+    let read = run(&mut plutil).await.ok()?;
     serde_json::from_slice(&read.stdout).ok()
 }
 
-/// Write `job` as the property list at `plist`.
+/// Run a command that answers at once, giving up on one that doesn't.
+async fn run(command: &mut tokio::process::Command) -> std::io::Result<std::process::Output> {
+    let output = command.stdin(Stdio::null()).kill_on_drop(true).output();
+    tokio::time::timeout(COMMAND_WAIT, output)
+        .await
+        .map_err(|_| {
+            let secs = COMMAND_WAIT.as_secs();
+            std::io::Error::other(format!("it didn't answer within {secs} s"))
+        })?
+}
+
+/// Write `job` as the property list at `plist`, whole or not at all.
 async fn write(plist: &Path, job: &serde_json::Value) -> Result<(), String> {
     let failed = |e: String| format!("couldn't write {}: {e}", plist.display());
-    if let Some(folder) = plist.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
+    let folder = plist.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
+    let new = plist.with_extension("new");
+    let written = async {
+        std::fs::write(&new, job.to_string()).map_err(|e| e.to_string())?;
+        let mut plutil = tokio::process::Command::new("/usr/bin/plutil");
+        plutil.args(["-convert", "xml1", "--"]).arg(&new);
+        let converted = run(&mut plutil).await.map_err(|e| e.to_string())?;
+        if !converted.status.success() {
+            return Err(String::from_utf8_lossy(&converted.stdout)
+                .trim()
+                .to_string());
+        }
+        std::fs::rename(&new, plist).map_err(|e| e.to_string())
     }
-    std::fs::write(plist, job.to_string()).map_err(|e| failed(e.to_string()))?;
-    let converted = tokio::process::Command::new("/usr/bin/plutil")
-        .args(["-convert", "xml1", "--"])
-        .arg(plist)
-        .output()
-        .await
-        .map_err(|e| failed(e.to_string()))?;
-    if converted.status.success() {
-        return Ok(());
+    .await;
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
     }
-    let _ = std::fs::remove_file(plist);
-    Err(failed(
-        String::from_utf8_lossy(&converted.stdout)
-            .trim()
-            .to_string(),
-    ))
+    written.map_err(failed)
 }
 
 /// Load the service at `plist`, which starts it.
 async fn load(plist: &Path) -> Result<(), String> {
     launchctl(&["bootstrap", &domain(), &plist.to_string_lossy()])
         .await
-        .map_err(|e| {
-            format!(
-                "launchd didn't start Koda's server ({}): {e}",
-                plist.display()
-            )
-        })
+        .map_err(|e| not_started(plist, &e))
+}
+
+fn not_started(plist: &Path, why: &str) -> String {
+    format!(
+        "launchd didn't start Koda's server ({}): {why}",
+        plist.display()
+    )
 }
 
 /// Whether launchd has the service loaded, running or not.
@@ -305,10 +325,7 @@ fn target() -> String {
 
 /// Run `launchctl` with `args`: what it said, when it failed.
 async fn launchctl(args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new("launchctl")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+    let out = run(tokio::process::Command::new("launchctl").args(args))
         .await
         .map_err(|e| format!("couldn't run launchctl: {e}"))?;
     if out.status.success() {
