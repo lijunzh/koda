@@ -46,6 +46,10 @@ pub struct DiscoveredTool {
     pub original_name: String,
 }
 
+/// How long a server gets to stop as it disconnects, Codex's
+/// `PROCESS_GROUP_TERM_GRACE_PERIOD`.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Client for a single MCP server.
 pub struct McpClient {
     /// Server name (user-assigned, e.g. "playwright").
@@ -454,14 +458,19 @@ impl McpClient {
         };
         let service = service.map_err(|e| {
             let e = anyhow::Error::new(e).context("MCP HTTP handshake failed");
-            self.explain_auth_failure(e, bearer_token.is_some())
+            self.explain_auth_failure(e, url, bearer_token.is_some())
         })?;
         self.finish_handshake(service).await
     }
 
     /// A handshake refused for want of a sign-in says how to sign in, as
     /// Codex marks such a server "not logged in".
-    fn explain_auth_failure(&self, error: anyhow::Error, has_token: bool) -> anyhow::Error {
+    fn explain_auth_failure(
+        &self,
+        error: anyhow::Error,
+        url: &str,
+        has_token: bool,
+    ) -> anyhow::Error {
         let text = format!("{error:#}");
         let refused = text.contains("401")
             || text.contains("Unauthorized")
@@ -471,7 +480,7 @@ impl McpClient {
             return error;
         }
         let name = &self.name;
-        let how = if crate::oauth::has_credentials(name) {
+        let how = if crate::oauth::has_credentials(name, url) {
             format!("its sign-in has expired or was revoked: run `koda mcp login {name}`")
         } else {
             format!("it needs a sign-in: run `koda mcp login {name}`")
@@ -615,9 +624,15 @@ impl McpClient {
 
     /// Disconnect from the MCP server.
     pub async fn disconnect(&mut self) {
-        if let Some(service) = self.service.take() {
-            // RunningService is dropped, which cleans up the child process.
-            drop(service);
+        if let Some(mut service) = self.service.take() {
+            // rmcp's close follows the MCP spec's stdio shutdown: stdin
+            // closes and the server gets time to exit, then `SIGTERM`, then
+            // a kill. Waited for up to Codex's grace period; one that takes
+            // longer goes on in the background and is killed if Koda exits
+            // first.
+            if let Ok(None) = service.close_with_timeout(STOP_GRACE).await {
+                tracing::warn!(server = %self.name, "MCP server still stopping after {STOP_GRACE:?}");
+            }
         }
         self.tools.clear();
         self.status = McpClientStatus::Disconnected;

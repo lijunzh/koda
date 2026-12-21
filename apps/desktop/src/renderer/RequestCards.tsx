@@ -3,7 +3,7 @@
 // TUI's (y, s, n, f, esc), as buttons.
 import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
 import { DiffText } from './Markdown';
-import { formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
+import { elicitationEscape, formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
 
 interface Props {
   requests: Pending[];
@@ -298,7 +298,7 @@ function Elicitation({
 }) {
   const fields = params.url ? [] : formFields(params.requestedSchema);
   const [values, setValues] = useState<Record<string, string | boolean>>({});
-  useEscape(() => void send({ action: 'cancel' }));
+  useEscape(() => void send(elicitationEscape(params)));
   let host = '';
   try {
     host = params.url ? new URL(params.url).host : '';

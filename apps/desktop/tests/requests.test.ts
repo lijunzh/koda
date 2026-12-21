@@ -1,7 +1,7 @@
 // What the server waits on the user for, and the answers the main process lets through.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { formContent, formFields, forSession, networkAnswers, sessionGrant, withRequests, without } from '../src/renderer/requests';
+import { elicitationEscape, formContent, formFields, forSession, networkAnswers, sessionGrant, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -151,5 +151,12 @@ describe('answers', () => {
     expect(answerRefusal(elicit, { action: 'accept', content: { a: 1 } })).toBeNull();
     expect(answerRefusal(elicit, { action: 'accept', content: 'x' })).not.toBeNull();
     expect(answerRefusal({ method: 'something/else', params: {} }, {})).not.toBeNull();
+  });
+});
+
+describe('Esc at an MCP server\'s request', () => {
+  it('declines a page and cancels a form, as Codex and the TUI do', () => {
+    expect(elicitationEscape({ url: 'https://auth.example.com/connect' })).toEqual({ action: 'decline' });
+    expect(elicitationEscape({ url: null })).toEqual({ action: 'cancel' });
   });
 });

@@ -761,8 +761,7 @@ impl Host {
                 return;
             }
             ClientRequest::McpServerOauthLogout { params, .. } => {
-                let removed = koda_core::mcp::oauth::logout(&params.name)
-                    .map_err(|e| internal(format!("{e:#}")));
+                let removed = crate::mcp::oauth_logout(&self.context.config_file, &params.name);
                 let _ = reply.send(removed.and_then(|removed| {
                     to_json(koda_protocol::mcp::McpServerOauthLogoutResponse { removed })
                 }));

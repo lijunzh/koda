@@ -3057,7 +3057,7 @@
         },
         {
           "const": "cancel",
-          "description": "Dismissed it; the operation stops.",
+          "description": "Dismissed it without an answer, as Esc closes a form; the server\ndecides what its tool does then, and the turn goes on.",
           "type": "string"
         }
       ]

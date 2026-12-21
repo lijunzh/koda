@@ -9,9 +9,11 @@
 //!
 //! - **The callback:** a one-shot listener on `127.0.0.1`, on a port the OS
 //!   picks, for the browser's redirect.
-//! - **Where tokens live:** one file per server,
-//!   `~/.config/koda/mcp_oauth/<server>.json`, readable by the user only,
-//!   as Codex falls back to `~/.codex/.credentials.json` without a keyring.
+//! - **Where tokens live:** one file per server and address,
+//!   `~/.config/koda/mcp_oauth/<server>-<hash>.json`, readable by the user
+//!   only, as Codex falls back to `~/.codex/.credentials.json` without a
+//!   keyring and keys each server's entry by its name and a hash of its
+//!   address: a name used again for another address has no sign-in there.
 //!   Koda's API keys live in the same folder (`db/koda.db`).
 //! - **Connecting:** a server with stored tokens and no bearer token is
 //!   reached through rmcp's `AuthClient`, which adds the token to each
@@ -33,8 +35,9 @@ use crate::manager::{address_only, scrubbed};
 /// How long the browser has to come back.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The file that holds `server`'s tokens.
-pub fn credentials_path(server: &str) -> Result<PathBuf> {
+/// The file that holds `server`'s tokens for address `url`.
+pub fn credentials_path(server: &str, url: &str) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
     let name: String = server
         .chars()
         .map(|c| {
@@ -45,19 +48,22 @@ pub fn credentials_path(server: &str) -> Result<PathBuf> {
             }
         })
         .collect();
+    // Codex's key: the first 16 hex digits of the address's SHA-256.
+    let digest = Sha256::digest(url.as_bytes());
+    let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
     Ok(koda_config::config_dir()?
         .join("mcp_oauth")
-        .join(format!("{name}.json")))
+        .join(format!("{name}-{hash}.json")))
 }
 
-/// Whether Koda holds tokens for `server`.
-pub fn has_credentials(server: &str) -> bool {
-    credentials_path(server).is_ok_and(|path| path.is_file())
+/// Whether Koda holds tokens for `server` at `url`.
+pub fn has_credentials(server: &str, url: &str) -> bool {
+    credentials_path(server, url).is_ok_and(|path| path.is_file())
 }
 
-/// Forget `server`'s tokens. Returns whether there were any.
-pub fn logout(server: &str) -> Result<bool> {
-    let path = credentials_path(server)?;
+/// Forget `server`'s tokens for `url`. Returns whether there were any.
+pub fn logout(server: &str, url: &str) -> Result<bool> {
+    let path = credentials_path(server, url)?;
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -71,9 +77,9 @@ struct FileStore {
 }
 
 impl FileStore {
-    fn new(server: &str) -> Result<Self> {
+    fn new(server: &str, url: &str) -> Result<Self> {
         Ok(Self {
-            path: credentials_path(server)?,
+            path: credentials_path(server, url)?,
         })
     }
 }
@@ -178,7 +184,7 @@ async fn start_login(server: &str, url: &str, scopes: &[String]) -> Result<Login
     let mut manager = AuthorizationManager::new(url)
         .await
         .with_context(|| format!("couldn't reach {} to sign in", address_only(url)))?;
-    manager.set_credential_store(FileStore::new(server)?);
+    manager.set_credential_store(FileStore::new(server, url)?);
     let mut state = OAuthState::Unauthorized(manager);
     state
         .start_authorization(
@@ -283,13 +289,13 @@ pub(crate) async fn authorized_client(
     url: &str,
     http: reqwest::Client,
 ) -> Result<Option<AuthClient<reqwest::Client>>> {
-    if !has_credentials(server) {
+    if !has_credentials(server, url) {
         return Ok(None);
     }
     let mut manager = AuthorizationManager::new(url)
         .await
         .map_err(|e| anyhow!("{e}"))?;
-    manager.set_credential_store(FileStore::new(server)?);
+    manager.set_credential_store(FileStore::new(server, url)?);
     let found = manager.initialize_from_store().await.map_err(|e| {
         anyhow!("{server}'s stored sign-in can't be used ({e}); run `koda mcp login {server}`")
     })?;
@@ -302,9 +308,19 @@ mod tests {
 
     #[test]
     fn a_server_name_becomes_a_safe_file_name() {
-        let path = credentials_path("../evil server").unwrap();
-        assert_eq!(path.file_name().unwrap(), "___evil_server.json");
+        let path = credentials_path("../evil server", "https://x.test/mcp").unwrap();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(file.starts_with("___evil_server-"), "{file}");
         assert!(path.parent().unwrap().ends_with("mcp_oauth"));
+    }
+
+    /// A sign-in is the server's at its address, as Codex keys it: a name
+    /// used again for another address doesn't send the old token there.
+    #[test]
+    fn a_sign_in_belongs_to_its_servers_address() {
+        let at = |url| credentials_path("docs", url).unwrap();
+        assert_eq!(at("https://a.test/mcp"), at("https://a.test/mcp"));
+        assert_ne!(at("https://a.test/mcp"), at("https://b.test/mcp"));
     }
 
     #[cfg(unix)]
