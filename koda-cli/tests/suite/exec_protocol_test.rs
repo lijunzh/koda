@@ -1627,7 +1627,12 @@ async fn a_run_waits_for_a_background_command_whose_output_outlives_it() {
             "a",
             "Bash",
             json!({
-                "command": "until [ -e go ]; do sleep 0.05; done; sleep 0.3; set -m; sleep 2 & echo built",
+                // bash, whose `set -m` gives the job its own group without a
+                // terminal; dash's turns job control off. On Linux the
+                // sandbox counts the command running until the job ends too,
+                // so this shows the window on macOS; the registry's own test
+                // covers both.
+                "command": "until [ -e go ]; do sleep 0.05; done; sleep 0.3; bash -c 'set -m; sleep 2 & echo built'",
                 "background": true,
             }),
         ),
