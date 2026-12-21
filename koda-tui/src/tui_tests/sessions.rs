@@ -724,7 +724,7 @@ async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
 
 /// Reconnected, the TUI shows the mode the session runs in on the server: a
 /// switch made while the connection was down never reached it, and is
-/// dropped, as Codex's TUI drops it. The test TUI's host runs in its
+/// dropped, as Codex's TUI drops it, saying so. The test TUI's host runs in its
 /// process, with nothing to reconnect to, so the test hands the TUI the
 /// server's answer to the resume a reconnect sends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -754,8 +754,20 @@ async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
     };
     assert_eq!(tui.ctx.resumed_after_reconnect(&started), None);
     assert_eq!(tui.ctx.mode, TrustMode::Auto);
+    // Said, and the prompt that reconnected waits, as Codex keeps it.
+    assert!(tui.ctx.mode_dropped, "the dropped switch went unsaid");
+    // In the mode the server has, nothing to say.
+    tui.ctx.mode_dropped = false;
+    assert_eq!(tui.ctx.resumed_after_reconnect(&started), None);
+    assert!(!tui.ctx.mode_dropped);
     tui.run(async |driver: Driver| {
         driver.wait_for_screen("AUTO").await;
+        let screen = driver.screen();
+        assert_eq!(
+            screen.matches("didn't reach Koda's server").count(),
+            1,
+            "{screen}"
+        );
         driver.submit_and_finish("look", "All done.").await;
         let sent = driver.model_call(1).await;
         assert!(!sent.contains("Read-only session"), "{sent}");

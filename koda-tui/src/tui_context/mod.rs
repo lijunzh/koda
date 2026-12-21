@@ -173,6 +173,10 @@ pub(crate) struct TuiContext {
     /// The session in `archived_in` was asked for again: opened at once,
     /// not with the next prompt.
     pub(crate) reopen_archived: bool,
+    /// A mode switched while the connection was down was dropped on
+    /// reconnecting: the prompt that reconnected waits in the input box, as
+    /// Codex keeps it, for the user to check the mode first.
+    pub(crate) mode_dropped: bool,
     /// The side conversation the TUI is in (`/side`), with the main
     /// session it left.
     pub(crate) side: Option<side::SideState>,
@@ -852,6 +856,7 @@ impl TuiContext {
             mode_on_pick: None,
             resume_in: None,
             reopen_archived: false,
+            mode_dropped: false,
             side: None,
             archived: false,
             side_from_turn: None,
@@ -1139,7 +1144,8 @@ impl TuiContext {
                     )
                     .await?;
                 }
-                if self.offline || self.should_quit {
+                let dropped = std::mem::take(&mut self.mode_dropped);
+                if self.offline || self.should_quit || dropped {
                     self.textarea.set_text_clearing_elements(&raw);
                     if let Some((pastes, images)) = draft.take() {
                         self.pastes.list.extend(pastes);

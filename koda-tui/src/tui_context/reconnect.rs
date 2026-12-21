@@ -25,6 +25,7 @@ impl TuiContext {
     /// tries quits. Returns the session's turn still running on the server,
     /// for the caller to follow.
     pub(crate) async fn reconnect(&mut self) -> Option<String> {
+        self.mode_dropped = false;
         // The server stopped for a newer Koda, which this window can't use.
         if let Some(version) = self.updated_to.clone() {
             self.offline = true;
@@ -213,6 +214,20 @@ impl TuiContext {
         started: &SessionResumeResponse,
     ) -> Option<String> {
         if let Some(settings) = started.session.settings.clone() {
+            // A switch made here while the connection was down: said, as
+            // Codex says an unconfirmed permission change, and the prompt
+            // waits.
+            if settings.mode != self.mode {
+                self.mode_dropped = true;
+                warn_msg(
+                    &mut self.scroll_buffer,
+                    format!(
+                        "The mode you switched to while disconnected didn't reach Koda's \
+                         server, which runs this session in {}. Check the mode before sending.",
+                        crate::mode::label(settings.mode).to_uppercase()
+                    ),
+                );
+            }
             self.adopt(*settings);
         }
         let running = started

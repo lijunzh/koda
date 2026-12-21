@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`koda exec "/goal …"` in Plan says that a goal doesn't run there,** rather than wait forever, and a run in Plan no longer waits for the goal its session already has. It says so before anything opens, for a session's own Plan and for `mode = "plan"` in `config.toml` too, so no empty session or copy of a fork is left.
 - **Back from a side conversation, the main session is in its own mode.** It took the side conversation's: a mode switched there carried over, and one switched during the main session's turn, applied as that turn ended, or by another window meanwhile, was undone.
 - **`/fork` and `/side` take a mode you chose while the session was archived,** as opening it again takes it. The copy was in the mode the session had before.
-- **After a reconnect, the TUI shows the mode the session runs in on the server,** with its other settings. A mode switched while the connection was down never reached the server, and the TUI went on showing it; it is now dropped, as in Codex, even one chosen while the session was archived.
+- **After a reconnect, the TUI shows the mode the session runs in on the server,** with its other settings. A mode switched while the connection was down never reached the server, and the TUI went on showing it; it is now dropped, as in Codex, even one chosen while the session was archived, and the TUI says so; a prompt that set off the reconnect waits in the input box rather than run in the other mode.
 
 ## [0.9.3] - 2026-12-19
 

@@ -909,7 +909,8 @@ it was waiting for is still there.
   session opens again where it was, and an approval it was waiting for comes
   back. It opens with the settings it runs with there, its mode among them:
   a mode you switched to while the connection was down never reached the
-  server, and is dropped, as in Codex.
+  server, and is dropped, as in Codex. The TUI says so, and a prompt that
+  set off the reconnect waits in the input box for you to check the mode.
   A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
   A side conversation ends with the connection: the TUI returns to the main
