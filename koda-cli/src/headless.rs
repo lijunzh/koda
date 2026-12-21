@@ -584,10 +584,16 @@ impl TurnLoop<'_> {
                 .map(|a| format!("agent {} ({})", a.agent_id, a.agent_name))
                 .chain(listed.data.iter().map(|t| t.command.clone()))
                 .collect();
-            eprintln!(
-                "\x1b[2mWaiting for background work to finish: {}\x1b[0m",
-                work.join(", ")
-            );
+            // A command that has exited, its output still arriving, is
+            // waited for but no longer listed.
+            if work.is_empty() {
+                eprintln!("\x1b[2mWaiting for background work to finish\x1b[0m");
+            } else {
+                eprintln!(
+                    "\x1b[2mWaiting for background work to finish: {}\x1b[0m",
+                    work.join(", ")
+                );
+            }
         }
         self.last = Some(done);
         Ok(None)

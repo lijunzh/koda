@@ -830,11 +830,19 @@ impl BgRegistry {
 
     /// Whether any of the model's own background commands (not a
     /// sub-agent's, nor one a foreground call left running) is still
-    /// running.
+    /// running, or has exited with its output still arriving: its exit is
+    /// told once that has settled (a second at most), and until
+    /// then nothing else says the session has something to wait for.
     pub fn any_running(&self) -> bool {
         self.reap();
         self.inner.lock().unwrap().values().any(|entry| {
-            entry.spawner.is_none() && !entry.adopted && entry.status == BgProcessStatus::Running
+            entry.spawner.is_none()
+                && !entry.adopted
+                && match entry.status {
+                    BgProcessStatus::Running => true,
+                    BgProcessStatus::Exited { .. } => !entry.reported && !entry.settled(),
+                    BgProcessStatus::Killed => false,
+                }
         })
     }
 
@@ -1076,6 +1084,49 @@ mod tests {
         let output = BgOutput::new(1);
         output.drain(reader).unwrap();
         (child.id().expect("pid"), child, output)
+    }
+
+    /// A process that left the group can hold the output open after the
+    /// group is gone: until the exit can be told, the command still counts
+    /// as running, or an idle session would stop looking in on it and never
+    /// start the turn that tells it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_exit_whose_output_is_still_open_counts_as_running_until_told() {
+        let reg = BgRegistry::new();
+        let (reader, writer) = std::io::pipe().unwrap();
+        // The test holds the write end, as such a process would.
+        let held = writer.try_clone().unwrap();
+        let child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg("echo built")
+            .process_group(0)
+            .stdout(writer)
+            .spawn()
+            .expect("spawn sh");
+        let pid = child.id().expect("pid");
+        let output = BgOutput::new(1);
+        output.drain(reader).unwrap();
+        reg.insert(pid, "build".into(), child, None);
+        reg.set_output(pid, output);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reg
+            .snapshot()
+            .iter()
+            .any(|process| matches!(process.status, BgProcessStatus::Exited { .. }))
+        {
+            assert!(Instant::now() < deadline, "no exit seen");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!reg.has_exits(), "its output is still open");
+        assert!(reg.any_running(), "so it still counts");
+        assert!(reg.any_working());
+
+        until_exited(&reg).await;
+        assert!(!reg.any_running(), "settled: the exit is due instead");
+        assert_eq!(reg.take_exits().len(), 1);
+        assert!(!reg.any_running());
+        drop(held);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

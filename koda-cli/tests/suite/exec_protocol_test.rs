@@ -1615,6 +1615,64 @@ async fn a_run_waits_for_its_background_command() {
     assert!(calls[2].contains("built"), "{}", calls[2]);
 }
 
+/// A background command can exit while a process it started in a group of
+/// its own still holds its output open. The run still gets the turn that
+/// tells the model: the session kept looking in until the exit could be told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_a_background_command_whose_output_outlives_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let go = tmp.path().join("go");
+    let script = Mutex::new(VecDeque::from(vec![
+        tool_call(
+            "a",
+            "Bash",
+            json!({
+                // bash, whose `set -m` gives the job its own group without a
+                // terminal; dash's turns job control off. On Linux the
+                // sandbox counts the command running until the job ends too,
+                // so this shows the window on macOS; the registry's own test
+                // covers both.
+                "command": "until [ -e go ]; do sleep 0.05; done; sleep 0.3; bash -c 'set -m; sleep 2 & echo built'",
+                "background": true,
+            }),
+        ),
+        text("Started the build."),
+        text("The build finished."),
+    ]));
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request| {
+            if body(request)["stream"] != json!(true) {
+                return ResponseTemplate::new(500);
+            }
+            let mut script = script.lock().unwrap();
+            if script.len() == 2 {
+                std::fs::write(&go, "").unwrap();
+            }
+            script.pop_front().unwrap_or_else(|| text("Done."))
+        })
+        .await;
+    let run = finish(command(&server, tmp.path())).await;
+    assert!(run.output.status.success(), "{}", run.stdout);
+
+    assert_eq!(run.of("turn/completed").len(), 2, "{}", run.stdout);
+    let replies = run.completed("agentMessage");
+    assert_eq!(
+        replies.last().unwrap()["item"]["text"],
+        "The build finished.",
+        "{}",
+        run.stdout
+    );
+    let calls = chat_calls(&server).await;
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert!(
+        calls[2].contains("<background_command_exited"),
+        "{}",
+        calls[2]
+    );
+    assert!(calls[2].contains("built"), "{}", calls[2]);
+}
+
 /// Nobody attends a run, so its background commands have a time limit, as
 /// in `claude -p`: the model's `timeout` sets it, and when it runs out Koda
 /// stops the command and tells the model, which ends the run.
