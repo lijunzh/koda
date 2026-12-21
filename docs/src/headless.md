@@ -237,7 +237,7 @@ below as described, and Ctrl+C sends `turn/interrupt`.
 | `error` | `error.message`, `willRetry`, `retry` | With `willRetry`, Koda tries the model call again and the turn goes on. `retry` has `reason` (`rateLimit`, `network`, `serverError`, `streamFailed`, `contextOverflow`, `emptyResponse`), `attempt` (the one that failed, from 1), `maxAttempts` and `delayMs` |
 | `warning` | `message` | For people |
 | `serverRequest/resolved` | `requestId` | The request was answered. In `koda exec`, right after each request |
-| `turn/completed` | `turn`: `status`, `error`, `usage`, `durationMs`, `startedAt`, `completedAt` | Exactly one per turn, after any retries. The times are Unix seconds, as Codex's. `status` is `completed`, `interrupted` or `failed`. A failed turn's `error` may carry a `code`: `tokenBudgetSpent` when it spent its [`turn_token_budget`](./configuration.md#limiting-what-a-turn-spends) |
+| `turn/completed` | `turn`: `status`, `error`, `usage`, `durationMs`, `startedAt`, `completedAt` | Exactly one per turn, after any retries. The times are Unix seconds, as Codex's. `status` is `completed`, `interrupted` or `failed`. A failed turn's `error` may carry a `code`: `tokenBudgetSpent` when it spent its [`turn_token_budget`](./configuration.md#limiting-what-a-turn-spends), and `cyberPolicy` or `bioPolicy`, as Codex's, when Claude's safety checks declined it in that area |
 | `exec/summary` | the run as a whole | `koda exec` only, always last |
 
 ### Items

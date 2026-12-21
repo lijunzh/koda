@@ -6672,6 +6672,16 @@
           "const": "tokenBudgetSpent",
           "description": "The turn spent its token budget (`turn_token_budget`) and stopped\nbefore its next model call. What it did so far stays in the session.",
           "type": "string"
+        },
+        {
+          "const": "cyberPolicy",
+          "description": "The provider's safety checks declined the request as cybersecurity\nwork (the Claude API's `refusal` with category `cyber`), as Codex's\n`cyberPolicy`.",
+          "type": "string"
+        },
+        {
+          "const": "bioPolicy",
+          "description": "The same for biology (`bio`), as Codex's `bioPolicy`.",
+          "type": "string"
         }
       ]
     },

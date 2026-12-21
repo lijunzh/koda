@@ -69,6 +69,12 @@ pub enum TurnErrorCode {
     /// The turn spent its token budget (`turn_token_budget`) and stopped
     /// before its next model call. What it did so far stays in the session.
     TokenBudgetSpent,
+    /// The provider's safety checks declined the request as cybersecurity
+    /// work (the Claude API's `refusal` with category `cyber`), as Codex's
+    /// `cyberPolicy`.
+    CyberPolicy,
+    /// The same for biology (`bio`), as Codex's `bioPolicy`.
+    BioPolicy,
 }
 
 /// Tokens and model calls.

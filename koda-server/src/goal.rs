@@ -202,7 +202,10 @@ impl TurnActivity {
             } => self.check = reason.clone(),
             EngineEvent::TurnEnd { reason, .. } => {
                 use koda_core::engine::TurnEndReason;
-                self.failed = matches!(reason, TurnEndReason::Error { .. });
+                self.failed = matches!(
+                    reason,
+                    TurnEndReason::Error { .. } | TurnEndReason::Declined { .. }
+                );
                 self.interrupted = matches!(reason, TurnEndReason::Cancelled);
             }
             _ => {}

@@ -902,6 +902,13 @@ async fn ask(
             None => break,
         }
     }
+    // Declined partway, what came is no answer: memories read from it
+    // would be a fragment's.
+    if let Some(reason) =
+        koda_core::inference_helpers::refusal_reason(&extraction.settings.model, &usage)
+    {
+        anyhow::bail!("{reason}");
+    }
     Ok(Some((text, usage)))
 }
 
