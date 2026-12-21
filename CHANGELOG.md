@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A background command's exit is always told to the model.** When a command exited while its output was still arriving, as when a process it started in a group of its own holds the output open, an idle session stopped looking in on it and never started the turn that tells the model: `koda exec` waited forever, and the TUI and the app heard of it only once they next asked the session for something, such as your next message. The session now waits for the output, a second at most, and then starts that turn.
 - **A backtick or angle bracket in the query of an MCP server's address no longer lets the rest of it into an error.** The query was cut there, so a key with one in it showed past it, to you and to the model. A query now runs to the next blank or double quote, and a backtick or angle bracket the address was written in stays.
 - **An MCP sign-in belongs to the server's address, as in Codex.** Tokens were stored by the server's name alone, so a name used again for another address could send the old token there. They are now stored under the name and a hash of the address (`mcp_oauth/<name>-<hash>.json`). A sign-in made before this is asked for once more; `koda mcp logout` forgets it too, for a server still in the config.
 - **The app offers Sign in when a stored MCP sign-in no longer connects,** as Claude Code offers to re-authenticate; it offered only Sign out.
