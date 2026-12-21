@@ -782,7 +782,8 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
         let (before, url) = rest.split_at(start);
         out.push_str(before);
         // Up to the next URL, blank or quote; with a query, to the next blank
-        // or quote: it may hold a `,`, a `)` or a URL, and is left out whole.
+        // or double quote: it may hold a `,`, a `)`, a backtick, an angle
+        // bracket or a URL, and is left out whole.
         let (_, past_scheme) = url.split_at(url.find("://").map_or(0, |at| at + 3));
         let scheme = url.len() - past_scheme.len();
         let next = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
@@ -791,7 +792,8 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
         let end = match alone.find(|c: char| closes(c) || matches!(c, '?' | '#')) {
             Some(query) => {
                 let (_, from_query) = url.split_at(query);
-                query + from_query.find(closes).unwrap_or(from_query.len())
+                let ends = |c: char| c.is_whitespace() || c == '"';
+                query + from_query.find(ends).unwrap_or(from_query.len())
             }
             None => next,
         };
@@ -809,9 +811,10 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
         };
         let (path, query) = path.split_at(query);
         out.push_str(path);
-        // The sentence's own punctuation after the URL.
+        // The sentence's own punctuation after the URL, and the backtick or
+        // angle bracket it was written in.
         let kept = query
-            .trim_end_matches([')', '\'', ',', '.', ':', ';'])
+            .trim_end_matches([')', '\'', ',', '.', ':', ';', '`', '>'])
             .len();
         let (_, punctuation) = query.split_at(kept);
         out.push_str(punctuation);
@@ -933,8 +936,22 @@ mod tests {
                 "see https://x.example/a, or ask",
             ),
             ("http://", "http://"),
+            // A backtick or angle bracket in the query doesn't end it; one
+            // the address was written in stays.
+            (
+                "for url (https://x.example/mcp?k=SEC`RET&x=SECRET): refused",
+                "for url (https://x.example/mcp): refused",
+            ),
+            (
+                "https://x.example/mcp?k=SEC<RET>SECRET was refused",
+                "https://x.example/mcp was refused",
+            ),
+            (
+                "see `https://x.example/mcp?k=SECRET` or <https://y.example?k=SECRET>",
+                "see `https://x.example/mcp` or <https://y.example>",
+            ),
         ] {
-            assert_eq!(without_url_secrets(text), clean);
+            assert_eq!(without_url_secrets(text), clean, "{text}");
         }
     }
 
