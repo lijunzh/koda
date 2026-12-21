@@ -76,6 +76,20 @@ describe('rows', () => {
     }
   });
 
+  it('says a failed /compact, or one after an overflow, once, by its turn\'s error', () => {
+    for (const trigger of ['manual', 'overflow']) {
+      const failed = {
+        type: 'contextCompaction', id: id(), trigger, status: 'failed', contextPercent: null,
+        messagesRemoved: null, summaryTokens: null, reason: 'declined',
+      };
+      for (const view of ['normal', 'verbose'] as const) {
+        const rows = turnRows(turn([failed], { status: 'failed', error: 'Compact failed: declined' }), view);
+        const said = rows.filter((r) => 'text' in r && r.text === 'Compact failed: declined');
+        expect(said, `${trigger} ${view}`).toHaveLength(1);
+      }
+    }
+  });
+
   it('folds tool work between two messages into one row, counted as Claude Code words it', () => {
     const rows = turnRows(
       turn(

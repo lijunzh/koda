@@ -364,6 +364,47 @@ async fn legacy_stdio_server_2024_11_05() {
     client.disconnect().await;
 }
 
+/// Shutting down gives a stdio server its time to stop, as the MCP spec's
+/// stdio shutdown does and Codex waits for it: cleanup it does once its
+/// input closes is done before `shutdown` returns. Dropped, it was killed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_finishes_stopping_before_shutdown_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = dir.path().join("stopped");
+    // Its loop ends with its input; then it takes a moment to clean up.
+    let script = format!(
+        "{LEGACY_STDIO_SERVER}\nsleep 0.3\ntouch '{}'\n",
+        stopped.display()
+    );
+    let config = McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), script],
+            env: HashMap::new(),
+            cwd: None,
+        },
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 10,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: false,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
+    };
+    let mut client = McpClient::new("cleans-up".into(), config);
+    client.connect().await.expect("stdio server should connect");
+    let mut manager = crate::McpManager::new();
+    manager.insert_client_for_test(client);
+
+    manager.shutdown().await;
+    assert!(
+        stopped.exists(),
+        "the server was stopped before its cleanup"
+    );
+}
+
 /// What an MCP server returns reaches the model as data: wrapped in markers
 /// with the boundary note, its chat-template tokens and fake end markers
 /// defused.
@@ -772,7 +813,7 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
         .expect("the sign-in finishes")
         .expect("the sign-in succeeds");
 
-    let stored = crate::oauth::credentials_path("signed-in").unwrap();
+    let stored = crate::oauth::credentials_path("signed-in", &format!("{base}/mcp")).unwrap();
     assert!(
         std::fs::read_to_string(&stored)
             .unwrap()
@@ -784,7 +825,10 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
         let mode = std::fs::metadata(&stored).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
-    assert!(crate::oauth::has_credentials("signed-in"));
+    assert!(crate::oauth::has_credentials(
+        "signed-in",
+        &format!("{base}/mcp")
+    ));
 
     // Discovery probed `/mcp` without a token; only the connection counts.
     seen.lock().unwrap().clear();
@@ -813,8 +857,11 @@ async fn an_oauth_sign_in_stores_tokens_that_sign_the_connection() {
         "{authorizations:?}"
     );
 
-    assert!(crate::oauth::logout("signed-in").unwrap());
-    assert!(!crate::oauth::has_credentials("signed-in"));
+    assert!(crate::oauth::logout("signed-in", &format!("{base}/mcp")).unwrap());
+    assert!(!crate::oauth::has_credentials(
+        "signed-in",
+        &format!("{base}/mcp")
+    ));
 }
 
 /// A proxy that refuses everything for a while doesn't cost the server's
@@ -845,7 +892,7 @@ async fn a_sign_in_outlives_a_proxys_refusals() {
         ));
     serve(listener, router);
 
-    let stored = crate::oauth::credentials_path("flaky").unwrap();
+    let stored = crate::oauth::credentials_path("flaky", &format!("{base}/mcp")).unwrap();
     std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
     let tokens = json!({
         "client_id": "koda-test-client",
@@ -857,7 +904,10 @@ async fn a_sign_in_outlives_a_proxys_refusals() {
     let config = http_config_without_token(format!("{base}/mcp"));
     let mut client = McpClient::new("flaky".into(), config.clone());
     connect_http(&mut client).await.expect_err("refused");
-    assert!(crate::oauth::has_credentials("flaky"));
+    assert!(crate::oauth::has_credentials(
+        "flaky",
+        &format!("{base}/mcp")
+    ));
 
     refusing.store(false, Ordering::SeqCst);
     seen.lock().unwrap().clear();

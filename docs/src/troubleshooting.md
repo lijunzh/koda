@@ -57,7 +57,10 @@ The request stays in the conversation, so the next one may be declined too:
 An automatic compaction sends the conversation to be summarized, so it can be
 declined as well. It fails without changing the history, and a later request may
 try it again. If the conversation is past the model's window by then, its
-oldest messages are dropped, as whenever a summary can't be had.
+oldest messages are dropped, as whenever a summary can't be had. A failed
+compaction counts toward the three in a row that turn automatic compaction
+off for the session. A goal's check after each turn can be declined too: Koda
+says so, and the goal goes on.
 
 Some areas are billed even when nothing comes back. See Anthropic's
 [Refusals and fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).

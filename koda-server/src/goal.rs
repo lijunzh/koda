@@ -202,7 +202,10 @@ impl TurnActivity {
             } => self.check = reason.clone(),
             EngineEvent::TurnEnd { reason, .. } => {
                 use koda_core::engine::TurnEndReason;
-                self.failed = matches!(reason, TurnEndReason::Error { .. });
+                self.failed = matches!(
+                    reason,
+                    TurnEndReason::Error { .. } | TurnEndReason::Declined { .. }
+                );
                 self.interrupted = matches!(reason, TurnEndReason::Cancelled);
             }
             _ => {}
@@ -684,6 +687,29 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(now.status, GoalStatus::Blocked);
+    }
+
+    /// A turn the provider declined failed, as one that errored did, so
+    /// the goal is blocked rather than sending the same request again.
+    #[test]
+    fn a_declined_turn_is_a_failed_one() {
+        use koda_core::engine::{EngineEvent, TurnEndReason};
+        for reason in [
+            TurnEndReason::Declined {
+                message: "declined".into(),
+                category: Some("cyber".into()),
+            },
+            TurnEndReason::Error {
+                message: "failed".into(),
+            },
+        ] {
+            let mut activity = turn(false);
+            activity.observe(&EngineEvent::TurnEnd {
+                turn_id: "t1".into(),
+                reason: reason.clone(),
+            });
+            assert!(activity.failed, "{reason:?}");
+        }
     }
 
     #[test]

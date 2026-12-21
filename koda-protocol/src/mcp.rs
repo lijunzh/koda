@@ -315,6 +315,7 @@ pub enum McpServerElicitationAction {
     Accept,
     /// Said no; the tool goes on without it.
     Decline,
-    /// Dismissed it; the operation stops.
+    /// Dismissed it without an answer, as Esc closes a form; the server
+    /// decides what its tool does then, and the turn goes on.
     Cancel,
 }

@@ -538,8 +538,9 @@ async fn session_image_rejection_turn_ends_with_error() {
     }
 }
 
-/// A request the provider's safety checks declined: also an `Error`, which
-/// says why and is the only place that does, so clients show it once.
+/// A request the provider's safety checks declined ends `Declined`, with
+/// the policy area for a client's code, and the message that says why,
+/// the only place that does, so clients show it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_declined_request_turn_ends_with_error() {
     let reason = early_stop_turn_end(
@@ -556,14 +557,15 @@ async fn session_declined_request_turn_ends_with_error() {
     )
     .await;
     match reason {
-        TurnEndReason::Error { message } => {
+        TurnEndReason::Declined { message, category } => {
             assert!(
                 message.contains("declined this request (cyber)"),
                 "{message}"
             );
             assert!(message.contains("It could enable cyber harm."), "{message}");
+            assert_eq!(category.as_deref(), Some("cyber"));
         }
-        other => panic!("expected Error, got {other:?}"),
+        other => panic!("expected Declined, got {other:?}"),
     }
 }
 

@@ -69,7 +69,7 @@ pub enum MockResponse {
         /// Tool calls asked for before that.
         calls: Vec<ToolCall>,
         /// Why, as the API says it.
-        refusal: koda_core::providers::Refusal,
+        refusal: koda_providers::Refusal,
     },
 }
 
@@ -401,7 +401,7 @@ impl LlmProvider for MockProvider {
 }
 
 /// What a declined request used: the API counts its prompt all the same.
-fn declined_usage(refusal: koda_core::providers::Refusal) -> TokenUsage {
+fn declined_usage(refusal: koda_providers::Refusal) -> TokenUsage {
     TokenUsage {
         prompt_tokens: 10,
         stop_reason: "refusal".into(),

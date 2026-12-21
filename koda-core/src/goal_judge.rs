@@ -45,8 +45,9 @@ pub(crate) struct TurnRequest<'a> {
 }
 
 /// Judge the session's active goal after a turn, and act on the verdict.
-/// Nothing happens when the goal isn't active, or the call is cancelled or
-/// fails (logged).
+/// Nothing happens when the goal isn't active or the call is cancelled. A
+/// call that fails, or that the provider declines, says so, and the goal
+/// goes on as after "not yet".
 pub(crate) async fn judge_turn(
     db: &Database,
     session_id: &str,
@@ -72,6 +73,9 @@ pub(crate) async fn judge_turn(
         Ok(None) => return,
         Err(e) => {
             tracing::warn!(goal_id = %goal.goal_id, "the goal check failed: {e:#}");
+            sink.emit(EngineEvent::Warn {
+                message: format!("The goal check failed, so the goal goes on: {e:#}"),
+            });
             return;
         }
     };

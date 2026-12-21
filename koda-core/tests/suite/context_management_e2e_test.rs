@@ -359,6 +359,50 @@ async fn an_overflow_whose_summary_is_declined_says_so() {
     assert_eq!(provider.recorded_calls().len(), 2, "{events:?}");
 }
 
+/// A compaction that fails after a context overflow counts toward the
+/// failures that turn automatic compaction off, as one before a request
+/// does; one that works starts the count over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_overflow_compaction_counts_toward_the_breaker() {
+    use koda_core::compact::{is_compact_circuit_broken, record_compact_failure};
+    let env = Env::builder().max_context_tokens(200_000).build().await;
+    for i in 0..6 {
+        env.insert_user_message(&format!("question {i}")).await;
+        env.insert_message(&Role::Assistant, &format!("answer {i}"))
+            .await;
+    }
+    env.insert_user_message("and now?").await;
+    record_compact_failure(&env.session_id);
+    record_compact_failure(&env.session_id);
+    assert!(!is_compact_circuit_broken(&env.session_id));
+    let provider = MockProvider::new(vec![
+        MockResponse::ContextOverflow,
+        MockResponse::Declined {
+            partial_text: String::new(),
+            calls: vec![],
+            refusal: koda_core::providers::Refusal {
+                category: None,
+                explanation: None,
+            },
+        },
+    ]);
+
+    let (result, events) = env.run_inference_result(&provider).await;
+
+    assert!(result.is_err(), "{events:?}");
+    assert!(
+        is_compact_circuit_broken(&env.session_id),
+        "the failed summary wasn't counted"
+    );
+    let said = events.iter().any(
+        |e| matches!(e, EngineEvent::Warn { message } if message.contains("Auto-compact disabled")),
+    );
+    assert!(said, "turning it off went unsaid: {events:?}");
+    // Once: a later failure doesn't say it again.
+    assert!(!record_compact_failure(&env.session_id));
+    koda_core::compact::reset_compact_failures(&env.session_id);
+}
+
 /// Every call of a turn goes with the turn's call settings, as Codex
 /// compacts on the turn's context and retries with the turn's next request:
 /// the summary and the retry after a context overflow carry the MCP tools a

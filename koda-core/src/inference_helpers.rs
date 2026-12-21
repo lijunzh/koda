@@ -691,7 +691,7 @@ pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String>
 }
 
 /// The same without the advice, for a call the user didn't write.
-pub(crate) fn refusal_reason(model: &str, usage: &TokenUsage) -> Option<String> {
+pub fn refusal_reason(model: &str, usage: &TokenUsage) -> Option<String> {
     let refusal = usage.refusal.as_ref()?;
     let given = |part: &Option<String>| {
         part.as_deref()

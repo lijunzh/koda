@@ -746,7 +746,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       else if (item.type === 'agentMessage') {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
-        rows.push({ kind: 'compaction', key: item.id, text: compactionText(item) });
+        if (!saidByTurnError(item)) rows.push({ kind: 'compaction', key: item.id, text: compactionText(item) });
       } else if (item.type === 'enteredReviewMode') {
         rows.push({ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` });
       } else if (item.type === 'exitedReviewMode') {
@@ -766,6 +766,11 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     }
   }
   return rows;
+}
+
+/** A failed compaction whose turn fails with it, `/compact`'s or one after a context overflow: the turn's error says why, so it has no line of its own, as in the TUI. */
+function saidByTurnError(item: Extract<ItemView, { type: 'contextCompaction' }>): boolean {
+  return (item.trigger === 'manual' || item.trigger === 'overflow') && item.status === 'failed';
 }
 
 /** What a compaction's line says; one that changed nothing says why, and one with no summary says so, in the TUI's words. */
@@ -789,7 +794,7 @@ function verboseRows(item: ItemView, children: (id: string) => ToolCall[], revie
     case 'toolCall':
       return [{ kind: 'tool', key: item.id, call: item, children: children(item.id) }];
     case 'contextCompaction':
-      return [{ kind: 'compaction', key: item.id, text: compactionText(item) }];
+      return saidByTurnError(item) ? [] : [{ kind: 'compaction', key: item.id, text: compactionText(item) }];
     case 'enteredReviewMode':
       return [{ kind: 'compaction', key: item.id, text: `Code review: ${item.review}` }];
     case 'exitedReviewMode':

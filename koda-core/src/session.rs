@@ -902,6 +902,12 @@ impl KodaSession {
                 message: message.clone(),
             },
             Ok(TurnOutcome::Abandoned) => crate::engine::event::TurnEndReason::Cancelled,
+            Ok(TurnOutcome::Declined { message, category }) => {
+                crate::engine::event::TurnEndReason::Declined {
+                    message: message.clone(),
+                    category: category.clone(),
+                }
+            }
             Ok(TurnOutcome::BudgetSpent(message)) => {
                 crate::engine::event::TurnEndReason::BudgetSpent {
                     message: message.clone(),
@@ -934,6 +940,7 @@ impl KodaSession {
             ),
             TurnOutcome::Finished { .. }
             | TurnOutcome::Aborted(_)
+            | TurnOutcome::Declined { .. }
             | TurnOutcome::BudgetSpent(_) => Ok(()),
         }
     }
@@ -1095,6 +1102,9 @@ impl KodaSession {
             Ok((TurnOutcome::Finished { .. }, None)) => (None, TurnEndReason::Complete),
             Ok((TurnOutcome::Abandoned, _)) => (None, TurnEndReason::Cancelled),
             Ok((TurnOutcome::Aborted(message), _)) => (None, TurnEndReason::Error { message }),
+            Ok((TurnOutcome::Declined { message, category }, _)) => {
+                (None, TurnEndReason::Declined { message, category })
+            }
             Ok((TurnOutcome::BudgetSpent(message), _)) => {
                 (None, TurnEndReason::BudgetSpent { message })
             }

@@ -639,6 +639,19 @@ impl EventProjector {
                     code: Some(koda_protocol::turn::TurnErrorCode::TokenBudgetSpent),
                 }),
             ),
+            // Codex's codes for the two policy areas it names; the others
+            // say theirs in the message.
+            TurnEndReason::Declined { message, category } => (
+                TurnStatus::Failed,
+                Some(TurnError {
+                    message,
+                    code: match category.as_deref() {
+                        Some("cyber") => Some(koda_protocol::turn::TurnErrorCode::CyberPolicy),
+                        Some("bio") => Some(koda_protocol::turn::TurnErrorCode::BioPolicy),
+                        _ => None,
+                    },
+                }),
+            ),
             // A reason added later reads as a failure until mapped.
             _ => (TurnStatus::Failed, None),
         };
@@ -1820,6 +1833,42 @@ mod tests {
         EngineEvent::TurnEnd {
             turn_id: "t1".into(),
             reason,
+        }
+    }
+
+    /// A turn the provider declined fails with Codex's code for the two
+    /// policy areas Codex names, and with none for the others.
+    #[test]
+    fn a_declined_turn_carries_codexs_policy_codes() {
+        for (category, code) in [
+            (Some("cyber"), Some("cyberPolicy")),
+            (Some("bio"), Some("bioPolicy")),
+            (Some("cryptanalysis"), None),
+            (None, None),
+        ] {
+            let mut p = EventProjector::new("s1");
+            let lines = run(
+                &mut p,
+                vec![
+                    (
+                        None,
+                        EngineEvent::TurnStart {
+                            turn_id: "t1".into(),
+                        },
+                    ),
+                    (
+                        None,
+                        turn_end(TurnEndReason::Declined {
+                            message: "declined".into(),
+                            category: category.map(str::to_string),
+                        }),
+                    ),
+                ],
+            );
+            let turn = &lines.last().unwrap()["params"]["turn"];
+            assert_eq!(turn["status"], "failed", "{category:?}");
+            assert_eq!(turn["error"]["message"], "declined");
+            assert_eq!(turn["error"]["code"].as_str(), code, "{category:?}");
         }
     }
 
