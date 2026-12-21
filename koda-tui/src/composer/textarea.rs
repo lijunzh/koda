@@ -249,6 +249,25 @@ pub(crate) struct TextAreaState {
     scroll: u16,
 }
 
+/// Vim editing on or off, and in Normal mode or not: what a session's input
+/// box had, as [`TextArea::vim_state`] reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VimState {
+    enabled: bool,
+    normal: bool,
+}
+
+impl VimState {
+    /// Vim editing on in Insert mode, or off: how a session's input box
+    /// starts, as Codex's `enable_vim_in_insert_mode` or `set_vim_enabled(false)`.
+    pub(crate) fn starting(enabled: bool) -> Self {
+        Self {
+            enabled,
+            normal: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VimMode {
     /// Normal mode routes printable keys to movement, operators, and mode transitions.
@@ -393,6 +412,23 @@ impl TextArea {
         } else {
             VimMode::Insert
         };
+    }
+
+    /// Vim editing as it stands, for a session's input box the TUI leaves
+    /// and gives back ([`Self::restore_vim_state`]).
+    pub(crate) fn vim_state(&self) -> VimState {
+        VimState {
+            enabled: self.vim_enabled,
+            normal: self.vim_mode == VimMode::Normal,
+        }
+    }
+
+    /// Vim editing as [`Self::vim_state`] had it.
+    pub(crate) fn restore_vim_state(&mut self, state: VimState) {
+        self.set_vim_enabled(state.enabled);
+        if !state.normal {
+            self.enter_vim_insert_mode();
+        }
     }
 
     /// Return whether modal Vim editing is currently enabled.

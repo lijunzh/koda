@@ -512,8 +512,16 @@ composer behaves like a single-buffer vi: `Esc` enters Normal mode,
 bindings are honored. Useful when you're already living in vim and
 want the same muscle memory in koda's chat input.
 
-The setting is per-session only; relaunching
-koda starts back in plain insert mode.
+It holds for the session's input box: as in Codex, each session has its
+own, which starts as `[tui] vim_mode_default` says (off unless it is
+`true`, and then on, in Insert mode; see
+[Configuration](./configuration.md)). Another session (`/new`,
+`/resume`, `/fork`), a side conversation and a sub-agent's session start
+that way; the main session's box is as you left it on the way back from
+the last two, and a sub-agent's is when you go back to it. A reconnect
+starts it afresh, and so does an archive of the session from elsewhere,
+as soon as Koda hears of it (Codex does it as the session is unarchived,
+which Koda only notices when it opens the session again).
 
 See also: [Keybindings → Vim mode](./keybindings.md#vim-mode).
 

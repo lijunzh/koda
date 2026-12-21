@@ -229,6 +229,7 @@ impl TuiContext {
                 )
                 .await;
         }
+        self.input_box_for(&opened.id);
         self.session = opened;
         self.mcp_stale = true;
         self.archived_in.clear();

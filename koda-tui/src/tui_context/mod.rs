@@ -57,6 +57,14 @@ pub(crate) struct TuiContext {
     // ── UI state ────────────────────────────────────────────
     pub terminal: Term,
     pub textarea: TextArea,
+    /// The session whose input box `textarea` is: Codex builds each
+    /// session's composer anew, so another session's starts as
+    /// `[tui] vim_mode_default` says ([`Self::input_box_for`]).
+    pub(crate) input_session: String,
+    /// The input boxes of the sub-agents' sessions shown this run, by the
+    /// session: going back to one gives its box back, as Codex keeps each
+    /// agent's thread view.
+    pub(crate) agent_vim: std::collections::HashMap<String, crate::composer::textarea::VimState>,
     pub renderer: TuiRenderer,
     pub scroll_buffer: ScrollBuffer,
     pub crossterm_events: crate::tui_types::Events,
@@ -738,7 +746,36 @@ fn new_composer_textarea() -> TextArea {
     // can either ask the textarea for it or rebuild defaults on the fly.
     let mut textarea = TextArea::new();
     textarea.set_keymap_bindings(&RuntimeKeymap::defaults());
+    start_vim_mode(&mut textarea);
     textarea
+}
+
+impl TuiContext {
+    /// The input box for session `id`: as `[tui] vim_mode_default` starts
+    /// it when it is another session's, as Codex builds each session's
+    /// composer anew; as it was when it is the same session's, opened again.
+    pub(crate) fn input_box_for(&mut self, id: &str) {
+        if self.input_session != id {
+            start_vim_mode(&mut self.textarea);
+            self.input_session = id.to_string();
+        }
+    }
+}
+
+/// The input box's vim editing as a session starts, as Codex's composer
+/// takes `tui.vim_mode_default`: on in Insert mode when the config says so,
+/// off otherwise, whatever `/vim` made it in the session before.
+pub(crate) fn start_vim_mode(textarea: &mut TextArea) {
+    textarea.restore_vim_state(starting_vim_state());
+}
+
+/// The vim editing a session's input box starts with: `[tui]
+/// vim_mode_default`, read again each time, so an edit to the file applies
+/// to the next session.
+pub(crate) fn starting_vim_state() -> crate::composer::textarea::VimState {
+    crate::composer::textarea::VimState::starting(
+        crate::user_config::tui().vim_mode_default.unwrap_or(false),
+    )
 }
 
 /// The host's file and session search, and the completer that uses the first.
@@ -884,6 +921,8 @@ impl TuiContext {
             side_from_turn: None,
             agent_from_turn: None,
             leave_side_requested: false,
+            input_session: session.id.clone(),
+            agent_vim: Default::default(),
             session,
             client,
             held,

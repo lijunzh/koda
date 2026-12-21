@@ -106,7 +106,16 @@ impl TuiContext {
         // As the TUI left it, which may be ahead of the settings reported.
         state.main_mode = self.mode;
         state.agent = Some(name.clone());
+        state.main_vim = self.textarea.vim_state();
         self.side = Some(state);
+        let shown = self.session.id.clone();
+        match self.agent_vim.get(&shown).copied() {
+            Some(state) => {
+                self.textarea.restore_vim_state(state);
+                self.input_session = shown;
+            }
+            None => self.input_box_for(&shown),
+        }
         self.scroll_buffer.clear();
         self.renderer.forget_replies();
         self.scroll_buffer.push_lines([

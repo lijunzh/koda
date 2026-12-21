@@ -89,6 +89,7 @@ impl TuiContext {
                 koda_client::protocol::session::SessionUnsubscribeParams { session_id: left },
             )
             .await;
+        self.input_box_for(&opened.id);
         self.session = opened;
         self.renderer.forget_replies();
         self.context_left = 100;
@@ -153,6 +154,7 @@ impl TuiContext {
                 )
                 .await;
         }
+        self.input_box_for(&forked.id);
         self.session = super::TuiSession {
             id: forked.id.clone(),
             instruction_sources: forked.instruction_sources.clone().unwrap_or_default(),

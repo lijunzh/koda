@@ -309,6 +309,10 @@ impl TuiContext {
             {
                 self.host_session.clear();
                 self.archived_in = self.session.id.clone();
+                // Its input box starts afresh, as Codex builds the
+                // composer of a thread it resumes after an unarchive; a
+                // `/vim` from here on holds when it opens again.
+                super::start_vim_mode(&mut self.textarea);
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(

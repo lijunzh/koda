@@ -61,6 +61,10 @@ pub(crate) struct SideState {
     /// A sub-agent's session the TUI shows ([`super::agent_view`]), by the
     /// agent's name: not a fork, so nothing to delete on the way back.
     pub(crate) agent: Option<String>,
+    /// The main session's input box's vim editing, given back on the way
+    /// back: the side conversation's or the agent's box is its own, as
+    /// Codex's.
+    pub(crate) main_vim: crate::composer::textarea::VimState,
 }
 
 impl SideState {
@@ -81,6 +85,7 @@ impl SideState {
             main_archived: false,
             fork: None,
             agent: None,
+            main_vim: Default::default(),
         }
     }
 }
@@ -220,7 +225,9 @@ impl TuiContext {
         // Closed on the host: it stays so on the way back.
         state.main_archived = archived;
         state.fork = Some(forked.id.clone());
+        state.main_vim = self.textarea.vim_state();
         self.side = Some(state);
+        self.input_box_for(&forked.id);
         if let Some(mode) = forked.mode {
             self.mode = mode;
         }
@@ -302,6 +309,8 @@ impl TuiContext {
             // Another client archived it: the host has closed it.
             ServerEvent::Notification(ServerNotification::SessionArchived(_)) => {
                 side.main_archived = true;
+                // Its input box starts afresh, as in the main session.
+                side.main_vim = super::starting_vim_state();
                 side.main_turn = None;
                 side.waiting.clear();
                 tui_output::warn_msg(
@@ -393,7 +402,13 @@ impl TuiContext {
     /// the main session's records point at, so nothing is deleted.
     pub(super) fn step_out_of_side(&mut self) -> Option<(SideState, Option<String>)> {
         let mut side = self.side.take()?;
+        if side.agent.is_some() {
+            self.agent_vim
+                .insert(self.session.id.clone(), self.textarea.vim_state());
+        }
         self.session = side.main.clone();
+        self.textarea.restore_vim_state(side.main_vim);
+        self.input_session = side.main.id.clone();
         let fork = side.fork.take();
         Some((side, fork))
     }
