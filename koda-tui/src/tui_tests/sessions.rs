@@ -117,8 +117,8 @@ async fn sessions_resume_and_delete_by_id() {
 }
 
 /// A session `/resume` chose is open on the host before any prompt, so a
-/// command about it answers: `/rewind` takes its last turn out, and `/goal`
-/// reads its goal.
+/// command about it answers: `/rewind 1` takes its last turn out, and
+/// `/goal` reads its goal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_resumed_session_takes_commands_before_a_prompt() {
@@ -131,12 +131,291 @@ async fn a_resumed_session_takes_commands_before_a_prompt() {
         driver.wait_for_screen("session resumed").await;
         driver.submit("/goal").await;
         driver.wait_for_screen("No goal").await;
-        driver.submit("/rewind").await;
+        driver.submit("/rewind 1").await;
         driver.wait_for_screen("Took the last turn out").await;
         // Its prompt is back in the input box, and gone from the history.
         driver.press(KeyCode::Enter);
         let sent = driver.model_call(2).await;
         assert_eq!(sent.matches("bravo session words").count(), 1, "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// `/rewind` alone lists your prompts, newest first; Enter on one takes its
+/// turn and the later ones out and puts it back in the input box, as
+/// Claude Code's rewind menu does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn rewind_lists_your_prompts_to_pick_from() {
+    let tui = TestTui::start(vec![
+        text("One."),
+        text("Two."),
+        text("Three."),
+        text("Again."),
+    ])
+    .await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit_and_finish("second prompt", "Two.").await;
+        driver.submit_and_finish("third prompt", "Three.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        let listed = picker_lines(&driver.screen(), "Rewind the conversation to before");
+        let at = |prompt: &str| listed.find(prompt).unwrap_or_else(|| panic!("{listed}"));
+        assert!(at("third prompt") < at("second prompt"), "{listed}");
+        assert!(at("second prompt") < at("first prompt"), "{listed}");
+        assert!(listed.contains("and the 1 after it"), "{listed}");
+        // Typing closes the list, so Enter sends what was typed rather than
+        // rewind with no prompt to put back.
+        driver.type_keys("x");
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).ends_with('x'),
+                "show the key typed in the input box",
+            )
+            .await;
+        driver.key(esc());
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Took the last 2 turns out").await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).contains("secondprompt"),
+                "show the prompt picked back in the input box",
+            )
+            .await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(4).await;
+        assert!(sent.contains("first prompt"), "{sent}");
+        assert_eq!(sent.matches("second prompt").count(), 1, "{sent}");
+        assert!(!sent.contains("third prompt"), "{sent}");
+        assert!(!sent.contains("Two."), "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// The list closes when a turn starts, as Koda starts one on a goal: the
+/// prompts it lists are the session's from before, and a pick would take out
+/// more than it said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_turn_starting_closes_the_rewind_list() {
+    use koda_client::protocol::methods::TurnStart;
+    use koda_client::protocol::turn::{TurnStartParams, UserInput};
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        requests
+            .request::<TurnStart>(TurnStartParams {
+                session_id,
+                input: vec![UserInput::text("goal work")],
+                client_user_message_id: None,
+                mode: None,
+                output_schema: None,
+            })
+            .await
+            .unwrap();
+        driver.wait_for_screen("Two.").await;
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver
+    })
+    .await;
+}
+
+/// A paste with the list open is a new prompt: Enter sends it, and nothing
+/// is rewound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_paste_with_the_rewind_list_open_is_sent() {
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        // The paste alone closes the list, before any key.
+        driver.paste("a new question");
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("first prompt"), "{sent}");
+        assert!(sent.contains("a new question"), "{sent}");
+        assert!(sent.contains("One."), "{sent}");
+        driver.wait_for_screen("Two.").await;
+        driver
+    })
+    .await;
+}
+
+/// The list closes when another client rewinds the session: the prompts it
+/// lists may be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_rewind_elsewhere_closes_the_rewind_list() {
+    use koda_client::protocol::methods::{SessionRevert, SessionTurnsList};
+    use koda_client::protocol::session::{SessionRevertParams, SessionTurnsListParams};
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit_and_finish("second prompt", "Two.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        let turns = requests
+            .request::<SessionTurnsList>(SessionTurnsListParams {
+                session_id: session_id.clone(),
+                cursor: None,
+                limit: None,
+                sort_direction: None,
+            })
+            .await
+            .unwrap();
+        requests
+            .request::<SessionRevert>(SessionRevertParams {
+                session_id,
+                before_turn_id: turns.data[0].id.clone(),
+            })
+            .await
+            .unwrap();
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver
+    })
+    .await;
+}
+
+/// An Esc before a turn Koda started by itself doesn't count toward Esc
+/// twice after it; nor does Esc twice open the list while a wizard waits on
+/// the input box, where the prompt picked would go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_twice_needs_both_presses_at_the_prompt() {
+    let mut tui = TestTui::start(vec![text("One.")]).await;
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
+    // An Esc on the empty prompt, then a turn Koda starts by itself, which
+    // the TUI follows as it begins.
+    tui.ctx.rewind_armed_at = Some(std::time::Instant::now());
+    super::start_turn(&tui.ctx, "first prompt").await;
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("One.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        // Were the first Esc still armed, this one would open the list and
+        // Enter would rewind before `/rename` ran.
+        driver.key(esc());
+        driver.press(KeyCode::Enter);
+        driver.submit("/rename after").await;
+        driver.wait_for_screen("Renamed to \"after\"").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Took the last"), "{screen}");
+
+        // A wizard waits on the input box; the shortcuts overlay hides its
+        // trail, and Esc no longer cancels it.
+        driver.submit("/key").await;
+        driver.wait_for_screen("API key").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Paste or type it").await;
+        driver.press(KeyCode::Char('?'));
+        driver.wait_for_screen("Shortcuts").await;
+        driver.press(KeyCode::Right);
+        driver.wait_for_screen_without("Shortcuts").await;
+        driver.key(esc());
+        driver.key(esc());
+        // Enter answers the wizard, not a list.
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("No API key provided").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Took the last"), "{screen}");
+        driver
+    })
+    .await;
+}
+
+/// A `/rewind` queued behind a turn, run with a draft in the input box,
+/// opens no list: the prompt picked would go back into the box.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn rewind_with_a_draft_in_the_box_asks_to_clear_it() {
+    let mut tui = TestTui::start(vec![]).await;
+    tui.ctx.textarea.insert_str("a draft");
+    tui.ctx.pending_command = Some("/rewind".to_string());
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("Clear the input box first").await;
+        let screen = driver.screen();
+        assert!(
+            !screen.contains("Rewind the conversation to before"),
+            "{screen}"
+        );
+        assert!(
+            crate::test_tui::input_box(&screen).ends_with("adraft"),
+            "{screen}"
+        );
+        // Cleared, so Ctrl+D quits.
+        driver.key(esc());
+        driver
+    })
+    .await;
+}
+
+/// Esc twice on an empty prompt opens the list, as in Claude Code; the Esc
+/// that clears what was typed isn't the first of the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_twice_on_an_empty_prompt_lists_your_prompts() {
+    let mut tui = TestTui::start(vec![text("One.")]).await;
+    // A slow runner mustn't split the two presses past the window.
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.type_keys("draft");
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).ends_with("draft"),
+                "show the draft",
+            )
+            .await;
+        // Clears the draft; then the two that open the list. Were the
+        // second to open it, the third would close it again, and Enter on
+        // the empty prompt would do nothing.
+        driver.key(esc());
+        driver.key(esc());
+        driver.key(esc());
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Took the last turn out").await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).contains("firstprompt"),
+                "show the prompt back in the input box",
+            )
+            .await;
+        // Cleared, so Ctrl+D quits.
+        driver.key(esc());
         driver
     })
     .await;
@@ -280,27 +559,44 @@ async fn a_resumed_session_goes_on_in_its_own_mode() {
 }
 
 /// A side conversation goes back to the main session, not to another:
-/// the commands that switch sessions are refused there, as in Codex. Going back
-/// deletes the side's own fork and no other session.
+/// the commands that switch sessions are refused there, as in Codex, and so
+/// is `/rewind`, by Esc twice too, as Codex refuses its backtrack there. Going
+/// back deletes the side's own fork and no other session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_side_conversation_goes_to_no_other_session() {
     let tui = TestTui::start(vec![text("All done."); 3]).await;
     let (driver, bravo) = one_turn(tui, "bravo session words").await;
-    let tui = TestTui::start_again(driver, None).await;
+    let mut tui = TestTui::start_again(driver, None).await;
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
     let driver = tui
         .run(async |driver: Driver| {
             driver.submit_and_finish("main words", "All done.").await;
             driver.submit("/side").await;
             driver.wait_for_screen("Ask a side question").await;
             let resume = format!("/resume {bravo}");
-            for command in [&*resume, "/new", "/clear", "/fork", "/provider ollama"] {
+            for command in [
+                &*resume,
+                "/new",
+                "/clear",
+                "/fork",
+                "/provider ollama",
+                "/rewind 1",
+            ] {
                 driver.submit(command).await;
                 let name = command.split(' ').next().unwrap();
                 driver
                     .wait_for_screen(&format!("{name} is unavailable in side"))
                     .await;
             }
+            driver.key(esc());
+            driver.key(esc());
+            driver
+                .wait_for_screen_that(
+                    |screen| screen.matches("/rewind is unavailable in side").count() == 2,
+                    "refuse Esc twice too",
+                )
+                .await;
             driver.key(ctrl('c'));
             driver.wait_for_screen("Back in the main session").await;
             driver

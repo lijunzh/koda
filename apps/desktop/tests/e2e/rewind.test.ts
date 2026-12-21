@@ -51,12 +51,14 @@ describe.skipIf(!koda)('/rewind', () => {
     await say('second prompt', 'Two.');
     await say('third prompt', 'Three.');
 
-    // `/rewind` alone: pick the second prompt; it and the third go.
+    // `/rewind` alone: the newest prompt is picked first; pick the second
+    // instead; it and the third go.
     await box.fill('/rewind');
     // The `/` menu is open on a bare command: closed first, as a person would.
     await box.press('Escape');
     await box.press('Enter');
     const picker = page.getByTestId('rewind');
+    expect(await picker.getByRole('option', { selected: true }).textContent()).toBe('third prompt');
     await picker.getByRole('button', { name: 'second prompt' }).click();
     expect(await picker.textContent()).toContain('and the 1 after it');
     await picker.getByRole('button', { name: 'Rewind' }).click();
@@ -79,5 +81,63 @@ describe.skipIf(!koda)('/rewind', () => {
     await page.getByTestId('turn-note').filter({ hasText: 'Took the last turn out' }).waitFor({ timeout: 30_000 });
     expect((await page.getByTestId('agent-message').allTextContents()).map((t) => t.replace(/Copy$/, ''))).toEqual(['One.']);
     expect(await box.inputValue()).toBe('fourth prompt');
+  });
+
+  it('opens on Esc twice in the empty box, and takes ↑, ↓, Enter and Esc', async () => {
+    const page = await session([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }]);
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    const say = async (prompt: string, reply: string) => {
+      await box.fill(prompt);
+      await box.press('Enter');
+      await page.getByTestId('agent-message').filter({ hasText: reply }).first().waitFor({ timeout: 30_000 });
+      await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    };
+    const picker = page.getByTestId('rewind');
+    const picked = () => picker.getByRole('option', { selected: true }).textContent();
+    // The page's clock stands still, so a slow runner can't split the two
+    // presses past the window they must fall in.
+    await page.clock.setFixedTime(Date.now());
+
+    await say('first prompt', 'One.');
+    await say('second prompt', 'Two.');
+    await say('third prompt', 'Three.');
+    // Esc twice opens the list; Esc there closes it, and the box has the keys back.
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    expect(await picked()).toBe('third prompt');
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
+
+    // ↓ goes to older prompts and ↑ back; Enter rewinds to before the one picked.
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    expect(await picked()).toBe('first prompt');
+    await page.keyboard.press('ArrowUp');
+    expect(await picked()).toBe('second prompt');
+    await page.keyboard.press('Enter');
+    await page.getByTestId('turn-note').filter({ hasText: 'Took the last 2 turns out' }).waitFor({ timeout: 30_000 });
+    await picker.waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await box.inputValue()).toBe('second prompt');
+    expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
+
+    // The last prompt goes too; then Esc twice says there is none, as
+    // `/rewind` does, and opens nothing.
+    await box.fill('');
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Enter');
+    await page.getByTestId('turn-note').filter({ hasText: 'Took the last turn out' }).waitFor({ timeout: 30_000 });
+    expect(await box.inputValue()).toBe('first prompt');
+    await box.fill('');
+    await box.press('Escape');
+    await box.press('Escape');
+    await page.getByText('No prompt in this session to rewind to.').waitFor({ timeout: 30_000 });
+    expect(await picker.count()).toBe(0);
   });
 });

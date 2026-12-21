@@ -41,6 +41,7 @@ import {
   nextStep,
   promptOf,
   proposedPlan,
+  rewindChoices,
   rewindTarget,
   runningAgents,
   runningTurn,
@@ -268,6 +269,10 @@ export function SessionView({
   // The sub-agent open in its pane, from Background tasks.
   const openAgent = (task: Task) => updatePanel((p) => ({ ...p, agent: task, side: withPane(p.side, 'agent'), shown: true }));
   const running = transcript ? runningTurn(transcript) : undefined;
+  // The prompts listed to rewind to are the turns' as they were: a turn
+  // starting or going closes the list, so a pick takes out what it said.
+  const turnCount = transcript?.turns.length ?? 0;
+  useEffect(() => setRewinding(false), [running?.id, turnCount]);
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
   const step = transcript && !archived && !running ? nextStep(transcript.turns) : null;
@@ -473,7 +478,7 @@ export function SessionView({
         if (running) return "A turn is running: stop it before rewinding.";
         const turns = transcript?.turns ?? [];
         if (!args) {
-          if (!turns.length) return 'This session has no turns to rewind.';
+          if (!rewindChoices(turns).length) return 'No prompt in this session to rewind to.';
           setRewinding(true);
           return null;
         }

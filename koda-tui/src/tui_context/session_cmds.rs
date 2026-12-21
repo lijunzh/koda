@@ -267,47 +267,38 @@ impl TuiContext {
         }
     }
 
-    /// `/rewind [N]`: take the last turn, or the last `N`, out of the
-    /// conversation, as Codex's backtrack (Esc Esc) and Claude Code's
-    /// `/rewind` do; the earliest one's prompt comes back to the input box
-    /// to edit and send again. Files the turns changed stay as they are.
+    /// `/rewind [N]`: take the last `N` turns out of the conversation, as
+    /// Codex's backtrack and Claude Code's `/rewind` do; the earliest one's
+    /// prompt comes back to the input box to edit and send again. Files the
+    /// turns changed stay as they are. Alone, it lists your prompts to pick
+    /// from, as Claude Code's does ([`Self::open_rewind_list`]). Refused in
+    /// a side conversation, as Codex refuses its backtrack there: the side's
+    /// fork holds the main session's turns, and its first question carries
+    /// the boundary that marks where the side conversation starts.
     pub(crate) async fn rewind_session(&mut self, count: &str) {
         use koda_client::protocol::item::Item;
-        use koda_client::protocol::session::{
-            SessionRevertParams, SessionTurnsListParams, SortDirection,
-        };
+        if self.in_side("/rewind") {
+            return;
+        }
         let count = count.trim();
-        let n: u32 = if count.is_empty() {
-            1
-        } else {
-            match count.parse() {
-                Ok(n) if (1..=100).contains(&n) => n,
-                _ => {
-                    tui_output::dim_msg(
-                        &mut self.scroll_buffer,
-                        "Usage: /rewind [N]: take the last turn, or the last N (up to 100), \
-                         out of the conversation."
-                            .into(),
-                    );
-                    return;
-                }
-            }
-        };
-        let turns = match self
-            .client
-            .request::<methods::SessionTurnsList>(SessionTurnsListParams {
-                session_id: self.session.id.clone(),
-                cursor: None,
-                limit: Some(n),
-                sort_direction: Some(SortDirection::Desc),
-            })
-            .await
-        {
-            Ok(turns) => turns.data,
-            Err(e) => {
-                tui_output::err_msg(&mut self.scroll_buffer, format!("{e}"));
+        if count.is_empty() {
+            self.open_rewind_list().await;
+            return;
+        }
+        let n: u32 = match count.parse() {
+            Ok(n) if (1..=100).contains(&n) => n,
+            _ => {
+                tui_output::dim_msg(
+                    &mut self.scroll_buffer,
+                    "Usage: /rewind [N]: pick a prompt to rewind to before, or take the last \
+                     N turns (up to 100) out of the conversation."
+                        .into(),
+                );
                 return;
             }
+        };
+        let Some(turns) = self.newest_turns(n).await else {
+            return;
         };
         let Some(target) = turns.get(n as usize - 1) else {
             tui_output::dim_msg(
@@ -326,21 +317,83 @@ impl TuiContext {
             }
             _ => None,
         });
+        let target = target.id.clone();
+        self.rewind_to(&target, n as usize, prompt).await;
+    }
+
+    /// `/rewind` alone, or Esc twice on an empty prompt: the prompts you
+    /// sent in this session, newest first, as Claude Code's rewind menu
+    /// lists them; Enter rewinds to before the one picked.
+    pub(crate) async fn open_rewind_list(&mut self) {
+        // A `/rewind` queued behind a turn runs with what was typed since in
+        // the box, where the prompt picked would go.
+        if !self.textarea.text().trim().is_empty() {
+            tui_output::dim_msg(
+                &mut self.scroll_buffer,
+                "Clear the input box first: the prompt you pick goes back into it.".into(),
+            );
+            return;
+        }
+        // As many as a stored session's turns are listed at once.
+        let Some(turns) = self.newest_turns(100).await else {
+            return;
+        };
+        let items = crate::widgets::rewind_menu::items(&turns);
+        if items.is_empty() {
+            tui_output::dim_msg(
+                &mut self.scroll_buffer,
+                "No prompt in this session to rewind to.".into(),
+            );
+            return;
+        }
+        let dd =
+            crate::widgets::dropdown::DropdownState::new(items, crate::widgets::rewind_menu::TITLE)
+                .with_select_hint("enter rewind");
+        self.menu = super::MenuContent::Rewind(dd);
+    }
+
+    /// The session's latest `limit` turns, newest first, or `None` once the
+    /// error is shown.
+    async fn newest_turns(&mut self, limit: u32) -> Option<Vec<koda_client::protocol::turn::Turn>> {
+        use koda_client::protocol::session::{SessionTurnsListParams, SortDirection};
+        match self
+            .client
+            .request::<methods::SessionTurnsList>(SessionTurnsListParams {
+                session_id: self.session.id.clone(),
+                cursor: None,
+                limit: Some(limit),
+                sort_direction: Some(SortDirection::Desc),
+            })
+            .await
+        {
+            Ok(turns) => Some(turns.data),
+            Err(e) => {
+                tui_output::err_msg(&mut self.scroll_buffer, format!("{e}"));
+                None
+            }
+        }
+    }
+
+    /// Take turn `turn_id` and the rest after it (`count` in all) out of the
+    /// conversation (`session/revert`), and put `prompt` back in an empty
+    /// input box.
+    pub(crate) async fn rewind_to(&mut self, turn_id: &str, count: usize, prompt: Option<String>) {
+        use koda_client::protocol::session::SessionRevertParams;
         if let Err(e) = self
             .client
             .request::<methods::SessionRevert>(SessionRevertParams {
                 session_id: self.session.id.clone(),
-                before_turn_id: target.id.clone(),
+                before_turn_id: turn_id.to_string(),
             })
             .await
         {
             tui_output::err_msg(&mut self.scroll_buffer, format!("{e}"));
             return;
         }
-        let what = if n == 1 {
+        let what = if count == 1 {
             "the last turn".to_string()
         } else {
-            format!("the last {n} turns")
+            format!("the last {count} turns")
         };
         tui_output::ok_msg(
             &mut self.scroll_buffer,

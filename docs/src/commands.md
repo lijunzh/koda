@@ -287,20 +287,27 @@ title, and a name you give is never replaced by it.
 
 ## `/rewind [N]`
 
-Takes the last turn, or the last `N`, out of the conversation, as Codex's
-backtrack (Esc Esc) and Claude Code's `/rewind` do: the model won't see them
-again, and the stored session ends before them. The earliest one's prompt
-comes back to the input box, to edit and send again.
+Alone, or as `Esc` twice on an empty prompt, lists the prompts you sent in
+this session, newest first, as Claude Code's `/rewind` does; `Enter` takes
+the one picked and every later turn out of the conversation, and `Esc`
+closes the list. With `N`, takes the last `N` turns out, as Codex's
+backtrack does. Either way the model won't see them again, the stored
+session ends before them, and the earliest one's prompt comes back to the
+input box, to edit and send again. The list shows the turns your prompts
+started since the last compaction: not a goal's turns or reviews, which go
+with an earlier prompt picked. It opens only on an empty input box, where
+the prompt picked goes.
 
 Files those turns changed stay as they are, as Codex's leaves them;
-use git to undo the changes. A rewind is refused while a turn runs, for a
+use git to undo the changes. A rewind is refused in a side conversation,
+as Codex refuses its backtrack there, while a turn runs, for a
 turn Koda 0.9.2 or earlier ran (before 0.7.8 it didn't record where turns
 start, and until 0.9.2 it recorded it in a way that a fork broke), and
 across a compaction, whose summary replaced the history it would bring
 back. Over the protocol it is `session/revert`, Codex's `thread/revert`, with
 the first turn to take out; every client of the session then hears
-`session/reverted` (Codex's `thread/reverted`) and reads it again. In the
-desktop app, `/rewind` alone lists the session's prompts to pick from.
+`session/reverted` (Codex's `thread/reverted`) and reads it again. The
+desktop app lists the prompts the same way.
 
 ## `/status`
 

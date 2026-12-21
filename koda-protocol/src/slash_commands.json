@@ -121,7 +121,7 @@
   },
   {
     "name": "rewind",
-    "description": "Take the last turns out of the conversation; files stay as they are",
+    "description": "Rewind the conversation to before a prompt; files stay as they are",
     "argumentHint": "[n]",
     "app": "yes"
   },
