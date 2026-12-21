@@ -240,46 +240,55 @@ async fn stop_works_during_a_turn() {
     .await;
 }
 
-/// Esc during a turn on an active goal pauses the goal, as Codex's TUI
-/// does, so no other turn starts on it, and a later resume doesn't go on
-/// with it by itself; `/goal resume` does.
+/// Esc or Ctrl+C during a turn on an active goal pauses the goal, as
+/// Codex's TUI does, so no other turn starts on it, and a later resume
+/// doesn't go on with it by itself; `/goal resume` does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn esc_during_a_goal_turn_pauses_the_goal() {
+async fn stopping_a_goal_turn_pauses_the_goal() {
     use koda_client::protocol::goal::{GoalStatus, SessionGoalGetParams, SessionGoalSetParams};
     use koda_client::protocol::methods::{SessionGoalGet, SessionGoalSet};
-    let tui = TestTui::start(vec![
-        tool_calls(&[("call_1", "Bash", wait_for_go())]),
-        text("(no more replies)"),
-    ])
-    .await;
-    let requests = tui.ctx.client.request_handle();
-    let session = tui.ctx.session.id.clone();
-    requests
-        .request::<SessionGoalSet>(SessionGoalSetParams {
-            session_id: session.clone(),
-            objective: Some("Ship it".to_string()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    tui.run(async |driver: Driver| {
-        driver.model_call(1).await;
-        driver.wait_for_screen(BUSY_PROMPT).await;
-        driver.stop_turn(esc()).await;
-        let goal = requests
-            .request::<SessionGoalGet>(SessionGoalGetParams {
+    for key in [esc(), ctrl('c')] {
+        let tui = TestTui::start(vec![
+            tool_calls(&[("call_1", "Bash", wait_for_go())]),
+            text("(no more replies)"),
+        ])
+        .await;
+        let requests = tui.ctx.client.request_handle();
+        let session = tui.ctx.session.id.clone();
+        requests
+            .request::<SessionGoalSet>(SessionGoalSetParams {
                 session_id: session.clone(),
+                objective: Some("Ship it".to_string()),
+                ..Default::default()
             })
             .await
-            .unwrap()
-            .goal
             .unwrap();
-        assert_eq!(goal.status, GoalStatus::Paused);
-        go(&driver);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert_eq!(driver.model_calls().await, 1);
-        driver
-    })
-    .await;
+        tui.run(async |driver: Driver| {
+            driver.model_call(1).await;
+            driver.wait_for_screen(BUSY_PROMPT).await;
+            driver.stop_turn(key).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let goal = requests
+                    .request::<SessionGoalGet>(SessionGoalGetParams {
+                        session_id: session.clone(),
+                    })
+                    .await
+                    .unwrap()
+                    .goal
+                    .unwrap();
+                if goal.status == GoalStatus::Paused {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{key:?}: {:?}", goal.status);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            go(&driver);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(driver.model_calls().await, 1, "{key:?}");
+            driver
+        })
+        .await;
+    }
 }

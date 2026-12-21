@@ -2,8 +2,10 @@
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
 import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
+import { call } from './bridge';
 import { DiffText } from './Markdown';
 import { elicitationEscape, formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
+import { pauseActiveGoal } from './stop';
 
 interface Props {
   requests: Pending[];
@@ -129,8 +131,13 @@ function useEscape(onEscape: () => void) {
 
 function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
   const [feedback, setFeedback] = useState<string | null>(null);
-  // Esc stops the turn, or for a sub-agent's request refuses just that call.
-  useEscape(() => void send({ decision: params.agent ? 'decline' : 'cancel' }));
+  // Esc stops the turn, pausing an active goal first, as the TUI's Esc does
+  // (the turn waits on this answer, so it can't end on its own meanwhile);
+  // for a sub-agent's request it refuses just that call.
+  useEscape(() => {
+    if (params.agent) return void send({ decision: 'decline' });
+    void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'cancel' }));
+  });
   const what = params.command ?? params.detail;
   const grant = sessionGrant(params);
   const network = networkAnswers(params);

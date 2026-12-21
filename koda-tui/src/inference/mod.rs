@@ -76,7 +76,7 @@ impl TurnCommand {
 /// Stops the running turn: sends `turn/interrupt` without waiting, since
 /// the host answers once the turn has stopped and the TUI keeps drawing
 /// meanwhile. Pressing it again sends another, which the host refuses
-/// harmlessly once the turn has ended. An active goal is paused first, as
+/// harmlessly once the turn has ended. An active goal is paused too, as
 /// Codex's TUI pauses it when you stop a turn or quit during one, so a later
 /// resume doesn't go on with it by itself.
 pub(crate) struct TurnStop {
@@ -116,6 +116,28 @@ async fn pause_active_goal(requests: &koda_client::RequestHandle, session_id: &s
 
 impl TurnStop {
     pub(crate) fn interrupt(&self) {
+        let requests = self.requests.clone();
+        let params = koda_client::protocol::turn::TurnInterruptParams {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+        };
+        // The interrupt first, as Codex sends it: the host holds the goal
+        // from then on, so the pause can't come too late for its next turn.
+        let pausing = requests.clone();
+        let session_id = params.session_id.clone();
+        tokio::spawn(async move {
+            use koda_client::protocol::methods::TurnInterrupt;
+            if let Err(e) = requests.request::<TurnInterrupt>(params).await {
+                tracing::debug!("turn/interrupt: {e}");
+            }
+        });
+        tokio::spawn(async move { pause_active_goal(&pausing, &session_id).await });
+    }
+
+    /// Ctrl+D during the turn: the goal is paused before the turn is
+    /// stopped, as Codex pauses it before it exits, so the TUI, which quits
+    /// once the turn has stopped, can't leave before the pause is in.
+    pub(crate) fn interrupt_to_quit(&self) {
         let requests = self.requests.clone();
         let params = koda_client::protocol::turn::TurnInterruptParams {
             session_id: self.session_id.clone(),

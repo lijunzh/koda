@@ -23,8 +23,9 @@ call no tool ends the run, since nobody is there to send the next message.
 `koda exec resume` on a session whose goal is active, outside Plan, follows
 the goal too, after its prompt, as `codex exec` does: Koda goes on with the
 goal as the session opens, and a prompt that finds the goal's turn already
-running joins it, as `codex exec`'s does. A prompt with images, `@` mentions
-or `--output-schema` can't join a running turn and fails then. A run with
+running joins it, as `codex exec`'s does. On such a session the goal's turn
+usually starts first, so a prompt with images or `@` mentions, which only text
+can join, fails, as does one with `--output-schema`. A run with
 `--output-schema` doesn't follow the goal, whose turns don't take the schema.
 If no goal turn starts within 30 seconds of the last, while no background
 command is running, the run fails, as `codex exec`'s does. A

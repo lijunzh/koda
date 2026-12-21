@@ -228,16 +228,17 @@ A goal stops when:
 **It goes on hold** after eight of Koda's goal turns in a row that call no
 tool, as Claude Code stops a goal loop that only answers: the goal stays
 active, a warning says so, and Koda goes on with it after your next message or
-`/goal resume`.
+`/goal resume`. The hold lasts while the session is open: resumed later, the
+session goes on with the goal.
 
 Otherwise a model that keeps working without ever marking the goal complete
 keeps going, as in Codex. Give the goal a budget to bound what it can spend:
 `/goal budget`, or `max_goal_token_budget` in `config.toml`, Codex's setting,
 which every goal set without a budget gets, and which no budget may pass.
 
-**Esc stops the turn, not the goal**, and hands the session back to you, as in
-Claude Code: the goal stays active, and Koda goes on with it after your next
-message, or at once on `/goal resume`. `/goal pause` works while a turn runs,
+**Esc pauses the goal** as it stops the turn, as in Codex (Ctrl+C, Esc at an
+approval, and quitting with Ctrl+D during a turn, too): no other turn starts on
+it, here or when the session is resumed, until `/goal resume`. `/goal pause` works while a turn runs,
 and stops the goal once that turn ends. Text you send while Koda works on the goal joins the
 running turn. A session you resume with its goal active goes on with it at
 once, as in Codex; to rewind it first, stop that turn with Esc, which pauses

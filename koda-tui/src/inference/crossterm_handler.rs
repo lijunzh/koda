@@ -692,7 +692,7 @@ async fn handle_general_key(
             // Ctrl+D on an empty composer quits, mid-turn as at idle, as in
             // Codex. The turn stops first, the way Esc stops it, so it is
             // saved before Koda exits. With text it deletes forward, below.
-            stop.interrupt();
+            stop.interrupt_to_quit();
             return true;
         }
         (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
