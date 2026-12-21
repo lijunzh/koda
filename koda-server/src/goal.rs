@@ -353,12 +353,12 @@ pub(crate) struct CheckIn {
 }
 
 impl CheckIn {
-    /// The goal is waiting on background commands.
+    /// The goal is waiting on background work.
     pub(crate) fn wait(&mut self) {
         self.since.get_or_insert_with(std::time::Instant::now);
     }
 
-    /// The commands are done; the goal goes on.
+    /// The work is done; the goal goes on.
     pub(crate) fn done_waiting(&mut self) {
         self.since = None;
         self.next = None;
@@ -386,14 +386,16 @@ impl CheckIn {
 }
 
 /// What a check-in on a waiting goal says before the goal's continuation:
-/// the commands still running, and what to do about them, as Claude Code's.
+/// the commands and agents still running, and what to do about them, as
+/// Claude Code's.
 pub(crate) fn checkin_message(
     running: &[koda_core::tools::bg_process::BgProcessSnapshot],
+    agents: &[koda_core::tools::bg_agents::AgentSnapshot],
     waited: std::time::Duration,
     last: bool,
 ) -> String {
     let mut text = format!(
-        "Check-in: background commands have kept this goal waiting for {}. Still running:\n",
+        "Check-in: background work has kept this goal waiting for {}. Still running:\n",
         minutes(waited)
     );
     for process in running {
@@ -404,14 +406,33 @@ pub(crate) fn checkin_message(
             minutes(process.age)
         ));
     }
+    for agent in agents {
+        let approval = if agent.waiting {
+            ", waiting for the user to approve a call"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "- Agent {} ({}, running for {}{approval})\n",
+            agent.id,
+            agent.agent_name,
+            minutes(agent.started.elapsed().unwrap_or_default())
+        ));
+    }
+    if !running.is_empty() {
+        text.push_str("Read a command's output with WriteStdin{pid} and no chars. ");
+    }
+    if !agents.is_empty() {
+        text.push_str("Ask an agent how far it is with SendMessage. ");
+    }
     text.push_str(
-        "Read their output with WriteStdin{pid} and no chars. If they're making progress, keep waiting: you'll be told when they \
-         exit. If one is stuck or no longer needed, fix or stop it, then go on with the goal.",
+        "If they're making progress, keep waiting: you'll be told when they finish. If one is \
+         stuck or no longer needed, fix it or stop it with TaskStop, then go on with the goal.",
     );
     if last {
         text.push_str(
             " This is the last check-in until the user's next message; Koda waits for the \
-             commands after this.",
+             work after this.",
         );
     }
     text

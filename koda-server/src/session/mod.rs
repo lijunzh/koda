@@ -1234,13 +1234,24 @@ impl SessionTask {
     }
 
     async fn serve(&mut self) {
+        let mut watched = false;
         loop {
             let command = match self.waiting.take() {
                 Some(command) => command,
                 None => {
-                    // While the model's background commands run, look in on
-                    // them: an exit starts a turn that tells the model.
+                    // While the model's background work goes on, look in on
+                    // it: its end starts a turn that tells the model. Work
+                    // that is gone with nothing to tell, as when the user
+                    // stopped it, no longer holds the goal, which goes on, as
+                    // Claude Code asks for when its background work stops
+                    // without reporting.
                     let watching = self.background().is_awaited();
+                    if std::mem::replace(&mut watched, watching) && !watching {
+                        if !self.follow(Next::Idle).await {
+                            return;
+                        }
+                        continue;
+                    }
                     tokio::select! {
                         command = self.commands.recv() => match command {
                             Some(command) => command,

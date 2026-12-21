@@ -2437,6 +2437,73 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
     koda.stop().await;
 }
 
+/// A goal held by a background agent alone gets check-ins, as one held by a
+/// command does; and once the user stops the agent, which is told to
+/// nobody, the goal goes on, as Claude Code goes on when background work
+/// stops without reporting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped() {
+    let server = model_with_agent(
+        vec![
+            background_agent("Audit the code."),
+            text("Started."),
+            text("Still waiting."),
+            text("Still waiting."),
+            text("Still waiting."),
+            text("Going on without it."),
+            text(r#"{"ok": true, "reason": "done"}"#),
+        ],
+        vec![text("Never read.")],
+    )
+    .await;
+    // Never released: the agent runs until it is stopped.
+    let gate = server.gate(TASK_AGENT).await;
+    let mut config = config_at(gate.url());
+    config.goal_judge = koda_config::GoalJudge::Evaluator;
+    config.goal_checkin = Some(Duration::from_millis(200));
+    let koda = Server::start(config, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    client
+        .request(
+            "session/goal/set",
+            json!({"sessionId": session, "objective": "Audit the code"}),
+        )
+        .await
+        .unwrap();
+    // The goal's turn, then the three check-ins there are at most.
+    for _ in 0..4 {
+        client.until_method("turn/completed").await;
+    }
+    let checkin = chat_requests(&server).await.iter().any(|body| {
+        let sent = body.to_string();
+        sent.contains("Check-in: background work") && sent.contains("(task, running for")
+    });
+    assert!(checkin, "no check-in lists the agent");
+
+    let listed = client
+        .request(
+            "session/backgroundTerminals/list",
+            json!({"sessionId": session}),
+        )
+        .await
+        .unwrap();
+    let stopped = client
+        .request(
+            "session/backgroundTerminals/terminate",
+            json!({"sessionId": session, "processId": listed["agents"][0]["agentId"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped["terminated"], true, "{listed}");
+    client
+        .until(|l| {
+            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+        })
+        .await;
+    koda.stop().await;
+}
+
 /// Write `text` as the config file of a server whose state is in `dir`.
 fn write_config_file(dir: &Path, text: &str) {
     let file = dir.join("config").join("config.toml");

@@ -515,7 +515,8 @@ reports every change, by a client, by the model's `CreateGoal` or `UpdateGoal`
 `session/goal/cleared` follows a clear.
 
 With `goal_judge = "evaluator"`, a check after each turn on an active goal
-decides, and `session/goal/judged` reports what it found, with the `turnId`:
+decides, except while background work goes on or its end is still to be told,
+and `session/goal/judged` reports what it found, with the `turnId`:
 `verdict` `met` (the goal is then `complete`), `notYet` (the next turn takes the
 `reason` as guidance) or `impossible` (the goal is then `blocked`):
 
@@ -959,8 +960,9 @@ it was waiting for is still there.
   back. It opens with the settings it runs with there, its mode among them:
   a mode you switched to that the server hasn't applied isn't shown, as in
   Codex. One sent while the connection was down is lost; one queued behind a
-  turn the server kept running still applies when that turn ends. The TUI says the server didn't confirm it, and a prompt that set
-  off the reconnect waits in the input box for you to check the mode.
+  turn the server kept running still applies when that turn ends. The TUI
+  says the server didn't confirm it, and a prompt that set off the reconnect
+  waits in the input box for you to check the mode.
   A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
   A side conversation ends with the connection: the TUI returns to the main

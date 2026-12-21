@@ -39,9 +39,9 @@ impl SessionTask {
         }
     }
 
-    /// While idle: a turn that tells the model its background commands
-    /// exited, as Claude Code starts one when a background task finishes;
-    /// or, on a goal they've kept waiting, a check-in on them.
+    /// While idle: a turn that tells the model its background work
+    /// finished, as Claude Code starts one when a background task does; or,
+    /// on a goal it has kept waiting, a check-in on it.
     pub(super) async fn wake(&mut self) -> Option<Next> {
         if !self.peek_command() || self.waiting.is_some() {
             return None;
@@ -53,9 +53,9 @@ impl SessionTask {
         self.check_in().await
     }
 
-    /// Check in on background commands that have kept the goal waiting
-    /// past its check-in time, as Claude Code does: the goal's turn, with
-    /// the running commands listed first.
+    /// Check in on background work that has kept the goal waiting past its
+    /// check-in time, as Claude Code does: the goal's turn, with the running
+    /// commands and agents listed first.
     pub(super) async fn check_in(&mut self) -> Option<Next> {
         if !self.goal_may_run() {
             return None;
@@ -72,13 +72,20 @@ impl SessionTask {
                     && process.status == koda_core::tools::bg_process::BgProcessStatus::Running
             })
             .collect();
-        if running.is_empty() {
+        let agents: Vec<_> = self
+            .background()
+            .agents()
+            .snapshot()
+            .into_iter()
+            .filter(|agent| agent.state == koda_core::tools::bg_agents::AgentState::Running)
+            .collect();
+        if running.is_empty() && agents.is_empty() {
             return None;
         }
         let last = self.checkin.checked_in(interval);
         let message = format!(
             "{}\n\n{}",
-            crate::goal::checkin_message(&running, waited, last),
+            crate::goal::checkin_message(&running, &agents, waited, last),
             self.continuation(&goal)
         );
         self.start_goal_turn(&message).await
@@ -145,9 +152,9 @@ impl SessionTask {
             return None;
         }
         let goal = self.active_goal().await?;
-        // A background command still running holds the goal, as Claude
-        // Code's waits for background work: its exit starts a turn, and the
-        // goal goes on after it. A check-in catches one that hangs.
+        // Background work still going holds the goal, as Claude Code's waits
+        // for it: its end starts a turn, and the goal goes on after it. A
+        // check-in catches what hangs.
         if self.background().any_working() {
             self.checkin.wait();
             return None;

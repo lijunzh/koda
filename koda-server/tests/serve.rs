@@ -1496,7 +1496,7 @@ async fn a_goal_checks_in_on_a_command_that_keeps_it_waiting() {
         let messages = requests[n]["messages"].as_array().unwrap();
         messages.last().unwrap()["content"].to_string()
     };
-    assert!(checkin(2).contains("Check-in: background commands have kept this goal waiting"));
+    assert!(checkin(2).contains("Check-in: background work has kept this goal waiting"));
     assert!(checkin(2).contains("sleep 30 (running for"));
     assert!(checkin(2).contains("Continue working toward the active thread goal"));
     assert!(!checkin(3).contains("last check-in"));
