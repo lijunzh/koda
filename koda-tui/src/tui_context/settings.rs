@@ -62,7 +62,7 @@ impl TuiContext {
     }
 
     /// Mirror the host's settings into the TUI's own config.
-    fn adopt(&mut self, settings: SessionSettings) {
+    pub(super) fn adopt(&mut self, settings: SessionSettings) {
         // The host's word on the mode: it may have changed what was asked.
         self.mode = settings.mode;
         self.renderer.model = settings.model.clone();
@@ -101,6 +101,16 @@ impl TuiContext {
             self.mode = mode;
             self.send_mode().await;
         }
+    }
+
+    /// A mode chosen here while the session was archived, which never
+    /// reached the host: the host closed it. Opening the session again, or
+    /// forking it (`/fork`, `/side`), takes it.
+    pub(crate) fn mode_chosen_while_archived(
+        &self,
+    ) -> Option<koda_client::protocol::state::TrustMode> {
+        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
+        (archived && self.mode != self.settings.mode).then_some(self.mode)
     }
 
     /// The TUI's mode, from Shift+Tab or a command; the host applies it,

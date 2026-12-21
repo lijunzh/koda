@@ -273,6 +273,41 @@ async fn a_goal_in_plan_is_refused() {
     assert!(!output.status.success());
 }
 
+/// A goal refused for the mode a session would open in, the source's for a
+/// fork and the config's for a new one, is refused before anything opens:
+/// no copy and no new session is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_refused_for_the_mode_ahead_opens_nothing() {
+    use koda_state::session_store::SessionStore;
+    let server = answering_model().await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(read_only(&server, tmp.path(), &["--mode", "plan", "Look"]).await);
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(tmp.path().join("project")).unwrap();
+    let source = db.list_sessions(10, &project).await.unwrap().remove(0).id;
+    let config = tmp.path().join("koda").join("config.toml");
+    let saved = std::fs::read_to_string(&config).unwrap_or_default();
+    for (args, config_plan) in [
+        (vec!["fork", source.as_str(), "/goal Write it"], false),
+        (vec!["/goal Write it"], true),
+    ] {
+        if config_plan {
+            std::fs::write(&config, format!("mode = \"plan\"\n{saved}")).unwrap();
+        }
+        let output = exec(&server, tmp.path(), &args).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("goal doesn't run in Plan"),
+            "{args:?}: {stderr}"
+        );
+        let sessions = db.list_sessions(10, &project).await.unwrap();
+        assert_eq!(sessions.len(), 1, "{args:?} left a session");
+    }
+}
+
 /// A resume that fails leaves the session in the mode it had: here a
 /// required MCP server doesn't start.
 #[tokio::test(flavor = "multi_thread")]

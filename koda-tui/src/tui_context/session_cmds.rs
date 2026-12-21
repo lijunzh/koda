@@ -109,14 +109,21 @@ impl TuiContext {
     /// Codex's `/fork` does. The one left stays stored, for `/resume`.
     pub(crate) async fn fork_session(&mut self) {
         let source = self.session.id.clone();
-        self.fork_from(&source, false, None).await;
+        let mode = self.mode_chosen_while_archived();
+        self.fork_from(&source, false, mode).await;
     }
 
     /// Fork `source` on the host (`session/fork`) and switch to the copy.
     /// With `draw`, its earlier turns are drawn, as when the sessions
     /// picker or `koda fork` opens one; after `/fork` they're on screen.
-    /// `mode` is the copy's, if not the source's.
-    pub(crate) async fn fork_from(&mut self, source: &str, draw: bool, mode: Option<TrustMode>) {
+    /// `mode` is the copy's, if not the source's. False when the host
+    /// refused, which leaves the TUI where it was.
+    pub(crate) async fn fork_from(
+        &mut self,
+        source: &str,
+        draw: bool,
+        mode: Option<TrustMode>,
+    ) -> bool {
         use koda_client::protocol::session::SessionForkParams;
         let forked = self
             .client
@@ -133,8 +140,7 @@ impl TuiContext {
                     &mut self.scroll_buffer,
                     format!("Couldn't fork the session: {e}"),
                 );
-                self.mode_on_pick = mode;
-                return;
+                return false;
             }
         };
         let left = std::mem::replace(&mut self.host_session, forked.id.clone());
@@ -165,6 +171,7 @@ impl TuiContext {
             format!("Forked into \"{name}\" ({short}). /resume goes back to the original."),
         );
         self.opened(forked.settings).await;
+        true
     }
 
     /// `/status`: what the session runs with, as Codex's `/status` and

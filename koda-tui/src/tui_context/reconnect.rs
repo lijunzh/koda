@@ -124,21 +124,7 @@ impl TuiContext {
                 if let Some(note) = note {
                     warn_msg(&mut self.scroll_buffer, note);
                 }
-                let running = started
-                    .session
-                    .turns
-                    .last()
-                    .filter(|turn| turn.status == TurnStatus::InProgress)
-                    .map(|turn| turn.id.clone());
-                if std::mem::take(&mut self.turn_cut) && running.is_none() {
-                    warn_msg(
-                        &mut self.scroll_buffer,
-                        "The turn that was running ended with the server. What it had done is \
-                         saved; send a prompt to go on."
-                            .into(),
-                    );
-                }
-                running
+                self.resumed_after_reconnect(&started)
             }
             Some(Err(gave_up)) => {
                 self.offline = true;
@@ -203,6 +189,35 @@ impl TuiContext {
                 .to_string(),
         };
         dim_msg(&mut self.scroll_buffer, said);
+    }
+
+    /// The session as the server reopened it after a reconnect: what it
+    /// runs with, as Codex's TUI takes it on reconnecting, so a mode switched
+    /// here while the connection was down, which never reached the server,
+    /// gives way to the one it runs in. Returns its turn still running, for
+    /// the caller to follow.
+    pub(crate) fn resumed_after_reconnect(
+        &mut self,
+        started: &SessionResumeResponse,
+    ) -> Option<String> {
+        if let Some(settings) = started.session.settings.clone() {
+            self.adopt(*settings);
+        }
+        let running = started
+            .session
+            .turns
+            .last()
+            .filter(|turn| turn.status == TurnStatus::InProgress)
+            .map(|turn| turn.id.clone());
+        if std::mem::take(&mut self.turn_cut) && running.is_none() {
+            warn_msg(
+                &mut self.scroll_buffer,
+                "The turn that was running ended with the server. What it had done is \
+                 saved; send a prompt to go on."
+                    .into(),
+            );
+        }
+        running
     }
 
     /// Take note of `serve/updating`, saying what it means for this window.

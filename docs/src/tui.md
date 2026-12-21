@@ -150,7 +150,9 @@ conversation and switches to it:
   Koda says so, and the request waits for you.
 - **`Ctrl+C` on an empty prompt goes back.** The side conversation is deleted,
   the main session is drawn again with what it did meanwhile, and a turn still
-  running there shows as it goes on, with any request it made.
+  running there shows as it goes on, with any request it made. It is in its
+  own mode, as you left it: a mode you switch to in the side conversation
+  stays there.
   Until then `/resume`, `/new`, `/clear`, `/fork` and `/provider` are refused.
 
 One side conversation at a time, and none before the session's first

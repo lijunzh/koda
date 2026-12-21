@@ -7,8 +7,9 @@
 //! a request it makes (an approval, a question) waits. `Ctrl+C` on an empty
 //! input box returns: the side session is deleted, the main session is
 //! drawn again, and a turn still running there is followed, with whatever
-//! it asked meanwhile. Its settings come back as they were left, and the
-//! mode goes to the host, which applies it once that turn ends.
+//! it asked meanwhile. Its settings and its mode come back as they were
+//! left; a mode switched during its turn reaches the host once that turn
+//! ends. A mode switched in the side conversation stays there.
 //!
 //! `/side` works at the prompt and while a turn runs; mid-turn, the TUI
 //! leaves the turn running and opens the side conversation.
@@ -47,6 +48,10 @@ pub(crate) struct SideState {
     pub(crate) boundary_sent: bool,
     /// What the main session runs with, as last reported.
     pub(crate) main_settings: SessionSettings,
+    /// The main session's mode as the TUI left it: a switch made during its
+    /// turn reaches the host only once that turn ends, so `main_settings`
+    /// may not have it yet.
+    pub(crate) main_mode: koda_client::protocol::state::TrustMode,
     /// The main session was archived meanwhile, and the host closed it.
     pub(crate) main_archived: bool,
     /// The side conversation's fork, deleted on the way back; `None` for a
@@ -71,6 +76,7 @@ impl SideState {
             main_turn,
             waiting: Vec::new(),
             boundary_sent: false,
+            main_mode: main_settings.mode,
             main_settings,
             main_archived: false,
             fork: None,
@@ -168,10 +174,16 @@ impl TuiContext {
             .await
             .ok()
             .and_then(|read| read.config.developer_instructions);
-        let config = std::collections::BTreeMap::from([(
+        let mut config = std::collections::BTreeMap::from([(
             "developer_instructions".to_string(),
             serde_json::Value::String(side_developer_instructions(existing.as_deref())),
         )]);
+        // A mode chosen while the session was archived, which the host never
+        // heard; the main session gets it as it opens again.
+        let archived = self.host_session.is_empty() && self.archived_in == self.session.id;
+        config.extend(
+            super::settings::mode_config(self.mode_chosen_while_archived()).unwrap_or_default(),
+        );
         let forked = self
             .client
             .request::<methods::SessionFork>(SessionForkParams {
@@ -203,6 +215,9 @@ impl TuiContext {
         );
         self.host_session = forked.id.clone();
         let mut state = SideState::new(main, self.settings.clone(), main_turn);
+        state.main_mode = self.mode;
+        // Closed on the host: it stays so on the way back.
+        state.main_archived = archived;
         state.fork = Some(forked.id.clone());
         self.side = Some(state);
         if let Some(mode) = forked.mode {
@@ -334,9 +349,18 @@ impl TuiContext {
         self.redraw_main().await;
         let waiting: Vec<ServerEvent> =
             side.waiting.into_iter().map(ServerEvent::Request).collect();
-        // Its settings as last reported, and the TUI's mode, which the host
-        // applies once a turn running there ends.
-        self.opened(Some(Box::new(side.main_settings))).await;
+        // Its settings as last reported, and its own mode as the TUI left
+        // it, not the side conversation's: the host applies it once a turn
+        // running there ends.
+        if side.main_archived {
+            // Closed on the host, which hears no mode: one chosen here goes
+            // with opening it again.
+            self.adopt(side.main_settings);
+            self.mode = side.main_mode;
+        } else {
+            self.mode = side.main_mode;
+            self.opened(Some(Box::new(side.main_settings))).await;
+        }
         tui_output::dim_msg(&mut self.scroll_buffer, BACK_MESSAGE.to_string());
         match side.main_turn {
             Some(turn) => Some((turn, waiting)),
