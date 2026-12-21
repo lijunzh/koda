@@ -214,14 +214,11 @@ impl TuiContext {
         started: &SessionResumeResponse,
     ) -> Option<String> {
         if let Some(settings) = started.session.settings.clone() {
-            // A switch made here that never reached the server: said, as
-            // Codex says an unconfirmed permission change, and the prompt
-            // waits. Another window's switch, or one the server queued for
-            // a running turn, is taken without a word.
-            if self
-                .mode_unsent
-                .is_some_and(|unsent| unsent != settings.mode)
-            {
+            // A switch made here that the server never confirmed and doesn't
+            // have: said, as Codex says an unconfirmed permission change, and
+            // the prompt waits. Another window's switch, or one the server
+            // queued for a running turn and applied, is taken without a word.
+            if self.mode != settings.mode && self.mode != self.confirmed_mode {
                 self.mode_dropped = true;
                 warn_msg(
                     &mut self.scroll_buffer,

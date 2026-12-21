@@ -177,11 +177,12 @@ pub(crate) struct TuiContext {
     /// reconnecting: the prompt that reconnected waits in the input box, as
     /// Codex keeps it, for the user to check the mode first.
     pub(crate) mode_dropped: bool,
-    /// A mode switched here that never reached the host (`send_mode`
-    /// failed), until the host next reports the session's settings: what a
-    /// reconnect says it dropped, as Codex compares with the mode the
-    /// server last confirmed.
-    pub(crate) mode_unsent: Option<koda_client::protocol::state::TrustMode>,
+    /// The mode the host last confirmed for the session: its settings
+    /// report, or the answer to a switch the TUI sent. A reconnect says a
+    /// mode it drops only when the TUI's is neither the server's nor this,
+    /// as Codex compares with its confirmed permissions: a switch whose send
+    /// failed or went unanswered, not another window's.
+    pub(crate) confirmed_mode: koda_client::protocol::state::TrustMode,
     /// The side conversation the TUI is in (`/side`), with the main
     /// session it left.
     pub(crate) side: Option<side::SideState>,
@@ -862,7 +863,7 @@ impl TuiContext {
             resume_in: None,
             reopen_archived: false,
             mode_dropped: false,
-            mode_unsent: None,
+            confirmed_mode: initial_mode,
             side: None,
             archived: false,
             side_from_turn: None,

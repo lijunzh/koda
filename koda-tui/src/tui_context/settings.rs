@@ -65,7 +65,7 @@ impl TuiContext {
     pub(super) fn adopt(&mut self, settings: SessionSettings) {
         // The host's word on the mode: it may have changed what was asked.
         self.mode = settings.mode;
-        self.mode_unsent = None;
+        self.confirmed_mode = settings.mode;
         self.renderer.model = settings.model.clone();
         self.settings = settings;
         self.model_names_stale = true;
@@ -123,7 +123,9 @@ impl TuiContext {
     /// after the running turn if there is one, and reports it.
     pub(crate) async fn send_mode(&mut self) {
         let sent = self.request_settings(None, Some(self.mode)).await;
-        self.mode_unsent = sent.is_err().then_some(self.mode);
+        if sent.is_ok() {
+            self.confirmed_mode = self.mode;
+        }
         if let Err(e) = sent {
             crate::tui_output::warn_msg(
                 &mut self.scroll_buffer,
@@ -141,6 +143,7 @@ impl TuiContext {
         let was = std::mem::replace(&mut self.mode, mode);
         self.request_settings(None, Some(mode))
             .await
+            .inspect(|()| self.confirmed_mode = mode)
             .inspect_err(|_| self.mode = was)
     }
 

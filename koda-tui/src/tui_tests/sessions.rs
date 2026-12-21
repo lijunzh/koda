@@ -736,7 +736,6 @@ async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
     let mut tui = TestTui::start(vec![text("All done.")]).await;
     // Shift+Tab while the connection was down: shown, never sent.
     tui.ctx.mode = TrustMode::Plan;
-    tui.ctx.mode_unsent = Some(TrustMode::Plan);
     // The session as the server answers the resume, with what it runs
     // with as the host reported it on opening: Auto.
     let mut read = tui
@@ -757,13 +756,24 @@ async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
     assert_eq!(tui.ctx.mode, TrustMode::Auto);
     // Said, and the prompt that reconnected waits, as Codex keeps it.
     assert!(tui.ctx.mode_dropped, "the dropped switch went unsaid");
-    // A mode the TUI shows that it never failed to send, as another
-    // window's or one the server queued for a turn: taken without a word.
+    assert_eq!(tui.ctx.confirmed_mode, TrustMode::Auto);
+    // Another window's switch: the TUI's mode is the one last confirmed, the
+    // server has another. Taken without a word.
     tui.ctx.mode_dropped = false;
-    tui.ctx.mode = TrustMode::Plan;
-    assert_eq!(tui.ctx.mode_unsent, None, "adopting forgets it");
+    let mut elsewhere = started.clone();
+    if let Some(settings) = elsewhere.session.settings.as_mut() {
+        settings.mode = TrustMode::Plan;
+    }
+    assert_eq!(tui.ctx.resumed_after_reconnect(&elsewhere), None);
+    assert!(
+        !tui.ctx.mode_dropped,
+        "another window's switch was called dropped"
+    );
+    assert_eq!(tui.ctx.mode, TrustMode::Plan);
+    assert_eq!(tui.ctx.confirmed_mode, TrustMode::Plan);
+    // And back, as the host reports Auto again.
     assert_eq!(tui.ctx.resumed_after_reconnect(&started), None);
-    assert!(!tui.ctx.mode_dropped, "a switch it sent was called dropped");
+    assert!(!tui.ctx.mode_dropped);
     assert_eq!(tui.ctx.mode, TrustMode::Auto);
     tui.run(async |driver: Driver| {
         driver.wait_for_screen("AUTO").await;
