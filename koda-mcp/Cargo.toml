@@ -13,6 +13,7 @@ keywords = ["ai", "coding-agent", "mcp", "mcp-client"]
 categories = ["development-tools"]
 
 [dependencies]
+sha2 = "0.10"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 http = "1"

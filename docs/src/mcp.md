@@ -75,9 +75,11 @@ Koda finds the server's authorization server, registers itself as a client
 where the server allows it, and opens the sign-in page; if no browser opens,
 it prints the address. When you approve, the browser comes back to a
 one-time listener on `127.0.0.1` and Koda stores the tokens in
-`~/.config/koda/mcp_oauth/<name>.json`, readable by you only and blocked to
-the model's commands, as the API keys are. Later connections send the access
-token and refresh it when it expires. Open sessions reconnect to their
+`~/.config/koda/mcp_oauth/<name>-<hash>.json`, readable by you only and
+blocked to the model's commands, as the API keys are. The sign-in is the
+server's at its address, as in Codex: change a server's `url`, or reuse its
+name for another, and it needs signing in again. Later connections send the
+access token and refresh it when it expires. Open sessions reconnect to their
 servers once you're signed in.
 
 By default Koda asks for every scope the server advertises, as Codex does.

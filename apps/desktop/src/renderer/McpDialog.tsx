@@ -17,6 +17,17 @@ const MANAGE = ['koda mcp add <name> -- <command> [args...]', 'koda mcp add <nam
  * else the listing's status, as Claude's `/mcp` words it; a failure's reason
  * under its name.
  */
+/**
+ * The sign-in buttons a server's row offers: Sign in when Koda holds no
+ * sign-in, and also when the one it holds no longer gets it connected, as
+ * Claude Code offers to re-authenticate; Sign out while it holds one.
+ */
+export function signButtons(signs: McpAuthStatus | undefined, failed: boolean): Array<'Sign in' | 'Sign out'> {
+  if (signs === 'unknown') return ['Sign in'];
+  if (signs === 'oAuth') return failed ? ['Sign in', 'Sign out'] : ['Sign out'];
+  return [];
+}
+
 export function mcpState(server: McpServerStatus, startup: McpStartup | undefined): { label: string; failed: boolean; error: string | null } {
   const status = startup?.status ?? server.runtimeStatus;
   const label =
@@ -125,8 +136,11 @@ export function McpDialog({ sessionId, startup, verbose, onClose }: Props) {
                       </span>
                     </span>
                     <span className="actions">
-                      {signs === 'unknown' && <button onClick={() => void signIn(server.name)}>Sign in</button>}
-                      {signs === 'oAuth' && <button onClick={() => void signOut(server.name)}>Sign out</button>}
+                      {signButtons(signs, failed).map((button) => (
+                        <button key={button} onClick={() => void (button === 'Sign in' ? signIn(server.name) : signOut(server.name))}>
+                          {button}
+                        </button>
+                      ))}
                       {label !== 'Connected' && label !== 'Starting…' && <button onClick={reconnect}>Reconnect</button>}
                       <button onClick={() => toggle(server.name)}>{open.has(server.name) ? 'Hide details' : 'View details'}</button>
                     </span>

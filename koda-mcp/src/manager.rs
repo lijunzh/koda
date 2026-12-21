@@ -567,11 +567,9 @@ impl McpManager {
         Ok(client.tools().len())
     }
 
-    /// Disconnect all servers.
+    /// Disconnect all servers, each given its time to stop, all at once.
     pub async fn shutdown(&mut self) {
-        for client in self.clients.values_mut() {
-            client.disconnect().await;
-        }
+        futures_util::future::join_all(self.clients.values_mut().map(McpClient::disconnect)).await;
         self.clients.clear();
         self.configs.clear();
         // A startup still under way is discarded when it ends.

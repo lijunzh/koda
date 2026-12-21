@@ -3,7 +3,7 @@
 // (`McpDialog.tsx`).
 import { describe, expect, it } from 'vitest';
 import type { McpServerStatus } from '../src/protocol/types.gen';
-import { mcpState } from '../src/renderer/McpDialog';
+import { mcpState, signButtons } from '../src/renderer/McpDialog';
 
 const server = (runtimeStatus: McpServerStatus['runtimeStatus'], toolsError?: string): McpServerStatus =>
   ({ name: 'docs', runtimeStatus, tools: {}, resources: [], ...(toolsError ? { toolsError } : {}) }) as McpServerStatus;
@@ -18,5 +18,12 @@ describe('MCP rows', () => {
     expect(mcpState(server('starting'), { status: 'failed', error: 'spawn ENOENT' })).toEqual({ label: 'Failed to connect', failed: true, error: 'spawn ENOENT' });
     expect(mcpState(server('failed', 'no tools: 401'), undefined)).toEqual({ label: 'Failed to connect', failed: true, error: 'no tools: 401' });
     expect(mcpState(server('notStarted'), undefined).label).toBe('Not started');
+  });
+
+  it('offers to sign in again when a stored sign-in no longer connects, as Claude Code offers to re-authenticate', () => {
+    expect(signButtons('unknown', true)).toEqual(['Sign in']);
+    expect(signButtons('oAuth', false)).toEqual(['Sign out']);
+    expect(signButtons('oAuth', true)).toEqual(['Sign in', 'Sign out']);
+    expect(signButtons('bearerToken', true)).toEqual([]);
   });
 });

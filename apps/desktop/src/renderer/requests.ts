@@ -25,6 +25,11 @@ const METHODS = new Set<string>([
   'mcpServer/elicitation/request',
 ]);
 
+/** What Esc answers an MCP server's request: a page it asks you to open is declined and a form cancelled, as in Codex and the TUI. */
+export function elicitationEscape(params: Pick<McpServerElicitationRequestParams, 'url'>): { action: 'decline' | 'cancel' } {
+  return { action: params.url ? 'decline' : 'cancel' };
+}
+
 /** The requests still waiting after `batch`, in the order they came. */
 export function withRequests(pending: readonly Pending[], batch: readonly RpcMessage[]): readonly Pending[] {
   let next: Pending[] | null = null;

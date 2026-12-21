@@ -271,8 +271,8 @@ fn auth_status(name: &str, server: &McpServerConfig) -> koda_protocol::mcp::McpA
             bearer_token_env_var: Some(_),
             ..
         } => McpAuthStatus::BearerToken,
-        koda_core::mcp::config::McpTransport::Http { .. }
-            if koda_core::mcp::oauth::has_credentials(name) =>
+        koda_core::mcp::config::McpTransport::Http { url, .. }
+            if koda_core::mcp::oauth::has_credentials(name, url) =>
         {
             McpAuthStatus::OAuth
         }
@@ -304,6 +304,24 @@ pub(crate) async fn oauth_login(
         .unwrap_or_default();
     koda_core::mcp::oauth::login(name, url, &scopes)
         .await
+        .map_err(|e| ErrorObject::new(codes::INTERNAL_ERROR, format!("{e:#}")))
+}
+
+/// Forget the sign-in to the server `name` names, at its configured
+/// address, as `codex mcp logout` finds the server in the config first.
+/// Returns whether there was one.
+pub(crate) fn oauth_logout(
+    file: &koda_config::ConfigFile,
+    name: &str,
+) -> Result<bool, ErrorObject> {
+    let configured = configured(file)?;
+    let server = configured
+        .get(name)
+        .ok_or_else(|| invalid_params(format!("no MCP server named {name:?}")))?;
+    let koda_core::mcp::config::McpTransport::Http { url, .. } = &server.transport else {
+        return Ok(false);
+    };
+    koda_core::mcp::oauth::logout(name, url)
         .map_err(|e| ErrorObject::new(codes::INTERNAL_ERROR, format!("{e:#}")))
 }
 
