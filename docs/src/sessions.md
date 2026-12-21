@@ -82,8 +82,10 @@ interrupted; type `continue` to pick it up. `koda resume`, `koda -s`,
 It goes on in its own mode, Auto or Plan, as in Codex, whatever mode you were
 in: another window may have it open, or it may be at work. `--mode` on
 `koda resume`, `koda fork`, `koda exec resume` or `koda exec fork` puts the
-session the command opens in that mode from then on; with a list to pick from,
-that is the first one picked that opens.
+session the command opens in that mode from then on. In the TUI, `--mode` (or
+`-c mode=`) given at launch, `koda --mode plan` too, also goes to every session
+you resume later in that run, from the sessions list or by id, as Codex applies
+its launch flags to each resume. `/fork` keeps the mode you're in.
 
 Sessions stored before 0.6.5 are rebuilt from their messages, so they show
 less: no reasoning, and no time on a sub-agent's summary.

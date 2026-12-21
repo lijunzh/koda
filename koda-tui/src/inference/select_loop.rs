@@ -183,7 +183,8 @@ impl TuiContext {
                 }
                 self.reopen_archived = false;
                 // The flag's mode, for the session opened instead.
-                self.mode_on_pick = self.resume_in.take().or(self.mode_on_pick);
+                let asked = self.resume_in.take();
+                self.mode_on_pick = self.kept_for_next_pick(asked).or(self.mode_on_pick);
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,

@@ -171,9 +171,13 @@ pub(crate) struct TuiContext {
     pub(crate) fork_on_pick: bool,
     /// The mode the flags gave for the session picked from the list
     /// `koda resume` or `koda fork` opens, instead of its own. That list
-    /// takes it, so no later one has it; a pick that couldn't be opened
-    /// gives it back, for the next one.
+    /// takes it; a pick that couldn't be opened gives it back, for the next
+    /// one.
     pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
+    /// The mode the launch flags named (`--mode`, `-c mode=`): every
+    /// session a sessions list opens later in this run goes on in it, as
+    /// Codex applies its launch flags to each resume.
+    pub(crate) launch_mode: Option<koda_client::protocol::state::TrustMode>,
     /// The mode the session `/resume` or the list chose opens in, instead
     /// of its own: taken as the TUI opens it.
     pub(crate) resume_in: Option<koda_client::protocol::state::TrustMode>,
@@ -870,6 +874,7 @@ impl TuiContext {
             archived_in: String::new(),
             fork_on_pick: false,
             mode_on_pick: None,
+            launch_mode: named.mode,
             resume_in: None,
             reopen_archived: false,
             mode_dropped: false,
@@ -1352,6 +1357,7 @@ impl TuiContext {
             return outcome;
         }
 
+        let before = self.session.id.clone();
         let action = tui_commands::handle_slash_command(
             &mut self.scroll_buffer,
             input,
@@ -1364,8 +1370,24 @@ impl TuiContext {
             &self.client,
         )
         .await;
+        // `/resume <id>` chose another session: it opens in the launch
+        // flags' mode, as one picked from the list does.
+        if input.starts_with("/resume ") && self.session.id != before {
+            self.resume_in = self.resume_in.or(self.launch_mode);
+        }
 
         self.finish_slash(action).await
+    }
+
+    /// The mode a pick that couldn't be opened asked for, kept for the next
+    /// one. Not the launch flags' own: every resume applies that again, and
+    /// kept, it would also win over a mode chosen while the TUI's own session
+    /// was archived, when that session opens again.
+    pub(crate) fn kept_for_next_pick(
+        &self,
+        mode: Option<koda_client::protocol::state::TrustMode>,
+    ) -> Option<koda_client::protocol::state::TrustMode> {
+        mode.filter(|mode| Some(*mode) != self.launch_mode)
     }
 
     /// The slash commands that edit the composer or work on the session:
