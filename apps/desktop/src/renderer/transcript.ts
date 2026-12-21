@@ -367,6 +367,30 @@ export function promptOf(turn: TurnView): string {
   return user ? userRow(user).text : '';
 }
 
+/** A prompt `/rewind` lists: the turn it started, and how many later turns go with it. */
+export interface RewindChoice {
+  turn: TurnView;
+  prompt: string;
+  after: number;
+}
+
+/**
+ * The prompts `/rewind` lists, newest first, as the TUI's: each turn a
+ * prompt of yours started. A turn the goal started (whose first message may
+ * be text added while it ran), a review, and a prompt with nothing to show
+ * aren't listed, though they go with an earlier one picked.
+ */
+export function rewindChoices(turns: readonly TurnView[]): RewindChoice[] {
+  const choices: RewindChoice[] = [];
+  turns.forEach((turn, i) => {
+    const first = turn.items[0];
+    if (first?.type !== 'userMessage' || turn.items.some((item) => item.type === 'enteredReviewMode')) return;
+    const prompt = promptOf(turn);
+    if (prompt.trim()) choices.push({ turn, prompt, after: turns.length - i - 1 });
+  });
+  return choices.reverse();
+}
+
 /**
  * The turn `/rewind N` takes out with every turn after it, as the TUI's:
  * the Nth from the end. An error in the TUI's words when N isn't 1 to 100
@@ -375,7 +399,7 @@ export function promptOf(turn: TurnView): string {
 export function rewindTarget(turns: readonly TurnView[], given: string): TurnView | string {
   const n = given.trim() === '' ? 1 : Number(given.trim());
   if (!Number.isInteger(n) || n < 1 || n > 100) {
-    return 'Usage: /rewind [N]: take the last turn, or the last N (up to 100), out of the conversation.';
+    return 'Usage: /rewind [N]: pick a prompt to rewind to before, or take the last N turns (up to 100) out of the conversation.';
   }
   const target = turns[turns.length - n];
   if (!target) {

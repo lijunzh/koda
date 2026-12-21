@@ -91,6 +91,10 @@ pub(crate) struct TuiContext {
     /// here and show a hint; a second Ctrl+C within
     /// [`QUIT_ARM_WINDOW`] confirms exit. Reset on any other action.
     pub quit_armed_at: Option<std::time::Instant>,
+    /// When Esc was pressed on an empty prompt with nothing open: a second
+    /// within [`QUIT_ARM_WINDOW`] lists your prompts to rewind to, as in
+    /// Claude Code. Reset by any other key.
+    pub(crate) rewind_armed_at: Option<std::time::Instant>,
     pub inference_start: Option<std::time::Instant>,
     /// Whether the working area shows the turn's plan under its status
     /// line; Ctrl+T hides and shows it, as Claude Code's task list.
@@ -839,6 +843,7 @@ impl TuiContext {
             queued: Default::default(),
             should_quit: false,
             quit_armed_at: None,
+            rewind_armed_at: None,
             inference_start: None,
             plan_shown: true,
             context_left: 100,

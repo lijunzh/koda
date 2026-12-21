@@ -117,8 +117,8 @@ async fn sessions_resume_and_delete_by_id() {
 }
 
 /// A session `/resume` chose is open on the host before any prompt, so a
-/// command about it answers: `/rewind` takes its last turn out, and `/goal`
-/// reads its goal.
+/// command about it answers: `/rewind 1` takes its last turn out, and
+/// `/goal` reads its goal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_resumed_session_takes_commands_before_a_prompt() {
@@ -131,12 +131,95 @@ async fn a_resumed_session_takes_commands_before_a_prompt() {
         driver.wait_for_screen("session resumed").await;
         driver.submit("/goal").await;
         driver.wait_for_screen("No goal").await;
-        driver.submit("/rewind").await;
+        driver.submit("/rewind 1").await;
         driver.wait_for_screen("Took the last turn out").await;
         // Its prompt is back in the input box, and gone from the history.
         driver.press(KeyCode::Enter);
         let sent = driver.model_call(2).await;
         assert_eq!(sent.matches("bravo session words").count(), 1, "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// `/rewind` alone lists your prompts, newest first; Enter on one takes its
+/// turn and the later ones out and puts it back in the input box, as
+/// Claude Code's rewind menu does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn rewind_lists_your_prompts_to_pick_from() {
+    let tui = TestTui::start(vec![
+        text("One."),
+        text("Two."),
+        text("Three."),
+        text("Again."),
+    ])
+    .await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit_and_finish("second prompt", "Two.").await;
+        driver.submit_and_finish("third prompt", "Three.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        let listed = picker_lines(&driver.screen(), "Rewind the conversation to before");
+        let at = |prompt: &str| listed.find(prompt).unwrap_or_else(|| panic!("{listed}"));
+        assert!(at("third prompt") < at("second prompt"), "{listed}");
+        assert!(at("second prompt") < at("first prompt"), "{listed}");
+        assert!(listed.contains("and the 1 after it"), "{listed}");
+
+        driver.press(KeyCode::Down);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Took the last 2 turns out").await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).contains("secondprompt"),
+                "show the prompt picked back in the input box",
+            )
+            .await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(4).await;
+        assert!(sent.contains("first prompt"), "{sent}");
+        assert_eq!(sent.matches("second prompt").count(), 1, "{sent}");
+        assert!(!sent.contains("third prompt"), "{sent}");
+        assert!(!sent.contains("Two."), "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// Esc twice on an empty prompt opens the list, as in Claude Code; the Esc
+/// that clears what was typed isn't the first of the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_twice_on_an_empty_prompt_lists_your_prompts() {
+    let tui = TestTui::start(vec![text("One.")]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.type_keys("draft");
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).ends_with("draft"),
+                "show the draft",
+            )
+            .await;
+        // Clears the draft; then the two that open the list. Were the
+        // second to open it, the third would close it again, and Enter on
+        // the empty prompt would do nothing.
+        driver.key(esc());
+        driver.key(esc());
+        driver.key(esc());
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Took the last turn out").await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).contains("firstprompt"),
+                "show the prompt back in the input box",
+            )
+            .await;
+        // Cleared, so Ctrl+D quits.
+        driver.key(esc());
         driver
     })
     .await;

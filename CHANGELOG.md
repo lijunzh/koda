@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`/rewind` lists your prompts to go back to, as Claude Code's does,** in the TUI and the app: alone, or with `Esc` twice on an empty prompt, it shows the prompts you sent in this session, newest first. `Enter` takes the one picked and every later turn out of the conversation and puts the prompt back in the input box to edit or send again; `Esc` closes the list. A goal's turns and reviews aren't listed. `/rewind` alone took the last turn out; `/rewind 1` still does, and `/rewind N` is unchanged. Only the conversation goes back: files stay as they are.
+
 ### Fixed
 
 - **A backtick or angle bracket in the query of an MCP server's address no longer lets the rest of it into an error.** The query was cut there, so a key with one in it showed past it, to you and to the model. A query now runs to the next blank or double quote, and a backtick or angle bracket the address was written in stays.

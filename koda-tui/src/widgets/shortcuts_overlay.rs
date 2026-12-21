@@ -81,6 +81,10 @@ const SHORTCUTS: &[ShortcutItem] = &[
         verb: "clear / cancel",
     },
     ShortcutItem {
+        key: "esc esc",
+        verb: "rewind (when empty)",
+    },
+    ShortcutItem {
         key: "\u{2191}/\u{2193}",
         verb: "history",
     },

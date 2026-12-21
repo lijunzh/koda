@@ -754,6 +754,7 @@ impl TuiContext {
             MenuContent::Feedback { dropdown, .. } => nav!(dropdown),
             MenuContent::PlanImplement(dd) => nav!(dd),
             MenuContent::ArchiveConfirm(dd) => nav!(dd),
+            MenuContent::Rewind(dd) => nav!(dd),
             MenuContent::Session(picker) => nav!(picker.dropdown),
             MenuContent::File { dropdown: dd, .. } => nav!(dd),
             MenuContent::Approval { .. }
@@ -816,6 +817,15 @@ impl TuiContext {
                 self.menu = MenuContent::None;
                 if archive {
                     self.archive_current().await;
+                }
+                return;
+            }
+            MenuContent::Rewind(dd) => {
+                let picked = dd.selected_item().cloned();
+                self.menu = MenuContent::None;
+                if let Some(picked) = picked {
+                    self.rewind_to(&picked.turn_id, picked.after + 1, Some(picked.prompt))
+                        .await;
                 }
                 return;
             }

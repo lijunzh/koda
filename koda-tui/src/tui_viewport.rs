@@ -222,6 +222,7 @@ fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
         MenuContent::Feedback { dropdown, .. } => dropdown.visible_count() as u16 + 1,
         MenuContent::PlanImplement(dd) => dd.visible_count() as u16 + 1,
         MenuContent::ArchiveConfirm(dd) => dd.visible_count() as u16 + 1,
+        MenuContent::Rewind(dd) => dd.visible_count() as u16 + 1,
         MenuContent::Session(picker) => picker.dropdown.visible_count() as u16 + 1,
         MenuContent::File { dropdown: dd, .. } => dd.visible_count() as u16 + 1,
         MenuContent::HistorySearch { matches, .. } => {
@@ -469,6 +470,11 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             menu_area,
         ),
         MenuContent::ArchiveConfirm(dd) => draw_lines(
+            frame,
+            crate::widgets::dropdown::build_dropdown_lines(dd),
+            menu_area,
+        ),
+        MenuContent::Rewind(dd) => draw_lines(
             frame,
             crate::widgets::dropdown::build_dropdown_lines(dd),
             menu_area,

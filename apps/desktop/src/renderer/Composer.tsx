@@ -55,7 +55,12 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
+  /** Esc twice on the empty box while no turn runs: the prompts to rewind to, as Claude Code's. */
+  onRewind?(): void;
 }
+
+/** How soon a second Esc must follow the first to open the rewind list, as the TUI's. */
+const DOUBLE_ESC_MS = 1500;
 
 const NO_COMMANDS: readonly Command[] = [];
 
@@ -98,6 +103,7 @@ export function Composer({
   onCommand,
   refill,
   suggestion,
+  onRewind,
 }: Props) {
   // What is typed and queued is the session's, kept while it is off screen
   // (`drafts.ts`); the side chat's under its fork's id (`sideChat.ts`).
@@ -127,6 +133,8 @@ export function Composer({
   const queued = draft.queued;
   const setQueued = fieldSetter(edit, 'queued');
   const box = useRef<HTMLTextAreaElement>(null);
+  // When Esc was pressed on the empty box, for a second to open the rewind list.
+  const escAt = useRef<number | null>(null);
   const now = useClock(running !== undefined);
   const attach = useAttachments({ sessionId }, box, {
     attachments: draft.attachments,
@@ -377,6 +385,8 @@ export function Composer({
             menu.close();
           }}
           onKeyDown={(e) => {
+            const firstEsc = escAt.current;
+            escAt.current = null;
             const listed = menu.listKey(e, text) || attach.listKey(e, text);
             if (listed !== false) {
               e.preventDefault();
@@ -423,6 +433,14 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
+            } else if (e.key === 'Escape' && !running && onRewind && !text.trim() && !attach.any) {
+              const now = Date.now();
+              if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {
+                e.preventDefault();
+                onRewind();
+              } else {
+                escAt.current = now;
+              }
             }
           }}
         />

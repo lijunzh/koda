@@ -41,6 +41,7 @@ import {
   nextStep,
   promptOf,
   proposedPlan,
+  rewindChoices,
   rewindTarget,
   runningAgents,
   runningTurn,
@@ -473,7 +474,7 @@ export function SessionView({
         if (running) return "A turn is running: stop it before rewinding.";
         const turns = transcript?.turns ?? [];
         if (!args) {
-          if (!turns.length) return 'This session has no turns to rewind.';
+          if (!rewindChoices(turns).length) return 'No prompt in this session to rewind to.';
           setRewinding(true);
           return null;
         }
@@ -752,6 +753,9 @@ export function SessionView({
               onCommand={runCommand}
               refill={refill}
               suggestion={suggestedPrompt(transcript)}
+              onRewind={() => {
+                if (rewindChoices(transcript?.turns ?? NO_TURNS).length) setRewinding(true);
+              }}
               foot={
                 controls && (
                   <SessionControls

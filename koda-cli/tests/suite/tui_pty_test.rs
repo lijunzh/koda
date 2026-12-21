@@ -2907,7 +2907,7 @@ async fn at_lists_files_the_server_finds() {
     tui.wait_for_screen("look at @deep/nested/dir/needle_file.rs");
 }
 
-/// `/rewind` takes the last turn out of the conversation and puts its
+/// `/rewind 1` takes the last turn out of the conversation and puts its
 /// prompt back in the input box; sent again, the model doesn't see the old
 /// reply, as after Codex's backtrack.
 #[tokio::test(flavor = "multi_thread")]
@@ -2924,7 +2924,7 @@ async fn rewind_takes_the_last_turn_out() {
 
     tui.submit_and_finish("first prompt", "First reply.");
     tui.submit_and_finish("second prompt", "Old reply.");
-    tui.submit("/rewind");
+    tui.submit("/rewind 1");
     tui.wait_for_screen("Took the last turn out");
     // The note can be drawn while the `/rewind` menu still covers the input
     // box: wait for the box itself (a slow macOS runner, CI 2026-11-27).

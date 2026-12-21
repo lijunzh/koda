@@ -15,6 +15,7 @@ import {
   plain,
   promptOf,
   proposedPlan,
+  rewindChoices,
   rewindTarget,
   rewoundText,
   type Row,
@@ -445,6 +446,22 @@ describe('rewind', () => {
     expect(rewindTarget(turns, '4')).toBe('This session has 3 turns; nothing to rewind that far.');
     expect(rewindTarget(turns, 'x')).toMatch(/^Usage: \/rewind \[N\]/);
     expect(rewindTarget(turns, '101')).toMatch(/^Usage/);
+  });
+
+  it('lists the turns your prompts started, newest first, as the TUI does', () => {
+    const goal: TurnView = { ...turn([say('goal work'), user('added while it ran')]), id: 'g' };
+    const blank: TurnView = { ...turn([user('   '), say('ok')]), id: 'z' };
+    const review: TurnView = {
+      ...turn([user('look it over'), { type: 'enteredReviewMode', id: id(), review: 'current changes' }]),
+      id: 'r',
+    };
+    const listed = rewindChoices([...turns, goal, blank, review, t('d', 'fourth')]);
+    expect(listed.map(({ turn, prompt, after }) => [turn.id, prompt, after])).toEqual([
+      ['d', 'fourth', 0],
+      ['c', 'third', 4],
+      ['b', 'second', 5],
+      ['a', 'first', 6],
+    ]);
   });
 
   it("gives back the turn's prompt, and says what went in the TUI's words", () => {

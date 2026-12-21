@@ -95,6 +95,9 @@ impl TuiContext {
         &mut self,
         key: crossterm::event::KeyEvent,
     ) -> anyhow::Result<bool> {
+        if key.code != KeyCode::Esc {
+            self.rewind_armed_at = None;
+        }
         // Non-bracketed paste-burst integration (#1186). Any modified key
         // (Ctrl/Alt + something, special keys, etc.) commits whatever's
         // accumulated so the user's modifier sequence acts on the full
@@ -133,7 +136,9 @@ impl TuiContext {
                 self.idle_down();
             }
             (KeyCode::Esc, _) => {
-                self.idle_escape();
+                if self.idle_escape() {
+                    self.open_rewind_list().await;
+                }
             }
             (KeyCode::Char('c'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.idle_ctrl_c();
@@ -287,7 +292,10 @@ impl TuiContext {
     }
 
     /// Esc: clear the composer.
-    fn idle_escape(&mut self) {
+    /// Esc with nothing open: clear the prompt, or, pressed twice on an
+    /// empty one, say the list of prompts to rewind to opens (`true`), as
+    /// Claude Code's Esc Esc does.
+    fn idle_escape(&mut self) -> bool {
         // #1216: Esc is the *contextual* cancel — dismiss
         // the thing you're in. Popup-Esc is already handled
         // upstream by `handle_menu_key`, so by the time we
@@ -303,7 +311,18 @@ impl TuiContext {
         if !self.textarea.text().trim().is_empty() {
             self.textarea.set_text_clearing_elements("");
             self.history_idx = None;
+            self.rewind_armed_at = None;
+            return false;
         }
+        let now = std::time::Instant::now();
+        let second = self
+            .rewind_armed_at
+            .take()
+            .is_some_and(|at| now.duration_since(at) <= QUIT_ARM_WINDOW);
+        if !second {
+            self.rewind_armed_at = Some(now);
+        }
+        second
     }
 
     /// Ctrl+C: clear the composer, or go back from a side conversation, or arm quit.
