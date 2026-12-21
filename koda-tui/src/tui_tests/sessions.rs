@@ -317,26 +317,14 @@ async fn a_rewind_elsewhere_closes_the_rewind_list() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn esc_twice_needs_both_presses_at_the_prompt() {
-    use koda_client::protocol::methods::TurnStart;
-    use koda_client::protocol::turn::{TurnStartParams, UserInput};
-    let mut tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    let mut tui = TestTui::start(vec![text("One.")]).await;
     tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
-    let requests = tui.ctx.client.request_handle();
-    let session_id = tui.ctx.session.id.clone();
+    // An Esc on the empty prompt, then a turn Koda starts by itself, which
+    // the TUI follows as it begins.
+    tui.ctx.rewind_armed_at = Some(std::time::Instant::now());
+    super::start_turn(&tui.ctx, "first prompt").await;
     tui.run(async |driver: Driver| {
-        driver.submit_and_finish("first prompt", "One.").await;
-        driver.key(esc());
-        requests
-            .request::<TurnStart>(TurnStartParams {
-                session_id,
-                input: vec![UserInput::text("goal work")],
-                client_user_message_id: None,
-                mode: None,
-                output_schema: None,
-            })
-            .await
-            .unwrap();
-        driver.wait_for_screen("Two.").await;
+        driver.wait_for_screen("One.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
         // Were the first Esc still armed, this one would open the list and
         // Enter would rewind before `/rename` ran.
@@ -364,6 +352,32 @@ async fn esc_twice_needs_both_presses_at_the_prompt() {
         driver.wait_for_screen("No API key provided").await;
         let screen = driver.screen();
         assert!(!screen.contains("Took the last"), "{screen}");
+        driver
+    })
+    .await;
+}
+
+/// A `/rewind` queued behind a turn, run with a draft in the input box,
+/// opens no list: the prompt picked would go back into the box.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn rewind_with_a_draft_in_the_box_asks_to_clear_it() {
+    let mut tui = TestTui::start(vec![]).await;
+    tui.ctx.textarea.insert_str("a draft");
+    tui.ctx.pending_command = Some("/rewind".to_string());
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("Clear the input box first").await;
+        let screen = driver.screen();
+        assert!(
+            !screen.contains("Rewind the conversation to before"),
+            "{screen}"
+        );
+        assert!(
+            crate::test_tui::input_box(&screen).ends_with("adraft"),
+            "{screen}"
+        );
+        // Cleared, so Ctrl+D quits.
+        driver.key(esc());
         driver
     })
     .await;

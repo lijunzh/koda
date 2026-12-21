@@ -288,11 +288,12 @@ Alone, or as `Esc` twice on an empty prompt, lists the prompts you sent in
 this session, newest first, as Claude Code's `/rewind` does; `Enter` takes
 the one picked and every later turn out of the conversation, and `Esc`
 closes the list. With `N`, takes the last `N` turns out, as Codex's
-backtrack (Esc Esc) does one by one. Either way the model won't see them
-again, the stored session ends before them, and the earliest one's prompt
-comes back to the input box, to edit and send again. The list shows the
-turns your prompts started since the last compaction: not a goal's turns
-or reviews, which go with an earlier prompt picked.
+backtrack does. Either way the model won't see them again, the stored
+session ends before them, and the earliest one's prompt comes back to the
+input box, to edit and send again. The list shows the turns your prompts
+started since the last compaction: not a goal's turns or reviews, which go
+with an earlier prompt picked. It opens only on an empty input box, where
+the prompt picked goes.
 
 Files those turns changed stay as they are, as Codex's leaves them;
 use git to undo the changes. A rewind is refused in a side conversation,

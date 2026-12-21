@@ -325,6 +325,15 @@ impl TuiContext {
     /// sent in this session, newest first, as Claude Code's rewind menu
     /// lists them; Enter rewinds to before the one picked.
     pub(crate) async fn open_rewind_list(&mut self) {
+        // A `/rewind` queued behind a turn runs with what was typed since in
+        // the box, where the prompt picked would go.
+        if !self.textarea.text().trim().is_empty() {
+            tui_output::dim_msg(
+                &mut self.scroll_buffer,
+                "Clear the input box first: the prompt you pick goes back into it.".into(),
+            );
+            return;
+        }
         // As many as a stored session's turns are listed at once.
         let Some(turns) = self.newest_turns(100).await else {
             return;
