@@ -187,6 +187,14 @@ pub async fn run_headless(
         client.shutdown().await;
         return Err(refused);
     }
+    // A resumed session's active goal is followed after the prompt, as
+    // `codex exec` follows one: Koda goes on with it outside Plan, with goals
+    // on. Not with an output schema, which the goal's turns don't take.
+    let follow_goal = goal.is_some()
+        || (opened.mode != Some(TrustMode::Plan)
+            && run.output_schema.is_none()
+            && goals_on(&client).await
+            && goal_is_active(&client, &session_id).await);
     let first_turn = match goal {
         Some(objective) => {
             set_goal(&client, &session_id, objective).await?;
@@ -207,8 +215,10 @@ pub async fn run_headless(
         // waiting.
         running: first_turn.map(|turn| turn.id),
         last: None,
-        // Whether the goal set above is still being worked on.
-        goal_active: goal.is_some(),
+        // Whether the goal set above, or the one the session had, is
+        // still being worked on.
+        goal_active: follow_goal,
+        next_goal_turn: None,
         plan: opened.mode == Some(TrustMode::Plan),
     }
     .run()
@@ -341,7 +351,10 @@ async fn mode_ahead(client: &InProcessClient, target: Option<&str>) -> Option<Tr
         .mode
 }
 
-/// Send the run's prompt as the session's first turn.
+/// Send the run's prompt as the session's first turn. A turn Koda started on
+/// the session's goal as it was resumed takes it as steering text instead,
+/// as Codex's `turn/start` joins a running turn and `codex exec` follows the
+/// goal from there.
 async fn start_turn(
     client: &InProcessClient,
     session_id: &str,
@@ -349,18 +362,84 @@ async fn start_turn(
     user_message: String,
     attached: Vec<UserInput>,
 ) -> Result<Turn> {
-    Ok(client
-        .request::<methods::TurnStart>(TurnStartParams {
-            session_id: session_id.to_string(),
-            input: std::iter::once(UserInput::text(user_message))
-                .chain(attached)
-                .collect(),
-            client_user_message_id: None,
-            mode: None,
-            output_schema: run.output_schema.clone(),
+    let params = TurnStartParams {
+        session_id: session_id.to_string(),
+        input: std::iter::once(UserInput::text(user_message.clone()))
+            .chain(attached)
+            .collect(),
+        client_user_message_id: None,
+        mode: None,
+        output_schema: run.output_schema.clone(),
+    };
+    // A turn that ends as the prompt joins it: the next start goes through.
+    for _ in 0..3 {
+        match client.request::<methods::TurnStart>(params.clone()).await {
+            Ok(started) => return Ok(started.turn),
+            Err(koda_client::RequestError::Server { error, .. })
+                if error.message == "a turn is already running" =>
+            {
+                if let Some(turn) = join_goal_turn(client, &params, &user_message).await? {
+                    return Ok(turn);
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("a turn is already running in this session")
+}
+
+/// Give the prompt to the turn running in the session (Koda's, on its goal)
+/// as steering text; `None` when that turn ended first.
+async fn join_goal_turn(
+    client: &InProcessClient,
+    params: &TurnStartParams,
+    text: &str,
+) -> Result<Option<Turn>> {
+    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::turn::TurnSteerParams;
+    // Codex refuses a schema the running turn wasn't given; steering
+    // reaches the model as text.
+    if params.output_schema.is_some() {
+        anyhow::bail!(
+            "Koda is working on this session's goal, and a prompt with --output-schema \
+             can't join its turn; run again once the goal's turn has ended"
+        );
+    }
+    if params.input.len() > 1 {
+        anyhow::bail!(
+            "Koda is working on this session's goal, and only text can join its turn; \
+             run again without images or @-mentions, or once the goal's turn has ended"
+        );
+    }
+    let read = client
+        .request::<methods::SessionRead>(SessionReadParams {
+            session_id: params.session_id.clone(),
+            include_turns: true,
         })
-        .await?
-        .turn)
+        .await?;
+    let Some(turn) = read
+        .session
+        .turns
+        .into_iter()
+        .last()
+        .filter(|turn| turn.status == TurnStatus::InProgress)
+    else {
+        return Ok(None);
+    };
+    let steered = client
+        .request::<methods::TurnSteer>(TurnSteerParams {
+            session_id: params.session_id.clone(),
+            expected_turn_id: turn.id.clone(),
+            input: vec![UserInput::text(text.to_string())],
+            client_user_message_id: None,
+        })
+        .await;
+    match steered {
+        Ok(_) => Ok(Some(turn)),
+        // It ended, or another started: start again.
+        Err(koda_client::RequestError::Server { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The run's wait for its turn to end: what the host sends, and Ctrl+C.
@@ -376,6 +455,10 @@ struct TurnLoop<'a> {
     running: Option<String>,
     last: Option<Turn>,
     goal_active: bool,
+    /// When the run stops waiting for the goal's next turn, as `codex exec`
+    /// gives the server 30 seconds to start it: one that never comes (goals
+    /// turned off in config.toml) doesn't hold the run forever.
+    next_goal_turn: Option<tokio::time::Instant>,
     /// In Plan, where Koda starts no turn on the session's goal: the run
     /// doesn't wait for one.
     plan: bool,
@@ -399,6 +482,10 @@ impl TurnLoop<'_> {
                         return Ok(done);
                     }
                 }
+                // A failure, as `codex exec`'s: the goal isn't done.
+                () = sleep_until(self.next_goal_turn), if self.next_goal_turn.is_some() => {
+                    anyhow::bail!("timed out waiting for the goal's next turn to start");
+                }
             }
         }
     }
@@ -412,6 +499,7 @@ impl TurnLoop<'_> {
             && started.session_id == self.session_id
         {
             self.running = Some(started.turn.id.clone());
+            self.next_goal_turn = None;
         }
         match message {
             ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
@@ -475,6 +563,11 @@ impl TurnLoop<'_> {
         // this one.
         if self.goal_active {
             self.last = Some(done);
+            // A goal waiting on background commands starts its turn when
+            // they end, however long they take.
+            let waiting = background(self.client, self.session_id).await?.waiting;
+            self.next_goal_turn = (!waiting)
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
             return Ok(None);
         }
         if done.status != TurnStatus::Completed {
@@ -739,6 +832,36 @@ fn goal_objective(prompt: &str) -> Option<&str> {
         .strip_prefix("/goal ")
         .map(str::trim)
         .filter(|objective| !objective.is_empty())
+}
+
+/// Whether Koda keeps goals going (`goals` in config.toml, on when unset).
+async fn goals_on(client: &InProcessClient) -> bool {
+    use koda_client::protocol::config::ConfigReadParams;
+    client
+        .request::<methods::ConfigRead>(ConfigReadParams::default())
+        .await
+        .map_or(true, |read| read.config.goals != Some(false))
+}
+
+/// Whether the session's goal is active.
+async fn goal_is_active(client: &InProcessClient, session_id: &str) -> bool {
+    use koda_client::protocol::goal::SessionGoalGetParams;
+    client
+        .request::<methods::SessionGoalGet>(SessionGoalGetParams {
+            session_id: session_id.to_string(),
+        })
+        .await
+        .ok()
+        .and_then(|got| got.goal)
+        .is_some_and(|goal| goal.status == GoalStatus::Active)
+}
+
+/// Wait until `deadline`; never without one.
+async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Set the session's goal to `objective`, replacing any it has, as the

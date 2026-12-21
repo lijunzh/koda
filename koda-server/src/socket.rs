@@ -1871,7 +1871,9 @@ impl Connection {
         let outbox = Arc::clone(&self.outbox);
         let router = Arc::clone(&self.router);
         let id = self.id;
+        let commands = self.router.handle.commands.clone();
         self.answering.spawn(async move {
+            let mut after = None;
             let line = match answer.await {
                 Ok(Ok(result)) => {
                     // A connection subscribes to the sessions it
@@ -1883,6 +1885,7 @@ impl Connection {
                     {
                         router.subscribe(id, session);
                     }
+                    after = crate::host::after_answer(&method, &result);
                     serde_json::to_string(&rpc::Response::new(request_id, result))
                 }
                 Ok(Err(error)) => error_line(Some(request_id), error),
@@ -1893,6 +1896,10 @@ impl Connection {
             };
             if let Ok(line) = line {
                 outbox.push(line);
+            }
+            // Once the client is subscribed and has the answer.
+            if let Some(command) = after {
+                let _ = commands.send(command).await;
             }
         });
         ControlFlow::Continue(())
@@ -2083,6 +2090,8 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                             let _ = reply.send(Vec::new());
                             continue;
                         }
+                        // The server's own transport tells its host.
+                        Some(HostCommand::Resumed { .. }) => continue,
                         // Only the server's own router joins a session.
                         Some(HostCommand::Join { reply, .. }) => {
                             let _ = reply.send(Err(ErrorObject::new(

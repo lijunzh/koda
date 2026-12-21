@@ -2566,6 +2566,13 @@
             "null"
           ]
         },
+        "goals": {
+          "description": "Whether Koda keeps an active goal going (`goals`, on when unset), as\nCodex's goals feature.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "mcp_servers": {
           "additionalProperties": {
             "$ref": "#/$defs/McpServerConfigValue"

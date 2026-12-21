@@ -60,6 +60,9 @@ impl RequestHandle {
                 method: M::NAME,
                 error,
             })?;
+        if let Some(command) = crate::host::after_answer(M::NAME, &result) {
+            let _ = self.commands.send(command).await;
+        }
         serde_json::from_value(result).map_err(|source| RequestError::Decode {
             method: M::NAME,
             source,
