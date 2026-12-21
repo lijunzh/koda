@@ -378,11 +378,18 @@ export interface RewindChoice {
  * The prompts `/rewind` lists, newest first, as the TUI's: each turn a
  * prompt of yours started. A turn the goal started (whose first message may
  * be text added while it ran), a review, and a prompt with nothing to show
- * aren't listed, though they go with an earlier one picked.
+ * aren't listed, though they go with an earlier one picked; nor are prompts
+ * from before a compaction, whose summary replaced them.
  */
 export function rewindChoices(turns: readonly TurnView[]): RewindChoice[] {
   const choices: RewindChoice[] = [];
+  // A compaction replaced what came before it with a summary, so the turns
+  // up to the one it ran in can't be rewound to.
+  const compacted = turns.findLastIndex((turn) =>
+    turn.items.some((item) => item.type === 'contextCompaction' && item.status === 'completed'),
+  );
   turns.forEach((turn, i) => {
+    if (i <= compacted) return;
     const first = turn.items[0];
     // A review starts with entering review mode.
     if (first?.type !== 'userMessage') return;

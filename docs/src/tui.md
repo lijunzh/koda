@@ -145,8 +145,10 @@ this session, newest first, as Claude Code's rewind menu does:
 
 `Enter` takes that prompt's turn and every later one out of the conversation
 and puts the prompt back in the input box, to edit or send again. `Esc`
-closes the list and changes nothing. Turns the goal started, and reviews,
-aren't listed; they go with an earlier prompt you pick. `/rewind N` takes the
+closes the list and changes nothing, and so does typing or pasting: what
+is in the input box is then a new prompt. Turns the goal started, and
+reviews, aren't listed; they go with an earlier prompt you pick. Nor are
+prompts from before a compaction, whose summary replaced them. `/rewind N` takes the
 last `N` turns out without the list. In a side conversation, go back to the
 main session first.
 

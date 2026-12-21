@@ -23,11 +23,17 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
   // A rewind on its way: Enter again sends no second one.
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLUListElement>(null);
-  // The list takes the keys while it is open; the prompt box has them back after.
+  const dialog = useRef<HTMLDivElement>(null);
+  // The list takes the keys while it is open; the prompt box has them back
+  // after, unless you went on elsewhere meanwhile.
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const here = dialog.current;
     list.current?.focus();
-    return () => before?.focus();
+    return () => {
+      const now = document.activeElement;
+      if (!now || now === document.body || here?.contains(now)) before?.focus();
+    };
   }, []);
   useEffect(() => {
     list.current?.children[index]?.scrollIntoView?.({ block: 'nearest' });
@@ -43,6 +49,7 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
   };
   return (
     <div
+      ref={dialog}
       className="rewind"
       data-testid="rewind"
       role="dialog"

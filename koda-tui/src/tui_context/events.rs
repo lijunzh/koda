@@ -36,6 +36,7 @@ impl TuiContext {
     }
 
     pub(crate) fn handle_idle_paste(&mut self, text: &str) {
+        self.close_rewind_list();
         // Text typed just before the paste may still be held as a possible
         // paste of its own (the burst): it goes in first, as it does before
         // a key, so the paste lands after it. Codex's `handle_paste` flushes
@@ -73,6 +74,7 @@ impl TuiContext {
     /// cursor (Ctrl+V or Alt+V, as Claude Code and Codex bind it), or say
     /// why there is none.
     pub(crate) fn paste_clipboard_image(&mut self) {
+        self.close_rewind_list();
         match crate::clipboard_image::read() {
             Ok(image) => self.attach_image(image),
             Err(e) => self.scroll_buffer.push(Line::from(vec![
@@ -295,6 +297,15 @@ impl TuiContext {
     }
 
     /// Esc: clear the composer.
+    /// Close the list of prompts to rewind to, if it is open: what goes in
+    /// the input box is a new prompt, which Enter then sends, and a picked
+    /// prompt would go back only to an empty box.
+    pub(crate) fn close_rewind_list(&mut self) {
+        if matches!(self.menu, MenuContent::Rewind(_)) {
+            self.menu = MenuContent::None;
+        }
+    }
+
     /// Esc with nothing open: clear the prompt, or, pressed twice on an
     /// empty one, say the list of prompts to rewind to opens (`true`), as
     /// Claude Code's Esc Esc does. `armed` is when the Esc before this key

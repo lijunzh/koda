@@ -448,13 +448,17 @@ describe('rewind', () => {
     expect(rewindTarget(turns, '101')).toMatch(/^Usage/);
   });
 
-  it('lists the turns your prompts started, newest first, as the TUI does', () => {
+  it('lists the turns your prompts started since the last compaction, newest first, as the TUI does', () => {
     const goal: TurnView = { ...turn([say('goal work'), user('added while it ran')]), id: 'g' };
     const blank: TurnView = { ...turn([user('   '), say('ok')]), id: 'z' };
     const review: TurnView = {
       ...turn([{ type: 'enteredReviewMode', id: id(), review: 'current changes' }, user('look it over')]),
       id: 'r',
     };
+    const compaction = (status: string) => ({ type: 'contextCompaction', id: id(), trigger: 'threshold', status });
+    const compacted: TurnView = { ...turn([user('compacted'), compaction('completed')]), id: 'k' };
+    const failed: TurnView = { ...turn([user('tried'), compaction('failed')]), id: 'f' };
+    expect(rewindChoices([t('o', 'before it'), compacted, failed]).map((c) => c.turn.id)).toEqual(['f']);
     const listed = rewindChoices([...turns, goal, blank, review, t('d', 'fourth')]);
     expect(listed.map(({ turn, prompt, after }) => [turn.id, prompt, after])).toEqual([
       ['d', 'fourth', 0],

@@ -432,7 +432,7 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
-            } else if (e.key === 'Escape' && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any) {
+            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any) {
               // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
               const now = Date.now();
               if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {

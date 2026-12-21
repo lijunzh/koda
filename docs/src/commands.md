@@ -291,8 +291,8 @@ closes the list. With `N`, takes the last `N` turns out, as Codex's
 backtrack (Esc Esc) does one by one. Either way the model won't see them
 again, the stored session ends before them, and the earliest one's prompt
 comes back to the input box, to edit and send again. The list shows the
-turns your prompts started: not a goal's turns or reviews, which go with
-an earlier prompt picked.
+turns your prompts started since the last compaction: not a goal's turns
+or reviews, which go with an earlier prompt picked.
 
 Files those turns changed stay as they are, as Codex's leaves them;
 use git to undo the changes. A rewind is refused in a side conversation,

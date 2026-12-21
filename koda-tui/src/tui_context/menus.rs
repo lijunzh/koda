@@ -654,6 +654,13 @@ impl TuiContext {
         // live bg-task surface migrated to the always-on activity
         // overlay above the status bar; Esc and Ctrl+C cancel all of it.)
 
+        // Text in the input box, however it got there, is a prompt: the
+        // rewind list goes and the key reaches the box.
+        if matches!(self.menu, MenuContent::Rewind(_)) && !self.textarea.text().trim().is_empty() {
+            self.menu = MenuContent::None;
+            return None;
+        }
+
         // Typing while "Implement this plan?" is up is a reply to the
         // model: the menu goes and the key reaches the input box. So does
         // typing in the rewind list, whose prompt would go back only to an

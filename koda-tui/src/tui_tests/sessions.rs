@@ -174,6 +174,12 @@ async fn rewind_lists_your_prompts_to_pick_from() {
         driver
             .wait_for_screen_without("Rewind the conversation to before")
             .await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).ends_with('x'),
+                "show the key typed in the input box",
+            )
+            .await;
         driver.key(esc());
         driver.submit("/rewind").await;
         driver
@@ -228,6 +234,70 @@ async fn a_turn_starting_closes_the_rewind_list() {
             .await
             .unwrap();
         driver.wait_for_screen("Two.").await;
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver
+    })
+    .await;
+}
+
+/// A paste with the list open is a new prompt: Enter sends it, and nothing
+/// is rewound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_paste_with_the_rewind_list_open_is_sent() {
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        driver.submit("a new question").await;
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("first prompt"), "{sent}");
+        assert!(sent.contains("a new question"), "{sent}");
+        assert!(sent.contains("One."), "{sent}");
+        driver.wait_for_screen("Two.").await;
+        driver
+    })
+    .await;
+}
+
+/// The list closes when another client rewinds the session: the prompts it
+/// lists may be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_rewind_elsewhere_closes_the_rewind_list() {
+    use koda_client::protocol::methods::{SessionRevert, SessionTurnsList};
+    use koda_client::protocol::session::{SessionRevertParams, SessionTurnsListParams};
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit_and_finish("second prompt", "Two.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        let turns = requests
+            .request::<SessionTurnsList>(SessionTurnsListParams {
+                session_id: session_id.clone(),
+                cursor: None,
+                limit: None,
+                sort_direction: None,
+            })
+            .await
+            .unwrap();
+        requests
+            .request::<SessionRevert>(SessionRevertParams {
+                session_id,
+                before_turn_id: turns.data[0].id.clone(),
+            })
+            .await
+            .unwrap();
         driver
             .wait_for_screen_without("Rewind the conversation to before")
             .await;
