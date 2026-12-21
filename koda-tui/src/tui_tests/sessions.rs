@@ -254,7 +254,12 @@ async fn a_paste_with_the_rewind_list_open_is_sent() {
         driver
             .wait_for_screen("Rewind the conversation to before")
             .await;
-        driver.submit("a new question").await;
+        // The paste alone closes the list, before any key.
+        driver.paste("a new question");
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver.press(KeyCode::Enter);
         let sent = driver.model_call(2).await;
         assert!(sent.contains("first prompt"), "{sent}");
         assert!(sent.contains("a new question"), "{sent}");
@@ -301,6 +306,64 @@ async fn a_rewind_elsewhere_closes_the_rewind_list() {
         driver
             .wait_for_screen_without("Rewind the conversation to before")
             .await;
+        driver
+    })
+    .await;
+}
+
+/// An Esc before a turn Koda started by itself doesn't count toward Esc
+/// twice after it; nor does Esc twice open the list while a wizard waits on
+/// the input box, where the prompt picked would go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_twice_needs_both_presses_at_the_prompt() {
+    use koda_client::protocol::methods::TurnStart;
+    use koda_client::protocol::turn::{TurnStartParams, UserInput};
+    let mut tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.key(esc());
+        requests
+            .request::<TurnStart>(TurnStartParams {
+                session_id,
+                input: vec![UserInput::text("goal work")],
+                client_user_message_id: None,
+                mode: None,
+                output_schema: None,
+            })
+            .await
+            .unwrap();
+        driver.wait_for_screen("Two.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        // Were the first Esc still armed, this one would open the list and
+        // Enter would rewind before `/rename` ran.
+        driver.key(esc());
+        driver.press(KeyCode::Enter);
+        driver.submit("/rename after").await;
+        driver.wait_for_screen("Renamed to \"after\"").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Took the last"), "{screen}");
+
+        // A wizard waits on the input box; the shortcuts overlay hides its
+        // trail, and Esc no longer cancels it.
+        driver.submit("/key").await;
+        driver.wait_for_screen("API key").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Paste or type it").await;
+        driver.press(KeyCode::Char('?'));
+        driver.wait_for_screen("Shortcuts").await;
+        driver.press(KeyCode::Right);
+        driver.wait_for_screen_without("Shortcuts").await;
+        driver.key(esc());
+        driver.key(esc());
+        // Enter answers the wizard, not a list.
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("No API key provided").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Took the last"), "{screen}");
         driver
     })
     .await;

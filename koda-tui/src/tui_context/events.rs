@@ -139,7 +139,10 @@ impl TuiContext {
                 self.idle_down();
             }
             (KeyCode::Esc, _) => {
-                if self.idle_escape(armed) {
+                // Not while a wizard waits on the input box (an API key):
+                // the prompt picked would go back into it.
+                let chat = matches!(self.prompt_mode, PromptMode::Chat);
+                if self.idle_escape(armed) && chat {
                     // As if `/rewind` were typed, so it is refused where
                     // commands are.
                     self.pending_command = Some("/rewind".to_string());
@@ -296,7 +299,6 @@ impl TuiContext {
         self.history_down();
     }
 
-    /// Esc: clear the composer.
     /// Close the list of prompts to rewind to, if it is open: what goes in
     /// the input box is a new prompt, which Enter then sends, and a picked
     /// prompt would go back only to an empty box.

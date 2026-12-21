@@ -262,6 +262,8 @@ impl TuiContext {
         if matches!(self.menu, crate::tui_types::MenuContent::Rewind(_)) {
             self.menu = crate::tui_types::MenuContent::None;
         }
+        // Nor does an Esc from before it count toward Esc twice.
+        self.rewind_armed_at = None;
         // Text typed just before a turn Koda started by itself may still be
         // held as a possible paste. The turn's keys and pastes go straight
         // into the input box, so the held text goes in first.
