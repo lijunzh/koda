@@ -841,7 +841,7 @@ impl TuiContext {
                 if let Some(source) = picked
                     && !self.fork_from(&source, true, mode).await
                 {
-                    self.mode_on_pick = mode;
+                    self.mode_on_pick = self.kept_for_next_pick(mode);
                 }
                 return;
             }
@@ -958,7 +958,7 @@ impl TuiContext {
                         &mut self.scroll_buffer,
                         format!("Failed to restore archived session: {e}"),
                     );
-                    self.mode_on_pick = picker.open_in;
+                    self.mode_on_pick = self.kept_for_next_pick(picker.open_in);
                     self.menu = MenuContent::None;
                     return;
                 }

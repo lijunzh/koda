@@ -459,6 +459,57 @@ async fn a_mode_chosen_while_archived_holds_once_it_opens_again() {
     }
 }
 
+/// A resume that fails leaves the launch flags' mode where it was: the mode
+/// chosen while the TUI's own session was archived still holds when that
+/// session opens again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_failed_resume_keeps_the_mode_chosen_while_archived() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    use koda_client::protocol::state::TrustMode;
+    let tui = TestTui::start(vec![text("All done."); 3]).await;
+    let (driver, alpha) = one_turn(tui, "alpha session words").await;
+    let (driver, bravo) = one_turn(
+        TestTui::start_again(driver, None).await,
+        "bravo session words",
+    )
+    .await;
+    let held = driver.db().await.acquire_writer(&alpha).await.unwrap();
+    let again = Some(crate::session_id::Resume::Id(bravo.clone()));
+    let tui = TestTui::start_again_in(driver, again, TrustMode::Auto).await;
+    let requests = tui.ctx.client.request_handle();
+    tui.run(async |driver: Driver| {
+        let archive = SessionArchiveParams {
+            session_id: bravo.clone(),
+            discard_worktree_changes: None,
+        };
+        requests.request::<SessionArchive>(archive).await.unwrap();
+        driver.wait_for_screen("This session was archived").await;
+        driver.key(crossterm::event::KeyEvent::new(
+            KeyCode::BackTab,
+            crossterm::event::KeyModifiers::SHIFT,
+        ));
+        driver.wait_for_screen("PLAN").await;
+        driver.submit(&format!("/resume {alpha}")).await;
+        driver.wait_for_screen("still in this one").await;
+        let unarchive = SessionUnarchiveParams {
+            session_id: bravo.clone(),
+        };
+        requests
+            .request::<SessionUnarchive>(unarchive)
+            .await
+            .unwrap();
+        driver.submit_and_finish("carry on", "All done.").await;
+        let sent = driver.model_call(3).await;
+        assert!(sent.contains("Read-only session"), "{sent}");
+        assert!(driver.screen().contains("PLAN"), "{}", driver.screen());
+        driver
+    })
+    .await;
+    drop(held);
+}
+
 /// The mode `koda resume --mode` gives goes to the session picked from the
 /// list it opens, by way of the archived ones too, and to every session
 /// resumed later, as Codex applies its launch flags to each resume: from a

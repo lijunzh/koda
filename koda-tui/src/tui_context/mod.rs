@@ -1370,6 +1370,17 @@ impl TuiContext {
         self.finish_slash(action).await
     }
 
+    /// The mode a pick that couldn't be opened asked for, kept for the next
+    /// one. Not the launch flags' own: every resume applies that again, and
+    /// kept, it would also win over a mode chosen while the TUI's own session
+    /// was archived, when that session opens again.
+    pub(crate) fn kept_for_next_pick(
+        &self,
+        mode: Option<koda_client::protocol::state::TrustMode>,
+    ) -> Option<koda_client::protocol::state::TrustMode> {
+        mode.filter(|mode| Some(*mode) != self.launch_mode)
+    }
+
     /// The slash commands that edit the composer or work on the session:
     /// `/vim` to `/status`. `Some` when one took the input.
     async fn dispatch_session_slash(&mut self, input: &str) -> Option<CommandOutcome> {
