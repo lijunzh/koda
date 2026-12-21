@@ -98,6 +98,9 @@ describe.skipIf(!koda)('/rewind', () => {
     const picker = page.getByTestId('rewind');
     const picked = () => picker.getByRole('option', { selected: true }).textContent();
 
+    // The page's clock stands still, so a slow runner can't split the two
+    // presses past the window they must fall in.
+    await page.clock.setFixedTime(Date.now());
     // Esc twice opens the list; Esc there closes it, and the box has the keys back.
     await box.press('Escape');
     await box.press('Escape');

@@ -20,6 +20,8 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
   // The newest is picked to start with.
   const [index, setIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // A rewind on its way: Enter again sends no second one.
+  const [busy, setBusy] = useState(false);
   const list = useRef<HTMLUListElement>(null);
   // The list takes the keys while it is open; the prompt box has them back after.
   useEffect(() => {
@@ -31,9 +33,32 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
     list.current?.children[index]?.scrollIntoView?.({ block: 'nearest' });
   }, [index]);
   const picked = choices[Math.min(index, choices.length - 1)];
-  const rewind = () => picked && void onRewind(picked.turn).then(onClose, (e: Error) => setError(e.message));
+  const rewind = () => {
+    if (!picked || busy) return;
+    setBusy(true);
+    void onRewind(picked.turn).then(onClose, (e: Error) => {
+      setBusy(false);
+      setError(e.message);
+    });
+  };
   return (
-    <div className="rewind" data-testid="rewind" role="dialog" aria-label="Rewind the conversation">
+    <div
+      className="rewind"
+      data-testid="rewind"
+      role="dialog"
+      aria-label="Rewind the conversation"
+      // Anywhere in it: ↑ and ↓ move, Esc closes, and Enter rewinds unless a
+      // button of its own (Cancel) has the focus.
+      onKeyDown={(e) => {
+        const onButton = e.target instanceof HTMLButtonElement && !list.current?.contains(e.target);
+        if (e.key === 'ArrowDown') setIndex(Math.min(index + 1, choices.length - 1));
+        else if (e.key === 'ArrowUp') setIndex(Math.max(index - 1, 0));
+        else if (e.key === 'Enter' && !onButton) rewind();
+        else if (e.key === 'Escape') onClose();
+        else return;
+        e.preventDefault();
+      }}
+    >
       <p className="rewind-title">Rewind the conversation to before…</p>
       {choices.length === 0 ? (
         <p className="meta">No prompt in this session to rewind to.</p>
@@ -44,14 +69,6 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
           tabIndex={-1}
           role="listbox"
           aria-label="Your prompts"
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowDown') setIndex(Math.min(index + 1, choices.length - 1));
-            else if (e.key === 'ArrowUp') setIndex(Math.max(index - 1, 0));
-            else if (e.key === 'Enter') rewind();
-            else if (e.key === 'Escape') onClose();
-            else return;
-            e.preventDefault();
-          }}
         >
           {choices.map((choice, i) => (
             <li key={choice.turn.id} role="option" aria-selected={choice === picked}>
@@ -68,7 +85,7 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
         </p>
       )}
       <div className="actions">
-        <button className="primary" disabled={!picked} onClick={rewind}>
+        <button className="primary" disabled={!picked || busy} onClick={rewind}>
           Rewind
         </button>
         <button onClick={onClose}>Cancel</button>

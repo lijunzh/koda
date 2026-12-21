@@ -384,7 +384,8 @@ export function rewindChoices(turns: readonly TurnView[]): RewindChoice[] {
   const choices: RewindChoice[] = [];
   turns.forEach((turn, i) => {
     const first = turn.items[0];
-    if (first?.type !== 'userMessage' || turn.items.some((item) => item.type === 'enteredReviewMode')) return;
+    // A review starts with entering review mode.
+    if (first?.type !== 'userMessage') return;
     const prompt = promptOf(turn);
     if (prompt.trim()) choices.push({ turn, prompt, after: turns.length - i - 1 });
   });

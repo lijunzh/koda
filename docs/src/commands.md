@@ -295,7 +295,8 @@ turns your prompts started: not a goal's turns or reviews, which go with
 an earlier prompt picked.
 
 Files those turns changed stay as they are, as Codex's leaves them;
-use git to undo the changes. A rewind is refused while a turn runs, for a
+use git to undo the changes. A rewind is refused in a side conversation,
+as Codex refuses its backtrack there, while a turn runs, for a
 turn Koda 0.9.2 or earlier ran (before 0.7.8 it didn't record where turns
 start, and until 0.9.2 it recorded it in a way that a fork broke), and
 across a compaction, whose summary replaced the history it would bring

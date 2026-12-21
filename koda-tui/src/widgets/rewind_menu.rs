@@ -41,25 +41,18 @@ impl DropdownItem for RewindItem {
 /// The prompts to list, from the session's turns newest first: each turn
 /// that a prompt of yours started, as Codex's backtrack offers only a
 /// turn's first message. A turn the goal started (whose first message may
-/// be text you added while it ran), a review, and a prompt with nothing to
-/// show aren't listed.
+/// be text you added while it ran), a review (which starts with entering
+/// review mode), and a prompt with nothing to show aren't listed.
 pub fn items(newest_first: &[Turn]) -> Vec<RewindItem> {
     newest_first
         .iter()
         .enumerate()
         .filter_map(|(after, turn)| {
-            if turn
-                .items
-                .iter()
-                .any(|item| matches!(item.item, Item::EnteredReviewMode { .. }))
-            {
-                return None;
-            }
             let Some(Item::UserMessage { content, .. }) = turn.items.first().map(|i| &i.item)
             else {
                 return None;
             };
-            let prompt = prompt_of(content);
+            let prompt = text_of(content);
             let images = content
                 .iter()
                 .filter(|part| !matches!(part, UserInput::Text { .. }))
@@ -77,16 +70,6 @@ pub fn items(newest_first: &[Turn]) -> Vec<RewindItem> {
             })
         })
         .collect()
-}
-
-/// A prompt as you typed it: its text, without the boundary a side
-/// conversation's first question carries.
-pub fn prompt_of(content: &[UserInput]) -> String {
-    let text = text_of(content);
-    match text.strip_prefix(koda_client::protocol::side::SIDE_BOUNDARY) {
-        Some(rest) => rest.trim_start().to_string(),
-        None => text,
-    }
 }
 
 #[cfg(test)]
@@ -133,8 +116,7 @@ mod tests {
 
     /// Each turn a prompt started is listed, newest first, with how many
     /// later turns go with it; a goal's turn, even with text added while it
-    /// ran, and a blank prompt aren't, though they're counted as going. A
-    /// side conversation's first question is listed as typed.
+    /// ran, and a blank prompt aren't, though they're counted as going.
     #[test]
     fn lists_the_turns_your_prompts_started() {
         let turns = [
@@ -142,16 +124,7 @@ mod tests {
             turn("t4", vec![reply("goal work"), user("added while it ran")]),
             turn("t3", vec![user("   "), reply("blank")]),
             turn("t2", vec![user("middle"), reply("ok")]),
-            turn(
-                "t1",
-                vec![
-                    user(&format!(
-                        "{}\n\noldest",
-                        koda_client::protocol::side::SIDE_BOUNDARY
-                    )),
-                    reply("ok"),
-                ],
-            ),
+            turn("t1", vec![user("oldest"), reply("ok")]),
         ];
         let listed: Vec<_> = items(&turns)
             .iter()

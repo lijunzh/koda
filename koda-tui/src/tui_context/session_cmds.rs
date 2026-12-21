@@ -271,9 +271,15 @@ impl TuiContext {
     /// Codex's backtrack and Claude Code's `/rewind` do; the earliest one's
     /// prompt comes back to the input box to edit and send again. Files the
     /// turns changed stay as they are. Alone, it lists your prompts to pick
-    /// from, as Claude Code's does ([`Self::open_rewind_list`]).
+    /// from, as Claude Code's does ([`Self::open_rewind_list`]). Refused in
+    /// a side conversation, as Codex refuses its backtrack there: the side's
+    /// fork holds the main session's turns, and its first question carries
+    /// the boundary that marks where the side conversation starts.
     pub(crate) async fn rewind_session(&mut self, count: &str) {
         use koda_client::protocol::item::Item;
+        if self.in_side("/rewind") {
+            return;
+        }
         let count = count.trim();
         if count.is_empty() {
             self.open_rewind_list().await;
@@ -307,7 +313,7 @@ impl TuiContext {
         };
         let prompt = target.items.iter().find_map(|item| match &item.item {
             Item::UserMessage { content, .. } => {
-                Some(crate::widgets::rewind_menu::prompt_of(content))
+                Some(koda_client::protocol::turn::text_of(content))
             }
             _ => None,
         });

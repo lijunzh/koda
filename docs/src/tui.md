@@ -147,7 +147,8 @@ this session, newest first, as Claude Code's rewind menu does:
 and puts the prompt back in the input box, to edit or send again. `Esc`
 closes the list and changes nothing. Turns the goal started, and reviews,
 aren't listed; they go with an earlier prompt you pick. `/rewind N` takes the
-last `N` turns out without the list.
+last `N` turns out without the list. In a side conversation, go back to the
+main session first.
 
 Only the conversation goes back: files those turns changed stay as they
 are. Use git to undo them. See [`/rewind`](commands.md#rewind-n) for what

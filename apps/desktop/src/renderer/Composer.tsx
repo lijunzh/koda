@@ -433,7 +433,7 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
-            } else if (e.key === 'Escape' && !running && onRewind && !text.trim() && !attach.any) {
+            } else if (e.key === 'Escape' && !running && !waiting && onRewind && !text.trim() && !attach.any) {
               const now = Date.now();
               if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {
                 e.preventDefault();

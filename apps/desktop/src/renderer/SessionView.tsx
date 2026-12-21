@@ -753,9 +753,7 @@ export function SessionView({
               onCommand={runCommand}
               refill={refill}
               suggestion={suggestedPrompt(transcript)}
-              onRewind={() => {
-                if (rewindChoices(transcript?.turns ?? NO_TURNS).length) setRewinding(true);
-              }}
+              onRewind={() => setRewinding(true)}
               foot={
                 controls && (
                   <SessionControls

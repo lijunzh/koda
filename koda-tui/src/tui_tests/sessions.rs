@@ -194,7 +194,9 @@ async fn rewind_lists_your_prompts_to_pick_from() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn esc_twice_on_an_empty_prompt_lists_your_prompts() {
-    let tui = TestTui::start(vec![text("One.")]).await;
+    let mut tui = TestTui::start(vec![text("One.")]).await;
+    // A slow runner mustn't split the two presses past the window.
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
     tui.run(async |driver: Driver| {
         driver.submit_and_finish("first prompt", "One.").await;
         driver.type_keys("draft");
@@ -321,27 +323,44 @@ async fn a_resumed_session_goes_on_in_its_own_mode() {
 }
 
 /// A side conversation goes back to the main session, not to another:
-/// the commands that switch sessions are refused there, as in Codex. Going back
-/// deletes the side's own fork and no other session.
+/// the commands that switch sessions are refused there, as in Codex, and so
+/// is `/rewind`, by Esc twice too, as Codex refuses its backtrack there. Going
+/// back deletes the side's own fork and no other session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_side_conversation_goes_to_no_other_session() {
     let tui = TestTui::start(vec![text("All done."); 3]).await;
     let (driver, bravo) = one_turn(tui, "bravo session words").await;
-    let tui = TestTui::start_again(driver, None).await;
+    let mut tui = TestTui::start_again(driver, None).await;
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
     let driver = tui
         .run(async |driver: Driver| {
             driver.submit_and_finish("main words", "All done.").await;
             driver.submit("/side").await;
             driver.wait_for_screen("Ask a side question").await;
             let resume = format!("/resume {bravo}");
-            for command in [&*resume, "/new", "/clear", "/fork", "/provider ollama"] {
+            for command in [
+                &*resume,
+                "/new",
+                "/clear",
+                "/fork",
+                "/provider ollama",
+                "/rewind 1",
+            ] {
                 driver.submit(command).await;
                 let name = command.split(' ').next().unwrap();
                 driver
                     .wait_for_screen(&format!("{name} is unavailable in side"))
                     .await;
             }
+            driver.key(esc());
+            driver.key(esc());
+            driver
+                .wait_for_screen_that(
+                    |screen| screen.matches("/rewind is unavailable in side").count() == 2,
+                    "refuse Esc twice too",
+                )
+                .await;
             driver.key(ctrl('c'));
             driver.wait_for_screen("Back in the main session").await;
             driver

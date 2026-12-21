@@ -452,7 +452,7 @@ describe('rewind', () => {
     const goal: TurnView = { ...turn([say('goal work'), user('added while it ran')]), id: 'g' };
     const blank: TurnView = { ...turn([user('   '), say('ok')]), id: 'z' };
     const review: TurnView = {
-      ...turn([user('look it over'), { type: 'enteredReviewMode', id: id(), review: 'current changes' }]),
+      ...turn([{ type: 'enteredReviewMode', id: id(), review: 'current changes' }, user('look it over')]),
       id: 'r',
     };
     const listed = rewindChoices([...turns, goal, blank, review, t('d', 'fourth')]);
