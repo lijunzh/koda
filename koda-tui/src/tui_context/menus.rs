@@ -402,11 +402,16 @@ impl TuiContext {
     /// it, which the host answers a moment later
     /// ([`Self::show_found_sessions`]).
     pub(crate) async fn open_session_picker(&mut self) {
-        // Back from the archived list, the mode that one had.
-        let open_in = self.mode_on_pick.take().or(match &self.menu {
-            MenuContent::Session(picker) => picker.open_in,
-            _ => None,
-        });
+        // Back from the archived list, the mode that one had; else the
+        // launch flags'.
+        let open_in = self
+            .mode_on_pick
+            .take()
+            .or(match &self.menu {
+                MenuContent::Session(picker) => picker.open_in,
+                _ => None,
+            })
+            .or(self.launch_mode);
         match crate::tui_commands::list_sessions(&self.client, 10).await {
             Ok(sessions) if !sessions.is_empty() => {
                 let items = sessions
@@ -836,7 +841,7 @@ impl TuiContext {
                 if let Some(source) = picked
                     && !self.fork_from(&source, true, mode).await
                 {
-                    self.mode_on_pick = mode;
+                    self.mode_on_pick = self.kept_for_next_pick(mode);
                 }
                 return;
             }
@@ -953,7 +958,7 @@ impl TuiContext {
                         &mut self.scroll_buffer,
                         format!("Failed to restore archived session: {e}"),
                     );
-                    self.mode_on_pick = picker.open_in;
+                    self.mode_on_pick = self.kept_for_next_pick(picker.open_in);
                     self.menu = MenuContent::None;
                     return;
                 }

@@ -83,7 +83,7 @@ impl TestTui {
         let koda = home.path().join(".config/koda");
         std::fs::create_dir_all(&koda).unwrap();
         std::fs::write(koda.join("config.toml"), config).unwrap();
-        Self::open(server, project, home, None).await
+        Self::open(server, project, home, None, None).await
     }
 
     /// A new TUI in the last one's home and project, on its server, as
@@ -95,7 +95,22 @@ impl TestTui {
             home,
             ..
         } = driver;
-        Self::open(server, project, home, resume).await
+        Self::open(server, project, home, resume, None).await
+    }
+
+    /// [`Self::start_again`] with `--mode`.
+    pub async fn start_again_in(
+        driver: Driver,
+        resume: Option<Resume>,
+        mode: koda_client::protocol::state::TrustMode,
+    ) -> Self {
+        let Driver {
+            server,
+            project,
+            home,
+            ..
+        } = driver;
+        Self::open(server, project, home, resume, Some(mode)).await
     }
 
     async fn open(
@@ -103,6 +118,7 @@ impl TestTui {
         project: tempfile::TempDir,
         home: tempfile::TempDir,
         resume: Option<Resume>,
+        mode: Option<koda_client::protocol::state::TrustMode>,
     ) -> Self {
         koda_config::runtime_env::set(
             "XDG_CONFIG_HOME",
@@ -117,7 +133,7 @@ impl TestTui {
             provider: Some("lmstudio".to_string()),
             base_url: Some(server.url()),
             model: Some("stub-model".to_string()),
-            mode: None,
+            mode,
         };
         // Canonical, as `koda` hands it over (`/var` is `/private/var` on
         // macOS): sessions are listed by the root they were stored under.
