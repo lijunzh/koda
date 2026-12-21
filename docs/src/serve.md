@@ -906,7 +906,7 @@ again.
 | Exit | Meaning |
 |---|---|
 | 0 | Stopped: `koda serve --stop`, `serve/stop`, `SIGTERM` or Ctrl+C. Leave it stopped |
-| 75 | It made way for a newer Koda. Start it again |
+| 75 | It made way for a newer Koda, or waited for another server to go. Start it again |
 | Anything else, or a signal | It failed. Start it again |
 
 In a launchd property list that is `KeepAlive` with `SuccessfulExit` false;
@@ -920,7 +920,7 @@ On macOS, clients know the service by its name and socket: a LaunchAgent
 as two entries. When no server answers there, `koda` and the desktop app have
 launchd start it (loading it first if it isn't loaded). Under another service
 manager only an update is waited for: after a crash, a `koda` that finds no
-server starts one, and the service manager's fails until that one has gone.
+server starts one, and the service manager's waits until that one has gone.
 A LaunchAgent runs once you're logged in, so an always-on Mac needs automatic
 login to have its server back after a restart. Codex's daemon has
 no such service: its next client starts it again after a crash or a restart

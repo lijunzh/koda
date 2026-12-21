@@ -483,6 +483,8 @@ struct ServeArgs {
     install: bool,
 
     /// Stop the service that --install made, and remove it.
+    ///
+    /// Running turns end, as with --stop; the sessions stay saved.
     #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs", "install", "listen"])]
     uninstall: bool,
 

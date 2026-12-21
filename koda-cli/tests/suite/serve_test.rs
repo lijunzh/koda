@@ -993,6 +993,7 @@ async fn serve_start_waits_for_a_server_that_comes_back_by_itself() {
 /// start one that isn't loaded. With a file `raced`, another koda loads the
 /// service just before this one does. With a file `exiting`, the server
 /// asked for is still exiting, so launchd starts none. With a file
+/// `unsure`, it can't say whether the service is loaded. With a file
 /// `reconnects`, an open koda looks for its server as soon as it is lost.
 #[cfg(target_os = "macos")]
 struct FakeLaunchd {
@@ -1048,7 +1049,7 @@ if [ "$1" = bootstrap ]; then touch "{root}/loaded"; fi
 if [ ! -e "{root}/loaded" ]; then echo "Could not find service" >&2; exit 113; fi
 if [ "$1" = bootstrap ] && [ -e "{root}/raced" ]; then echo "Bootstrap failed: 5" >&2; exit 5; fi
 case "$1" in
-print) exit 0 ;;
+print) if [ -e "{root}/unsure" ]; then exit 1; fi; exit 0 ;;
 bootout)
   rm "{root}/loaded"; kill "$(cat "{root}/pid")"
   while kill -0 "$(cat "{root}/pid")" 2>/dev/null; do sleep 0.05; done
@@ -1192,6 +1193,8 @@ async fn serve_start_has_launchd_start_its_service() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_service_is_installed_and_removed() {
     let launchd = FakeLaunchd::empty(&koda_bin());
+    // An open koda loads it just before --install does.
+    std::fs::write(launchd.path("raced"), "").unwrap();
     let plist = launchd.path("Library/LaunchAgents/io.github.lijunzh.koda.serve.plist");
     let said = |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).to_string();
     let pid = || std::fs::read_to_string(launchd.path("pid")).unwrap();
@@ -1229,6 +1232,24 @@ async fn the_service_is_installed_and_removed() {
     let again = launchd.koda_serve("--install").await;
     assert!(again.status.success(), "{}", said(&again));
     assert!(said(&again).contains("already"), "{}", said(&again));
+    assert_eq!(pid(), first, "it was started again");
+
+    // Not knowing whether it is loaded isn't knowing that it isn't.
+    std::fs::write(launchd.path("unsure"), "").unwrap();
+    let unsure = launchd.koda_serve("--uninstall").await;
+    assert_eq!(unsure.status.code(), Some(1), "{}", said(&unsure));
+    assert!(plist.exists(), "removed with its server still running");
+    std::fs::remove_file(launchd.path("unsure")).unwrap();
+    // Nor is a service from another home stopped from this one.
+    let kept = launchd.path("kept.plist");
+    std::fs::rename(&plist, &kept).unwrap();
+    for flag in ["--uninstall", "--install"] {
+        let other = launchd.koda_serve(flag).await;
+        assert_eq!(other.status.code(), Some(1), "{}", said(&other));
+        assert!(said(&other).contains("other than"), "{}", said(&other));
+    }
+    assert!(launchd.path("loaded").exists(), "it was stopped");
+    std::fs::rename(&kept, &plist).unwrap();
     assert_eq!(pid(), first, "it was started again");
 
     // An open koda that loses the server starts one of its own, and doesn't

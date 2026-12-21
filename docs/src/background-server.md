@@ -59,7 +59,7 @@ they use the one they would start.
   over once it stops.
 - **`koda serve --stop`** stops it until you next log in or a `koda` needs it.
   `koda serve --uninstall` stops it and removes the service. Do that before
-  you uninstall koda.
+  you uninstall koda. Both end running turns.
 - **Its environment** is the few variables launchd sets, with the `PATH`, the
   locale and `XDG_CONFIG_HOME` of the shell you installed it from. Save API
   keys with `/key`: a key that exists only in a shell doesn't reach it. After
@@ -72,6 +72,10 @@ they use the one they would start.
 - **Network access:** a sandboxed command that needs a host waits for you to
   allow it. List the hosts it may reach without you in
   [`[sandbox.network.domains]`](./sandbox.md#allowing-or-denying-hosts-in-your-config).
+- **Folders macOS protects** (Documents, Desktop, Downloads, network volumes):
+  a program launchd runs is subject to macOS's privacy settings, and access
+  you gave your terminal may not cover it. If the server can't read one,
+  allow `koda` under Privacy & Security in System Settings.
 - **Its messages** are in `~/.config/koda/serve/serve.log`, if it doesn't
   start; everything else is in `koda-logs`.
 

@@ -25,6 +25,9 @@ pub const LABEL: &str = "io.github.lijunzh.koda.serve";
 /// as a client replacing one waits for its running turns to end.
 const EXIT_SECS: u64 = 60;
 
+/// What `launchctl` exits with for a service that isn't loaded.
+const NO_SUCH_SERVICE: i32 = 113;
+
 /// How long `launchctl`, `plutil` and `koda --version` have to answer.
 const COMMAND_WAIT: Duration = Duration::from_secs(10);
 
@@ -96,7 +99,7 @@ impl Service {
         let Err(why) = launchctl(&["kickstart", &target()]).await else {
             return Ok(());
         };
-        let e = if loaded().await {
+        let e = if loaded().await == Ok(true) {
             not_started(&self.plist, &why)
         } else {
             e
@@ -139,23 +142,29 @@ pub async fn install(what: &Install<'_>) -> Result<Installed, String> {
         None
     };
     if existing.as_ref() == Some(&job) {
-        if !loaded().await {
+        if !loaded().await? {
             load(&plist).await?;
         }
         return Ok(Installed::Already);
     }
-    if plist.exists() || loaded().await {
+    if plist.exists() {
         return Err(format!(
             "Koda's server is installed already, with other settings ({}). To install it \
-             again, first run koda serve --uninstall, which stops it.",
+             again, first run koda serve --uninstall, which stops it and ends running turns.",
             plist.display()
         ));
+    }
+    if loaded().await? {
+        return Err(from_elsewhere(&plist));
     }
     // launchd opens the log before the server makes this folder.
     let folder = what.socket.parent().unwrap_or(Path::new("/"));
     private_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     write(&plist, &job).await?;
-    if let Err(e) = load(&plist).await {
+    // An open koda may have loaded it already.
+    if let Err(e) = load(&plist).await
+        && loaded().await != Ok(true)
+    {
         let _ = std::fs::remove_file(&plist);
         return Err(e);
     }
@@ -170,31 +179,46 @@ pub async fn uninstall(home: &Path) -> Result<bool, String> {
     // Out of the way first: an open koda that loses the server looks for it
     // again at once, and would load the service it still finds.
     let aside = plist.with_extension("removed");
-    let installed = match std::fs::rename(&plist, &aside) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(failed(e)),
-    };
-    let was_loaded = loaded().await;
-    if was_loaded && let Err(e) = unload().await {
-        if installed {
-            std::fs::rename(&aside, &plist).map_err(failed)?;
+    match std::fs::rename(&plist, &aside) {
+        Ok(()) => {}
+        // launchd has one service of this name for the user, whatever HOME
+        // says: one installed from another home isn't this one's to stop.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return if loaded().await? {
+                Err(from_elsewhere(&plist))
+            } else {
+                Ok(false)
+            };
         }
+        Err(e) => return Err(failed(e)),
+    }
+    if let Err(e) = unload().await {
+        std::fs::rename(&aside, &plist).map_err(failed)?;
         return Err(e);
     }
-    if installed {
-        std::fs::remove_file(&aside).map_err(failed)?;
-    }
-    Ok(installed || was_loaded)
+    std::fs::remove_file(&aside).map_err(failed)?;
+    Ok(true)
 }
 
-/// Stop the service's server and unload the service.
+fn from_elsewhere(plist: &Path) -> String {
+    format!(
+        "launchd runs Koda's server from a property list other than {}. To stop that one: \
+         launchctl bootout {}",
+        plist.display(),
+        target()
+    )
+}
+
+/// Stop the service's server and unload the service, if it is loaded.
 async fn unload() -> Result<(), String> {
+    if !loaded().await? {
+        return Ok(());
+    }
     // It may answer before the server has gone, with an error that says so;
     // whether the service is still loaded tells.
     let said = launchctl(&["bootout", &target()]).await;
     let deadline = Instant::now() + Duration::from_secs(EXIT_SECS + 5);
-    while loaded().await {
+    while loaded().await? {
         if Instant::now() >= deadline {
             return Err(format!(
                 "launchd didn't stop Koda's server: {}",
@@ -274,7 +298,7 @@ async fn write(plist: &Path, job: &serde_json::Value) -> Result<(), String> {
     let failed = |e: String| format!("couldn't write {}: {e}", plist.display());
     let folder = plist.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
-    let new = plist.with_extension("new");
+    let new = plist.with_extension(format!("new-{}", std::process::id()));
     let written = async {
         std::fs::write(&new, job.to_string()).map_err(|e| e.to_string())?;
         let mut plutil = tokio::process::Command::new("/usr/bin/plutil");
@@ -308,9 +332,20 @@ fn not_started(plist: &Path, why: &str) -> String {
     )
 }
 
-/// Whether launchd has the service loaded, running or not.
-async fn loaded() -> bool {
-    launchctl(&["print", &target()]).await.is_ok()
+/// Whether launchd has the service loaded, running or not. An error when
+/// it doesn't say, which mustn't pass for "no".
+async fn loaded() -> Result<bool, String> {
+    let out = run(tokio::process::Command::new("launchctl").args(["print", &target()]))
+        .await
+        .map_err(|e| format!("couldn't ask launchd about Koda's server: {e}"))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(NO_SUCH_SERVICE) => Ok(false),
+        _ => Err(format!(
+            "couldn't ask launchd about Koda's server: {}",
+            failure("print", &out)
+        )),
+    }
 }
 
 /// Where the service's property list is, under the user's home folder.
@@ -348,12 +383,17 @@ async fn launchctl(args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
+    Err(failure(args[0], &out))
+}
+
+/// Why `launchctl command` failed.
+fn failure(command: &str, out: &std::process::Output) -> String {
     let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(if said.is_empty() {
-        format!("launchctl {} failed ({})", args[0], out.status)
+    if said.is_empty() {
+        format!("launchctl {command} failed ({})", out.status)
     } else {
         said
-    })
+    }
 }
 
 #[cfg(test)]
