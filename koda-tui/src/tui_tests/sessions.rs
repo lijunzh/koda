@@ -168,6 +168,17 @@ async fn rewind_lists_your_prompts_to_pick_from() {
         assert!(at("third prompt") < at("second prompt"), "{listed}");
         assert!(at("second prompt") < at("first prompt"), "{listed}");
         assert!(listed.contains("and the 1 after it"), "{listed}");
+        // Typing closes the list, so Enter sends what was typed rather than
+        // rewind with no prompt to put back.
+        driver.type_keys("x");
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver.key(esc());
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
 
         driver.press(KeyCode::Down);
         driver.press(KeyCode::Enter);
@@ -184,6 +195,42 @@ async fn rewind_lists_your_prompts_to_pick_from() {
         assert_eq!(sent.matches("second prompt").count(), 1, "{sent}");
         assert!(!sent.contains("third prompt"), "{sent}");
         assert!(!sent.contains("Two."), "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// The list closes when a turn starts, as Koda starts one on a goal: the
+/// prompts it lists are the session's from before, and a pick would take out
+/// more than it said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_turn_starting_closes_the_rewind_list() {
+    use koda_client::protocol::methods::TurnStart;
+    use koda_client::protocol::turn::{TurnStartParams, UserInput};
+    let tui = TestTui::start(vec![text("One."), text("Two.")]).await;
+    let requests = tui.ctx.client.request_handle();
+    let session_id = tui.ctx.session.id.clone();
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        requests
+            .request::<TurnStart>(TurnStartParams {
+                session_id,
+                input: vec![UserInput::text("goal work")],
+                client_user_message_id: None,
+                mode: None,
+                output_schema: None,
+            })
+            .await
+            .unwrap();
+        driver.wait_for_screen("Two.").await;
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
         driver
     })
     .await;

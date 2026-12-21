@@ -55,8 +55,6 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
-  /** Esc twice on the empty box while no turn runs: the prompts to rewind to, as Claude Code's. */
-  onRewind?(): void;
 }
 
 /** How soon a second Esc must follow the first to open the rewind list, as the TUI's. */
@@ -103,7 +101,6 @@ export function Composer({
   onCommand,
   refill,
   suggestion,
-  onRewind,
 }: Props) {
   // What is typed and queued is the session's, kept while it is off screen
   // (`drafts.ts`); the side chat's under its fork's id (`sideChat.ts`).
@@ -133,6 +130,8 @@ export function Composer({
   const queued = draft.queued;
   const setQueued = fieldSetter(edit, 'queued');
   const box = useRef<HTMLTextAreaElement>(null);
+  // `/rewind`, which Esc twice runs, where the box offers it.
+  const rewind = commands.find((command) => command.name === 'rewind');
   // When Esc was pressed on the empty box, for a second to open the rewind list.
   const escAt = useRef<number | null>(null);
   const now = useClock(running !== undefined);
@@ -433,11 +432,12 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
-            } else if (e.key === 'Escape' && !running && !waiting && onRewind && !text.trim() && !attach.any) {
+            } else if (e.key === 'Escape' && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any) {
+              // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
               const now = Date.now();
               if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {
                 e.preventDefault();
-                onRewind();
+                setError(notHere(rewind) ?? onCommand(rewind, ''));
               } else {
                 escAt.current = now;
               }

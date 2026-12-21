@@ -92,15 +92,15 @@ describe.skipIf(!koda)('/rewind', () => {
       await page.getByTestId('agent-message').filter({ hasText: reply }).first().waitFor({ timeout: 30_000 });
       await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
     };
-    await say('first prompt', 'One.');
-    await say('second prompt', 'Two.');
-    await say('third prompt', 'Three.');
     const picker = page.getByTestId('rewind');
     const picked = () => picker.getByRole('option', { selected: true }).textContent();
-
     // The page's clock stands still, so a slow runner can't split the two
     // presses past the window they must fall in.
     await page.clock.setFixedTime(Date.now());
+
+    await say('first prompt', 'One.');
+    await say('second prompt', 'Two.');
+    await say('third prompt', 'Three.');
     // Esc twice opens the list; Esc there closes it, and the box has the keys back.
     await box.press('Escape');
     await box.press('Escape');
@@ -124,5 +124,20 @@ describe.skipIf(!koda)('/rewind', () => {
     await picker.waitFor({ state: 'detached', timeout: 30_000 });
     expect(await box.inputValue()).toBe('second prompt');
     expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
+
+    // The last prompt goes too; then Esc twice says there is none, as
+    // `/rewind` does, and opens nothing.
+    await box.fill('');
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Enter');
+    await page.getByTestId('turn-note').filter({ hasText: 'Took the last turn out' }).waitFor({ timeout: 30_000 });
+    expect(await box.inputValue()).toBe('first prompt');
+    await box.fill('');
+    await box.press('Escape');
+    await box.press('Escape');
+    await page.getByText('No prompt in this session to rewind to.').waitFor({ timeout: 30_000 });
+    expect(await picker.count()).toBe(0);
   });
 });

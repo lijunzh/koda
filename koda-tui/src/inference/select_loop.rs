@@ -257,6 +257,11 @@ impl TuiContext {
         cmd_tx: &mpsc::Sender<TurnCommand>,
         cmd_rx: &mut mpsc::Receiver<TurnCommand>,
     ) -> anyhow::Result<()> {
+        // The prompts listed to rewind to were the session's before this
+        // turn: picked after it, one would take more out than it said.
+        if matches!(self.menu, crate::tui_types::MenuContent::Rewind(_)) {
+            self.menu = crate::tui_types::MenuContent::None;
+        }
         // Text typed just before a turn Koda started by itself may still be
         // held as a possible paste. The turn's keys and pastes go straight
         // into the input box, so the held text goes in first.

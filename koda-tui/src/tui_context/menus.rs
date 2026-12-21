@@ -655,9 +655,13 @@ impl TuiContext {
         // overlay above the status bar; Esc and Ctrl+C cancel all of it.)
 
         // Typing while "Implement this plan?" is up is a reply to the
-        // model: the menu goes and the key reaches the input box.
-        if matches!(self.menu, MenuContent::PlanImplement(_))
-            && matches!(key.code, KeyCode::Char(_))
+        // model: the menu goes and the key reaches the input box. So does
+        // typing in the rewind list, whose prompt would go back only to an
+        // empty box.
+        if matches!(
+            self.menu,
+            MenuContent::PlanImplement(_) | MenuContent::Rewind(_)
+        ) && matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.contains(KeyModifiers::CONTROL)
         {
             self.menu = MenuContent::None;
