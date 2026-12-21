@@ -779,18 +779,30 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
     while let Some(start) = next_url(rest) {
         let (before, url) = rest.split_at(start);
         out.push_str(before);
-        // Up to the next URL, blank or quote; with a query, to the next blank
-        // or quote: it may hold a `,`, a `)` or a URL, and is left out whole.
+        // Up to the next URL, blank, quote, backtick or angle bracket; with a
+        // query, to the next blank or quote: it may hold a `,`, a `)` or a
+        // URL, and is left out whole. The query of an address being cut runs
+        // on past a backtick or angle bracket too, to the next blank or
+        // double quote, so a key with one in it goes whole; another's stops
+        // there, so an address of the server's own after it is still found.
         let (_, past_scheme) = url.split_at(url.find("://").map_or(0, |at| at + 3));
         let scheme = url.len() - past_scheme.len();
         let next = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
         let (alone, _) = url.split_at(next);
         let closes = |c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>');
-        let end = match alone.find(|c: char| closes(c) || matches!(c, '?' | '#')) {
-            Some(query) => {
+        let stop = alone
+            .char_indices()
+            .find(|&(_, c)| closes(c) || matches!(c, '?' | '#'));
+        let (address, _) = alone.split_at(stop.map_or(alone.len(), |(at, _)| at));
+        let cut = scrub(&host_of(address));
+        let end = match stop {
+            Some((query, '?' | '#')) => {
                 let (_, from_query) = url.split_at(query);
-                query + from_query.find(closes).unwrap_or(from_query.len())
+                let ends = |c: char| c.is_whitespace() || c == '"';
+                let ends_query = |c: char| if cut { ends(c) } else { closes(c) };
+                query + from_query.find(ends_query).unwrap_or(from_query.len())
             }
+            Some((closed, _)) => closed,
             None => next,
         };
         let (url, after) = url.split_at(end);
@@ -807,9 +819,10 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
         };
         let (path, query) = path.split_at(query);
         out.push_str(path);
-        // The sentence's own punctuation after the URL.
+        // The sentence's own punctuation after the URL, and the backtick or
+        // angle bracket it was written in.
         let kept = query
-            .trim_end_matches([')', '\'', ',', '.', ':', ';'])
+            .trim_end_matches([')', '\'', ',', '.', ':', ';', '`', '>'])
             .len();
         let (_, punctuation) = query.split_at(kept);
         out.push_str(punctuation);
@@ -931,8 +944,22 @@ mod tests {
                 "see https://x.example/a, or ask",
             ),
             ("http://", "http://"),
+            // A backtick or angle bracket in the query doesn't end it; one
+            // the address was written in stays.
+            (
+                "for url (https://x.example/mcp?k=SEC`RET&x=SECRET): refused",
+                "for url (https://x.example/mcp): refused",
+            ),
+            (
+                "https://x.example/mcp?k=SEC<RET>SECRET was refused",
+                "https://x.example/mcp was refused",
+            ),
+            (
+                "see `https://x.example/mcp?k=SECRET` or <https://y.example?k=SECRET>",
+                "see `https://x.example/mcp` or <https://y.example>",
+            ),
         ] {
-            assert_eq!(without_url_secrets(text), clean);
+            assert_eq!(without_url_secrets(text), clean, "{text}");
         }
     }
 
@@ -965,6 +992,41 @@ mod tests {
         );
         let other = "404 for https://api.example/search?q=rust&page=2; see https://y.example/#a";
         assert_eq!(cut(other), other);
+        // Another address closed by a backtick or angle bracket ends there,
+        // with a query or without: the server's own after it is still cut.
+        for (text, clean) in [
+            (
+                "<https://other.example/x>https://x.example/mcp?apiKey=SECRET",
+                "<https://other.example/x>https://x.example/mcp",
+            ),
+            (
+                "`https://other.example/x`https://x.example/mcp?apiKey=SECRET",
+                "`https://other.example/x`https://x.example/mcp",
+            ),
+            (
+                "`https://other.example/x?a=1`https://x.example/mcp?apiKey=SECRET",
+                "`https://other.example/x?a=1`https://x.example/mcp",
+            ),
+            (
+                "<https://other.example/x?a=1><https://x.example/mcp?apiKey=SECRET>",
+                "<https://other.example/x?a=1><https://x.example/mcp>",
+            ),
+            (
+                "https://other.example/?q=1<br>https://x.example/mcp?apiKey=SECRET",
+                "https://other.example/?q=1<br>https://x.example/mcp",
+            ),
+            (
+                "<https://other.example/x#frag>https://x.example/mcp?apiKey=SECRET",
+                "<https://other.example/x#frag>https://x.example/mcp",
+            ),
+            // The server's own query, with a backtick in its key.
+            (
+                "for url (https://x.example/mcp?apiKey=SEC`RET): refused",
+                "for url (https://x.example/mcp): refused",
+            ),
+        ] {
+            assert_eq!(cut(text), clean, "{text}");
+        }
     }
 
     /// The model is told what is wrong with a server, not only that it isn't
