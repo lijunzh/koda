@@ -483,7 +483,7 @@ struct ServeArgs {
     install: bool,
 
     /// Stop the service that --install made, and remove it.
-    #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs", "install"])]
+    #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs", "install", "listen"])]
     uninstall: bool,
 
     #[command(flatten)]
@@ -1781,15 +1781,12 @@ async fn wait_for_our_turn(
     socket: &Path,
     stop: impl std::future::Future<Output = ()>,
 ) -> koda_client::socket::Ended {
-    use koda_client::ensure;
+    use koda_client::socket::{Ended, wait_until_free};
     eprintln!("Another koda serve has the socket: waiting for it to stop");
-    let server = ensure::server_pid(socket).await;
     tokio::select! {
         biased;
-        () = stop => koda_client::socket::Ended::Stopped,
-        _ = ensure::wait_until_gone(socket, server, None) => {
-            koda_client::socket::Ended::ForUpdate
-        }
+        () = stop => Ended::Stopped,
+        () = wait_until_free(socket) => Ended::ForUpdate,
     }
 }
 
@@ -1879,7 +1876,14 @@ async fn install_server(socket: &Path, project_root: &Path) -> Result<(), String
             client.shutdown().await;
             Ok(())
         }
-        Err(not_ready) => Err(not_ready.message(ours, socket)),
+        Err(not_ready) => {
+            let why = not_ready.message(ours, socket);
+            // launchd would go on trying, now and at every login.
+            if installed == launchd::Installed::New && launchd::uninstall(&home).await.is_ok() {
+                return Err(format!("{why} The service was removed again."));
+            }
+            Err(why)
+        }
     }
 }
 

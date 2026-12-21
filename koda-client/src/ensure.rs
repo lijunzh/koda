@@ -466,7 +466,8 @@ async fn wait_for(
             && asked.elapsed() >= ASK_AGAIN
         {
             // Started already, it isn't started twice.
-            let _ = service.start().await;
+            let left = deadline.saturating_duration_since(Instant::now());
+            let _ = tokio::time::timeout(left, service.start()).await;
             asked = Instant::now();
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

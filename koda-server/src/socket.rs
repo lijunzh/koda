@@ -348,7 +348,7 @@ async fn serve_on(
             .max(Duration::from_millis(10)),
     );
     let mut idle_since: Option<std::time::Instant> = None;
-    let mut ended = loop {
+    let ended = loop {
         // In this order: a stop, then a client connecting or leaving, and
         // the idle check last, so a client that connects as the idle limit
         // passes is served, not shut out.
@@ -393,16 +393,7 @@ async fn serve_on(
         }
     };
 
-    // A signal that comes while it closes for an update is for good, too.
-    let mut closing = std::pin::pin!(shutdown(&router, launched.host, handle, pump, connections));
-    tokio::select! {
-        biased;
-        () = &mut closing => {}
-        () = &mut stop, if ended == Ended::ForUpdate => {
-            ended = Ended::Stopped;
-            closing.await;
-        }
-    }
+    shutdown(&router, launched.host, handle, pump, connections).await;
     let _ = std::fs::remove_file(&socket);
     Ok(ended)
 }
@@ -560,6 +551,24 @@ async fn shutdown(
 fn own_uid() -> u32 {
     // SAFETY: `geteuid` has no preconditions and can't fail.
     unsafe { libc::geteuid() }
+}
+
+/// Wait until no server holds `socket`, as one that found it in use. It
+/// looks at the lock, not through a connection, which would count as a
+/// client and keep the other server from ever being idle.
+pub async fn wait_until_free(socket: &Path) {
+    let lock = socket.with_file_name(LOCK_FILE);
+    let held = || {
+        std::fs::File::open(&lock).is_ok_and(|file| {
+            matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        })
+    };
+    while held() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// Make the socket's folder private, take the lock, clear a stale socket and

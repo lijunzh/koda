@@ -26,7 +26,7 @@ pub const LABEL: &str = "io.github.lijunzh.koda.serve";
 const EXIT_SECS: u64 = 60;
 
 /// How long `launchctl`, `plutil` and `koda --version` have to answer.
-const COMMAND_WAIT: Duration = Duration::from_secs(30);
+const COMMAND_WAIT: Duration = Duration::from_secs(10);
 
 /// Koda's server as launchd runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,27 +166,44 @@ pub async fn install(what: &Install<'_>) -> Result<Installed, String> {
 /// was installed.
 pub async fn uninstall(home: &Path) -> Result<bool, String> {
     let plist = plist_path(home);
+    let failed = |e: std::io::Error| format!("{}: {e}", plist.display());
+    // Out of the way first: an open koda that loses the server looks for it
+    // again at once, and would load the service it still finds.
+    let aside = plist.with_extension("removed");
+    let installed = match std::fs::rename(&plist, &aside) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(failed(e)),
+    };
     let was_loaded = loaded().await;
-    if was_loaded {
-        // It may answer before the server has gone, with an error that says
-        // so; whether the service is still loaded tells.
-        let said = launchctl(&["bootout", &target()]).await;
-        let deadline = Instant::now() + Duration::from_secs(EXIT_SECS + 5);
-        while loaded().await {
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "launchd didn't stop Koda's server: {}",
-                    said.err().unwrap_or_else(|| "it is still loaded".into())
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    if was_loaded && let Err(e) = unload().await {
+        if installed {
+            std::fs::rename(&aside, &plist).map_err(failed)?;
         }
+        return Err(e);
     }
-    match std::fs::remove_file(&plist) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(was_loaded),
-        Err(e) => Err(format!("{}: {e}", plist.display())),
+    if installed {
+        std::fs::remove_file(&aside).map_err(failed)?;
     }
+    Ok(installed || was_loaded)
+}
+
+/// Stop the service's server and unload the service.
+async fn unload() -> Result<(), String> {
+    // It may answer before the server has gone, with an error that says so;
+    // whether the service is still loaded tells.
+    let said = launchctl(&["bootout", &target()]).await;
+    let deadline = Instant::now() + Duration::from_secs(EXIT_SECS + 5);
+    while loaded().await {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "launchd didn't stop Koda's server: {}",
+                said.err().unwrap_or_else(|| "it is still loaded".into())
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(())
 }
 
 /// The service's property list, as launchd.plist(5) describes it.
