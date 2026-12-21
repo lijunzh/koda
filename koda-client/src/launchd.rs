@@ -25,8 +25,9 @@ pub const LABEL: &str = "io.github.lijunzh.koda.serve";
 /// as a client replacing one waits for its running turns to end.
 const EXIT_SECS: u64 = 60;
 
-/// What `launchctl` exits with for a service that isn't loaded.
-const NO_SUCH_SERVICE: i32 = 113;
+/// What `launchctl` exits with for a service that isn't loaded, and where
+/// the user has no services at all, not being logged in at the screen.
+const NOT_LOADED: [i32; 2] = [113, 112];
 
 /// How long `launchctl`, `plutil` and `koda --version` have to answer.
 const COMMAND_WAIT: Duration = Duration::from_secs(10);
@@ -161,12 +162,17 @@ pub async fn install(what: &Install<'_>) -> Result<Installed, String> {
     let folder = what.socket.parent().unwrap_or(Path::new("/"));
     private_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     write(&plist, &job).await?;
-    // An open koda may have loaded it already.
-    if let Err(e) = load(&plist).await
-        && loaded().await != Ok(true)
-    {
-        let _ = std::fs::remove_file(&plist);
-        return Err(e);
+    if let Err(e) = load(&plist).await {
+        match loaded().await {
+            // An open koda loaded it already.
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = std::fs::remove_file(&plist);
+                return Err(e);
+            }
+            // It may run: left for --uninstall, which needs the file.
+            Err(_) => return Err(format!("{e}. To remove it: koda serve --uninstall")),
+        }
     }
     Ok(Installed::New)
 }
@@ -181,6 +187,8 @@ pub async fn uninstall(home: &Path) -> Result<bool, String> {
     let aside = plist.with_extension("removed");
     match std::fs::rename(&plist, &aside) {
         Ok(()) => {}
+        // An uninstall that was cut off: this one finishes it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && aside.exists() => {}
         // launchd has one service of this name for the user, whatever HOME
         // says: one installed from another home isn't this one's to stop.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -309,6 +317,9 @@ async fn write(plist: &Path, job: &serde_json::Value) -> Result<(), String> {
                 .trim()
                 .to_string());
         }
+        // launchd refuses one that others can write.
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+        std::fs::set_permissions(&new, mode).map_err(|e| e.to_string())?;
         std::fs::rename(&new, plist).map_err(|e| e.to_string())
     }
     .await;
@@ -340,7 +351,7 @@ async fn loaded() -> Result<bool, String> {
         .map_err(|e| format!("couldn't ask launchd about Koda's server: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(true),
-        Some(NO_SUCH_SERVICE) => Ok(false),
+        Some(code) if NOT_LOADED.contains(&code) => Ok(false),
         _ => Err(format!(
             "couldn't ask launchd about Koda's server: {}",
             failure("print", &out)

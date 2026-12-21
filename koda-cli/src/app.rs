@@ -947,6 +947,13 @@ impl Invocation {
             std::process::exit(2);
         }
         args.flags.inherit(flags);
+        if args.install && args.flags.project_root.is_some() {
+            eprintln!(
+                "error: koda serve --install runs one server for all your projects; leave out \
+                 --project-root"
+            );
+            std::process::exit(2);
+        }
         *flags = std::mem::take(&mut args.flags);
         *serving = Some(args);
     }
@@ -1881,10 +1888,16 @@ async fn install_server(socket: &Path, project_root: &Path) -> Result<(), String
         Err(not_ready) => {
             let why = not_ready.message(ours, socket);
             // launchd would go on trying, now and at every login.
-            if installed == launchd::Installed::New && launchd::uninstall(&home).await.is_ok() {
-                return Err(format!("{why} The service was removed again."));
+            if installed == launchd::Installed::Already {
+                return Err(why);
             }
-            Err(why)
+            Err(match launchd::uninstall(&home).await {
+                Ok(_) => format!("{why} The service was removed again."),
+                Err(e) => format!(
+                    "{why} The service is still installed ({e}); to remove it: koda serve \
+                     --uninstall"
+                ),
+            })
         }
     }
 }
