@@ -135,7 +135,26 @@ pub async fn run_headless(
     .await?;
     let mut view = View::new(run.output);
     view.last_reply_only = run.output_schema.is_some();
-    let opened = open_session(&client, &run, resume, fork, fork_cwd).await?;
+    // A mistyped id (once, a llama-server pid) stops here, before the turn.
+    let target = match &resume {
+        Some(resume) => match koda_tui::session_id::resolve_target(&client, resume).await {
+            Ok(target) => Some(target),
+            Err(e) => {
+                client.shutdown().await;
+                return Err(e);
+            }
+        },
+        None => None,
+    };
+    // Refused before anything is opened, so no session or copy is left.
+    if goal.is_some() && run.named.mode.is_none() {
+        let mode = mode_ahead(&client, target.as_deref()).await;
+        if let Err(refused) = refuse_goal(mode) {
+            client.shutdown().await;
+            return Err(refused);
+        }
+    }
+    let opened = open_session(&client, &run, target, fork, fork_cwd).await?;
     let session_id = opened.id;
     view.session = session_id.clone();
     if let Some(on_session) = on_session {
@@ -227,16 +246,10 @@ fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
 async fn open_session(
     client: &InProcessClient,
     run: &Run,
-    resume: Option<koda_tui::session_id::Resume>,
+    resume: Option<String>,
     fork: bool,
     fork_cwd: Option<PathBuf>,
 ) -> Result<Session> {
-    // A mistyped id (once, a llama-server pid) stops here, before the turn.
-    let resume = match &resume {
-        Some(resume) => Some(koda_tui::session_id::resolve_target(client, resume).await?),
-        None => None,
-    };
-
     // A provider goes by its id; `--provider` takes its name too.
     let provider = match run.named.provider.as_deref() {
         Some(typed) => Some(
@@ -298,6 +311,34 @@ async fn open_session(
         }
     };
     Ok(opened)
+}
+
+/// The mode the session this run opens goes on in, when no flag names one:
+/// a resumed session's or a fork's source's own, else the one a new session
+/// starts in (`mode` in config.toml). `None` when the host doesn't say, and
+/// the open session's answer decides.
+async fn mode_ahead(client: &InProcessClient, target: Option<&str>) -> Option<TrustMode> {
+    use koda_client::protocol::config::ConfigReadParams;
+    use koda_client::protocol::session::SessionReadParams;
+    if let Some(id) = target {
+        let read = client
+            .request::<methods::SessionRead>(SessionReadParams {
+                session_id: id.to_string(),
+                include_turns: false,
+            })
+            .await
+            .ok()?;
+        // One stored before sessions kept a mode takes the new one's.
+        if read.session.mode.is_some() {
+            return read.session.mode;
+        }
+    }
+    client
+        .request::<methods::ConfigRead>(ConfigReadParams::default())
+        .await
+        .ok()?
+        .config
+        .mode
 }
 
 /// Send the run's prompt as the session's first turn.

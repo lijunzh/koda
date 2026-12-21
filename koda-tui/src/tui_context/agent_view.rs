@@ -103,6 +103,8 @@ impl TuiContext {
             },
         );
         let mut state = super::side::SideState::new(main, self.settings.clone(), main_turn);
+        // As the TUI left it, which may be ahead of the settings reported.
+        state.main_mode = self.mode;
         state.agent = Some(name.clone());
         self.side = Some(state);
         self.scroll_buffer.clear();

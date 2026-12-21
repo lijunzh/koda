@@ -25,6 +25,7 @@ impl TuiContext {
     /// tries quits. Returns the session's turn still running on the server,
     /// for the caller to follow.
     pub(crate) async fn reconnect(&mut self) -> Option<String> {
+        self.mode_dropped = false;
         // The server stopped for a newer Koda, which this window can't use.
         if let Some(version) = self.updated_to.clone() {
             self.offline = true;
@@ -124,21 +125,7 @@ impl TuiContext {
                 if let Some(note) = note {
                     warn_msg(&mut self.scroll_buffer, note);
                 }
-                let running = started
-                    .session
-                    .turns
-                    .last()
-                    .filter(|turn| turn.status == TurnStatus::InProgress)
-                    .map(|turn| turn.id.clone());
-                if std::mem::take(&mut self.turn_cut) && running.is_none() {
-                    warn_msg(
-                        &mut self.scroll_buffer,
-                        "The turn that was running ended with the server. What it had done is \
-                         saved; send a prompt to go on."
-                            .into(),
-                    );
-                }
-                running
+                self.resumed_after_reconnect(&started)
             }
             Some(Err(gave_up)) => {
                 self.offline = true;
@@ -174,7 +161,19 @@ impl TuiContext {
     /// was on its way there or back went with the connection too.
     pub(crate) fn leave_side_for_reconnect(&mut self) -> Option<LeftSide> {
         let (side, fork) = self.step_out_of_side()?;
-        self.host_session = self.session.id.clone();
+        // The main session's settings and mode as the TUI left them, while
+        // the reconnect is tried and if it fails; a reconnect takes the
+        // server's.
+        self.adopt(side.main_settings.clone());
+        self.mode = side.main_mode;
+        // An archived main session stays closed, as leaving the side
+        // conversation leaves it.
+        self.host_session = if side.main_archived {
+            self.archived_in = self.session.id.clone();
+            String::new()
+        } else {
+            self.session.id.clone()
+        };
         self.leave_side_requested = false;
         self.side_from_turn = None;
         self.agent_from_turn = None;
@@ -203,6 +202,50 @@ impl TuiContext {
                 .to_string(),
         };
         dim_msg(&mut self.scroll_buffer, said);
+    }
+
+    /// The session as the server reopened it after a reconnect: what it
+    /// runs with, as Codex's TUI takes it on reconnecting, so a mode switched
+    /// here while the connection was down, which never reached the server,
+    /// gives way to the one it runs in. Returns its turn still running, for
+    /// the caller to follow.
+    pub(crate) fn resumed_after_reconnect(
+        &mut self,
+        started: &SessionResumeResponse,
+    ) -> Option<String> {
+        if let Some(settings) = started.session.settings.clone() {
+            // A switch made here that the server never applied and doesn't
+            // have: said in Codex's words for an unconfirmed permission
+            // change, and the prompt waits. Another window's switch is taken
+            // without a word.
+            if self.mode != settings.mode && self.mode != self.confirmed_mode {
+                self.mode_dropped = true;
+                warn_msg(
+                    &mut self.scroll_buffer,
+                    format!(
+                        "Koda's server didn't confirm the mode you switched to; it runs this session \
+                         in {}. Check the mode before sending.",
+                        crate::mode::label(settings.mode).to_uppercase()
+                    ),
+                );
+            }
+            self.adopt(*settings);
+        }
+        let running = started
+            .session
+            .turns
+            .last()
+            .filter(|turn| turn.status == TurnStatus::InProgress)
+            .map(|turn| turn.id.clone());
+        if std::mem::take(&mut self.turn_cut) && running.is_none() {
+            warn_msg(
+                &mut self.scroll_buffer,
+                "The turn that was running ended with the server. What it had done is \
+                 saved; send a prompt to go on."
+                    .into(),
+            );
+        }
+        running
     }
 
     /// Take note of `serve/updating`, saying what it means for this window.

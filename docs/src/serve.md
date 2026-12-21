@@ -907,7 +907,12 @@ it was waiting for is still there.
   1, 2 and 4 seconds, then every 8 seconds, for two minutes, starting Koda's
   own server again when nothing answers (not one given with `--remote`). The
   session opens again where it was, and an approval it was waiting for comes
-  back. A turn the server kept running is followed again; a turn that was
+  back. It opens with the settings it runs with there, its mode among them:
+  a mode you switched to that the server hasn't applied (sent while the
+  connection was down, or queued behind a turn still running) is dropped, as
+  in Codex. The TUI says the server didn't confirm it, and a prompt that set
+  off the reconnect waits in the input box for you to check the mode.
+  A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
   A side conversation ends with the connection: the TUI returns to the main
   session, and the side conversation is deleted. A sub-agent's session open

@@ -551,6 +551,309 @@ async fn a_flags_mode_outlives_a_pick_that_was_refused() {
     }
 }
 
+/// Back from a side conversation, the main session is in its own mode: a
+/// switch made during its turn, which the host applied as the turn ended
+/// while the TUI was away, holds, and one made in the side conversation stays
+/// there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn back_from_a_side_conversation_the_main_session_keeps_its_mode() {
+    let shift_tab =
+        || crossterm::event::KeyEvent::new(KeyCode::BackTab, crossterm::event::KeyModifiers::SHIFT);
+    for during_turn in [true, false] {
+        let server = FakeLlmServer::spawn().await;
+        let main = Mutex::new(VecDeque::from([
+            tool_calls(&[("call_1", "Bash", wait_for_go())]),
+            text("Main done."),
+            text("Next done."),
+        ]));
+        server
+            .mount_fn("POST", r".*/chat/completions$", move |request| {
+                let body = String::from_utf8_lossy(&request.body);
+                if body.contains("You are in a side conversation") {
+                    return text("Side answer.");
+                }
+                main.lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| text("(no more replies)"))
+            })
+            .await;
+        let tui = TestTui::start_on(server).await;
+        tui.run(async |driver: Driver| {
+            driver.submit("first prompt").await;
+            driver.model_call(1).await;
+            driver.wait_for_screen(BUSY_PROMPT).await;
+            if during_turn {
+                // Applied once the turn ends, which it does in the side
+                // conversation.
+                driver.key(shift_tab());
+                driver.wait_for_screen("PLAN").await;
+            }
+            driver.submit("/side what now").await;
+            driver.wait_for_screen("Side answer.").await;
+            go(&driver);
+            driver
+                .wait_for_screen("The main session's turn has ended")
+                .await;
+            if !during_turn {
+                driver.key(shift_tab());
+                driver.wait_for_screen("PLAN").await;
+            }
+            driver.key(ctrl('c'));
+            driver.wait_for_screen("Back in the main session").await;
+            let expected = if during_turn { "PLAN" } else { "AUTO" };
+            driver.wait_for_screen(expected).await;
+            driver.submit_and_finish("and next", "Next done.").await;
+            let sent = driver.model_call(4).await;
+            assert_eq!(
+                sent.contains("Read-only session"),
+                during_turn,
+                "during the turn {during_turn}: {sent}"
+            );
+            assert!(driver.screen().contains(expected), "{}", driver.screen());
+            driver
+        })
+        .await;
+    }
+}
+
+/// A mode chosen while the session was archived goes to a copy made of it,
+/// with `/fork` or `/side`, as it goes to the session opened again. Back
+/// from the side conversation, the main session opens again in it with the
+/// next prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_mode_chosen_while_archived_goes_to_a_copy() {
+    use koda_client::protocol::methods::{SessionArchive, SessionUnarchive};
+    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    for command in ["/fork", "/side what now"] {
+        let tui = TestTui::start(vec![text("All done."); 3]).await;
+        let (driver, bravo) = one_turn(tui, "bravo session words").await;
+        let again = Some(crate::session_id::Resume::Id(bravo.clone()));
+        let tui = TestTui::start_again(driver, again).await;
+        let requests = tui.ctx.client.request_handle();
+        tui.run(async |driver: Driver| {
+            let archive = SessionArchiveParams {
+                session_id: bravo.clone(),
+                discard_worktree_changes: None,
+            };
+            requests.request::<SessionArchive>(archive).await.unwrap();
+            driver.wait_for_screen("This session was archived").await;
+            driver.key(crossterm::event::KeyEvent::new(
+                KeyCode::BackTab,
+                crossterm::event::KeyModifiers::SHIFT,
+            ));
+            driver.wait_for_screen("PLAN").await;
+            let unarchive = SessionUnarchiveParams {
+                session_id: bravo.clone(),
+            };
+            requests
+                .request::<SessionUnarchive>(unarchive)
+                .await
+                .unwrap();
+            if command == "/fork" {
+                driver.submit(command).await;
+                driver.wait_for_screen("Forked into").await;
+                driver.submit_and_finish("carry on", "All done.").await;
+            } else {
+                driver.submit_and_finish(command, "All done.").await;
+            }
+            let sent = driver.model_call(2).await;
+            assert!(sent.contains("Read-only session"), "{command}: {sent}");
+            assert!(driver.screen().contains("PLAN"), "{}", driver.screen());
+            if command != "/fork" {
+                driver.key(ctrl('c'));
+                driver.wait_for_screen("Back in the main session").await;
+                driver.submit_and_finish("and the main", "All done.").await;
+                let sent = driver.model_call(3).await;
+                assert!(sent.contains("bravo session words"), "{sent}");
+                assert!(sent.contains("Read-only session"), "{sent}");
+                // Nothing went to it while it was closed.
+                let screen = driver.screen();
+                assert!(!screen.contains("didn't reach Koda's host"), "{screen}");
+            }
+            driver
+        })
+        .await;
+    }
+}
+
+/// Back from a side conversation, the main session is in a mode another
+/// window gave it meanwhile: the TUI doesn't send its own back. The test
+/// hands the side conversation the main session's settings report itself,
+/// as it arrives there, so the return can't come first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
+    use koda_client::protocol::ServerNotification;
+    use koda_client::protocol::session::SessionSettingsUpdatedNotification;
+    use koda_client::protocol::state::TrustMode;
+    let mut tui = TestTui::start(vec![text("All done."), text("Side answer.")]).await;
+    let main = tui.ctx.session.id.clone();
+    super::start_turn(&tui.ctx, "pick a colour").await;
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(ServerNotification::TurnCompleted(_))
+        )
+    })
+    .await;
+    tui.ctx.enter_side("", None).await;
+    assert!(tui.ctx.side.is_some(), "no side conversation");
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+
+    // Another window switched the main session to Plan.
+    let mut settings = tui.ctx.side.as_ref().unwrap().main_settings.clone();
+    settings.mode = TrustMode::Plan;
+    let report = koda_client::ServerEvent::Notification(
+        ServerNotification::SessionSettingsUpdated(SessionSettingsUpdatedNotification {
+            session_id: main.clone(),
+            session_settings: settings,
+        }),
+    );
+    assert!(tui.ctx.note_main_session(&report));
+    tui.ctx.leave_side().await;
+    assert_eq!(tui.ctx.session.id, main);
+    assert_eq!(
+        tui.ctx.mode,
+        TrustMode::Plan,
+        "the TUI's own mode went back"
+    );
+}
+
+/// Reconnected, the TUI shows the mode the session runs in on the server: a
+/// switch made while the connection was down never reached it, and is
+/// dropped, as Codex's TUI drops it, saying so. The test TUI's host runs in its
+/// process, with nothing to reconnect to, so the test hands the TUI the
+/// server's answer to the resume a reconnect sends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
+    use koda_client::protocol::methods::SessionRead;
+    use koda_client::protocol::session::{SessionReadParams, SessionResumeResponse};
+    use koda_client::protocol::state::TrustMode;
+    let mut tui = TestTui::start(vec![text("All done.")]).await;
+    // Shift+Tab while the connection was down: shown, never sent.
+    tui.ctx.mode = TrustMode::Plan;
+    // The session as the server answers the resume, with what it runs
+    // with as the host reported it on opening: Auto.
+    let mut read = tui
+        .ctx
+        .client
+        .request::<SessionRead>(SessionReadParams {
+            session_id: tui.ctx.session.id.clone(),
+            include_turns: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(tui.ctx.settings.mode, TrustMode::Auto);
+    read.session.settings = Some(Box::new(tui.ctx.settings.clone()));
+    let started = SessionResumeResponse {
+        session: read.session,
+    };
+    assert_eq!(tui.ctx.resumed_after_reconnect(&started), None);
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+    // Said, and the prompt that reconnected waits, as Codex keeps it.
+    assert!(tui.ctx.mode_dropped, "the dropped switch went unsaid");
+    assert_eq!(tui.ctx.confirmed_mode, TrustMode::Auto);
+    // Another window's switch: the TUI's mode is the one last confirmed, the
+    // server has another. Taken without a word.
+    tui.ctx.mode_dropped = false;
+    let mut elsewhere = started.clone();
+    if let Some(settings) = elsewhere.session.settings.as_mut() {
+        settings.mode = TrustMode::Plan;
+    }
+    assert_eq!(tui.ctx.resumed_after_reconnect(&elsewhere), None);
+    assert!(
+        !tui.ctx.mode_dropped,
+        "another window's switch was called dropped"
+    );
+    assert_eq!(tui.ctx.mode, TrustMode::Plan);
+    assert_eq!(tui.ctx.confirmed_mode, TrustMode::Plan);
+    // And back, as the host reports Auto again.
+    assert_eq!(tui.ctx.resumed_after_reconnect(&started), None);
+    assert!(!tui.ctx.mode_dropped);
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("AUTO").await;
+        let screen = driver.screen();
+        assert_eq!(
+            screen.matches("didn't confirm the mode").count(),
+            1,
+            "{screen}"
+        );
+        driver.submit_and_finish("look", "All done.").await;
+        let sent = driver.model_call(1).await;
+        assert!(!sent.contains("Read-only session"), "{sent}");
+        driver
+    })
+    .await;
+}
+
+/// A switch the host answered but queued behind a running turn isn't
+/// confirmed until the host reports it applied, as Codex confirms from the
+/// settings report and not from the answer: reconnected while that turn
+/// still runs, the TUI says the server hasn't it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_switch_queued_behind_a_turn_is_unconfirmed_on_reconnecting() {
+    use koda_client::protocol::methods::SessionRead;
+    use koda_client::protocol::session::{SessionReadParams, SessionResumeResponse};
+    use koda_client::protocol::state::TrustMode;
+    let server = FakeLlmServer::spawn().await;
+    let replies = Mutex::new(VecDeque::from([
+        tool_calls(&[("call_1", "Bash", wait_for_go())]),
+        text("Main done."),
+    ]));
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    let mut tui = TestTui::start_on(server).await;
+    super::start_turn(&tui.ctx, "work on it").await;
+    super::read_until(&mut tui.ctx, super::is_turn_started).await;
+    // Shift+Tab: the host answers, and queues it behind the turn.
+    tui.ctx.mode = TrustMode::Plan;
+    tui.ctx.send_mode().await;
+    let mut read = tui
+        .ctx
+        .client
+        .request::<SessionRead>(SessionReadParams {
+            session_id: tui.ctx.session.id.clone(),
+            include_turns: true,
+        })
+        .await
+        .unwrap();
+    // What the session runs with until the turn ends: Auto.
+    assert_eq!(tui.ctx.settings.mode, TrustMode::Auto);
+    read.session.settings = Some(Box::new(tui.ctx.settings.clone()));
+    let started = SessionResumeResponse {
+        session: read.session,
+    };
+    assert!(
+        tui.ctx.resumed_after_reconnect(&started).is_some(),
+        "the turn runs"
+    );
+    assert!(
+        tui.ctx.mode_dropped,
+        "an answer was taken for the switch applied"
+    );
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+    // The host applies it as the turn ends, and the TUI shows it then.
+    tui.run(async |driver: Driver| {
+        go(&driver);
+        driver.wait_for_screen("PLAN").await;
+        driver
+    })
+    .await;
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.
@@ -764,12 +1067,19 @@ async fn a_reconnect_in_a_side_conversation_deletes_its_fork() {
     let fork = tui.ctx.session.id.clone();
     assert_ne!(fork, main);
     assert!(stored(&tui.ctx, &fork).await, "no fork to delete");
+    // Switched in the side conversation, which goes with it.
+    tui.ctx.mode = koda_client::protocol::state::TrustMode::Plan;
 
     let left = tui
         .ctx
         .leave_side_for_reconnect()
         .expect("it left the side");
     assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    assert_eq!(
+        tui.ctx.mode,
+        koda_client::protocol::state::TrustMode::Auto,
+        "the side conversation's mode stayed"
+    );
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(tui.ctx.side.is_none());
     assert!(!stored(&tui.ctx, &fork).await, "the fork was kept");
@@ -782,6 +1092,41 @@ async fn a_reconnect_in_a_side_conversation_deletes_its_fork() {
         driver
     })
     .await;
+}
+
+/// The connection lost in a side conversation opened on a session archived
+/// while the TUI was in it: back in the main session, it stays closed, as
+/// leaving the side conversation leaves it, and opens again with the next
+/// prompt, not with the reconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_reconnect_in_a_side_conversation_keeps_an_archived_main_closed() {
+    let mut tui = TestTui::start(vec![text("All done.")]).await;
+    let main = tui.ctx.session.id.clone();
+    super::start_turn(&tui.ctx, "pick a colour").await;
+    super::read_until(&mut tui.ctx, |message| {
+        matches!(
+            message,
+            koda_client::ServerEvent::Notification(
+                koda_client::protocol::ServerNotification::TurnCompleted(_)
+            )
+        )
+    })
+    .await;
+    // Archived while the TUI was in it, as the host's notice leaves it.
+    tui.ctx.host_session.clear();
+    tui.ctx.archived_in = main.clone();
+    tui.ctx.enter_side("which colour was it", None).await;
+    assert!(tui.ctx.side.is_some(), "no side conversation");
+
+    let left = tui
+        .ctx
+        .leave_side_for_reconnect()
+        .expect("it left the side");
+    assert_eq!(tui.ctx.session.id, main);
+    assert_eq!(tui.ctx.host_session, "", "the archived session was opened");
+    assert_eq!(tui.ctx.archived_in, main);
+    tui.ctx.back_in_main_after_reconnect(left).await;
 }
 
 /// `/review` asks the host for a review of the session's changes

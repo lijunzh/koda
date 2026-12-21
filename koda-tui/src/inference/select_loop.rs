@@ -166,9 +166,7 @@ impl TuiContext {
     pub(crate) async fn open_resumed_session(&mut self) {
         // A sub-agent's session is looked at with the main one open, and one
         // archived while the TUI was in it waits for the next prompt.
-        let archived = self.host_session.is_empty()
-            && self.archived_in == self.session.id
-            && !self.reopen_archived;
+        let archived = self.closed_by_archive() && !self.reopen_archived;
         if self.side.is_some() || self.offline || archived {
             return;
         }
@@ -204,15 +202,11 @@ impl TuiContext {
             return Ok(None);
         }
         // A session archived while the TUI was in it and unarchived since
-        // opens again in a mode chosen here meanwhile, which never reached
-        // the host.
-        let chosen = self.host_session.is_empty()
-            && self.archived_in == self.session.id
-            && self.mode != self.settings.mode;
+        // opens again in a mode chosen here meanwhile.
         let mode = self
             .resume_in
             .or(self.mode_on_pick)
-            .or(chosen.then_some(self.mode));
+            .or(self.mode_chosen_while_archived());
         // Its earlier turns were drawn when `/resume` chose it.
         let (opened, turns, settings) = crate::tui_context::open_host_session(
             &self.client,

@@ -832,8 +832,11 @@ impl TuiContext {
                 let mode = picker.open_in;
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;
-                if let Some(source) = picked {
-                    self.fork_from(&source, true, mode).await;
+                // The flag's mode, for the next pick, if this one failed.
+                if let Some(source) = picked
+                    && !self.fork_from(&source, true, mode).await
+                {
+                    self.mode_on_pick = mode;
                 }
                 return;
             }
