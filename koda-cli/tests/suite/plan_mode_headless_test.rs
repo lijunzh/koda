@@ -367,3 +367,81 @@ async fn a_plan_run_waits_for_no_goal() {
     let args = ["resume", "--last", "--mode", "plan", "Run the tests"];
     assert!(read_only(&server, tmp.path(), &args).await);
 }
+
+/// A run that resumes a session with an active goal, outside Plan, delivers
+/// its prompt and then follows the goal until it ends, as `codex exec`
+/// follows one: whether the prompt goes first (a client's command does) or
+/// joins the goal's turn Koda has already started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_follows_the_goal_its_session_goes_on_with() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |request| {
+            let body = String::from_utf8_lossy(&request.body);
+            let on_goal = body.contains("Continue working toward the active thread goal");
+            if on_goal && !body.contains("\"tool_call_id\":\"call_0\"") {
+                return sse(&[
+                    json!({"choices": [{"delta": {"tool_calls": [
+                        call(0, "UpdateGoal", json!({"status": "complete"})),
+                    ]}}]}),
+                    json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+                ]);
+            }
+            final_text()
+        })
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!read_only(&server, tmp.path(), &["Change it"]).await);
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(tmp.path().join("project")).unwrap();
+    let session = db.list_sessions(10, &project).await.unwrap().remove(0).id;
+    db.replace_goal(&session, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let output = exec(&server, tmp.path(), &["resume", "--last", "Run the tests"]).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    let sent: Vec<String> = server
+        .received_requests()
+        .await
+        .iter()
+        .filter(|r| r.url.path().ends_with("/chat/completions"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        sent.iter().any(|body| body.contains("Run the tests")),
+        "{stderr}"
+    );
+    let goal = db.get_goal(&session).await.unwrap().unwrap();
+    assert_eq!(goal.status, GoalStatus::Complete, "{stderr}");
+}
+
+/// With `goals = false` a resumed run doesn't wait for the session's goal,
+/// whose turns Koda doesn't start, as `codex exec` doesn't follow a goal
+/// with Codex's goals off: it ends with its prompt's turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_run_with_goals_off_ends_with_its_prompt() {
+    use koda_state::db::goals::GoalStatus;
+    use koda_state::session_store::SessionStore;
+    let server = answering_model().await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!read_only(&server, tmp.path(), &["Change it"]).await);
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(tmp.path().join("project")).unwrap();
+    let session = db.list_sessions(10, &project).await.unwrap().remove(0).id;
+    db.replace_goal(&session, "Ship it", GoalStatus::Active, None)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let args = ["resume", "--last", "-c", "goals=false", "Run the tests"];
+    let output = exec(&server, tmp.path(), &args).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{stderr}");
+}

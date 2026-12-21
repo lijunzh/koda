@@ -18,6 +18,7 @@ import { ReturnIcon } from './Icons';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type Draft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
+import { stopTurn } from './stop';
 import { statusLine, type TurnView, workedFor } from './transcript';
 
 interface Props {
@@ -165,7 +166,7 @@ export function Composer({
   useEffect(() => box.current?.focus(), [sessionId]);
 
   const stop = () => {
-    if (running) void call('turn/interrupt', { sessionId, turnId: running.id }).catch(() => {});
+    if (running) void stopTurn(call, sessionId, running.id).catch(() => {});
   };
 
   const deliver = async (prompt: string) => {

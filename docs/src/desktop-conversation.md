@@ -27,7 +27,10 @@ a session opened again later doesn't show them.
 A goal set with `/goal` shows above the prompt box as Claude Code shows one,
 `◎ /goal active · 12m`, while it is set and not yet met. Click it, or type
 `/goal` alone, to see the goal, its time and tokens and its last check, with
-**Pause**, **Resume** and **Clear**.
+**Pause**, **Resume** and **Clear**. Opening a session whose goal is active
+goes on with it at once, as Codex does; stopping a turn (Stop, or Esc in the
+box, at an approval or at the step limit) pauses the goal, as Codex's TUI does,
+until you resume it.
 
 **Cmd+F** finds in the conversation, as Codex's app finds in a thread: a bar
 over its top right says how many matches there are and which one is shown;
@@ -166,8 +169,8 @@ above the prompt box. A question lists its choices one per row, with
 **Other** to type your own. The first is the one Koda recommends, marked
 **(Recommended)**, and starts picked, so Cmd+Enter takes it; pick another
 and press **Submit** (Cmd+Enter), or **Skip**. Esc answers a card as the
-TUI's Esc does: an approval stops the turn (a sub-agent's refuses just that
-call), a question is skipped. It does so from the card's own pane, in the
+TUI's Esc does: an approval stops the turn and pauses an active goal (a
+sub-agent's refuses just that call), a question is skipped. It does so from the card's own pane, in the
 prompt box or on the card; Esc in an open menu, Find, another text field or
 the other pane of a split closes that instead. Answer it there, or in the TUI: whichever answers first wins, and
 the other withdraws its card. The app sends a system notification when its

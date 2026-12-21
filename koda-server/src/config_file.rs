@@ -47,6 +47,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         model_auto_compact_token_limit: config.model_auto_compact_token_limit,
         file_mentions: config.file_mentions,
         prompt_suggestions: config.prompt_suggestions,
+        goals: config.goals,
         model_input_modalities: config.model_input_modalities.as_ref().map(|list| {
             list.iter()
                 .map(|m| {

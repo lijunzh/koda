@@ -148,6 +148,10 @@ pub struct KodaConfigValues {
     /// on when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
+    /// Whether Koda keeps an active goal going (`goals`, on when unset), as
+    /// Codex's goals feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goals: Option<bool>,
     /// What the model takes besides text, `text`, `image` or `pdf`,
     /// replacing Koda's table for it; unset for the table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
