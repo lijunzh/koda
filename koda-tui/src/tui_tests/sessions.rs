@@ -791,6 +791,69 @@ async fn reconnected_the_tui_shows_the_mode_the_session_runs_in() {
     .await;
 }
 
+/// A switch the host answered but queued behind a running turn isn't
+/// confirmed until the host reports it applied, as Codex confirms from the
+/// settings report and not from the answer: reconnected while that turn
+/// still runs, the TUI says the server hasn't it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_switch_queued_behind_a_turn_is_unconfirmed_on_reconnecting() {
+    use koda_client::protocol::methods::SessionRead;
+    use koda_client::protocol::session::{SessionReadParams, SessionResumeResponse};
+    use koda_client::protocol::state::TrustMode;
+    let server = FakeLlmServer::spawn().await;
+    let replies = Mutex::new(VecDeque::from([
+        tool_calls(&[("call_1", "Bash", wait_for_go())]),
+        text("Main done."),
+    ]));
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    let mut tui = TestTui::start_on(server).await;
+    super::start_turn(&tui.ctx, "work on it").await;
+    super::read_until(&mut tui.ctx, super::is_turn_started).await;
+    // Shift+Tab: the host answers, and queues it behind the turn.
+    tui.ctx.mode = TrustMode::Plan;
+    tui.ctx.send_mode().await;
+    let mut read = tui
+        .ctx
+        .client
+        .request::<SessionRead>(SessionReadParams {
+            session_id: tui.ctx.session.id.clone(),
+            include_turns: true,
+        })
+        .await
+        .unwrap();
+    // What the session runs with until the turn ends: Auto.
+    assert_eq!(tui.ctx.settings.mode, TrustMode::Auto);
+    read.session.settings = Some(Box::new(tui.ctx.settings.clone()));
+    let started = SessionResumeResponse {
+        session: read.session,
+    };
+    assert!(
+        tui.ctx.resumed_after_reconnect(&started).is_some(),
+        "the turn runs"
+    );
+    assert!(
+        tui.ctx.mode_dropped,
+        "an answer was taken for the switch applied"
+    );
+    assert_eq!(tui.ctx.mode, TrustMode::Auto);
+    // The host applies it as the turn ends, and the TUI shows it then.
+    tui.run(async |driver: Driver| {
+        go(&driver);
+        driver.wait_for_screen("PLAN").await;
+        driver
+    })
+    .await;
+}
+
 /// Typing in the `/resume` picker searches what was said: a session whose
 /// name doesn't have the word is listed with the words around it, the typed
 /// text stays out of the input box, and Enter resumes the session found.
