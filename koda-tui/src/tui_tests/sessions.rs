@@ -460,9 +460,10 @@ async fn a_mode_chosen_while_archived_holds_once_it_opens_again() {
 }
 
 /// The mode `koda resume --mode` gives goes to the session picked from the
-/// list it opens, by way of the archived ones too, and to every later list,
-/// as Codex applies its launch flags to each resume: after a pick that
-/// opened nothing, and once Ctrl+R has replaced the list.
+/// list it opens, by way of the archived ones too, and to every session
+/// resumed later, as Codex applies its launch flags to each resume: from a
+/// list after a pick that opened nothing or once Ctrl+R has replaced it, and
+/// by id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_flags_mode_holds_for_every_later_list() {
@@ -473,15 +474,14 @@ async fn a_flags_mode_holds_for_every_later_list() {
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("session resumed").await;
     };
-    for first in ["enter", "ctrl+r", "tab"] {
+    for first in ["enter", "ctrl+r", "tab", "by id"] {
         let tui = TestTui::start(vec![text("All done.")]).await;
         let (driver, bravo) = one_turn(tui, "bravo session words").await;
         let db = driver.db().await;
         db.set_session_mode(&bravo, "plan").await.unwrap();
-        let mut tui = TestTui::start_again(driver, None).await;
         // As `koda resume --mode auto` starts.
+        let mut tui = TestTui::start_again_in(driver, None, TrustMode::Auto).await;
         tui.ctx.mode_on_pick = Some(TrustMode::Auto);
-        tui.ctx.launch_mode = Some(TrustMode::Auto);
         tui.run(async |driver: Driver| {
             driver.submit("/resume").await;
             driver.wait_for_screen("Sessions").await;
@@ -494,6 +494,14 @@ async fn a_flags_mode_holds_for_every_later_list() {
                     driver.key(ctrl('r'));
                     driver.wait_for_screen_without("Sessions").await;
                     driver.key(esc());
+                }
+                "by id" => {
+                    driver.press(KeyCode::Enter);
+                    driver.wait_for_screen("Already in this session").await;
+                    driver.submit(&format!("/resume {bravo}")).await;
+                    driver.wait_for_screen("session resumed").await;
+                    driver.wait_for_screen("AUTO").await;
+                    return driver;
                 }
                 _ => {
                     driver.press(KeyCode::Tab);

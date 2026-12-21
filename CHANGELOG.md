@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **`--mode` given at launch holds for every session the TUI's sessions list opens later in that run,** as Codex applies its launch flags to each resume. `koda resume --mode plan` gave it to the first session picked only, and Esc on the list shown after a session couldn't be opened lost it. `/fork` keeps the mode you're in, as before.
+- **`--mode` (or `-c mode=`) given when the TUI starts holds for every session you resume later in that run,** from the sessions list or with `/resume <id>`, as Codex applies its launch flags to each resume. `koda resume --mode plan` gave it to the first session picked from the list only, and Esc on the list shown after a session couldn't be opened lost it. `/fork` keeps the mode you're in, as before.
 
 ### Fixed
 

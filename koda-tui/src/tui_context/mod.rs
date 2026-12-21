@@ -865,7 +865,7 @@ impl TuiContext {
             archived_in: String::new(),
             fork_on_pick: false,
             mode_on_pick: None,
-            launch_mode: None,
+            launch_mode: named.mode,
             resume_in: None,
             reopen_archived: false,
             mode_dropped: false,
@@ -1348,6 +1348,7 @@ impl TuiContext {
             return outcome;
         }
 
+        let before = self.session.id.clone();
         let action = tui_commands::handle_slash_command(
             &mut self.scroll_buffer,
             input,
@@ -1360,6 +1361,11 @@ impl TuiContext {
             &self.client,
         )
         .await;
+        // `/resume <id>` chose another session: it opens in the launch
+        // flags' mode, as one picked from the list does.
+        if input.starts_with("/resume ") && self.session.id != before {
+            self.resume_in = self.resume_in.or(self.launch_mode);
+        }
 
         self.finish_slash(action).await
     }

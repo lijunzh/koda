@@ -77,7 +77,6 @@ pub async fn run(
         crate::tui_types::TuiIo::Terminal,
     )
     .await?;
-    ctx.launch_mode = mode;
     if let Some(on_session) = on_session {
         on_session(&ctx.session.id);
     }
