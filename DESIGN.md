@@ -663,7 +663,8 @@ API knows the lines, so Koda asks it rather than guessing from the id
 **When**: on the host, once a client has initialized, when an Anthropic key
 is configured. The request is capped at 5 s (`LIVE_LOOKUP_TIMEOUT`); its
 outcome, success or failure, is kept for the host's run, so `/model` costs
-nothing more. Headless asks only when `--model` names an alias. Without an
+nothing more. A session on a Claude id the effort table lacks waits for the
+answer as it starts, as one on an alias does. Without an
 Anthropic key nothing is sent.
 
 **A new model Koda doesn't know.** If a line's newest model is missing from

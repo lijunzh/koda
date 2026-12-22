@@ -1132,16 +1132,8 @@ impl LlmProvider for AnthropicProvider {
         "anthropic"
     }
 
-    fn web_searcher(&self, model: &str) -> Option<Arc<dyn super::WebSearcher>> {
-        let api_model = resolve_model(model).ok()?;
-        api_model.starts_with("claude-").then(|| {
-            Arc::new(AnthropicWebSearch {
-                client: self.client.clone(),
-                base_url: self.base_url.clone(),
-                api_key: self.api_key.clone(),
-                model: api_model.to_string(),
-            }) as Arc<dyn super::WebSearcher>
-        })
+    fn web_searcher(&self, settings: &crate::ModelSettings) -> Option<Arc<dyn super::WebSearcher>> {
+        Some(Arc::new(self.anthropic_searcher(settings)?))
     }
 
     /// Query the Models API for the context window and output cap.
@@ -1473,7 +1465,7 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
     brief summary of what it found.";
 
 /// One `WebSearch` call on Claude: a separate request to the session's
-/// model with only Anthropic's search tool, at the model's default effort
+/// model with only Anthropic's search tool, at the session's effort
 /// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
 /// isn't forced and thinking isn't turned off: of each line's newest model
 /// only Haiku 5.5 takes thinking turned off, and the others refuse a forced
@@ -1483,6 +1475,22 @@ struct AnthropicWebSearch {
     base_url: String,
     api_key: String,
     model: String,
+    /// The effort the session's own requests carry.
+    effort: Option<&'static str>,
+}
+
+impl AnthropicProvider {
+    /// The search for `settings`' model; `None` unless it is a Claude model.
+    fn anthropic_searcher(&self, settings: &crate::ModelSettings) -> Option<AnthropicWebSearch> {
+        let model = resolve_model(&settings.model).ok()?;
+        model.starts_with("claude-").then(|| AnthropicWebSearch {
+            client: self.client.clone(),
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            model: model.to_string(),
+            effort: crate::model_effort::applied(model, settings.reasoning_effort.as_deref()),
+        })
+    }
 }
 
 impl AnthropicWebSearch {
@@ -1514,7 +1522,7 @@ impl AnthropicWebSearch {
             "tools": [tool],
             "tool_choice": {"type": "auto"},
         });
-        if let Some(effort) = crate::model_effort::applied(&self.model, None) {
+        if let Some(effort) = self.effort {
             body["output_config"] = serde_json::json!({ "effort": effort });
         }
         body
@@ -1774,12 +1782,38 @@ mod web_search_tests {
         assert!(search_parts(&serde_json::json!({})).is_empty());
     }
 
+    fn settings(model: &str) -> crate::ModelSettings {
+        crate::ModelSettings::defaults_for(model, &crate::provider_catalog::ProviderType::Anthropic)
+    }
+
+    /// A search runs at the effort chosen for the session, else the model's
+    /// default.
+    #[test]
+    fn a_search_carries_the_sessions_effort() {
+        let provider = AnthropicProvider::new("k".into(), None);
+        for (chosen, sent) in [(Some("low"), "low"), (None, "medium")] {
+            let mut settings = settings("claude-opus-5-6");
+            settings.reasoning_effort = chosen.map(str::to_string);
+            let searcher = provider.anthropic_searcher(&settings).unwrap();
+            let body = searcher.request_body("q", &[], &[]);
+            assert_eq!(body["output_config"]["effort"], sent, "{chosen:?}");
+        }
+    }
+
     #[test]
     fn only_claude_models_get_a_searcher() {
         let provider = AnthropicProvider::new("k".into(), None);
-        assert!(provider.web_searcher("claude-haiku-5-5").is_some());
-        assert!(provider.web_searcher("claude-sonnet-5-5-1m").is_none());
-        assert!(provider.web_searcher("MiniMax-M2").is_none());
+        assert!(
+            provider
+                .web_searcher(&settings("claude-haiku-5-5"))
+                .is_some()
+        );
+        assert!(
+            provider
+                .web_searcher(&settings("claude-sonnet-5-5-1m"))
+                .is_none()
+        );
+        assert!(provider.web_searcher(&settings("MiniMax-M2")).is_none());
     }
 
     type Seen = std::sync::Arc<std::sync::Mutex<Vec<(HeaderMap, serde_json::Value)>>>;
@@ -1805,7 +1839,9 @@ mod web_search_tests {
         tokio::spawn(async move { axum::serve(listener, app).await.ok() });
 
         let provider = AnthropicProvider::new("sk-ant-test".into(), Some(&url));
-        let searcher = provider.web_searcher("claude-haiku-5-5").unwrap();
+        let searcher = provider
+            .web_searcher(&settings("claude-haiku-5-5"))
+            .unwrap();
         let answer = searcher
             .search("rust 2024 edition", &["rust-lang.org".into()], &[])
             .await

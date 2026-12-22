@@ -1694,7 +1694,7 @@ fn prepare_turn_model(
     }
     // `WebSearch` on a model with its own search (Claude) uses it, as
     // Claude Code's does; the model can change between turns.
-    tools.set_web_searcher(provider.web_searcher(&config.model_settings.model));
+    tools.set_web_searcher(provider.web_searcher(&config.model_settings));
     // `WebFetch`'s question goes to a model call of its own, as in Claude Code.
     tools.set_page_reader(Some(std::sync::Arc::new(
         crate::tools::web_fetch::ModelPageReader::new(config),

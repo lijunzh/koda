@@ -130,6 +130,18 @@ async fn refresh_for(model: Option<&str>) {
     }
 }
 
+/// Wait for the Models API when Koda's table lacks the Claude `model`: only
+/// the API may know its effort levels, and a request sent before it answered
+/// would carry another effort than the ones after. Once per run, 5 s at most.
+async fn learn_levels(model: &str, ptype: ProviderType) {
+    if ptype == ProviderType::Anthropic
+        && model.starts_with("claude-")
+        && koda_core::model_effort::lookup(model).is_none()
+    {
+        model_alias::ensure_live_claude_ids().await;
+    }
+}
+
 /// Apply `choice` to `config`, for a session that starts or resumes. A
 /// provider can be named, or picked by an alias (`claude-opus` picks
 /// Anthropic); a provider without a model gets its default, which is kept
@@ -183,6 +195,7 @@ pub(crate) async fn apply_start(
             }
         }
     };
+    learn_levels(&model, ptype).await;
     // Nothing changed: the window the host was given stands.
     if ptype == config.provider_type && base_url == config.base_url && model == config.model {
         return Ok(alias);
@@ -223,7 +236,9 @@ pub(crate) async fn resolve_update(
     model: &str,
 ) -> Result<(String, Option<&'static str>), ErrorObject> {
     refresh_for(Some(model)).await;
-    resolve_model(model, config.provider_type)
+    let resolved = resolve_model(model, config.provider_type)?;
+    learn_levels(&resolved.0, config.provider_type).await;
+    Ok(resolved)
 }
 
 /// The settings a session reports.
@@ -301,13 +316,7 @@ pub(crate) async fn list_models(
     };
     for model in &mut data {
         if ptype == ProviderType::Anthropic {
-            model.supported_reasoning_efforts = koda_core::model_effort::levels(&model.id)
-                .unwrap_or_default()
-                .iter()
-                .map(|level| level.to_string())
-                .collect();
-            model.default_reasoning_effort =
-                koda_core::model_effort::lookup(&model.id).map(|e| e.default.to_string());
+            set_efforts(model);
         }
     }
     if let Some(model) = data
@@ -317,6 +326,18 @@ pub(crate) async fn list_models(
         model.is_default = true;
     }
     Ok(ModelListResponse { data })
+}
+
+/// The effort levels a Claude `model` takes, and the one sent when none is
+/// chosen; no default for a model Koda's table lacks, since none is sent.
+fn set_efforts(model: &mut Model) {
+    model.supported_reasoning_efforts = koda_core::model_effort::levels(&model.id)
+        .unwrap_or_default()
+        .iter()
+        .map(|level| level.to_string())
+        .collect();
+    model.default_reasoning_effort =
+        koda_core::model_effort::applied(&model.id, None).map(str::to_string);
 }
 
 /// `modelProvider/list`: every provider Koda offers, with whether a key is
@@ -665,6 +686,22 @@ mod tests {
         )
         .unwrap();
         assert!(check_run_reasoning(&claude, &load(&[])).is_ok());
+    }
+
+    /// `model/list` offers levels for a Claude model Koda's table lacks, so
+    /// a client can choose one, and names no default for it.
+    #[test]
+    fn a_claude_model_koda_doesnt_know_is_listed_with_its_efforts() {
+        for (id, efforts, default) in [
+            ("claude-opus-9", 5, None),
+            ("claude-opus-5-6", 5, Some("medium")),
+            ("claude-haiku-4-5-20251001", 0, None),
+        ] {
+            let mut model = Model::named(id);
+            set_efforts(&mut model);
+            assert_eq!(model.supported_reasoning_efforts.len(), efforts, "{id}");
+            assert_eq!(model.default_reasoning_effort.as_deref(), default, "{id}");
+        }
     }
 
     #[test]

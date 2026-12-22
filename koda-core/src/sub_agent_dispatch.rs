@@ -857,7 +857,7 @@ impl ToolWiring<'_> {
             None => registry,
         };
         // `WebSearch` on a Claude model searches with Anthropic's tool.
-        registry.set_web_searcher(provider.web_searcher(&sub_config.model_settings.model));
+        registry.set_web_searcher(provider.web_searcher(&sub_config.model_settings));
         registry.set_page_reader(Some(std::sync::Arc::new(
             crate::tools::web_fetch::ModelPageReader::new(sub_config),
         )));

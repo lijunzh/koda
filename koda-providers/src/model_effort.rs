@@ -8,7 +8,7 @@
 //! defaults are a table here, which also has the levels for when there is no
 //! answer. A model that isn't in the table gets no effort unless one was
 //! chosen, so its server's default applies. A current Claude model that
-//! neither knows is taken to have every level, as all of them do. Each default is what
+//! neither knows is taken to have every level, as each line's newest does. Each default is what
 //! Claude Code sends for that model, `medium` from the 5.5 generation on and
 //! `high` before it, so Koda thinks as hard as its peer does on the same model.
 //! The default is sent, not left out: the API treats a model's own default the
