@@ -22,6 +22,10 @@
 //!    the user-supplied command (so `cargo build` gets `CARGO_HOME` /
 //!    `RUSTUP_HOME` but `ls -la` doesn't).
 //!
+//! A caller that puts shell code of its own in front of the command, as
+//! `Bash` does with its search functions, hides that first token from
+//! `scrub`, and gives the command itself to [`add_tool_extras`] after.
+//!
 //! Values are read from the *current* process env at scrub time. A
 //! missing var is silently skipped (no panic, no warning — locale vars
 //! in particular are often absent).
@@ -49,10 +53,12 @@
 //! - `MY_VAR=foo cargo build` → argv\[0\] = `MY_VAR=foo` (no extras → cargo
 //!   may fail to find its cache; but `MY_VAR` reaches the inner `cargo`
 //!   because the *shell* sets it inline, so the user's intent survives).
-//! - `(cd sub && cargo build)` → argv\[0\] = `(cd` (no extras → subshell
-//!   parens are rare enough to accept the failure).
+//! - `cd sub && cargo build` → argv\[0\] = `cd` (no extras: only the first
+//!   word of a chain counts).
+//! - `(cargo build)` → argv\[0\] = `(cargo` (no extras → subshell parens are
+//!   rare enough to accept the failure).
 //!
-//! Both edge cases fail *closed* (no extras forwarded), which is the
+//! These cases fail *closed* (no extras forwarded), which is the
 //! correct security posture. Users can work around by setting vars
 //! inline (`CARGO_HOME=/path cargo build`) or by adding their own
 //! allowlist entries in a future config knob (#1229, follow-up).
@@ -204,12 +210,22 @@ fn parse_argv0(raw_command: &str) -> &str {
 /// Scrub `cmd`'s env down to the allowlist. Call this on every
 /// sandbox-bound `Command` before spawning.
 ///
-/// `raw_command` is the *user-supplied* shell command (the inner
-/// command, not the `sh -c` wrapper) — used to look up per-tool
-/// extras via [`tool_extras_for`].
+/// `raw_command` is the inner shell command (not the `sh -c` wrapper) —
+/// used to look up per-tool extras via [`tool_extras_for`]. Where it starts
+/// with shell code of the caller's own, no extras are found, and the caller
+/// adds them with [`add_tool_extras`].
 pub fn scrub(cmd: &mut Command, raw_command: &str) {
     cmd.env_clear();
     apply_allowlist(raw_command, |name, value| {
+        cmd.env(name, value);
+    });
+}
+
+/// Add the extras of the tool `raw_command` starts with to a `cmd` that
+/// [`scrub`] has already cleaned. For a caller whose `cmd` runs more than
+/// the user-supplied command, so `scrub` couldn't tell which tool it is.
+pub fn add_tool_extras(cmd: &mut Command, raw_command: &str) {
+    apply_tool_extras(raw_command, |name, value| {
         cmd.env(name, value);
     });
 }
@@ -233,6 +249,11 @@ fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, String)) {
             set(name, value);
         }
     }
+    apply_tool_extras(raw_command, set);
+}
+
+/// The per-tool part of [`apply_allowlist`].
+fn apply_tool_extras(raw_command: &str, mut set: impl FnMut(&str, String)) {
     let argv0 = parse_argv0(raw_command);
     for name in tool_extras_for(argv0) {
         if let Ok(value) = std::env::var(name) {

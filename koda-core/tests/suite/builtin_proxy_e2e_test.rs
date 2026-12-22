@@ -4,7 +4,7 @@
 //! These tests exercise the full vertical slice from
 //! [`KodaSession::new`] all the way down to a real Bash-spawned child
 //! process observing the canonical proxy env-var bouquet attached by
-//! [`koda_core::sandbox::build`]. They are the integration-level proof
+//! [`koda_core::sandbox::build_with_loopback`]. They are the integration-level proof
 //! that slices 1–5 wired together correctly:
 //!
 //! ```text
@@ -14,7 +14,7 @@
 //!     ⇣
 //!   tools.execute("Bash", …)         ── slice 5 (dispatch)
 //!     └─> shell::run_shell_command   ── slice 5
-//!     └─> sandbox::build(.., port)   ── slice 5
+//!     └─> sandbox::build_with_loopback(.., port) ── slice 5
 //!     └─> Command + env { HTTPS_PROXY=http://127.0.0.1:port, … }
 //!     ⇣
 //!   real `sh -c` child sees HTTPS_PROXY
@@ -101,7 +101,7 @@ async fn session_new_auto_spawns_proxy() {
 /// session-spawned proxy.
 ///
 /// This is the slice 5+6 integration assertion in one test \u2014 if the
-/// port leakslong the chain (session\u2192tools\u2192shell\u2192sandbox::build),
+/// port leakslong the chain (session\u2192tools\u2192shell\u2192sandbox),
 /// the assertion below fires.
 #[tokio::test]
 async fn bash_sees_proxy_env_pointing_at_session_proxy() {

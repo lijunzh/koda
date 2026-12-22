@@ -34,7 +34,7 @@
 //! ## Why not put this in `koda-core::tools`?
 //!
 //! The original #934 sketch suggested koda-core. But koda-core already
-//! depends on koda-sandbox (for the `sandbox::build` shim used by
+//! depends on koda-sandbox (for the `sandbox` shim used by
 //! `tools::shell`), and the natural Phase 2c implementation
 //! (`SandboxedFileSystem`) needs to live next to the worker code in
 //! koda-sandbox. Putting the trait in koda-core would force either

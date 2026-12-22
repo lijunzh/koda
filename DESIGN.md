@@ -1844,7 +1844,13 @@ user-facing mental-model doc).
   with a fixed env allowlist (locale, identity, `PATH`, tmpdir, proxy
   URLs + per-tool extras like `CARGO_HOME` for `cargo`). Secrets like
   `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `GITHUB_TOKEN` never reach
-  the child process even if a prompt-injected sub-agent runs `env`.
+  the child process even if a prompt-injected sub-agent runs `env`. The
+  extras go by the first word of the model's own command, not of the
+  search functions `Bash` puts in front of it. A departure from Codex,
+  which by default passes its environment on, exported API keys included
+  (`shell_environment_policy`): a key a command prints goes into the
+  conversation, and so to the model's provider. The cost is that a variable
+  not on the list has to be set in the command itself.
 
 **Accepted risks**:
 1. Destructive detection in shell commands is heuristic — complex syntax can

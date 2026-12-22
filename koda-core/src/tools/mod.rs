@@ -327,7 +327,7 @@ pub struct ToolRegistry {
     /// registry, whose commands take the mode's own policy.
     mode_base: Option<koda_sandbox::SandboxPolicy>,
     /// Loopback port of the per-session HTTP CONNECT proxy (Phase 3b of
-    /// #934). When `Some`, [`crate::sandbox::build`] attaches the
+    /// #934). When `Some`, [`crate::sandbox::build_with_loopback`] attaches the
     /// canonical `HTTPS_PROXY`/`NO_PROXY`/etc. env-var bouquet to every
     /// Bash invocation so child processes route HTTP through the proxy.
     /// `None` (default) preserves the pre-3b unfiltered behavior —
@@ -343,7 +343,7 @@ pub struct ToolRegistry {
     /// whole (Read v2). Set per turn by the session.
     takes_pdfs: std::sync::atomic::AtomicBool,
     /// Loopback port of the per-session SOCKS5 proxy (Phase 3d.1 of
-    /// #934). When `Some`, [`crate::sandbox::build`] appends
+    /// #934). When `Some`, [`crate::sandbox::build_with_loopback`] appends
     /// `ALL_PROXY=socks5h://127.0.0.1:port` (+ lowercase alias) so
     /// raw-TCP clients (git over ssh, gRPC) that ignore `HTTPS_PROXY`
     /// also route through the hostname-filtered proxy. Independent
@@ -551,7 +551,7 @@ impl ToolRegistry {
 
     /// Borrow the active sandbox policy. Used by the Bash dispatch
     /// path to thread the per-registry policy into
-    /// [`crate::sandbox::build`].
+    /// [`crate::sandbox::build_with_loopback`].
     pub fn sandbox_policy(&self) -> &koda_sandbox::SandboxPolicy {
         &self.sandbox_policy
     }
@@ -769,7 +769,7 @@ impl ToolRegistry {
     }
 
     /// Current proxy port, if one has been attached. Read by the Bash
-    /// dispatch path; threaded into [`crate::sandbox::build`] which
+    /// dispatch path; threaded into [`crate::sandbox::build_with_loopback`] which
     /// turns it into the env-var bouquet on the spawned `Command`.
     pub fn proxy_port(&self) -> Option<u16> {
         self.proxy_port.read().ok().and_then(|guard| *guard)
@@ -785,7 +785,7 @@ impl ToolRegistry {
     }
 
     /// Current SOCKS5 port, if one has been attached. Threaded into
-    /// [`crate::sandbox::build`] which appends `ALL_PROXY` to the
+    /// [`crate::sandbox::build_with_loopback`] which appends `ALL_PROXY` to the
     /// spawned `Command`'s env.
     pub fn socks5_port(&self) -> Option<u16> {
         self.socks5_port.read().ok().and_then(|guard| *guard)
@@ -1539,7 +1539,7 @@ mod tests {
         PathBuf::from("/home/user/project")
     }
 
-    // ── Phase 3b: proxy port wiring (Bash → sandbox::build) ──────────
+    // ── Phase 3b: proxy port wiring (Bash → sandbox) ─────────────────
 
     #[test]
     fn proxy_port_defaults_to_none() {
@@ -1556,7 +1556,7 @@ mod tests {
         assert_eq!(registry.proxy_port(), Some(31415));
     }
 
-    // ── Phase 3d.2: SOCKS5 port wiring (Bash → sandbox::build) ───────
+    // ── Phase 3d.2: SOCKS5 port wiring (Bash → sandbox) ──────────────
 
     #[test]
     fn socks5_port_defaults_to_none() {

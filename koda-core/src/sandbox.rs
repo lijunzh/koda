@@ -7,7 +7,8 @@
 //!
 //! ## Public API
 //!
-//! - [`build`](crate::sandbox::build) — main entry point used by `tools/shell.rs`
+//! - [`build_with_loopback`](crate::sandbox::build_with_loopback) — main entry point, used by
+//!   `tools/shell.rs` and `koda-server`'s `command/exec`
 //! - [`is_available`](crate::sandbox::is_available) — used by `trust.rs`: with no sandbox, Auto asks before every change and Plan refuses commands
 //! - [`is_fully_denied`](crate::sandbox::is_fully_denied) — used by `tools/mod.rs` for in-process Read/Edit
 //!   parity with the kernel sandbox (#882, #898)
@@ -150,27 +151,9 @@ pub(crate) fn is_fully_denied(path: &Path) -> bool {
 /// platform sandbox backend is unavailable. The sandbox is best-effort:
 /// we never block the user just because the kernel enforcement layer is
 /// missing.
-pub fn build(
-    command: &str,
-    project_root: &Path,
-    trust: &crate::trust::TrustMode,
-    policy: &SandboxPolicy,
-    proxy_port: Option<u16>,
-    socks5_port: Option<u16>,
-) -> Result<Command> {
-    build_with_loopback(
-        command,
-        project_root,
-        trust,
-        policy,
-        proxy_port,
-        socks5_port,
-        &koda_sandbox::Loopback::default(),
-    )
-}
-
-/// [`build`], letting the command also reach Koda's own background servers
-/// on localhost ([`crate::tools::bg_process::BgRegistry::loopback`]); see
+///
+/// `loopback` lets the command also reach Koda's own background servers on
+/// localhost ([`crate::tools::bg_process::BgRegistry::loopback`]); see
 /// [`koda_sandbox::Loopback`].
 pub fn build_with_loopback(
     command: &str,
@@ -600,6 +583,26 @@ fn warn_if_unavailable_once(runtime: &dyn SandboxRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`build_with_loopback`] with no background servers to reach.
+    fn build(
+        command: &str,
+        project_root: &Path,
+        trust: &crate::trust::TrustMode,
+        policy: &SandboxPolicy,
+        proxy_port: Option<u16>,
+        socks5_port: Option<u16>,
+    ) -> Result<Command> {
+        build_with_loopback(
+            command,
+            project_root,
+            trust,
+            policy,
+            proxy_port,
+            socks5_port,
+            &koda_sandbox::Loopback::default(),
+        )
+    }
 
     // ── The notes vault after a session grant ─────────────────────────────
 
@@ -1624,7 +1627,7 @@ print(\"connected\")'";
     /// the rlimits `pre_exec` hook. Spawns `ulimit -n` through the
     /// returned Command and verifies the policy-supplied FD cap is
     /// observed by the child. Pins the integration between
-    /// `koda_core::sandbox::build` and `koda_sandbox::rlimits` —
+    /// `koda_core::sandbox::build_with_loopback` and `koda_sandbox::rlimits` —
     /// without this test, a future refactor could silently drop the
     /// `apply_to_command` call and only the existing rlimits-module
     /// tests would catch it (which they wouldn't, since they bypass
