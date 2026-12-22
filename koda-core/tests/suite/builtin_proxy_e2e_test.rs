@@ -4,7 +4,7 @@
 //! These tests exercise the full vertical slice from
 //! [`KodaSession::new`] all the way down to a real Bash-spawned child
 //! process observing the canonical proxy env-var bouquet attached by
-//! [`koda_core::sandbox::build`]. They are the integration-level proof
+//! [`koda_core::sandbox::build_with_loopback`]. They are the integration-level proof
 //! that slices 1–5 wired together correctly:
 //!
 //! ```text
