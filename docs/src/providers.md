@@ -4,7 +4,7 @@
 
 | Provider name | `--provider` value | API key env var | Default model | Needs key |
 |---|---|---|---|---|
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | claude-sonnet-5-5 | ✓ |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | claude-sonnet-5-6 | ✓ |
 | OpenAI | `openai` | `OPENAI_API_KEY` | gpt-6-astra | ✓ |
 | Google Gemini | `gemini` | `GEMINI_API_KEY` | gemini-flash-latest | ✓ |
 | Groq | `groq` | `GROQ_API_KEY` | llama-3.3-70b-versatile | ✓ |
@@ -76,7 +76,7 @@ Aliases let you switch models without memorising exact IDs. They're shown
 in the `/model` picker and accepted by `/model`, `--model` and `model` in the config file.
 On the command line an alias also picks its provider, unless `--provider` or
 `--base-url` names a different one; then the name goes to that provider as
-given. A model ID doesn't pick one: `-m claude-sonnet-5-5` alone goes to the
+given. A model ID doesn't pick one: `-m claude-sonnet-5-6` alone goes to the
 provider in use, which may be a local server that answers with whatever model
 it has loaded. Add `--provider anthropic`, or use the alias. A Claude alias resolves to the newest model in its line, as `/model`
 does.
@@ -87,8 +87,8 @@ does.
 | `gemini-flash` | Gemini | `gemini-flash-latest` |
 | `gemini-pro` | Gemini | `gemini-pro-latest` |
 | `claude-haiku` | Anthropic | `claude-haiku-5-5` |
-| `claude-sonnet` | Anthropic | `claude-sonnet-5-5` |
-| `claude-opus` | Anthropic | `claude-opus-5-5` |
+| `claude-sonnet` | Anthropic | `claude-sonnet-5-6` |
+| `claude-opus` | Anthropic | `claude-opus-5-6` |
 | `claude-fable` | Anthropic | `claude-fable-5-2` |
 | `local` | LM Studio | auto-detect at runtime |
 
@@ -98,12 +98,13 @@ a 5-second cap. Picking Anthropic in `/provider` offers those same newest
 models, not every model the API lists; an older one can still be typed, and
 gets a warning that Koda is built for the current models. When a line's newest
 model is one this Koda doesn't support yet, the TUI says so at startup, with a
-link to ask for it in an issue; the model still runs, without a tuned effort.
+link to ask for it in an issue. The model still runs, on its own default
+effort, and takes any effort level the API lists for it.
 
 A model you pick from that list is remembered as its alias, so you move to the
-next release on your own. One you type by hand (`/model claude-opus-5-5`)
+next release on your own. One you type by hand (`/model claude-opus-5-6`)
 stays as typed, and once its line has a newer model, Koda reminds you at
-startup: "You're on claude-opus-5-5; claude-opus-6 is newer. /model
+startup: "You're on claude-opus-5-6; claude-opus-6 is newer. /model
 claude-opus follows the newest." A resumed session runs on your current
 choice, not the model it was started with. The ids above are
 the offline fallback, used with no key, no network or an API error. A model

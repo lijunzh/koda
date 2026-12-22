@@ -663,13 +663,19 @@ API knows the lines, so Koda asks it rather than guessing from the id
 **When**: on the host, once a client has initialized, when an Anthropic key
 is configured. The request is capped at 5 s (`LIVE_LOOKUP_TIMEOUT`); its
 outcome, success or failure, is kept for the host's run, so `/model` costs
-nothing more. Headless asks only when `--model` names an alias. Without an
+nothing more. A session on a Claude id missing from the effort table waits
+for the answer as it starts, as one on an alias does. Without an
 Anthropic key nothing is sent.
 
 **A new model Koda doesn't know.** If a line's newest model is missing from
 the effort table (`model_effort`), the TUI says so at every start, with a
 link that opens an issue asking for it; the link carries only the model
-id. The model still runs, as a current one without a tuned effort. The
+id. The model still runs, as a current one, on its own default effort: Koda
+sends none unless one was chosen. The levels it takes come from the same
+Models API answer (`capabilities.effort`), as Codex's come from its model
+catalog, so one can be chosen before Koda knows the model. The API doesn't
+say which level is the default, so the table keeps those, with the levels
+for when there is no answer. The
 notice goes away when Koda is updated for it, which is the reminder. Codex
 does the like with its catalog's upgrade info, shown once at startup;
 Koda shows it until it's handled. `koda exec` only logs it.

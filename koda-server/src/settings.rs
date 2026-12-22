@@ -122,10 +122,15 @@ pub(crate) fn check_model(model: &str, ptype: ProviderType) -> Result<(), ErrorO
     resolve_model(model, ptype).map(|_| ())
 }
 
-/// Fetch the live Claude ids first when `model` is an alias that follows
-/// the Models API, so it resolves to its line's newest model.
+/// Ask the Models API first when `model` is an alias that follows it, so it
+/// resolves to its line's newest model, or a Claude id Koda has no entry
+/// for, whose effort levels only the API knows.
 async fn refresh_for(model: Option<&str>) {
-    if model.is_some_and(model_alias::follows_models_api) {
+    let asks = |model: &str| {
+        model_alias::follows_models_api(model)
+            || (model.starts_with("claude-") && koda_core::model_effort::lookup(model).is_none())
+    };
+    if model.is_some_and(asks) {
         model_alias::ensure_live_claude_ids().await;
     }
 }
@@ -300,15 +305,14 @@ pub(crate) async fn list_models(
         ptype.default_model().to_string()
     };
     for model in &mut data {
-        if ptype == ProviderType::Anthropic
-            && let Some(effort) = koda_core::model_effort::lookup(&model.id)
-        {
-            model.supported_reasoning_efforts = effort
-                .levels
+        if ptype == ProviderType::Anthropic {
+            model.supported_reasoning_efforts = koda_core::model_effort::levels(&model.id)
+                .unwrap_or_default()
                 .iter()
                 .map(|level| level.to_string())
                 .collect();
-            model.default_reasoning_effort = Some(effort.default.to_string());
+            model.default_reasoning_effort =
+                koda_core::model_effort::lookup(&model.id).map(|e| e.default.to_string());
         }
     }
     if let Some(model) = data

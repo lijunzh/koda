@@ -105,7 +105,7 @@ fn provider_metadata_all() {
             ProviderType::Anthropic,
             "anthropic",
             "https://api.anthropic.com",
-            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "ANTHROPIC_API_KEY",
             true,
         ),

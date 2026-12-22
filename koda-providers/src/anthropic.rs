@@ -497,6 +497,22 @@ struct ModelsListEntry {
     /// `active` / `deprecated` / `retired`.
     #[serde(default)]
     lifecycle: Option<String>,
+    /// What the model supports, `null` when unknown. Read by name
+    /// ([`Self::effort_levels`]), so a new capability or level still parses.
+    #[serde(default)]
+    capabilities: serde_json::Value,
+}
+
+impl ModelsListEntry {
+    /// The effort levels the model takes that Koda knows, from least to
+    /// most (`capabilities.effort.<level>.supported`).
+    fn effort_levels(&self) -> Vec<&'static str> {
+        let effort = &self.capabilities["effort"];
+        crate::model_effort::LEVELS
+            .into_iter()
+            .filter(|level| effort[*level]["supported"] == true)
+            .collect()
+    }
 }
 
 /// Single model detail from `GET /v1/models/{model_id}`.
@@ -561,12 +577,19 @@ impl AnthropicProvider {
         Ok(latest_by_line(&page.data))
     }
 
-    /// [`Self::latest_claude_ids`], with the line of every model listed.
+    /// [`Self::latest_claude_ids`], with the line and the effort levels of
+    /// every model listed.
     pub async fn claude_lines(&self) -> Result<crate::model_alias::ClaudeLines> {
         let page = self.fetch_models().await?;
         Ok(crate::model_alias::ClaudeLines {
             newest: latest_by_line(&page.data),
             line_of: lines_by_id(&page.data),
+            efforts: page
+                .data
+                .iter()
+                .map(|entry| (entry.id.clone(), entry.effort_levels()))
+                .filter(|(_, levels)| !levels.is_empty())
+                .collect(),
         })
     }
 }
@@ -1439,8 +1462,8 @@ fn output_config(api_model: &str, settings: &crate::ModelSettings) -> Option<ser
 const WEB_SEARCH_TYPE: &str = "web_search_20250305";
 /// Searches the model may run in one request, as in Claude Code.
 const WEB_SEARCH_MAX_USES: u32 = 8;
-/// Room for the searching model's summary.
-const WEB_SEARCH_MAX_TOKENS: u32 = 4096;
+/// Room for the searching model's thinking and summary.
+const WEB_SEARCH_MAX_TOKENS: u32 = 16384;
 /// What the searching model is told: the model that called `WebSearch` is
 /// waiting, so one search and a short summary.
 const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude model, which \
@@ -1448,8 +1471,10 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
     brief summary of what it found.";
 
 /// One `WebSearch` call on Claude: a separate request to the session's
-/// model with Anthropic's search tool forced, thinking off and no prompt
-/// caching, as Claude Code sends it.
+/// model with only Anthropic's search tool, at the model's default effort
+/// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
+/// isn't forced and thinking isn't turned off: from the 5.6 models on, the
+/// API refuses both with a 400.
 struct AnthropicWebSearch {
     client: reqwest::Client,
     base_url: String,
@@ -1475,7 +1500,7 @@ impl AnthropicWebSearch {
         if !blocked_domains.is_empty() {
             tool["blocked_domains"] = serde_json::json!(blocked_domains);
         }
-        serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "max_tokens": WEB_SEARCH_MAX_TOKENS,
             "system": WEB_SEARCH_SYSTEM,
@@ -1484,9 +1509,12 @@ impl AnthropicWebSearch {
                 "content": format!("Perform a web search for the query: {query}"),
             }],
             "tools": [tool],
-            "tool_choice": {"type": "tool", "name": "web_search"},
-            "thinking": {"type": "disabled"},
-        })
+            "tool_choice": {"type": "auto"},
+        });
+        if let Some(effort) = crate::model_effort::applied(&self.model, None) {
+            body["output_config"] = serde_json::json!({ "effort": effort });
+        }
+        body
     }
 }
 
@@ -1751,11 +1779,10 @@ mod web_search_tests {
             body["messages"][0]["content"],
             "Perform a web search for the query: rust 2024 edition"
         );
-        assert_eq!(
-            body["tool_choice"],
-            serde_json::json!({"type": "tool", "name": "web_search"})
-        );
-        assert_eq!(body["thinking"], serde_json::json!({"type": "disabled"}));
+        // The 5.6 models refuse a forced tool and thinking turned off.
+        assert_eq!(body["tool_choice"], serde_json::json!({"type": "auto"}));
+        assert!(body.get("thinking").is_none(), "{body}");
+        assert_eq!(body["output_config"]["effort"], "medium");
         let tool = &body["tools"][0];
         assert_eq!(tool["type"], "web_search_20250305");
         assert_eq!(tool["max_uses"], 8);
@@ -2419,6 +2446,7 @@ mod tests {
             created_at: created_at.map(str::to_string),
             line: line.map(str::to_string),
             lifecycle: Some("active".to_string()),
+            capabilities: serde_json::Value::Null,
         }
     }
 
@@ -2554,6 +2582,13 @@ mod tests {
         let e: ModelsListEntry = serde_json::from_str(old).unwrap();
         assert!(e.line.is_none());
         assert!(e.lifecycle.is_none());
+        assert!(e.effort_levels().is_empty());
+
+        // `xhigh` is documented as nullable, and a level Koda doesn't know
+        // is passed over.
+        let efforts = r#"{"id":"claude-opus-9","capabilities":{"effort":{"supported":true,"max":{"supported":false},"xhigh":null,"high":{"supported":true},"medium":{"supported":true},"low":{"supported":true},"ultra":{"supported":true}}}}"#;
+        let e: ModelsListEntry = serde_json::from_str(efforts).unwrap();
+        assert_eq!(e.effort_levels(), ["low", "medium", "high"]);
     }
 
     mod models_api {
@@ -2633,7 +2668,7 @@ mod tests {
         const LIST: &str = r#"{"data":[
             {"type":"model","id":"claude-fable-5-1","display_name":"Claude Fable 5.1","created_at":"2026-10-01T00:00:00Z","line":"fable","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000},
             {"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-09-21T00:00:00Z","line":"opus","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000},
-            {"type":"model","id":"claude-sonnet-7","display_name":"Claude Sonnet 7","created_at":"2026-09-21T00:00:00Z","line":"sonnet","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000},
+            {"type":"model","id":"claude-sonnet-7","display_name":"Claude Sonnet 7","created_at":"2026-09-21T00:00:00Z","line":"sonnet","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"xhigh":{"supported":true},"max":{"supported":true}}}},
             {"type":"model","id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5","created_at":"2026-06-21T00:00:00Z","line":"sonnet","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000},
             {"type":"model","id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","created_at":"2026-09-21T00:00:00Z","line":"haiku","lifecycle":"active","max_input_tokens":1000000,"max_tokens":128000},
             {"type":"model","id":"claude-haiku-4-5-20251001","display_name":"Claude Haiku 4.5","created_at":"2025-10-15T00:00:00Z","line":"haiku","lifecycle":"active","max_input_tokens":200000,"max_tokens":64000},
@@ -2673,6 +2708,14 @@ mod tests {
             );
             assert_eq!(lines.line_of["claude-sonnet-5-5"], ClaudeLine::Sonnet);
             assert!(!lines.line_of.contains_key("claude-3-7-sonnet-20250219"));
+            // The one entry that gives its effort levels.
+            assert_eq!(
+                lines.efforts,
+                HashMap::from([(
+                    "claude-sonnet-7".to_string(),
+                    vec!["low", "medium", "high", "xhigh", "max"]
+                )])
+            );
             ct.cancel();
         }
 

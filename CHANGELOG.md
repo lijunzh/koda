@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Web search works on Claude Sonnet 5.6 and Opus 5.6.** Koda forced the search and turned thinking off, which these models refuse with an error. The search request is now what Claude Code sends, on every Claude model: the search isn't forced, and the model thinks at its default effort.
+- **An effort you choose reaches a Claude model this Koda doesn't know yet.** `--effort` and `model_reasoning_effort` were dropped without a word on a model newer than Koda, and the app offered no levels for it. The levels now come from Anthropic's Models API; Koda's own list is for when it doesn't answer.
 - **With `goal_judge = "evaluator"`, a goal is judged only once its background work is done and the model has been told,** as Claude Code waits for background work. A goal could be judged while a background agent still worked on it, or in the moment before a finished command's exit was told, and so be marked complete or not met too early. A background command still running already held it.
 - **A goal goes on once the background work it waited for is stopped.** Stopping a goal's background agent or command yourself (`/stop`, or its row in the panel) told the model nothing, and left the goal active with no turn running until you did something else in the session. The goal's next turn now starts at once and says what you stopped.
 - **A goal kept waiting by a background agent gets check-ins,** as one kept waiting by a command does (`goal_checkin_minutes`, 30 by default). An agent that hung held its goal for good. There is none while the agent only waits for your approval.
@@ -21,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Claude Sonnet 5.6 and Opus 5.6:** both run at `medium` effort unless you choose another, as in Claude Code, and take a turn's token budget. `claude-sonnet` and `claude-opus` name them when Anthropic can't be asked for the newest.
 - **`koda serve --install` keeps the background server running on macOS, and `--uninstall` undoes it.** launchd starts it when you log in, and again after a crash or an update, with the `PATH` of the shell you installed it from. A server already running goes on, and the service takes over once it stops. See [Always on](docs/src/background-server.md#always-on).
 - **`koda serve --managed` runs the background server under launchd, or another service manager, that keeps it running.** It never stops for being idle. It exits with 0 when it is stopped and with 75 when it made way for a newer Koda, so the service manager starts it again after an update or a crash and not after `koda serve --stop`. Where a LaunchAgent named `io.github.lijunzh.koda.serve` runs the server, `koda` and the desktop app have launchd start it rather than start one of their own. Before, the first `koda` after an update replaced a server you kept running yourself with one that stopped after ten idle minutes. Over the protocol, `serve/stop` with `forUpdate` answers `restarts: true` when the server comes back by itself.
 
