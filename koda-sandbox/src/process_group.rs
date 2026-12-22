@@ -26,11 +26,13 @@
 
 use tokio::process::{Child, Command};
 
-/// Start `cmd` as the leader of a new process group.
+/// Start `cmd` as the leader of a new process group, with none of Koda's open
+/// files but its stdin, stdout and stderr ([`crate::descriptors`]).
 #[cfg(unix)]
 pub fn isolate(cmd: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     cmd.as_std_mut().process_group(0);
+    crate::descriptors::stdio_only(cmd);
 }
 
 /// Windows shim, as in [`crate::rlimits`]: there are no process groups to use,

@@ -148,6 +148,7 @@ regex = { workspace = true }
 ignore = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+libc = { workspace = true }
 
 # Integration tests are one binary, tests/all.rs.
 

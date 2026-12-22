@@ -266,6 +266,7 @@ impl WorkerClient {
         if let Some(env) = extra_env {
             cmd.envs(env);
         }
+        crate::descriptors::stdio_only(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -356,6 +357,7 @@ impl WorkerClient {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        crate::descriptors::stdio_only(&mut cmd);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawn the file worker {}", program.display()))?;

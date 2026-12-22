@@ -317,12 +317,13 @@ fn write_copy(dir: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
 /// stderr. A tool that isn't on `PATH` says how to install poppler, as
 /// Claude Code's "pdftoppm is not installed" does.
 async fn run(tool: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
-    let child = tokio::process::Command::new(tool)
-        .args(args)
+    let mut cmd = tokio::process::Command::new(tool);
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = match tokio::time::timeout(TOOL_TIMEOUT, child).await {
+        .kill_on_drop(true);
+    // A large PDF takes a while: it keeps no other command waiting.
+    koda_sandbox::descriptors::stdio_only(&mut cmd);
+    let out = match tokio::time::timeout(TOOL_TIMEOUT, cmd.output()).await {
         Err(_) => bail!("{tool} took more than {} s", TOOL_TIMEOUT.as_secs()),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => bail!(
             "{tool} is not installed. Install poppler for it: `brew install poppler` on \
@@ -416,6 +417,28 @@ pub(crate) mod tests {
         }
         assert_eq!(parse_pages("2-4").unwrap().to_string(), "pages 2-4");
         assert_eq!(parse_pages("7").unwrap().to_string(), "page 7");
+    }
+
+    /// A tool gets none of Koda's other open files, so a slow one can't
+    /// keep a pipe another command's reader waits on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_gets_no_other_open_file() {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        let (_reader, writer) = std::io::pipe().unwrap();
+        // SAFETY: `F_DUPFD` gives a new descriptor, not marked
+        // close-on-exec, owned here.
+        let open = unsafe {
+            let fd = libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, 200);
+            assert!(fd >= 200, "{}", std::io::Error::last_os_error());
+            OwnedFd::from_raw_fd(fd)
+        };
+        let look = format!(
+            "if [ -e /dev/fd/{} ]; then echo open; else echo closed; fi",
+            open.as_raw_fd()
+        );
+        let out = run("sh", &["-c".as_ref(), look.as_ref()]).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "closed");
     }
 
     #[tokio::test]
