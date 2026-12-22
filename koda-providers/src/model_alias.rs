@@ -72,6 +72,10 @@ pub struct ClaudeLines {
     pub newest: ClaudeLineIds,
     /// Every listed model's line.
     pub line_of: HashMap<String, ClaudeLine>,
+    /// The effort levels each listed model takes, in
+    /// [`LEVELS`](crate::model_effort::LEVELS) order: empty for one that
+    /// takes none. A model the API doesn't say it for isn't here.
+    pub efforts: HashMap<String, Vec<&'static str>>,
 }
 
 impl From<ClaudeLineIds> for ClaudeLines {
@@ -80,7 +84,11 @@ impl From<ClaudeLineIds> for ClaudeLines {
             .iter()
             .map(|(line, id)| (id.clone(), *line))
             .collect();
-        Self { newest, line_of }
+        Self {
+            newest,
+            line_of,
+            ..Default::default()
+        }
     }
 }
 
@@ -148,13 +156,13 @@ static ALIASES: &[ModelAlias] = &[
     },
     ModelAlias {
         alias: "claude-sonnet",
-        model_id: "claude-sonnet-5-5",
+        model_id: "claude-sonnet-5-6",
         provider: ProviderType::Anthropic,
         line: Some(ClaudeLine::Sonnet),
     },
     ModelAlias {
         alias: "claude-opus",
-        model_id: "claude-opus-5-5",
+        model_id: "claude-opus-5-6",
         provider: ProviderType::Anthropic,
         line: Some(ClaudeLine::Opus),
     },
@@ -236,6 +244,11 @@ impl Default for LiveClaudeIds {
 
 static LIVE: LiveClaudeIds = LiveClaudeIds::new();
 
+/// The Models API's whole answer, if it has given one this run.
+pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
+    LIVE.lines()
+}
+
 /// Cap on the one `/v1/models` request per process. The provider's own
 /// connect timeout is 30 s, which is too long to stall the `/model` picker.
 const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -267,7 +280,7 @@ const NEW_MODEL_ISSUE: &str = "https://github.com/lijunzh/koda/issues/new";
 
 /// The newest model of each line that Koda doesn't support yet, that is,
 /// one missing from the effort table ([`crate::model_effort`]), in line
-/// order. Koda runs it as a current model, without a tuned effort.
+/// order. Koda runs it as a current model, on the model's own default effort.
 pub fn unsupported_newest(ids: &ClaudeLineIds) -> Vec<&str> {
     ClaudeLine::ALL
         .iter()
@@ -287,7 +300,7 @@ pub fn new_model_notices(ids: &ClaudeLineIds) -> Vec<String> {
         .map(|id| {
             format!(
                 "Anthropic has released {id}, which this Koda doesn't support yet. It runs as \
-                 a current model, without a tuned effort. Ask for support: \
+                 a current model, on its own default effort. Ask for support: \
                  {NEW_MODEL_ISSUE}?title=Support+{id}"
             )
         })
@@ -449,7 +462,7 @@ mod tests {
     #[test]
     fn resolve_known_alias() {
         let r = resolve("claude-sonnet").unwrap();
-        assert_eq!(r.model_id, "claude-sonnet-5-5");
+        assert_eq!(r.model_id, "claude-sonnet-5-6");
         assert_eq!(r.provider, ProviderType::Anthropic);
         assert!(!r.needs_auto_detect());
     }
@@ -632,7 +645,7 @@ mod tests {
         // Resolution falls back to the pinned table.
         assert_eq!(
             resolve_with("claude-opus", cache.get()).unwrap().model_id,
-            "claude-opus-5-5"
+            "claude-opus-5-6"
         );
     }
 
@@ -715,7 +728,7 @@ mod tests {
         );
         // Without an answer from the API, the pinned id stands in.
         assert_eq!(
-            following_alias_with("claude-sonnet-5-5", None),
+            following_alias_with("claude-sonnet-5-6", None),
             Some("claude-sonnet")
         );
         // Once the line has moved on, the old id is just an id.
@@ -737,6 +750,7 @@ mod tests {
                 ("claude-opus-6".to_string(), ClaudeLine::Opus),
                 ("claude-opus-5-5".to_string(), ClaudeLine::Opus),
             ]),
+            ..Default::default()
         };
         assert_eq!(
             pinned_older_notice_with("claude-sonnet-5", &lines).as_deref(),

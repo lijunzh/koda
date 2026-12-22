@@ -547,9 +547,9 @@ pub trait LlmProvider: Send + Sync {
     }
 
     /// A [`WebSearcher`] that searches with this provider's own search tool
-    /// for `model`, as Claude Code's `WebSearch` does with Anthropic's.
-    /// `None` when the provider or the model has none.
-    fn web_searcher(&self, _model: &str) -> Option<std::sync::Arc<dyn WebSearcher>> {
+    /// on `settings`' model and at its effort, as Claude Code's `WebSearch`
+    /// does with Anthropic's. `None` when the provider or the model has none.
+    fn web_searcher(&self, _settings: &ModelSettings) -> Option<std::sync::Arc<dyn WebSearcher>> {
         None
     }
 }

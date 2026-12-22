@@ -1345,6 +1345,8 @@ impl SessionTask {
         };
         let effort_changed = params.effort.is_some();
         if let Some(effort) = params.effort {
+            // Again: a new model's levels may only be known now.
+            crate::settings::check_update(&next, None, Some(&effort))?;
             next.model_settings.reasoning_effort = Some(effort);
         }
         let id = self.session.id.clone();

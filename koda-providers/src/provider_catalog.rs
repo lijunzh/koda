@@ -93,7 +93,7 @@ impl ProviderType {
             Self::Anthropic => ProviderMeta {
                 name: "anthropic",
                 url: "https://api.anthropic.com",
-                model: "claude-sonnet-5-5",
+                model: "claude-sonnet-5-6",
                 env_key: "ANTHROPIC_API_KEY",
                 api_key: true,
             },
