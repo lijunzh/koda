@@ -299,8 +299,12 @@ pub(crate) async fn list_models(
     match listed {
         Ok(Ok(models)) => {
             for model in models {
-                if !data.iter().any(|m| m.id == model.id) {
-                    data.push(Model::named(model.id));
+                match data.iter_mut().find(|m| m.id == model.id) {
+                    Some(known) => known.display_name = model.display_name,
+                    None => data.push(Model {
+                        display_name: model.display_name,
+                        ..Model::named(model.id)
+                    }),
                 }
             }
         }
@@ -317,7 +321,6 @@ pub(crate) async fn list_models(
     for model in &mut data {
         if ptype == ProviderType::Anthropic {
             set_efforts(model);
-            model.display_name = model_alias::display_name(&model.id).map(str::to_string);
         }
     }
     if let Some(model) = data

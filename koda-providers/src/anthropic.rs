@@ -582,8 +582,8 @@ impl AnthropicProvider {
         Ok(latest_by_line(&page.data))
     }
 
-    /// [`Self::latest_claude_ids`], with the line, the effort levels and the
-    /// name of every model listed.
+    /// [`Self::latest_claude_ids`], with the line and the effort levels of
+    /// every model listed.
     pub async fn claude_lines(&self) -> Result<crate::model_alias::ClaudeLines> {
         let page = self.fetch_models().await?;
         Ok(crate::model_alias::ClaudeLines {
@@ -593,11 +593,6 @@ impl AnthropicProvider {
                 .data
                 .iter()
                 .filter_map(|entry| Some((entry.id.clone(), entry.effort_levels()?)))
-                .collect(),
-            names: page
-                .data
-                .iter()
-                .filter_map(|entry| Some((entry.id.clone(), entry.display_name.clone()?)))
                 .collect(),
         })
     }
@@ -1116,12 +1111,17 @@ impl LlmProvider for AnthropicProvider {
     /// lists: Koda is built for the latest models. An older one can still be
     /// typed, and gets a warning on its first turn.
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let newest = latest_by_line(&self.fetch_models().await?.data);
+        let listed = self.fetch_models().await?.data;
+        let newest = latest_by_line(&listed);
         Ok(ClaudeLine::ALL
             .iter()
             .filter_map(|line| newest.get(line))
             .map(|id| ModelInfo {
                 id: id.clone(),
+                display_name: listed
+                    .iter()
+                    .find(|entry| entry.id == *id)
+                    .and_then(|entry| entry.display_name.clone()),
                 owned_by: Some("anthropic".to_string()),
             })
             .collect())
@@ -2801,7 +2801,6 @@ mod tests {
             );
             assert_eq!(lines.line_of["claude-sonnet-5-5"], ClaudeLine::Sonnet);
             assert!(!lines.line_of.contains_key("claude-3-7-sonnet-20250219"));
-            assert_eq!(lines.names["claude-opus-5-5"], "Claude Opus 5.5");
             // The one entry that gives its effort levels.
             assert_eq!(
                 lines.efforts,

@@ -6035,7 +6035,7 @@
       "type": "object"
     },
     "StateReadResponse": {
-      "description": "The model, provider, context window, mode and sandbox a new session\nstarts with.",
+      "description": "The model, provider, effort, context window, mode and sandbox a new\nsession starts with.",
       "properties": {
         "baseUrl": {
           "description": "The address requests go to.",
@@ -6046,6 +6046,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "effort": {
+          "description": "The reasoning effort chosen for new sessions; absent when none is, so\neach model runs at its own default.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "mode": {
           "$ref": "#/$defs/TrustMode",

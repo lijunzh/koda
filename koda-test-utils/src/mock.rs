@@ -391,6 +391,7 @@ impl LlmProvider for MockProvider {
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![ModelInfo {
             id: "mock-model".to_string(),
+            display_name: None,
             owned_by: Some("test".to_string()),
         }])
     }

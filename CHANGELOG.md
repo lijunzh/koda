@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The app's new-session screen shows the effort you saved.** It showed the model's default while the session ran at the saved one, and picking that default did nothing. `state/read` now gives the saved `effort`.
 - **Web search works on every current Claude model.** Koda forced the search and turned thinking off, and by Anthropic's docs the newest Sonnet, Opus and Fable refuse both; only Haiku 5.5 took it. The request is now what Claude Code sends: the search isn't forced, and the model thinks at the session's effort. When the model answers without searching, or is cut off before any results, the result says so instead of passing its words off as results.
 - **An effort you choose reaches a Claude model this Koda doesn't know yet.** `--effort` and `model_reasoning_effort` were dropped without a word on a model newer than Koda, and the app offered no levels for it. It is now sent, and the levels come from Anthropic's Models API; Koda's own list is for when it doesn't answer. `--effort` on a Claude model the API lists as taking none, such as Haiku 4.5, is refused instead of dropped.
 - **With `goal_judge = "evaluator"`, a goal is judged only once its background work is done and the model has been told,** as Claude Code waits for background work. A goal could be judged while a background agent still worked on it, or in the moment before a finished command's exit was told, and so be marked complete or not met too early. A background command still running already held it.

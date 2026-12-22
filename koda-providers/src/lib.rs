@@ -240,6 +240,9 @@ pub struct ToolDefinition {
 pub struct ModelInfo {
     /// Model identifier (e.g. `"claude-sonnet-5-5"`).
     pub id: String,
+    /// Its name for people, such as "Claude Opus 5.6", if the provider gives
+    /// one.
+    pub display_name: Option<String>,
     /// Provider/organization that owns the model.
     #[allow(dead_code)]
     pub owned_by: Option<String>,

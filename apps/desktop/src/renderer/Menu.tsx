@@ -16,7 +16,7 @@ export type Entry =
       tag?: { text: string; warn?: boolean };
       /** A line under the label. */
       description?: string;
-      /** A key that picks it while the menu is open, shown at the right unless it is checked. */
+      /** A key that picks it while the menu is open, shown at the right; a choice that is checked shows its check there instead. */
       hint?: string;
       checked?: boolean;
       /** A setting turned on or off (a checkbox), rather than one choice of several. */
@@ -123,7 +123,8 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
             <span className="menu-label">
               {entry.label}
               {entry.detail && <span className="meta"> {entry.detail}</span>}
-              {entry.tag && <span className={entry.tag.warn ? 'menu-tag warn' : 'menu-tag'}>{entry.tag.text}</span>}
+              {/* The space keeps the two apart for a screen reader. */}
+              {entry.tag && <> <span className={entry.tag.warn ? 'menu-tag warn' : 'menu-tag'}>{entry.tag.text}</span></>}
               {entry.description && <span className="menu-description">{entry.description}</span>}
             </span>
             {entry.checked && (
@@ -131,7 +132,7 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
                 ✓
               </span>
             )}
-            {entry.hint && !entry.checked && <span className="menu-hint">{entry.hint}</span>}
+            {entry.hint && (entry.toggle || !entry.checked) && <span className="menu-hint">{entry.hint}</span>}
           </button>
         );
       })}

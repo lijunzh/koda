@@ -76,8 +76,6 @@ pub struct ClaudeLines {
     /// [`LEVELS`](crate::model_effort::LEVELS) order: empty for one that
     /// takes none. A model the API doesn't say it for isn't here.
     pub efforts: HashMap<String, Vec<&'static str>>,
-    /// Every listed model's name for people, such as "Claude Opus 5.6".
-    pub names: HashMap<String, String>,
 }
 
 impl From<ClaudeLineIds> for ClaudeLines {
@@ -249,12 +247,6 @@ static LIVE: LiveClaudeIds = LiveClaudeIds::new();
 /// The Models API's whole answer, if it has given one this run.
 pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
     LIVE.lines()
-}
-
-/// The Claude model `id`'s name for people, such as "Claude Opus 5.6", if
-/// the Models API has given it this run.
-pub fn display_name(id: &str) -> Option<&'static str> {
-    live_lines()?.names.get(id).map(String::as_str)
 }
 
 /// Cap on the one `/v1/models` request per process. The provider's own

@@ -2602,6 +2602,39 @@ async fn models_and_providers_are_listed() {
         "the provider's default: {claude:?}"
     );
 
+    // Anthropic's list names its models: the alias's entry by its id, and one
+    // Koda doesn't know as an entry of its own.
+    let anthropic = model(vec![]).await;
+    anthropic
+        .mount_fn("GET", r".*/v1/models$", |_| {
+            ResponseTemplate::new(200).set_body_json(json!({"data": [
+                {"id": "claude-opus-5-6", "display_name": "Claude Opus 5.6", "line": "opus", "created_at": "2026-12-01T00:00:00Z"},
+                {"id": "claude-haiku-9", "display_name": "Claude Haiku 9", "line": "haiku", "created_at": "2027-06-01T00:00:00Z"},
+            ]}))
+        })
+        .await;
+    let named = koda
+        .client
+        .request::<methods::ModelList>(ModelListParams {
+            model_provider: Some("anthropic".into()),
+            base_url: Some(anthropic.url().trim_end_matches("/v1").into()),
+        })
+        .await
+        .unwrap();
+    let entry = |id: &str| named.data.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(
+        entry("claude-opus-5-6").alias.as_deref(),
+        Some("claude-opus")
+    );
+    assert_eq!(
+        entry("claude-opus-5-6").display_name.as_deref(),
+        Some("Claude Opus 5.6")
+    );
+    assert_eq!(
+        entry("claude-haiku-9").display_name.as_deref(),
+        Some("Claude Haiku 9")
+    );
+
     let providers = koda
         .client
         .request::<methods::ModelProviderList>(ModelProviderListParams {})
@@ -2695,6 +2728,21 @@ async fn a_new_session_starts_from_the_saved_choice() {
 
     let plain = koda.new_session(SessionStartParams::default()).await;
     assert_eq!(plain.model.as_deref(), Some("saved-model"));
+
+    // `state/read` says which effort a new session gets: none until one is
+    // saved, and then that one.
+    let effort = || async {
+        koda.client
+            .request::<methods::StateRead>(koda_client::protocol::state::StateReadParams {})
+            .await
+            .unwrap()
+            .effort
+    };
+    assert_eq!(effort().await, None);
+    koda.write_config(&[("model_reasoning_effort", json!("high"))])
+        .await
+        .unwrap();
+    assert_eq!(effort().await.as_deref(), Some("high"));
 
     // A named model keeps the saved provider and endpoint.
     let named = koda
