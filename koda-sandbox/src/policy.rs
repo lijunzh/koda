@@ -252,8 +252,7 @@ pub struct SandboxPolicy {
 
 impl SandboxPolicy {
     /// Phase 0 sentinel: the policy used by [`crate::current_runtime`]'s
-    /// transform when called via the legacy `koda-core::sandbox::build()`
-    /// shim. All fields empty/default — runtime falls back to the
+    /// transform when called via the `koda-core::sandbox` shim. All fields empty/default — runtime falls back to the
     /// hardcoded defaults in [`crate::defaults`], which preserves the
     /// pre-#934 Strict-mode behavior byte-for-byte.
     ///

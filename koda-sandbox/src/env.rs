@@ -53,10 +53,10 @@
 //! - `MY_VAR=foo cargo build` → argv\[0\] = `MY_VAR=foo` (no extras → cargo
 //!   may fail to find its cache; but `MY_VAR` reaches the inner `cargo`
 //!   because the *shell* sets it inline, so the user's intent survives).
-//! - `(cd sub && cargo build)` → argv\[0\] = `(cd` (no extras → subshell
-//!   parens are rare enough to accept the failure).
+//! - `cd sub && cargo build` → argv\[0\] = `cd` (no extras: only the first
+//!   program of a chain counts, in a subshell's parens too).
 //!
-//! Both edge cases fail *closed* (no extras forwarded), which is the
+//! These cases fail *closed* (no extras forwarded), which is the
 //! correct security posture. Users can work around by setting vars
 //! inline (`CARGO_HOME=/path cargo build`) or by adding their own
 //! allowlist entries in a future config knob (#1229, follow-up).
@@ -208,9 +208,10 @@ fn parse_argv0(raw_command: &str) -> &str {
 /// Scrub `cmd`'s env down to the allowlist. Call this on every
 /// sandbox-bound `Command` before spawning.
 ///
-/// `raw_command` is the *user-supplied* shell command (the inner
-/// command, not the `sh -c` wrapper) — used to look up per-tool
-/// extras via [`tool_extras_for`].
+/// `raw_command` is the inner shell command (not the `sh -c` wrapper) —
+/// used to look up per-tool extras via [`tool_extras_for`]. Where it starts
+/// with shell code of the caller's own, no extras are found, and the caller
+/// adds them with [`add_tool_extras`].
 pub fn scrub(cmd: &mut Command, raw_command: &str) {
     cmd.env_clear();
     apply_allowlist(raw_command, |name, value| {

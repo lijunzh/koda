@@ -62,11 +62,17 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
     std::fs::read_to_string(project.path().join("env.txt")).unwrap()
 }
 
-/// Each program gets its own variables, not another's, and no key.
+/// Each program gets its own variables, not another's, and no key; in the
+/// sandbox it gets the session's proxy too.
 #[track_caller]
 fn assert_env(args: &serde_json::Value) {
     for program in ["cargo", "git", "python3"] {
         let seen = env_of(program, args);
+        assert_eq!(
+            seen.contains("HTTPS_PROXY=http://127.0.0.1:"),
+            args["outside_sandbox"] != true,
+            "the proxy in `{program}` run with {args}:\n{seen}"
+        );
         for (owner, name, value) in TOOL_VARS {
             assert_eq!(
                 seen.lines().any(|line| line == format!("{name}={value}")),
@@ -116,6 +122,12 @@ async fn case() {
     let project = PathBuf::from(var("CASE_PROJECT")).canonicalize().unwrap();
     let registry = koda_core::tools::ToolRegistry::new(project.clone(), 100_000);
     registry.set_shell_search(true);
+    // As in a session. On Linux it is what takes a command through stage 2.
+    let proxy = koda_sandbox::proxy::BuiltInProxy::new(Default::default())
+        .spawn()
+        .await
+        .unwrap();
+    registry.set_proxy_port(Some(proxy.port));
     let mut args: serde_json::Value = serde_json::from_str(&var("CASE_ARGS")).unwrap();
     // The program needn't be installed: only its name counts.
     args["command"] = json!(format!(

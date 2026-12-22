@@ -1539,7 +1539,7 @@ mod tests {
         PathBuf::from("/home/user/project")
     }
 
-    // ── Phase 3b: proxy port wiring (Bash → sandbox::build) ──────────
+    // ── Phase 3b: proxy port wiring (Bash → sandbox) ─────────────────
 
     #[test]
     fn proxy_port_defaults_to_none() {
@@ -1556,7 +1556,7 @@ mod tests {
         assert_eq!(registry.proxy_port(), Some(31415));
     }
 
-    // ── Phase 3d.2: SOCKS5 port wiring (Bash → sandbox::build) ───────
+    // ── Phase 3d.2: SOCKS5 port wiring (Bash → sandbox) ──────────────
 
     #[test]
     fn socks5_port_defaults_to_none() {

@@ -737,7 +737,7 @@ mod tests {
     /// Phase 3c.1 gap documentation: bwrap accepts `proxy_port = Some`
     /// and produces a working command (no error), even though it can't
     /// kernel-enforce the port restriction. The env-var bouquet from
-    /// `koda-core::sandbox::build` does the actual filtering for
+    /// `koda-core::sandbox::build_with_loopback` does the actual filtering for
     /// well-behaved clients on Linux. Verifies the warn-once doesn't
     /// turn into a panic.
     #[cfg(target_os = "linux")]
