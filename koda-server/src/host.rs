@@ -2744,9 +2744,13 @@ impl Host {
         // read now, as a session start reads it (`with_saved`), so a model
         // a client saved as the default since Koda started shows.
         let host_provider = config.provider_type.to_string();
-        let saved = crate::config_file::load(&self.context.config_file)
-            .map(|loaded| crate::config_file::values(&loaded))
-            .ok();
+        let loaded = crate::config_file::load(&self.context.config_file).ok();
+        let saved = loaded.as_ref().map(crate::config_file::values);
+        // Its effort too, by the rule a session start follows.
+        let mut started = config.clone();
+        if let Some(loaded) = &loaded {
+            crate::config_file::apply_settings(&mut started, loaded);
+        }
         let (model_provider, model) = match saved.as_ref().and_then(|s| s.model_provider.clone()) {
             Some(provider) if provider == host_provider => (
                 provider,
@@ -2764,6 +2768,7 @@ impl Host {
         Ok(StateReadResponse {
             model,
             model_provider,
+            effort: started.model_settings.reasoning_effort,
             base_url: config.base_url.clone(),
             context_window: config.max_context_tokens as u64,
             mode: self.new_session_mode(),

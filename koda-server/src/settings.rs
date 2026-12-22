@@ -299,8 +299,12 @@ pub(crate) async fn list_models(
     match listed {
         Ok(Ok(models)) => {
             for model in models {
-                if !data.iter().any(|m| m.id == model.id) {
-                    data.push(Model::named(model.id));
+                match data.iter_mut().find(|m| m.id == model.id) {
+                    Some(known) => known.display_name = model.display_name,
+                    None => data.push(Model {
+                        display_name: model.display_name,
+                        ..Model::named(model.id)
+                    }),
                 }
             }
         }

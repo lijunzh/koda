@@ -1402,6 +1402,24 @@ textarea {
   color: var(--muted);
   font-size: 12px;
 }
+.menu-note {
+  color: var(--muted);
+  font-size: 12px;
+  width: 260px;
+  padding: 6px 10px;
+}
+.menu-tag {
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--hover);
+}
+.menu-tag.warn {
+  color: var(--problem);
+  background: color-mix(in srgb, var(--problem) 12%, transparent);
+}
 .menu-hint {
   color: var(--muted);
   font-size: 12px;

@@ -793,6 +793,7 @@ impl LlmProvider for OpenAiCompatProvider {
             .into_iter()
             .map(|m| ModelInfo {
                 id: m.id,
+                display_name: None,
                 owned_by: m.owned_by,
             })
             .collect())

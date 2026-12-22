@@ -154,7 +154,10 @@ Under the box are the session's model and mode:
 
 - **The model**, with its effort beside it, opens a menu: the provider's
   models (a number key picks one), **Effort**, and **More models** for the
-  other providers you can use. A session keeps the provider it started
+  other providers you can use. The newest Claude models go by name
+  ("Opus 5.6"), as Anthropic's API gives it; picking one still follows its line's newest,
+  as its [alias](providers.md#model-aliases) does. **Recommended** marks the
+  effort Koda uses when you choose none. A session keeps the provider it started
   with, so picking another provider's model opens a new session on it, in
   the same folder. Cmd+Shift+I opens the menu.
 - **The mode**: Auto makes edits and runs sandboxed commands without asking

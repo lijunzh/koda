@@ -487,6 +487,8 @@ struct ModelsListResponse {
 #[derive(Deserialize, Debug, Clone)]
 struct ModelsListEntry {
     id: String,
+    #[serde(default)]
+    display_name: Option<String>,
     /// RFC 3339 release time; the API may use the epoch when unknown.
     #[serde(default)]
     created_at: Option<String>,
@@ -1109,12 +1111,17 @@ impl LlmProvider for AnthropicProvider {
     /// lists: Koda is built for the latest models. An older one can still be
     /// typed, and gets a warning on its first turn.
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let newest = latest_by_line(&self.fetch_models().await?.data);
+        let listed = self.fetch_models().await?.data;
+        let newest = latest_by_line(&listed);
         Ok(ClaudeLine::ALL
             .iter()
             .filter_map(|line| newest.get(line))
             .map(|id| ModelInfo {
                 id: id.clone(),
+                display_name: listed
+                    .iter()
+                    .find(|entry| entry.id == *id)
+                    .and_then(|entry| entry.display_name.clone()),
                 owned_by: Some("anthropic".to_string()),
             })
             .collect())
@@ -2525,6 +2532,7 @@ mod tests {
     fn entry(id: &str, line: Option<&str>, created_at: Option<&str>) -> ModelsListEntry {
         ModelsListEntry {
             id: id.to_string(),
+            display_name: None,
             created_at: created_at.map(str::to_string),
             line: line.map(str::to_string),
             lifecycle: Some("active".to_string()),

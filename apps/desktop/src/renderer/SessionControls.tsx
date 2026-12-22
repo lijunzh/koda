@@ -11,6 +11,7 @@ import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen
 import { call } from './bridge';
 import type { ControlsState } from './controls';
 import { type Entry, MenuButton } from './Menu';
+import { effortName, modelName } from './models';
 
 export type Mode = 'auto' | 'plan';
 
@@ -80,8 +81,8 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     (m, i): Entry => ({
       type: 'item',
       id: m.alias ?? m.id,
-      label: m.alias ?? m.id,
-      detail: m.alias ? m.id : undefined,
+      label: modelName(m),
+      detail: m.alias && !m.displayName ? m.id : undefined,
       hint: i < 9 ? String(i + 1) : undefined,
       checked: m === current || (!current && m.id === model),
       onPick: () => m !== current && onModel(m.alias ?? m.id),
@@ -93,10 +94,25 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
       type: 'submenu',
       id: 'effort',
       label: 'Effort',
-      detail: shownEffort ?? undefined,
-      entries: efforts.map(
-        (e): Entry => ({ type: 'item', id: e, label: e, checked: e === shownEffort, onPick: () => e !== shownEffort && onEffort(e) }),
-      ),
+      detail: shownEffort ? effortName(shownEffort) : undefined,
+      entries: [
+        { type: 'note', text: 'Higher effort means more thorough responses, but takes longer and uses more tokens.' },
+        ...efforts.map(
+          (e): Entry => ({
+            type: 'item',
+            id: e,
+            label: effortName(e),
+            tag:
+              e === current?.defaultReasoningEffort
+                ? { text: 'Recommended' }
+                : e === 'max'
+                  ? { text: 'Uses the most tokens', warn: true }
+                  : undefined,
+            checked: e === shownEffort,
+            onPick: () => e !== shownEffort && onEffort(e),
+          }),
+        ),
+      ],
     });
   }
   entries.push({ type: 'separator' });
@@ -117,8 +133,8 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
             (m): Entry => ({
               type: 'item',
               id: `${l.p.id}/${m.alias ?? m.id}`,
-              label: m.alias ?? m.id,
-              detail: m.alias ? m.id : undefined,
+              label: modelName(m),
+              detail: m.alias && !m.displayName ? m.id : undefined,
               onPick: () => onOther(l.p.id, m.alias ?? m.id),
             }),
           ),
@@ -127,8 +143,8 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
   });
   return (
     <MenuButton label="Model" entries={entries} up right hotkey="i">
-      {alias ?? current?.alias ?? model}
-      {shownEffort && <span className="meta"> {shownEffort}</span>}
+      {current?.displayName ? modelName(current) : (alias ?? current?.alias ?? model)}
+      {shownEffort && <span className="meta"> {effortName(shownEffort)}</span>}
     </MenuButton>
   );
 }

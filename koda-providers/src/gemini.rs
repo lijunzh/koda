@@ -571,6 +571,7 @@ impl LlmProvider for GeminiProvider {
                 let id = m.name.strip_prefix("models/").unwrap_or(&m.name);
                 ModelInfo {
                     id: id.to_string(),
+                    display_name: None,
                     owned_by: Some("google".to_string()),
                 }
             })

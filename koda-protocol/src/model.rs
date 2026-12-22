@@ -36,6 +36,10 @@ pub struct Model {
     /// line. A pick by alias should be made by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// Its name for people, such as "Claude Opus 5.6", as Codex's
+    /// `displayName`; absent when the provider gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// The reasoning efforts it takes (`low` … `max`), as Codex's
     /// `supportedReasoningEfforts`; empty where Koda knows of none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -56,6 +60,7 @@ impl Model {
         Self {
             id: id.into(),
             alias: None,
+            display_name: None,
             supported_reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
             is_default: false,

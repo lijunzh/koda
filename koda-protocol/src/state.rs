@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct StateReadParams {}
 
-/// The model, provider, context window, mode and sandbox a new session
-/// starts with.
+/// The model, provider, effort, context window, mode and sandbox a new
+/// session starts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StateReadResponse {
@@ -22,6 +22,10 @@ pub struct StateReadResponse {
     /// The provider, such as `lm-studio` or `anthropic`. Codex's
     /// `modelProvider`.
     pub model_provider: String,
+    /// The reasoning effort chosen for new sessions; absent when none is, so
+    /// each model runs at its own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The address requests go to.
     pub base_url: String,
     /// The context window in tokens.

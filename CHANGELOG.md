@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **The app's new-session screen shows the effort you saved.** It showed the model's default while the session ran at the saved one, and picking that default did nothing. `state/read` now gives the saved `effort`.
 - **Web search works on every current Claude model.** Koda forced the search and turned thinking off, and by Anthropic's docs the newest Sonnet, Opus and Fable refuse both; only Haiku 5.5 took it. The request is now what Claude Code sends: the search isn't forced, and the model thinks at the session's effort. When the model answers without searching, or is cut off before any results, the result says so instead of passing its words off as results.
 - **An effort you choose reaches a Claude model this Koda doesn't know yet.** `--effort` and `model_reasoning_effort` were dropped without a word on a model newer than Koda, and the app offered no levels for it. It is now sent, and the levels come from Anthropic's Models API; Koda's own list is for when it doesn't answer. `--effort` on a Claude model the API lists as taking none, such as Haiku 4.5, is refused instead of dropped.
 - **With `goal_judge = "evaluator"`, a goal is judged only once its background work is done and the model has been told,** as Claude Code waits for background work. A goal could be judged while a background agent still worked on it, or in the moment before a finished command's exit was told, and so be marked complete or not met too early. A background command still running already held it.
@@ -26,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Claude Sonnet 5.6 and Opus 5.6:** both run at `medium` effort unless you choose another, as in Claude Code, and take a turn's token budget. `claude-sonnet` and `claude-opus` name them when Anthropic can't be asked for the newest.
 - **`koda serve --install` keeps the background server running on macOS, and `--uninstall` undoes it.** launchd starts it when you log in, and again after a crash or an update, with the `PATH` of the shell you installed it from. A server already running goes on, and the service takes over once it stops. See [Always on](docs/src/background-server.md#always-on).
 - **`koda serve --managed` runs the background server under launchd, or another service manager, that keeps it running.** It never stops for being idle. It exits with 0 when it is stopped and with 75 when it made way for a newer Koda, so the service manager starts it again after an update or a crash and not after `koda serve --stop`. Where a LaunchAgent named `io.github.lijunzh.koda.serve` runs the server, `koda` and the desktop app have launchd start it rather than start one of their own. Before, the first `koda` after an update replaced a server you kept running yourself with one that stopped after ten idle minutes. Over the protocol, `serve/stop` with `forUpdate` answers `restarts: true` when the server comes back by itself.
+
+### Changed
+
+- **The app's model menu names models and efforts as Claude Code's does:** "Opus 5.6" instead of `claude-opus`, and Low, Medium, High, Extra and Max, with the default marked Recommended and a warning on Max. Picking "Opus 5.6" still means `claude-opus`, so you move to the next Opus as before. Over the protocol, `model/list` gives each Claude model's `displayName`, as Codex's does.
 
 ## [0.9.4] - 2026-12-21
 
