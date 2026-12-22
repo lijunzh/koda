@@ -412,8 +412,8 @@ impl McpClient {
             cmd.current_dir(cwd);
         }
         // It runs as long as the session, so if it kept a pipe of another
-        // command's, whoever reads that pipe would wait as long. Codex starts
-        // its servers this way too.
+        // command's, whoever reads that pipe would wait as long. Codex's
+        // servers get no other files either.
         koda_sandbox::descriptors::stdio_only(&mut cmd);
 
         let transport =

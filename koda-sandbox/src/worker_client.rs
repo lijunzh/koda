@@ -266,6 +266,7 @@ impl WorkerClient {
         if let Some(env) = extra_env {
             cmd.envs(env);
         }
+        crate::descriptors::stdio_only(&mut cmd);
 
         let mut child = cmd
             .spawn()

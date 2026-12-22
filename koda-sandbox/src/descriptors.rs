@@ -10,16 +10,17 @@
 //! the session hung on it.
 //!
 //! So a command that may run for long starts through [`stdio_only`], as
-//! Codex starts its MCP servers and the model's commands
-//! (`DescriptorPolicy::Explicit`). Where it can, Codex has macOS do this
-//! with a flag of `posix_spawn`, which Rust's `Command` can't set. This is
-//! its other way: in the child, before the program runs.
+//! Codex's MCP servers and commands get only the files they are given
+//! (`DescriptorPolicy::Explicit`). Two don't: `koda serve`, which a client
+//! starts in the background, and the model server `koda-oss` starts. The
+//! process that starts them runs its commands one after another then.
 //!
-//! That way has a pipe of its own, on which the child says that the program
-//! couldn't be started, and it is made in two steps too. A command started
-//! as before, such as `git`, can keep one of these pipes, and then holds up
-//! that start, or that pipe's reader, until it ends. Only commands that soon
-//! end may start so.
+//! The price: started this way, the child reports on a pipe whether its
+//! program could be started, and the start waits for that, unable to time
+//! out. That pipe is made in two steps too, so a command started without
+//! [`stdio_only`] can keep it, and the start then takes until that command
+//! ends. So only commands that soon end, such as Koda's own `git`, start
+//! without it.
 
 use tokio::process::Command;
 

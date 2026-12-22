@@ -84,6 +84,7 @@ impl ExternalProxy {
         }
         // Detach stdin so the proxy can't read from our terminal.
         cmd.stdin(std::process::Stdio::null());
+        crate::descriptors::stdio_only(&mut cmd);
 
         let child = cmd
             .spawn()
