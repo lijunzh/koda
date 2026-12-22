@@ -108,6 +108,18 @@ export async function holdRequests(app: ElectronApplication, method: string): Pr
   };
 }
 
+/** Answer the app's `method` requests with `result` from now on; they don't reach the server. */
+export async function answerRequests(app: ElectronApplication, method: string, result: unknown): Promise<void> {
+  await app.evaluate(
+    (_electron, { method: answered, result }) => {
+      const conn = (globalThis as unknown as HoldGlobals).kodaTestConnection;
+      const real = conn.request.bind(conn);
+      conn.request = (method, params) => (method === answered ? Promise.resolve(result) : real(method, params));
+    },
+    { method, result },
+  );
+}
+
 /** Quit the app; if it hasn't gone within 10 seconds, kill it, so a hang costs one test, not the run. */
 export async function closeApp({ app }: OpenApp): Promise<void> {
   let timer: NodeJS.Timeout | undefined;

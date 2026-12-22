@@ -3416,6 +3416,13 @@
             "null"
           ]
         },
+        "displayName": {
+          "description": "Its name for people, such as \"Claude Opus 5.6\", as Codex's\n`displayName`; absent when the provider gives none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "description": "The id to send, or `auto-detect` for `local`, whose model the server\nnames.",
           "type": "string"

@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`koda serve --install` keeps the background server running on macOS, and `--uninstall` undoes it.** launchd starts it when you log in, and again after a crash or an update, with the `PATH` of the shell you installed it from. A server already running goes on, and the service takes over once it stops. See [Always on](docs/src/background-server.md#always-on).
 - **`koda serve --managed` runs the background server under launchd, or another service manager, that keeps it running.** It never stops for being idle. It exits with 0 when it is stopped and with 75 when it made way for a newer Koda, so the service manager starts it again after an update or a crash and not after `koda serve --stop`. Where a LaunchAgent named `io.github.lijunzh.koda.serve` runs the server, `koda` and the desktop app have launchd start it rather than start one of their own. Before, the first `koda` after an update replaced a server you kept running yourself with one that stopped after ten idle minutes. Over the protocol, `serve/stop` with `forUpdate` answers `restarts: true` when the server comes back by itself.
 
+### Changed
+
+- **The app's model menu names models and efforts as Claude Code's does:** "Opus 5.6" instead of `claude-opus`, and Low, Medium, High, Extra and Max, with the default marked Recommended and a warning on Max. Picking "Opus 5.6" still means `claude-opus`, so you move to the next Opus as before. Over the protocol, `model/list` gives each Claude model's `displayName`, as Codex's does.
+
 ## [0.9.4] - 2026-12-21
 
 ### Added

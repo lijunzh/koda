@@ -317,6 +317,7 @@ pub(crate) async fn list_models(
     for model in &mut data {
         if ptype == ProviderType::Anthropic {
             set_efforts(model);
+            model.display_name = model_alias::display_name(&model.id).map(str::to_string);
         }
     }
     if let Some(model) = data

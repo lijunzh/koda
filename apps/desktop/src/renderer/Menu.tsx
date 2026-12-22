@@ -12,9 +12,11 @@ export type Entry =
       label: string;
       /** A second, quieter part of the label. */
       detail?: string;
+      /** A small tag after the label, such as "Recommended"; `warn` for one to be careful with. */
+      tag?: { text: string; warn?: boolean };
       /** A line under the label. */
       description?: string;
-      /** A key that picks it while the menu is open, shown at the right. */
+      /** A key that picks it while the menu is open, shown at the right unless it is checked. */
       hint?: string;
       checked?: boolean;
       /** A setting turned on or off (a checkbox), rather than one choice of several. */
@@ -27,6 +29,8 @@ export type Entry =
     }
   | { type: 'submenu'; id: string; label: string; detail?: string; entries: Entry[] | (() => Promise<Entry[]>) }
   | { type: 'heading'; label: string }
+  /** A line or two about the entries under it. */
+  | { type: 'note'; text: string }
   | { type: 'separator' };
 
 interface ListProps {
@@ -62,6 +66,13 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
           return (
             <div key={i} className="menu-heading">
               {entry.label}
+            </div>
+          );
+        }
+        if (entry.type === 'note') {
+          return (
+            <div key={i} className="menu-note">
+              {entry.text}
             </div>
           );
         }
@@ -112,6 +123,7 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
             <span className="menu-label">
               {entry.label}
               {entry.detail && <span className="meta"> {entry.detail}</span>}
+              {entry.tag && <span className={entry.tag.warn ? 'menu-tag warn' : 'menu-tag'}>{entry.tag.text}</span>}
               {entry.description && <span className="menu-description">{entry.description}</span>}
             </span>
             {entry.checked && (
@@ -119,7 +131,7 @@ export function MenuList({ entries, label, className, style, close }: ListProps)
                 ✓
               </span>
             )}
-            {entry.hint && <span className="menu-hint">{entry.hint}</span>}
+            {entry.hint && !entry.checked && <span className="menu-hint">{entry.hint}</span>}
           </button>
         );
       })}

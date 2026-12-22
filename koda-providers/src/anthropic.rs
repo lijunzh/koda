@@ -487,6 +487,8 @@ struct ModelsListResponse {
 #[derive(Deserialize, Debug, Clone)]
 struct ModelsListEntry {
     id: String,
+    #[serde(default)]
+    display_name: Option<String>,
     /// RFC 3339 release time; the API may use the epoch when unknown.
     #[serde(default)]
     created_at: Option<String>,
@@ -580,8 +582,8 @@ impl AnthropicProvider {
         Ok(latest_by_line(&page.data))
     }
 
-    /// [`Self::latest_claude_ids`], with the line and the effort levels of
-    /// every model listed.
+    /// [`Self::latest_claude_ids`], with the line, the effort levels and the
+    /// name of every model listed.
     pub async fn claude_lines(&self) -> Result<crate::model_alias::ClaudeLines> {
         let page = self.fetch_models().await?;
         Ok(crate::model_alias::ClaudeLines {
@@ -591,6 +593,11 @@ impl AnthropicProvider {
                 .data
                 .iter()
                 .filter_map(|entry| Some((entry.id.clone(), entry.effort_levels()?)))
+                .collect(),
+            names: page
+                .data
+                .iter()
+                .filter_map(|entry| Some((entry.id.clone(), entry.display_name.clone()?)))
                 .collect(),
         })
     }
@@ -2525,6 +2532,7 @@ mod tests {
     fn entry(id: &str, line: Option<&str>, created_at: Option<&str>) -> ModelsListEntry {
         ModelsListEntry {
             id: id.to_string(),
+            display_name: None,
             created_at: created_at.map(str::to_string),
             line: line.map(str::to_string),
             lifecycle: Some("active".to_string()),
@@ -2793,6 +2801,7 @@ mod tests {
             );
             assert_eq!(lines.line_of["claude-sonnet-5-5"], ClaudeLine::Sonnet);
             assert!(!lines.line_of.contains_key("claude-3-7-sonnet-20250219"));
+            assert_eq!(lines.names["claude-opus-5-5"], "Claude Opus 5.5");
             // The one entry that gives its effort levels.
             assert_eq!(
                 lines.efforts,
