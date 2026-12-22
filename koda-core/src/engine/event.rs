@@ -96,7 +96,7 @@ pub enum EngineEvent {
         output: String,
         /// How the call ended.
         outcome: ToolOutcome,
-        /// The exit code of the command a `Bash` or `Cargo` call ran, once
+        /// The exit code of the command a `Bash` call ran, once
         /// it exited, as Codex's `commandExecution` item has its `exitCode`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
@@ -331,7 +331,7 @@ pub enum EngineEvent {
         tool_name: String,
         /// Human-readable description of the action.
         detail: String,
-        /// The command it would run, for a `Bash` or `Cargo` call.
+        /// The command it would run, for a `Bash` call.
         #[serde(default)]
         command: Option<crate::tools::ApprovalCommand>,
         /// Structured diff preview (rendered by the client).

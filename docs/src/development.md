@@ -54,7 +54,6 @@ koda/
 │   │       ├── agent.rs    # Sub-agent invocation tool
 │   │       ├── ask_user.rs # AskUser tool (explicit user clarification)
 │   │       ├── bg_process.rs # Background process registry + spawning
-│   │       ├── cargo.rs    # Cargo tool: structured compiler and test feedback
 │   │       ├── catalog.rs  # Read-only tool metadata catalog
 │   │       ├── file_tools.rs # Read, Write, Edit, List
 │   │       ├── fuzzy.rs    # Fuzzy old_str matching for Edit

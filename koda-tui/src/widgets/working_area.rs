@@ -238,7 +238,7 @@ pub(crate) fn call_label(tool: &str, arguments: &serde_json::Value) -> String {
         ("Glob", ToolCallKind::Glob { pattern, .. }) => format!("Finding {pattern}"),
         ("List", ToolCallKind::List { dir }) => format!("Listing {dir}"),
         ("WebFetch", ToolCallKind::WebFetch { url }) => format!("Fetching {}", host(url)),
-        ("Bash" | "Cargo", _) => "Running a command".to_string(),
+        ("Bash", _) => "Running a command".to_string(),
         ("WebSearch", _) => "Searching the web".to_string(),
         ("TodoWrite", _) => "Updating the plan".to_string(),
         ("AskUser", _) => "Waiting for your answer".to_string(),

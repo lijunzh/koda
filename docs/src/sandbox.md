@@ -387,7 +387,7 @@ refused for good; **Remove** makes commands ask about one again in sessions
 that start from then.
 
 The question belongs to the command that opened the connection when exactly
-one command (`Bash`, `Monitor` or `Cargo`, a sub-agent's included) is
+one command (`Bash` or `Monitor`, a sub-agent's included) is
 running. With none running (a server started in the background, say), it
 names no command, and is asked only while a turn runs. With several at once
 (a parallel batch), the host is refused without asking, since stopping one

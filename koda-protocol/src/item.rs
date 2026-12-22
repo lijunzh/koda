@@ -99,7 +99,7 @@ pub enum Item {
         /// What the model reads: the tool's output, or why it didn't run.
         /// Set on completion.
         output: Option<String>,
-        /// The exit code of the command a `Bash` or `Cargo` call ran, on
+        /// The exit code of the command a `Bash` call ran, on
         /// completion, as Codex's `commandExecution` item has its
         /// `exitCode`. Absent for other tools and for a command that never
         /// exited (it timed out, was stopped or went to the background).
@@ -445,7 +445,7 @@ pub struct ToolCallApprovalParams {
     /// The file changes it would make, as on its item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FileUpdateChange>,
-    /// The command a `Bash` or `Cargo` call would run, as Codex's command
+    /// The command a `Bash` call would run, as Codex's command
     /// approval's `command`. `detail` says the same in a line; this is for
     /// a client that lays the dialog out itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -638,7 +638,7 @@ impl ToolKind {
             }
             "Edit" | "Write" => Self::Edit,
             "Grep" | "Glob" | "RecallContext" | "SearchSessions" | "WebSearch" => Self::Search,
-            "Bash" | "Cargo" | "WriteStdin" | "Monitor" => Self::Execute,
+            "Bash" | "WriteStdin" | "Monitor" => Self::Execute,
             "TodoWrite" | "AskUser" | "WrapUp" => Self::Think,
             "WebFetch" => Self::Fetch,
             _ => Self::Other,

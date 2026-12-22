@@ -26,7 +26,7 @@ pub struct AgentApproval {
     pub tool_name: String,
     /// What the call would do, in a line.
     pub detail: String,
-    /// The command it would run, for a `Bash` or `Cargo` call.
+    /// The command it would run, for a `Bash` call.
     pub command: Option<crate::tools::ApprovalCommand>,
     /// The file changes it would make.
     pub preview: Option<crate::preview::DiffPreview>,

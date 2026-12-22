@@ -12,7 +12,6 @@
 //! | **Edit** | `file_tools` | LocalMutation | Find-and-replace in an existing file |
 //! | **List** | `file_tools` | ReadOnly | List files and directories |
 //! | **Bash** | `shell` | LocalMutation | Execute shell commands (with background mode) |
-//! | **Cargo** | `cargo` | LocalMutation | `cargo check`/`clippy`/`test`/`build` with parsed diagnostics |
 //! | **Grep** | `grep` | ReadOnly | Recursive text search (respects .gitignore) |
 //! | **Glob** | `glob_tool` | ReadOnly | Find files by glob pattern |
 //! | **WebFetch** | `web_fetch` | RemoteAction | Fetch URL content (HTML→text) |
@@ -51,8 +50,6 @@ pub mod agent;
 pub mod ask_user;
 pub mod bg_output;
 pub mod bg_process;
-/// `Cargo` tool: sandboxed cargo runs with parsed compiler and test output.
-pub mod cargo;
 /// Read-only tool metadata catalog (#1265 item 5, PR-1/N).
 /// Owns built-in definitions + the MCP manager slot. `ToolRegistry`
 /// composes one of these and delegates the read-only methods.
@@ -179,8 +176,8 @@ pub struct ToolResult {
     ///
     /// Set automatically by `ToolRegistry::execute()` — `Ok(…)` → `true`,
     /// `Err(…)` → `false`. Individual tools never set this directly;
-    /// they just return `Result<String>`. Bash and Cargo are the exception:
-    /// they return the output of a command that failed, with `false`.
+    /// they just return `Result<String>`. Bash is the exception: it
+    /// returns the output of a command that failed, with `false`.
     pub success: bool,
     /// Full untruncated output, stored separately in DB for later retrieval.
     ///
@@ -191,7 +188,7 @@ pub struct ToolResult {
     /// Images the tool returns, such as Read's for an image file: sent to
     /// the model with the result where the model takes images.
     pub images: Vec<crate::providers::ImageData>,
-    /// The exit code of the command a `Bash` or `Cargo` call ran, for the
+    /// The exit code of the command a `Bash` call ran, for the
     /// client's command card, as Codex's `commandExecution` item has its
     /// `exitCode`. `None` for other tools and for a command that never
     /// exited (it timed out, was stopped or went to the background).
@@ -886,48 +883,29 @@ impl ToolRegistry {
         // Every other tool ignores this. Top-level callers pass `None`.
         caller_spawner: Option<u32>,
     ) -> ToolResult {
-        let can_ask = sink_for_streaming.is_none_or(|(sink, _)| sink.can_ask());
-        self.execute_for(name, arguments, sink_for_streaming, caller_spawner, can_ask)
-            .await
-    }
-
-    /// [`Self::execute`] for the dispatcher, which knows whether anyone can
-    /// approve a call even when it streams nothing to the tool
-    /// ([`tool_trait::ToolExecCtx::can_ask`]).
-    pub async fn execute_for(
-        &self,
-        name: &str,
-        arguments: &str,
-        sink_for_streaming: Option<(&dyn crate::engine::EngineSink, &str)>,
-        caller_spawner: Option<u32>,
-        can_ask: bool,
-    ) -> ToolResult {
         self.execute_in(
             name,
             arguments,
             sink_for_streaming,
             caller_spawner,
-            can_ask,
             self.trust,
             CallApproval::default(),
         )
         .await
     }
 
-    /// [`Self::execute_for`] in the turn's `mode`, which a session a
+    /// [`Self::execute`] in the turn's `mode`, which a session a
     /// person answers can change between turns. A Plan turn on a registry
     /// built for another mode runs a command under Plan's sandbox policy
     /// ([`Self::policy_in`]), so the project is read-only
     /// in the kernel too, as in a headless Plan session. `approval` is what
     /// the person allowed this call beyond the mode ([`CallApproval`]).
-    #[allow(clippy::too_many_arguments)]
     pub async fn execute_in(
         &self,
         name: &str,
         arguments: &str,
         sink_for_streaming: Option<(&dyn crate::engine::EngineSink, &str)>,
         caller_spawner: Option<u32>,
-        can_ask: bool,
         mode: crate::trust::TrustMode,
         approval: CallApproval,
     ) -> ToolResult {
@@ -944,7 +922,6 @@ impl ToolRegistry {
         let call = CallParams {
             sink: sink_for_streaming,
             caller_spawner,
-            can_ask,
             mode,
             approval,
         };
@@ -1067,7 +1044,6 @@ impl ToolRegistry {
             caps: &self.caps,
             sink: call.sink,
             caller_spawner: call.caller_spawner,
-            can_ask: call.can_ask,
             bg_registry: &self.bg_registry,
             trust: &call.mode,
             sandbox_policy: policy,
@@ -1107,21 +1083,14 @@ impl ToolRegistry {
         // offline one can't reach the proxy.
         let sandboxed = match name {
             "Bash" => !shell::wants_outside_sandbox(args),
-            "Monitor" | "Cargo" => true,
+            "Monitor" => true,
             _ => false,
         };
         let running = (sandboxed && ctx.proxy_port.is_some() && !ctx.sandbox_policy.net.offline)
             .then(|| {
-                let command = match name {
-                    "Cargo" => describe_action(name, args),
-                    _ => args
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                };
+                let command = args.get("command").and_then(Value::as_str).unwrap_or("");
                 let call_id = ctx.sink.map_or("", |(_, id)| id);
-                self.network.register(call_id, &command)
+                self.network.register(call_id, command)
             });
         match &running {
             Some(running) => running
@@ -1272,7 +1241,6 @@ fn parse_arguments(arguments: &str) -> Result<Value, ToolResult> {
 struct CallParams<'a> {
     sink: Option<(&'a dyn crate::engine::EngineSink, &'a str)>,
     caller_spawner: Option<u32>,
-    can_ask: bool,
     mode: crate::trust::TrustMode,
     approval: CallApproval,
 }
@@ -2000,7 +1968,6 @@ mod tests {
                     &args,
                     None,
                     None,
-                    true,
                     crate::trust::TrustMode::Auto,
                     CallApproval {
                         confirmed,
@@ -2390,15 +2357,7 @@ mod tests {
             let registry = &registry;
             async move {
                 registry
-                    .execute_in(
-                        "Bash",
-                        &args,
-                        None,
-                        None,
-                        true,
-                        mode,
-                        CallApproval::default(),
-                    )
+                    .execute_in("Bash", &args, None, None, mode, CallApproval::default())
                     .await
             }
         };
@@ -2442,7 +2401,6 @@ mod tests {
                         &args,
                         None,
                         None,
-                        true,
                         crate::trust::TrustMode::Auto,
                         CallApproval::default(),
                     )
@@ -2517,7 +2475,6 @@ mod tests {
                 &args,
                 None,
                 None,
-                true,
                 crate::trust::TrustMode::Auto,
                 CallApproval::default(),
             )
@@ -2624,13 +2581,12 @@ mod tests {
 /// sandbox: the protocol's [`koda_protocol::item::OUTSIDE_SANDBOX_TAG`].
 pub use koda_protocol::item::OUTSIDE_SANDBOX_TAG;
 
-/// The command a `Bash` or `Cargo` approval is about, as fields a client
+/// The command a `Bash` approval is about, as fields a client
 /// can lay out, as Codex's command approval sends `command`, `cwd` and
 /// `reason`. The approval's `detail` says the same in a line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalCommand {
-    /// The command line: a `Bash` call's command, or the `cargo` command a
-    /// `Cargo` call runs.
+    /// The command line.
     pub command: String,
     /// The folder it runs in.
     pub cwd: std::path::PathBuf,
@@ -2669,7 +2625,6 @@ pub fn approval_command(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
         ),
-        "Cargo" => (cargo::describe(args), None, false, false),
         _ => return None,
     };
     let session_prefix = outside_sandbox
@@ -2715,7 +2670,6 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
                 cmd
             }
         }
-        "Cargo" => cargo::describe(args),
         "WriteStdin" => write_stdin::describe(args),
         "Monitor" => {
             let what = args
@@ -2796,17 +2750,6 @@ mod describe_action_tests {
     }
 
     #[test]
-    fn test_describe_cargo_shows_the_command_line() {
-        let desc = describe_action(
-            "Cargo",
-            &json!({"subcommand": "test", "package": "koda-core", "test_filter": "parse"}),
-        );
-        assert_eq!(desc, "cargo test -p koda-core parse");
-        // Malformed args still read as a cargo call, not "Execute: Cargo".
-        assert_eq!(describe_action("Cargo", &json!({})), "cargo ?");
-    }
-
-    #[test]
     fn an_approval_names_its_command_folder_and_reason_as_fields() {
         let cwd = std::path::Path::new("/work/app");
         let bash = approval_command(
@@ -2829,8 +2772,6 @@ mod describe_action_tests {
         assert_eq!(plain.reason, None);
         assert!(!plain.outside_sandbox);
         assert!(plain.background);
-        let cargo = approval_command("Cargo", &json!({"subcommand": "test"}), cwd).unwrap();
-        assert!(cargo.command.starts_with("cargo"), "{}", cargo.command);
         assert_eq!(approval_command("Write", &json!({"path": "a"}), cwd), None);
         assert_eq!(approval_command("Bash", &json!({}), cwd), None);
     }

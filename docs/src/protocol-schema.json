@@ -2300,7 +2300,7 @@
               "description": "What it does, as Koda classifies the call, the effect an approval\nnames, so a client can colour or group it. Absent in turns stored\nbefore Koda sent it."
             },
             "exitCode": {
-              "description": "The exit code of the command a `Bash` or `Cargo` call ran, on\ncompletion, as Codex's `commandExecution` item has its\n`exitCode`. Absent for other tools and for a command that never\nexited (it timed out, was stopped or went to the background).",
+              "description": "The exit code of the command a `Bash` call ran, on\ncompletion, as Codex's `commandExecution` item has its\n`exitCode`. Absent for other tools and for a command that never\nexited (it timed out, was stopped or went to the background).",
               "format": "int32",
               "type": [
                 "integer",
@@ -6244,7 +6244,7 @@
           "type": "array"
         },
         "command": {
-          "description": "The command a `Bash` or `Cargo` call would run, as Codex's command\napproval's `command`. `detail` says the same in a line; this is for\na client that lays the dialog out itself.",
+          "description": "The command a `Bash` call would run, as Codex's command\napproval's `command`. `detail` says the same in a line; this is for\na client that lays the dialog out itself.",
           "type": [
             "string",
             "null"
@@ -6875,7 +6875,7 @@
               "description": "What it does, as Koda classifies the call, the effect an approval\nnames, so a client can colour or group it. Absent in turns stored\nbefore Koda sent it."
             },
             "exitCode": {
-              "description": "The exit code of the command a `Bash` or `Cargo` call ran, on\ncompletion, as Codex's `commandExecution` item has its\n`exitCode`. Absent for other tools and for a command that never\nexited (it timed out, was stopped or went to the background).",
+              "description": "The exit code of the command a `Bash` call ran, on\ncompletion, as Codex's `commandExecution` item has its\n`exitCode`. Absent for other tools and for a command that never\nexited (it timed out, was stopped or went to the background).",
               "format": "int32",
               "type": [
                 "integer",

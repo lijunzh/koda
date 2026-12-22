@@ -31,7 +31,7 @@ The model works through [tools](./tools.md):
 |---|---|
 | Read and find | `Read` (text, images, PDFs, notebooks); search with `grep` and `find` through `Bash`, as Claude Code does ([details](./tools.md#searching-through-the-shell)) |
 | Change files | `Edit`, `Write` |
-| Run commands | `Bash`, and `Cargo` for Rust projects |
+| Run commands | `Bash` |
 | The web | `WebFetch`, `WebSearch` |
 | Delegate | `InvokeAgent` (a [sub-agent](./agents.md) with its own context), `ListAgents` |
 | Look back | `RecallContext`, and `SearchSessions` and `ReadSession` for your other sessions |

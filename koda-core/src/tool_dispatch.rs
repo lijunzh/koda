@@ -240,7 +240,7 @@ fn runs_in_background(arguments: &str) -> bool {
 /// long it took, as Codex's items carry `exitCode` and `durationMs`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Ran {
-    /// The exit code of the command a `Bash` or `Cargo` call ran.
+    /// The exit code of the command a `Bash` call ran.
     pub exit_code: Option<i32>,
     /// Milliseconds from the start of the run to its end, not counting a
     /// wait for approval, which comes before it. `None` for a call that
@@ -423,14 +423,14 @@ async fn run_registry_tool(
     if tools.catalog().is_mutating_call(&tc.function_name, &args) {
         sub_agent_cache.invalidate();
     }
-    // `Bash` and `Cargo` stream their output; `WebSearch` and `WebFetch`
-    // report what their model requests used; `TodoWrite` sends the plan;
-    // `Monitor`, like the other two, needs its call's id to be named in
-    // a network question. A call run early, while the reply streams
+    // `Bash` streams its output; `WebSearch` and `WebFetch` report what
+    // their model requests used; `TodoWrite` sends the plan;
+    // `Monitor`, like `Bash`, needs its call's id to be named in a
+    // network question. A call run early, while the reply streams
     // (Anthropic's), always gets the sink.
     let streaming = if matches!(
         tc.function_name.as_str(),
-        "Bash" | "Cargo" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite"
+        "Bash" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite"
     ) {
         Some((sink, tc.id.as_str()))
     } else {
@@ -454,7 +454,6 @@ async fn run_registry_tool(
             &tc.arguments,
             streaming,
             caller_spawner,
-            sink.can_ask(),
             mode,
             approval,
         )
@@ -1332,16 +1331,15 @@ async fn join_unless_cancelled<'n, F: std::future::Future>(
 }
 
 /// Tools a cancel may drop mid-call: they only read, or run a command whose
-/// whole process group dies with the call (Bash and Cargo hold a
-/// `ProcessGroup`). Without this a running command held the turn until the
-/// engine gave up on it after `CANCEL_GRACE` and reported the turn as failed.
-/// File edits and sub-agents are left to finish: an edit is quick, and
-/// dropping one halfway could leave a file half written.
+/// whole process group dies with the call (Bash holds a `ProcessGroup`).
+/// Without this a running command held the turn until the engine gave up on
+/// it after `CANCEL_GRACE` and reported the turn as failed. File edits and
+/// sub-agents are left to finish: an edit is quick, and dropping one halfway
+/// could leave a file half written.
 fn stops_on_cancel(tool: &str) -> bool {
     matches!(
         tool,
         "Bash"
-            | "Cargo"
             | "WebFetch"
             | "WebSearch"
             | "Grep"
