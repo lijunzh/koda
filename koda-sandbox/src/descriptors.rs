@@ -2,29 +2,35 @@
 //! open files.
 //!
 //! Rust marks what it opens close-on-exec, so a child normally gets nothing
-//! else. macOS can't do that in one step for a pipe (Linux's `pipe2` can):
-//! the pipe is made, then marked. A command started by another thread
-//! between the two keeps the pipe. If it is one that stays, such as an MCP
-//! server, whoever reads that pipe to its end waits as long as it runs: a
-//! session's `git` had long exited, and opening the session hung on it.
+//! else. For a pipe on macOS its standard library takes two steps (on Linux
+//! one, `pipe2`): the pipe is made, then marked. A command started by
+//! another thread between the two keeps the pipe. If it is one that stays,
+//! such as an MCP server, whoever reads that pipe to its end waits as long as
+//! it runs: a session's `git` had long exited, and opening the session hung
+//! on it.
 //!
 //! So a command that may run for long starts through [`stdio_only`], as
 //! Codex starts its MCP servers, the model's commands and its file helper
-//! (`DescriptorPolicy::Explicit`).
+//! (`DescriptorPolicy::Explicit`). Codex starts some of them with macOS's
+//! own flag for this, which Rust's `Command` can't set; this is its other
+//! way, in the child before the program runs.
+//!
+//! Commands that soon end (`git`, a PDF's text) start as before. One of them
+//! can still keep a pipe made at the same moment, and with it hold up that
+//! pipe's reader, or the start of another command, until it ends.
 
 use tokio::process::Command;
 
-/// Start `cmd` with its stdin, stdout and stderr only.
-///
-/// The rest is marked close-on-exec rather than closed: one of them is how
-/// the child tells Koda that the program couldn't be started.
+/// Start `cmd` with its stdin, stdout and stderr only. A program that can't
+/// be started is still an error of the spawn: the pipe that says so is
+/// marked close-on-exec already, and stays open until then.
 #[cfg(unix)]
 pub fn stdio_only(cmd: &mut Command) {
-    // SAFETY: `mark_the_rest` only makes system calls that are safe after a
+    // SAFETY: `leave_the_rest` only makes system calls that are safe after a
     // fork, and allocates nothing.
     unsafe {
         cmd.pre_exec(|| {
-            mark_the_rest();
+            leave_the_rest();
             Ok(())
         });
     }
@@ -34,12 +40,14 @@ pub fn stdio_only(cmd: &mut Command) {
 #[cfg(not(unix))]
 pub fn stdio_only(_cmd: &mut Command) {}
 
-/// Mark every descriptor above stderr close-on-exec. The command starts even
-/// if that fails, as in Codex.
+/// Close every descriptor above stderr that isn't marked close-on-exec, as
+/// Codex's `close_inherited_fds_except` does on macOS. The command starts
+/// even if that fails.
 #[cfg(target_os = "macos")]
-fn mark_the_rest() {
-    // Asked without a buffer, the kernel gives the size a list of all open
-    // descriptors would take: no open one has a higher number than that.
+fn leave_the_rest() {
+    // Asked without a buffer, the kernel gives the size of the whole
+    // descriptor table and a little more, not of the open ones' list: no
+    // descriptor's number is past it.
     // SAFETY: no buffer is passed, and its size says so.
     let bytes = unsafe {
         libc::proc_pidinfo(
@@ -52,15 +60,23 @@ fn mark_the_rest() {
     };
     let size = std::mem::size_of::<libc::proc_fdinfo>() as libc::c_int;
     for fd in libc::STDERR_FILENO + 1..bytes / size {
-        // SAFETY: fcntl on a number that isn't open only returns an error.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        // SAFETY: fcntl on a number that isn't open only returns an error,
+        // and what is closed is this child's own copy.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::close(fd);
+            }
+        }
     }
 }
 
-/// Mark every descriptor above stderr close-on-exec. The command starts even
-/// if that fails (a kernel before 5.11), as in Codex.
+/// Mark every descriptor above stderr close-on-exec, as Codex does on Linux.
+/// The command starts even if that fails (a kernel before 5.11). Codex then
+/// goes through `/proc`; Koda doesn't, since Rust's pipes are marked as they
+/// are made here.
 #[cfg(target_os = "linux")]
-fn mark_the_rest() {
+fn leave_the_rest() {
     // SAFETY: close_range takes no pointers, and changes this process only.
     unsafe {
         libc::syscall(
@@ -74,7 +90,7 @@ fn mark_the_rest() {
 
 /// The sandbox runs on macOS and Linux only.
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-fn mark_the_rest() {}
+fn leave_the_rest() {}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -83,8 +99,8 @@ mod tests {
     use std::process::Stdio;
     use std::time::Duration;
 
-    /// A pipe whose write end a child inherits, as one macOS has made and
-    /// not marked yet. Its number is far above the others, so all of them
+    /// A pipe whose write end a child inherits, as one Rust has made on macOS
+    /// and not marked yet. Its number is far above the others, so all of them
     /// have to be looked at.
     fn unmarked_pipe() -> (std::io::PipeReader, OwnedFd) {
         let (reader, writer) = std::io::pipe().unwrap();
@@ -125,8 +141,8 @@ mod tests {
         }
     }
 
-    /// A program that isn't there is still an error of the spawn: the
-    /// descriptor that says so is marked, not closed.
+    /// A program that isn't there is still an error of the spawn: the pipe
+    /// that says so isn't closed with the rest.
     #[tokio::test]
     async fn a_missing_program_is_still_reported() {
         let mut cmd = Command::new("/no/such/program");
