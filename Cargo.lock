@@ -2355,7 +2355,6 @@ dependencies = [
  "nucleo",
  "serde",
  "serde_json",
- "shlex",
  "sqlx",
  "tempfile",
  "tokio",

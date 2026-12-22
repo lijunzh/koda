@@ -26,7 +26,6 @@ const CANONICAL: &[&str] = &[
     "ActivateSkill",
     "AskUser",
     "Bash",
-    "Cargo",
     "CreateGoal",
     "Edit",
     "GetGoal",

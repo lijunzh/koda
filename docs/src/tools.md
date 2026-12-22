@@ -23,7 +23,6 @@ is in `config.toml`. See [Searching through the shell](#searching-through-the-sh
 | `WriteStdin` | Mutating (Read-only with no `chars`) | Read what a background command printed since the last read, and type into one started with `tty`: answer a prompt, drive a REPL or a debugger, send Ctrl+C (`\u0003`). With no `chars`, it only waits for output. A command started without `tty` takes only Ctrl+C. See [Background output](#background-output) and [Typing into a command](#typing-into-a-command) |
 | `Monitor` | As `Bash` judges its command | Run a command in the background and receive each line it prints to stdout as an event while the conversation goes on ([Watching a command](#watching-a-command)) |
 | `TaskStop` | Mutating | Stop a background command, a monitor or a background agent by its ID |
-| `Cargo` | Mutating | `cargo check`, `clippy`, `test` or `build` from the project root, with one line per compiler diagnostic and, for `test`, the failing tests with panic locations |
 | `Grep` | Read-only | *With `shell_search = false`.* Search file contents with a regex: matching files (the default), matching lines with optional context, or counts; filter by glob or file type; results in pages |
 | `Glob` | Read-only | *With `shell_search = false`.* List files matching a glob pattern |
 | `WebFetch` | Asks, except documentation sites | Fetch a page and answer a question about it, as Claude Code's ([Fetching pages](#fetching-pages)) |

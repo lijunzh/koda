@@ -114,7 +114,7 @@ pub fn tool_dot_color(name: &str, effect: Option<ToolEffect>) -> Color {
     match name {
         "WebFetch" | "WebSearch" => return ACCENT_NETWORK,
         "Task" | "Agent" | "InvokeAgent" => return ACCENT_AGENT,
-        "Bash" | "Cargo" => return ACCENT_BASH,
+        "Bash" => return ACCENT_BASH,
         _ => {}
     }
     match effect {

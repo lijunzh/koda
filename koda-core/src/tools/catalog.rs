@@ -60,8 +60,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use super::{
-    DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, cargo, file_tools, glob_tool,
-    goal, grep, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo, web_fetch,
+    DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, file_tools, glob_tool, goal,
+    grep, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo, web_fetch,
     web_search, wrap_up, write_stdin,
 };
 
@@ -152,10 +152,6 @@ impl ToolCatalog {
         for def in shell::definitions() {
             definitions.insert(def.name.clone(), def);
         }
-        // Rust tooling: structured `cargo` output for the coding-agent loop.
-        for def in cargo::definitions() {
-            definitions.insert(def.name.clone(), def);
-        }
         for def in agent::definitions() {
             definitions.insert(def.name.clone(), def);
         }
@@ -231,7 +227,6 @@ impl ToolCatalog {
             boxed(glob_tool::GlobTool),
             // PR-6: shell.
             boxed(shell::BashTool),
-            boxed(cargo::CargoTool),
             boxed(write_stdin::WriteStdinTool),
             boxed(monitor::MonitorTool),
             boxed(monitor::TaskStopTool),
@@ -607,7 +602,6 @@ mod tests {
             "Grep",
             "Glob",
             "Bash",
-            "Cargo",
             "InvokeAgent",
             "AskUser",
             "WrapUp",

@@ -54,7 +54,6 @@ impl Exp {
 use Exp::{Ask, Block, Contained, Run, Sandboxed};
 
 /// `(action, tool, args, Auto, Plan)`.
-#[expect(clippy::too_many_lines, reason = "a table: one row for each action")]
 fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
     vec![
         // Read-only tools run everywhere. Path scoping of a read outside the
@@ -207,36 +206,6 @@ fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
             json!({"url": "https://docs.python.org/3/", "prompt": "q"}),
             Run,
             Run,
-        ),
-        // Every Cargo subcommand runs code (build scripts, proc macros,
-        // tests), so it is a change like `cargo build` through Bash.
-        (
-            "cargo check",
-            "Cargo",
-            json!({"subcommand": "check"}),
-            Contained,
-            Block,
-        ),
-        (
-            "cargo clippy",
-            "Cargo",
-            json!({"subcommand": "clippy"}),
-            Contained,
-            Block,
-        ),
-        (
-            "cargo test",
-            "Cargo",
-            json!({"subcommand": "test"}),
-            Contained,
-            Block,
-        ),
-        (
-            "cargo build",
-            "Cargo",
-            json!({"subcommand": "build"}),
-            Contained,
-            Block,
         ),
     ]
 }
