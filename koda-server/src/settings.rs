@@ -273,9 +273,20 @@ pub(crate) async fn list_models(
         Some(id) => provider(id)?,
         None => host.provider_type,
     };
-    if ptype == ProviderType::Anthropic {
-        model_alias::ensure_live_claude_ids().await;
-    }
+    let mut config = host.clone();
+    config.provider_type = ptype;
+    config.base_url = match params.base_url {
+        Some(url) => url,
+        None if ptype == host.provider_type => host.base_url.clone(),
+        None => ptype.default_base_url().to_string(),
+    };
+    // First, since Anthropic's answer also moves the aliases to the newest
+    // models, which the list below names.
+    let listed = tokio::time::timeout(
+        LIST_TIMEOUT,
+        koda_core::providers::create_provider(&config.provider_settings()).list_models(),
+    )
+    .await;
     let mut data: Vec<Model> = model_alias::all()
         .into_iter()
         .filter(|a| a.provider == ptype && a.alias != model_alias::LOCAL_ALIAS)
@@ -284,18 +295,6 @@ pub(crate) async fn list_models(
             ..Model::named(a.model_id)
         })
         .collect();
-    let mut config = host.clone();
-    config.provider_type = ptype;
-    config.base_url = match params.base_url {
-        Some(url) => url,
-        None if ptype == host.provider_type => host.base_url.clone(),
-        None => ptype.default_base_url().to_string(),
-    };
-    let listed = tokio::time::timeout(
-        LIST_TIMEOUT,
-        koda_core::providers::create_provider(&config.provider_settings()).list_models(),
-    )
-    .await;
     match listed {
         Ok(Ok(models)) => {
             for model in models {
@@ -321,6 +320,10 @@ pub(crate) async fn list_models(
     for model in &mut data {
         if ptype == ProviderType::Anthropic {
             set_efforts(model);
+            // As last heard, when the list didn't answer this time.
+            if model.display_name.is_none() {
+                model.display_name = model_alias::display_name(&model.id).map(str::to_string);
+            }
         }
     }
     if let Some(model) = data

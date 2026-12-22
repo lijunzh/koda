@@ -663,8 +663,10 @@ API knows the lines, so Koda asks it rather than guessing from the id
 
 **When**: on the host, once a client has initialized, when an Anthropic key
 is configured. The request is capped at 5 s (`LIVE_LOOKUP_TIMEOUT`); its
-outcome, success or failure, is kept for the host's run, so `/model` costs
-nothing more. A session on a Claude id the effort table lacks waits for the
+outcome, success or failure, is kept until a client lists Anthropic's models
+(`model/list`, for a model menu), which asks again: a server that stays up
+follows a model released meanwhile, and one whose first lookup failed gets
+its answer. A session on a Claude id the effort table lacks waits for the
 answer as it starts, as one on an alias does. Without an
 Anthropic key nothing is sent.
 

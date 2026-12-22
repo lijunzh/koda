@@ -11,7 +11,7 @@ import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen
 import { call } from './bridge';
 import type { ControlsState } from './controls';
 import { type Entry, MenuButton } from './Menu';
-import { effortName, modelName } from './models';
+import { effortName, menuModels, modelName } from './models';
 
 export type Mode = 'auto' | 'plan';
 
@@ -65,16 +65,19 @@ function modelsOf(provider: string): Promise<Model[]> {
 
 export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, onOther }: ModelProps) {
   const [models, setModels] = useState<Model[]>([]);
+  // Asked again each time the menu opens: a model may have come out since.
+  const [opened, setOpened] = useState(0);
+  useEffect(() => setModels([]), [provider]);
   useEffect(() => {
     let live = true;
-    void modelsOf(provider).then((list) => live && setModels(list));
+    // Without an answer, the list it had stands: a local server that has
+    // stopped lists nothing.
+    void modelsOf(provider).then((list) => live && list.length && setModels(list));
     return () => {
       live = false;
     };
-  }, [provider]);
-  const current = models.find((m) => m.id === model || (alias && m.alias === alias) || m.alias === model);
-  // The model in use leads the list even when the provider doesn't list it.
-  const choices = current || !model ? models : [{ id: model } as Model, ...models];
+  }, [provider, opened]);
+  const { choices, current } = menuModels(models, model, alias);
   const efforts = current?.supportedReasoningEfforts ?? [];
   const shownEffort = effort ?? current?.defaultReasoningEffort ?? null;
   const entries: Entry[] = choices.map(
@@ -84,7 +87,7 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
       label: modelName(m),
       detail: m.alias && !m.displayName ? m.id : undefined,
       hint: i < 9 ? String(i + 1) : undefined,
-      checked: m === current || (!current && m.id === model),
+      checked: m === current,
       onPick: () => m !== current && onModel(m.alias ?? m.id),
     }),
   );
@@ -142,8 +145,8 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     },
   });
   return (
-    <MenuButton label="Model" entries={entries} up right hotkey="i">
-      {current?.displayName ? modelName(current) : (alias ?? current?.alias ?? model)}
+    <MenuButton label="Model" entries={entries} up right hotkey="i" onOpen={() => setOpened((n) => n + 1)}>
+      {current && models.length ? modelName(current) : (alias ?? model)}
       {shownEffort && <span className="meta"> {effortName(shownEffort)}</span>}
     </MenuButton>
   );

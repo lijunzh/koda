@@ -153,11 +153,18 @@ interface Props {
   /** With Cmd+Shift, the letter that opens it (in the focused pane). */
   hotkey?: string;
   className?: string;
+  /** Called as the menu opens. */
+  onOpen?(): void;
 }
 
-export function MenuButton({ label, children, entries, up, right, hotkey, className }: Props) {
+export function MenuButton({ label, children, entries, up, right, hotkey, className, onOpen }: Props) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement>(null);
+  const opening = useRef(onOpen);
+  opening.current = onOpen;
+  useEffect(() => {
+    if (open) opening.current?.();
+  }, [open]);
   useEffect(() => {
     if (!hotkey) return;
     const onKey = (e: KeyboardEvent) => {

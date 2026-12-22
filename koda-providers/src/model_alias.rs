@@ -6,10 +6,11 @@
 //! Anthropic API has no floating alias (every id from the 4.6 generation
 //! on is a pinned snapshot), so the Claude family aliases are resolved
 //! at runtime from `GET /v1/models`: the newest `created_at` in each
-//! `line` (`haiku` / `sonnet` / `opus`) wins. That lookup happens once
-//! per process, the first time an alias is shown, chosen or restored at
-//! startup (a Claude alias saved by `/model`), and only when an Anthropic
-//! key is configured. The pinned ids in the alias
+//! `line` (`haiku` / `sonnet` / `opus`) wins. That lookup happens the first
+//! time an alias is shown, chosen or restored at startup (a Claude alias
+//! saved by `/model`), and only when an Anthropic key is configured; its
+//! outcome is kept until a list of Anthropic's models is asked for, whose
+//! answer replaces it. The pinned ids in the alias
 //! table are the offline fallback: no key, no network, a timeout or an
 //! API error leaves them in force.
 //!
@@ -76,6 +77,8 @@ pub struct ClaudeLines {
     /// [`LEVELS`](crate::model_effort::LEVELS) order: empty for one that
     /// takes none. A model the API doesn't say it for isn't here.
     pub efforts: HashMap<String, Vec<&'static str>>,
+    /// Every listed model's name for people, such as "Claude Opus 5.6".
+    pub names: HashMap<String, String>,
 }
 
 impl From<ClaudeLineIds> for ClaudeLines {
@@ -176,13 +179,16 @@ static ALIASES: &[ModelAlias] = &[
 
 // ── Live Claude ids ─────────────────────────────────────────
 
-/// Once-per-process cache of the live Claude line ids.
+/// The live Claude line ids, as last heard.
 ///
-/// The fetch runs at most once. Its outcome, success or failure, is kept
-/// for the life of the cache, so a dead network costs one capped request
-/// per run rather than one per `/model`.
+/// The first fetch runs at most once, and its outcome, success or failure,
+/// is kept, so a dead network costs a session start one capped request.
+///
+/// A later answer ([`Self::learn`]) replaces it, so a server that stays up
+/// for weeks follows a model released meanwhile.
 pub struct LiveClaudeIds {
     cell: tokio::sync::OnceCell<Option<ClaudeLines>>,
+    later: std::sync::RwLock<Option<&'static ClaudeLines>>,
 }
 
 impl LiveClaudeIds {
@@ -190,6 +196,7 @@ impl LiveClaudeIds {
     pub const fn new() -> Self {
         Self {
             cell: tokio::sync::OnceCell::const_new(),
+            later: std::sync::RwLock::new(None),
         }
     }
 
@@ -198,9 +205,31 @@ impl LiveClaudeIds {
         self.lines().map(|lines| &lines.newest)
     }
 
-    /// The whole answer, lines included, if the fetch succeeded.
+    /// The whole answer, lines included, if the fetch succeeded: the latest,
+    /// if one was learnt since.
     pub fn lines(&self) -> Option<&ClaudeLines> {
-        self.cell.get().and_then(|outcome| outcome.as_ref())
+        self.later()
+            .or_else(|| self.cell.get().and_then(|outcome| outcome.as_ref()))
+    }
+
+    fn later(&self) -> Option<&'static ClaudeLines> {
+        *self
+            .later
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Use `lines` from now on. Kept for the life of the process, as readers
+    /// hold what they were given, but only when it says something new, which
+    /// is as often as Anthropic changes its models.
+    pub fn learn(&self, lines: ClaudeLines) {
+        if self.lines() == Some(&lines) {
+            return;
+        }
+        *self
+            .later
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::leak(Box::new(lines)));
     }
 
     /// Run `fetch` unless an outcome is already cached, and return the ids
@@ -211,6 +240,9 @@ impl LiveClaudeIds {
         Fut: Future<Output = anyhow::Result<T>>,
         T: Into<ClaudeLines>,
     {
+        if let Some(later) = self.later() {
+            return Some(&later.newest);
+        }
         self.cell
             .get_or_init(|| async {
                 match fetch().await {
@@ -249,11 +281,12 @@ pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
     LIVE.lines()
 }
 
-/// Cap on the one `/v1/models` request per process. The provider's own
-/// connect timeout is 30 s, which is too long to stall the `/model` picker.
+/// Cap on that first `/v1/models` request. The provider's own connect
+/// timeout is 30 s, which is too long to stall a session's start.
 const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Resolve the Claude line aliases against the Models API, once per process.
+/// Resolve the Claude line aliases against the Models API, asking it if it
+/// hasn't been asked this run.
 ///
 /// Returns the live ids when an Anthropic key is configured and the API
 /// answered, now or earlier this run. Returns `None`, leaving the pinned
@@ -271,6 +304,19 @@ pub async fn ensure_live_claude_ids() -> Option<&'static ClaudeLineIds> {
             .map_err(|_| anyhow::anyhow!("timed out after {LIVE_LOOKUP_TIMEOUT:?}"))?
     })
     .await
+}
+
+/// Take a later answer of the Models API, from a list just asked for
+/// (`model/list`): a model released since the last one becomes its line's
+/// newest, and its alias follows it at once.
+pub(crate) fn learn_live_lines(lines: ClaudeLines) {
+    LIVE.learn(lines);
+}
+
+/// The Claude model `id`'s name for people, such as "Claude Opus 5.6", as the
+/// Models API last gave it.
+pub fn display_name(id: &str) -> Option<&'static str> {
+    live_lines()?.names.get(id).map(String::as_str)
 }
 
 // ── New models ──────────────────────────────────────────────
@@ -647,6 +693,30 @@ mod tests {
             resolve_with("claude-opus", cache.get()).unwrap().model_id,
             "claude-opus-5-6"
         );
+    }
+
+    /// A later answer wins over the first one, and over a first failure.
+    #[tokio::test]
+    async fn a_later_answer_is_followed() {
+        for first in [Some("claude-opus-7"), None] {
+            let cache = LiveClaudeIds::new();
+            cache
+                .get_or_fetch(|| async {
+                    first
+                        .map(|id| live(&[(ClaudeLine::Opus, id)]))
+                        .ok_or_else(|| anyhow::anyhow!("network down"))
+                })
+                .await;
+            cache.learn(live(&[(ClaudeLine::Opus, "claude-opus-8")]).into());
+            let opus = |ids| resolve_with("claude-opus", ids).unwrap().model_id;
+            assert_eq!(opus(cache.get()), "claude-opus-8", "{first:?}");
+            let ids = cache
+                .get_or_fetch(|| async {
+                    Err::<ClaudeLineIds, _>(anyhow::anyhow!("must not be called"))
+                })
+                .await;
+            assert_eq!(opus(ids), "claude-opus-8", "{first:?}");
+        }
     }
 
     #[test]

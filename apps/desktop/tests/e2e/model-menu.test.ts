@@ -84,5 +84,15 @@ describe.skipIf(!koda)('the model menu', () => {
     await button.click();
     await page.getByRole('menuitem', { name: /^Effort/ }).click();
     expect(await page.getByText('Recommended').count()).toBe(0);
+
+    // One released while the window is open is there the next time the menu is opened.
+    await page.keyboard.press('Escape');
+    await answerRequests(app, 'model/list', {
+      data: [{ id: 'claude-opus-10', alias: 'claude-opus', displayName: 'Claude Opus 10', supportedReasoningEfforts: LEVELS }],
+    });
+    await button.click();
+    await page.getByRole('menuitemradio', { name: 'Opus 10' }).click();
+    await expect.poll(() => button.textContent()).toBe('Opus 10');
+    await expect.poll(saved).toContain('model = "claude-opus"');
   });
 });

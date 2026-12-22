@@ -142,7 +142,7 @@ impl TuiContext {
             "Select a model (/provider for another provider)",
         )
         .with_select_hint("enter default \u{00b7} s session");
-        if let Some(idx) = dd.filtered.iter().position(|m| m.is_current) {
+        if let Some(idx) = in_use(&dd.filtered, self.settings.alias.as_deref()) {
             dd.selected = idx;
             let max_vis = crate::widgets::dropdown::MAX_VISIBLE;
             if idx >= max_vis {
@@ -1172,6 +1172,15 @@ fn model_items(
         .collect()
 }
 
+/// Where the picker starts: on the model in use, or on its alias when that
+/// names a newer one by now, so Enter stays in the same line of models.
+fn in_use(items: &[crate::widgets::model_menu::ModelItem], alias: Option<&str>) -> Option<usize> {
+    items
+        .iter()
+        .position(|m| m.is_current)
+        .or_else(|| items.iter().position(|m| Some(m.label.as_str()) == alias))
+}
+
 /// A key shown as it was stored: its first and last four characters, or
 /// `****` for a short one. Only what was typed is shown, so the TUI does
 /// this itself.
@@ -1189,8 +1198,32 @@ fn mask_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        WEB_SEARCH_KEY_ITEM, history_search_matches, is_provider_url, key_items, mask_key,
+        WEB_SEARCH_KEY_ITEM, history_search_matches, in_use, is_provider_url, key_items, mask_key,
+        model_items,
     };
+
+    /// A session on an alias that has moved to a newer model starts the
+    /// picker on that alias, not on the first model listed.
+    #[test]
+    fn the_model_picker_starts_on_the_line_in_use() {
+        use koda_client::protocol::model::Model;
+        let entry = |alias: &str, id: &str| Model {
+            alias: Some(alias.to_string()),
+            ..Model::named(id)
+        };
+        let models = [
+            entry("claude-haiku", "claude-haiku-5-5"),
+            entry("claude-opus", "claude-opus-6"),
+        ];
+        for (running, alias, start) in [
+            ("claude-opus-6", Some("claude-opus"), Some(1)),
+            ("claude-opus-5-6", Some("claude-opus"), Some(1)),
+            ("claude-opus-5-6", None, None),
+        ] {
+            let items = model_items(&models, "Anthropic", running);
+            assert_eq!(in_use(&items, alias), start, "{running} {alias:?}");
+        }
+    }
 
     /// `/key` lists the providers that take a key, then Brave Search with
     /// whether the host has its key; without the host's answer, no Brave.

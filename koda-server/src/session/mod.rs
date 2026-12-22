@@ -1396,8 +1396,20 @@ impl SessionTask {
     async fn apply_pending_settings(&mut self) {
         let pending = std::mem::take(&mut self.pending_settings);
         let any = !pending.is_empty();
-        for params in pending {
-            if let Err(error) = self.update_settings(params).await {
+        for mut params in pending {
+            let effort = params.effort.clone();
+            let mut done = self.update_settings(params.clone()).await;
+            // A new model's levels may have come since: its model and mode
+            // were promised, so only the effort it doesn't take is left out.
+            if let (Err(error), Some(effort)) = (&done, effort) {
+                tracing::warn!(
+                    "effort {effort:?} not set after the turn: {}",
+                    error.message
+                );
+                params.effort = None;
+                done = self.update_settings(params).await;
+            }
+            if let Err(error) = done {
                 tracing::warn!("a settings update after the turn failed: {}", error.message);
             }
         }

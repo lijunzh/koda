@@ -93,8 +93,8 @@ does.
 | `local` | LM Studio | auto-detect at runtime |
 
 The four Claude aliases follow the Anthropic Models API: when an API key is
-set, Koda asks at startup for the newest model in each line and uses it, with
-a 5-second cap. Picking Anthropic in `/provider` offers those same newest
+set, Koda asks at startup (for 5 seconds at most), and whenever you open a list
+of Anthropic's models, for the newest model in each line and uses it. Picking Anthropic in `/provider` offers those same newest
 models, not every model the API lists; an older one can still be typed, and
 gets a warning that Koda is built for the current models. When a line's newest
 model is one this Koda doesn't support yet, the TUI says so at startup, with a
@@ -108,8 +108,8 @@ startup: "You're on claude-opus-5-6; claude-opus-6 is newer. /model
 claude-opus follows the newest." A resumed session runs on your current
 choice, not the model it was started with. The ids above are
 the offline fallback, used with no key, no network or an API error. A model
-picked by alias is remembered as the alias, so a newer release is picked up on
-the next start.
+picked by alias is remembered as the alias, so a newer release is picked up by
+the next session once Koda has heard of it.
 
 You can also use **any literal model ID** your provider supports — aliases
 are just shortcuts. `koda --model gpt-4o-mini` or `/model o3` both work.

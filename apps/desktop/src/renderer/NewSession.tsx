@@ -140,8 +140,12 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       });
       // The effort and the mode aren't part of starting a session: set them
       // before its first turn. Auto asks in the system's dialog, as ever.
-      // The saved effort is already the session's.
-      if (choice?.effort && choice.effort !== defaults?.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
+      // One it already runs at, such as the saved one, needs no setting, and
+      // one shown for another model (another window saved a new default since)
+      // isn't this one's.
+      const started = session.settings;
+      const shown = started && choice && [started.model, started.alias].includes(choice.model);
+      if (shown && choice.effort && choice.effort !== started.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
       const mode = session.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (choice && choice.mode !== mode) await window.koda.setMode(session.id, choice.mode);
       if (prompt) recallHistory.remember(prompt, session.id);

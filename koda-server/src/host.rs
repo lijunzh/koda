@@ -2765,10 +2765,14 @@ impl Host {
             },
             None => (host_provider, config.model.clone()),
         };
+        // As the model takes it: none for one that takes none.
+        let effort = started.model_settings.reasoning_effort.and_then(|chosen| {
+            koda_core::model_effort::sent(&model_provider, &model, Some(&chosen))
+        });
         Ok(StateReadResponse {
             model,
             model_provider,
-            effort: started.model_settings.reasoning_effort,
+            effort,
             base_url: config.base_url.clone(),
             context_window: config.max_context_tokens as u64,
             mode: self.new_session_mode(),
