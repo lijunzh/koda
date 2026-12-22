@@ -8,11 +8,13 @@
 //! defaults are a table here, which also has the levels for when there is no
 //! answer. A model that isn't in the table gets no effort unless one was
 //! chosen, so its server's default applies. A current Claude model that
-//! neither knows is taken to have every level, as each line's newest does. Each default is what
-//! Claude Code sent for that model when it was added, `medium` for the 5.5 and
-//! 5.6 models and `high` for Fable and those before, so Koda thinks as hard as its peer does on the same model.
-//! The default is sent, not left out: the API treats a model's own default the
-//! same either way, and the log then names the level used.
+//! neither knows is taken to have every level, as each line's newest does.
+//!
+//! Each default is what Claude Code sends for that model, `medium` for
+//! Fable 5.2 and the 5.5 and 5.6 models and `high` for the ones before, so Koda
+//! thinks as hard as its peer does on the same model. The default is sent, not
+//! left out: it may not be the API's own, which is `high` for Fable 5.2, and
+//! the log then names the level used.
 //!
 //! A level someone chose that the model doesn't take is handled by who chose
 //! it. One typed for this run ([`crate::model_effort::check_typed`]) is
@@ -48,16 +50,16 @@ pub struct ModelEffort {
 const CLAUDE_LADDER: &[&str] = &LEVELS;
 
 /// Claude models whose effort Koda sets, by API id. Claude Code 2.1.296's
-/// choices, captured against a local stub on 2026-11-03 (Fable 5.2 on
-/// 2026-11-14, with Fable 5.1 as the control), and 2.1.354's for Sonnet 5.6
-/// and Opus 5.6, captured the same way on 2026-12-22. These models also reject a
-/// `budget_tokens` thinking budget.
+/// choices, captured against a local stub on 2026-11-03 (Fable 5.1 on
+/// 2026-11-14), and 2.1.354's for Fable 5.2, Sonnet 5.6 and Opus 5.6, captured
+/// the same way on 2026-12-22. These models also reject a `budget_tokens`
+/// thinking budget.
 const TABLE: &[(&str, ModelEffort)] = &[
     (
         "claude-fable-5-2",
         ModelEffort {
             levels: CLAUDE_LADDER,
-            default: "high",
+            default: "medium",
         },
     ),
     (
@@ -359,7 +361,7 @@ mod tests {
             ("claude-opus-5-6", "medium"),
             ("claude-sonnet-5-5", "medium"),
             ("claude-opus-5-5", "medium"),
-            ("claude-fable-5-2", "high"),
+            ("claude-fable-5-2", "medium"),
             ("claude-fable-5-1", "high"),
             ("claude-opus-5", "high"),
             ("claude-sonnet-5", "high"),

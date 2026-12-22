@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Claude Fable 5.2 runs at `medium` effort unless you choose another,** as in Claude Code now; it was `high`. It uses fewer tokens and thinks less; `--effort high`, or High in the app's menu, brings the old level back.
 - **The app's model menu names models and efforts as Claude Code's does:** "Opus 5.6" instead of `claude-opus`, and Low, Medium, High, Extra and Max, with the default marked Recommended and a warning on Max. Picking "Opus 5.6" still means `claude-opus`, so you move to the next Opus as before. Over the protocol, `model/list` gives each Claude model's `displayName`, as Codex's does.
 
 ## [0.9.4] - 2026-12-21
