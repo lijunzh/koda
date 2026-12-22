@@ -1660,7 +1660,10 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
         ))]
     } else {
         let mut parts = search_parts(response);
-        let cut_off = matches!(tokens.stop_reason.as_str(), "max_tokens" | "pause_turn");
+        let cut_off = matches!(
+            tokens.stop_reason.as_str(),
+            "max_tokens" | "pause_turn" | "model_context_window_exceeded"
+        );
         let searched = parts
             .iter()
             .any(|part| !matches!(part, super::SearchPart::Text(_)));
@@ -1669,7 +1672,7 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
         if searched {
             if cut_off {
                 parts.push(super::SearchPart::Error(
-                    "the summary of these results was cut off".into(),
+                    "the reply was cut off after these results".into(),
                 ));
             }
             parts
@@ -1811,6 +1814,11 @@ mod web_search_tests {
         for (stop, content, expected) in [
             ("max_tokens", serde_json::json!([text]), "cut off"),
             ("pause_turn", serde_json::json!([]), "cut off"),
+            (
+                "model_context_window_exceeded",
+                serde_json::json!([text]),
+                "cut off",
+            ),
             ("end_turn", serde_json::json!([text]), "without searching"),
         ] {
             let answer =

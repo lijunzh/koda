@@ -1417,7 +1417,7 @@ textarea {
   background: var(--hover);
 }
 .menu-tag.warn {
-  color: var(--problem);
+  color: color-mix(in srgb, var(--problem) 80%, var(--text));
   background: color-mix(in srgb, var(--problem) 6%, transparent);
 }
 .menu-hint {
