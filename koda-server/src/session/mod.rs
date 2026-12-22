@@ -444,6 +444,7 @@ pub(crate) async fn open(
             held: false,
             check: None,
             checkin: crate::goal::CheckIn::default(),
+            work_stopped: false,
             turns,
             starts_memory_pass: starts_memory_pass(&origin, &stored),
             suggests_prompts: suggests_prompts(&origin, &stored),
@@ -999,8 +1000,11 @@ pub(crate) struct SessionTask {
     /// What the goal evaluator said remains after the last turn, for the
     /// next turn on the goal.
     check: Option<String>,
-    /// The goal waiting on background commands, and when to check in.
+    /// The goal waiting on background work, and when to check in.
     checkin: crate::goal::CheckIn,
+    /// The goal goes on now because the background work it waited for is
+    /// gone with nothing told, so its next turn is told that.
+    work_stopped: bool,
     /// The host, told of this session's turns.
     turns: Arc<dyn TurnWatch>,
     /// Whether a user's turn here starts a memory pass
@@ -1247,7 +1251,10 @@ impl SessionTask {
                     // without reporting.
                     let watching = self.background().is_awaited();
                     if std::mem::replace(&mut watched, watching) && !watching {
-                        if !self.follow(Next::Idle).await {
+                        self.work_stopped = true;
+                        let goes_on = self.follow(Next::Idle).await;
+                        self.work_stopped = false;
+                        if !goes_on {
                             return;
                         }
                         continue;
@@ -1258,16 +1265,19 @@ impl SessionTask {
                             None => return,
                         },
                         () = tokio::time::sleep(WATCH_EVERY), if watching => {
-                            if let Some(next) = self.wake().await
-                                && !self.follow(next).await
-                            {
-                                return;
+                            if let Some(next) = self.wake().await {
+                                // What it ended in was told, and followed.
+                                watched = false;
+                                if !self.follow(next).await {
+                                    return;
+                                }
                             }
                             continue;
                         }
                     }
                 }
             };
+            watched = false;
             let Some(next) = self.run_command(command).await else {
                 return;
             };

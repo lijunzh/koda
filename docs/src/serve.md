@@ -599,9 +599,11 @@ with the `turnId` of the turn that tells the model:
 {"jsonrpc":"2.0","method":"session/backgroundTerminals/exited","params":{"sessionId":"a3f8bc12-…","turnId":"7c1e…","data":[{"processId":"5821","command":"cargo test","exitCode":0}]}}
 ```
 
-A process a client or Koda stopped isn't reported. While one the model started
-is running, Koda starts no turn on the session's goal by itself; its exit
-does, and a check-in follows if the goal waits past `goal_checkin_minutes`.
+A process a client or Koda stopped isn't reported. While a process or an agent
+the model started is running, Koda starts no turn on the session's goal by
+itself. Its end does, and so does a client stopping it: the goal's next turn
+then says so. A check-in follows if the goal waits past
+`goal_checkin_minutes`.
 
 ### Told as it changes
 

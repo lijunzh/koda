@@ -272,8 +272,8 @@ pub struct KodaConfig {
     /// Who decides a goal is achieved (`goal_judge`): the working model, as
     /// in Codex, unless set to Claude Code's evaluator.
     pub goal_judge: koda_config::GoalJudge,
-    /// How long a goal waits on running background commands before Koda
-    /// checks in on them (`goal_checkin_minutes`, 30 by default, as Claude
+    /// How long a goal waits on running background work before Koda
+    /// checks in on it (`goal_checkin_minutes`, 30 by default, as Claude
     /// Code's); `None` turns check-ins off.
     pub goal_checkin: Option<std::time::Duration>,
     /// The most tokens a goal may use, and the budget of one set without

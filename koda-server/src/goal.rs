@@ -338,8 +338,14 @@ pub(crate) async fn after_turn(
 /// Code makes at most three.
 const CHECK_INS: u8 = 3;
 
-/// A goal waiting on running background commands, and when Koda checks in
-/// on them, as Claude Code does: first after the configured time (30 min),
+/// What the goal's turn says first when the background work it waited for
+/// is gone and nothing told the model so: the last it heard was to wait.
+pub(crate) const WORK_STOPPED: &str = "The background work this goal was waiting for is no longer \
+     running, and there is nothing more to hear from it: the user stopped it. Don't wait for it, \
+     and don't start or message it again unless the goal can't be reached without it.";
+
+/// A goal waiting on running background work, and when Koda checks in
+/// on it, as Claude Code does: first after the configured time (30 min),
 /// then twice as long each time, up to four times the first, and at most
 /// [`CHECK_INS`] times until the user's next turn.
 #[derive(Debug, Default)]
@@ -423,7 +429,10 @@ pub(crate) fn checkin_message(
         text.push_str("Read a command's output with WriteStdin{pid} and no chars. ");
     }
     if !agents.is_empty() {
-        text.push_str("Ask an agent how far it is with SendMessage. ");
+        text.push_str(
+            "An agent can't answer before it finishes: a message only steers it, so don't ask it \
+             how far it is. ",
+        );
     }
     text.push_str(
         "If they're making progress, keep waiting: you'll be told when they finish. If one is \

@@ -2501,6 +2501,16 @@ async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped(
             l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
+    let told = chat_requests(&server)
+        .await
+        .iter()
+        .filter(|body| {
+            let messages = body["messages"].as_array().unwrap();
+            let last = messages.last().unwrap().to_string();
+            last.contains("the user stopped it") && last.contains("Continue working toward")
+        })
+        .count();
+    assert_eq!(told, 1, "the goal's next turn says its agent is gone");
     koda.stop().await;
 }
 

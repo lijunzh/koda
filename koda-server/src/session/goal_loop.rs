@@ -79,7 +79,9 @@ impl SessionTask {
             .into_iter()
             .filter(|agent| agent.state == koda_core::tools::bg_agents::AgentState::Running)
             .collect();
-        if running.is_empty() && agents.is_empty() {
+        // An agent waiting for the user to approve a call isn't stuck, and
+        // the model can't answer for them.
+        if running.is_empty() && agents.iter().all(|agent| agent.waiting) {
             return None;
         }
         let last = self.checkin.checked_in(interval);
@@ -160,7 +162,10 @@ impl SessionTask {
             return None;
         }
         self.checkin.done_waiting();
-        let message = self.continuation(&goal);
+        let mut message = self.continuation(&goal);
+        if std::mem::take(&mut self.work_stopped) {
+            message = format!("{}\n\n{message}", crate::goal::WORK_STOPPED);
+        }
         self.start_goal_turn(&message).await
     }
 }

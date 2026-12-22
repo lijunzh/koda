@@ -247,11 +247,13 @@ the goal. A
 starts by itself. `goals = false` in `config.toml` turns goals off.
 
 **A goal waits for background work**, as Claude Code's does: while a command
-or an agent the model started is running, or its end is still to be told to the
-model, Koda starts no turn on the goal (and runs no evaluator check); its end
-starts the next turn. If you stop it, the goal goes on. If the work keeps the
+or an agent the model started is running, Koda starts no turn on the goal, and
+runs no evaluator check until the model has heard how it ended; its end starts
+the next turn. If you stop it, the goal goes on at once, its next turn told
+that you did; Claude Code goes on at its next check-in. If the work keeps the
 goal waiting for 30 minutes, Koda checks in: a turn that lists it and asks the
-model to keep waiting if it's progressing, or fix or stop what's stuck. Later
+model to keep waiting if it's progressing, or fix or stop what's stuck; not
+while all it waits for is your approval of an agent's call. Later
 check-ins wait twice as long, up to 2 hours, and there are at most three until
 your next message. `goal_checkin_minutes` changes the 30 (`0` turns check-ins
 off).
@@ -363,7 +365,8 @@ koda --agent testgen
 ## `/stop`
 
 Stops every background process the model started (`Bash` with
-`background: true`), such as a dev server. `/clean` is the same command, as in
+`background: true`), such as a dev server. An active goal that waited for them
+goes on. `/clean` is the same command, as in
 Codex. It works during a turn too. `Esc` and `Ctrl+C` stop the turn and its
 sub-agents but leave background processes running; they also stop when Koda
 exits. To stop just one, ask: "stop the dev server". Koda stops a background

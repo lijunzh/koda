@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **With `goal_judge = "evaluator"`, a goal is judged only once its background work is done and the model has been told,** as Claude Code waits for background work. A goal could be judged while a background agent still worked on it, or in the moment before a finished command's exit was told, and so be marked complete or not met too early. A background command still running already held it.
-- **A goal goes on once the background work it waited for is stopped.** Stopping a goal's background agent or command yourself (`/stop`, or its row in the panel) told the model nothing, and left the goal active with no turn running until you did something else in the session.
-- **A goal kept waiting by a background agent gets check-ins,** as one kept waiting by a command does (`goal_checkin_minutes`, 30 by default). An agent that hung held its goal for good.
+- **A goal goes on once the background work it waited for is stopped.** Stopping a goal's background agent or command yourself (`/stop`, or its row in the panel) told the model nothing, and left the goal active with no turn running until you did something else in the session. The goal's next turn now starts at once and says you stopped the work.
+- **A goal kept waiting by a background agent gets check-ins,** as one kept waiting by a command does (`goal_checkin_minutes`, 30 by default). An agent that hung held its goal for good. There is none while the agent only waits for your approval.
 
 ### Added
 
