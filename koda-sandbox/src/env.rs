@@ -124,7 +124,9 @@ pub const SAFE_BASE_VARS: &[&str] = &[
 /// - **git**: `GIT_AUTHOR_*` / `GIT_COMMITTER_*` are name+email; even
 ///   if attacker-readable, they're public commit metadata anyway.
 ///   Notably **excluded**: `GIT_ASKPASS`, `GIT_SSH_COMMAND` (could
-///   coerce credential prompts), `GIT_HTTP_*` (HTTP creds).
+///   coerce credential prompts), `GIT_HTTP_*` (HTTP creds), and
+///   `GIT_DIR` / `GIT_WORK_TREE`, which would point git at one repository
+///   in every project (`koda-git` drops them from Koda's own git too).
 /// - **Node ecosystem**: `NODE_PATH` is a module search path.
 ///   `NPM_CONFIG_USERCONFIG` points to `.npmrc` (which itself may
 ///   contain `_authToken` lines — but the file lives on disk, not in
@@ -137,8 +139,9 @@ pub const SAFE_BASE_VARS: &[&str] = &[
 ///   then read creds from those files (which the sandbox FS policy
 ///   gates separately). **Excluded**: every `*_TOKEN`, `*_SECRET`,
 ///   `*_ACCESS_KEY` variant.
-/// - **make**: `MAKEFLAGS` / `MAKELEVEL` are recursion bookkeeping.
-///   Required for parallel builds to behave.
+/// - **make**: nothing. **Excluded**: `MAKEFLAGS`, which holds the
+///   variables given on make's command line, keys included (`make run
+///   SOME_KEY=…`), and `MAKELEVEL`, which only goes with it.
 pub fn tool_extras_for(argv0: &str) -> &'static [&'static str] {
     match argv0 {
         // Rust
@@ -156,8 +159,6 @@ pub fn tool_extras_for(argv0: &str) -> &'static [&'static str] {
             "GIT_AUTHOR_EMAIL",
             "GIT_COMMITTER_NAME",
             "GIT_COMMITTER_EMAIL",
-            "GIT_DIR",
-            "GIT_WORK_TREE",
             "GIT_PAGER",
         ],
         // Node / JS (NOT NPM_TOKEN, NODE_AUTH_TOKEN)
@@ -187,8 +188,6 @@ pub fn tool_extras_for(argv0: &str) -> &'static [&'static str] {
             "AWS_DEFAULT_REGION",
             "AWS_SHARED_CREDENTIALS_FILE",
         ],
-        // make
-        "make" | "gmake" => &["MAKEFLAGS", "MAKELEVEL"],
         // Unknown tool → no extras (secure default)
         _ => &[],
     }
@@ -361,7 +360,7 @@ mod tests {
         // Same defense for every per-tool extras list.
         for argv0 in [
             "cargo", "git", "npm", "node", "python", "pip", "uv", "kubectl", "helm", "docker",
-            "gcloud", "aws", "make",
+            "gcloud", "aws",
         ] {
             for var in tool_extras_for(argv0) {
                 let upper = var.to_uppercase();

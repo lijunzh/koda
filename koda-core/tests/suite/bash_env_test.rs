@@ -23,12 +23,19 @@ const TOOL_VARS: &[(&str, &str, &str)] = &[
     ("python3", "PYTHONPATH", "/bash-env-test/pythonpath"),
 ];
 
-const SECRETS: &[(&str, &str)] = &[
+/// What no command gets, whatever it starts with: keys, what can hold one
+/// (`make run SOME_KEY=…` puts it in `MAKEFLAGS`), and what would point
+/// `git` at one repository in every project.
+const WITHHELD: &[(&str, &str)] = &[
     ("ANTHROPIC_API_KEY", "sk-ant-bash-env-test"),
     ("GITHUB_TOKEN", "ghp_bash_env_test"),
     ("AWS_SECRET_ACCESS_KEY", "bash-env-test-aws"),
     ("CARGO_REGISTRY_TOKEN", "bash-env-test-crates"),
     ("GIT_ASKPASS", "/bash-env-test/askpass"),
+    ("MAKEFLAGS", " -- SOME_KEY=bash-env-test-make"),
+    ("MAKELEVEL", "bash-env-test-level"),
+    ("GIT_DIR", "/bash-env-test/other/.git"),
+    ("GIT_WORK_TREE", "/bash-env-test/other"),
 ];
 
 /// What `env` printed in a `Bash` command starting with `program`, called
@@ -54,7 +61,7 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
     for (_, name, value) in TOOL_VARS {
         child.env(name, value);
     }
-    for (name, value) in SECRETS {
+    for (name, value) in WITHHELD {
         child.env(name, value);
     }
     let output = child.output().unwrap();
@@ -64,11 +71,11 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
     std::fs::read_to_string(project.path().join("env.txt")).unwrap()
 }
 
-/// Each program gets its own variables, not another's, and no key; in the
-/// sandbox it gets the session's proxy too.
+/// Each program gets its own variables, not another's, and nothing withheld;
+/// in the sandbox it gets the session's proxy too.
 #[track_caller]
 fn assert_env(args: &serde_json::Value) {
-    for program in ["cargo", "git", "python3"] {
+    for program in ["cargo", "git", "python3", "make"] {
         let seen = env_of(program, args);
         assert_eq!(
             seen.contains("HTTPS_PROXY=http://127.0.0.1:"),
@@ -82,7 +89,7 @@ fn assert_env(args: &serde_json::Value) {
                 "{name} in `{program}` run with {args}:\n{seen}"
             );
         }
-        for (name, value) in SECRETS {
+        for (name, value) in WITHHELD {
             assert!(
                 !seen.contains(name) && !seen.contains(value),
                 "`{program}` run with {args} saw {name}:\n{seen}"
