@@ -305,7 +305,7 @@ pub async fn run_shell_command(
             loopback: bg.loopback().await,
         }
     };
-    let mut child = spawn_foreground(&spawned, project_root, trust, policy, egress)?;
+    let mut child = spawn_foreground(command, &spawned, project_root, trust, policy, egress)?;
     // Nothing here listens for a cancel, so a turn that's given up on drops
     // this call. The command mustn't carry on with nobody watching it.
     let mut group = ProcessGroup::of(&child);
@@ -453,6 +453,7 @@ fn note_background_limit(bg: &BgRegistry, pid: u32, asked: Option<u64>, msg: &mu
 
 /// Spawn a foreground command with piped output in its own process group.
 fn spawn_foreground(
+    command: &str,
     spawned: &str,
     project_root: &Path,
     trust: &crate::trust::TrustMode,
@@ -465,7 +466,7 @@ fn spawn_foreground(
     // sub-agent dispatch; defaults to `strict_default()` for the main
     // agent). PR-3 will start populating the policy with non-default
     // values via [`crate::sandbox::policy_for_agent`].
-    let mut cmd = command_for(spawned, project_root, trust, policy, egress)?;
+    let mut cmd = command_for(command, spawned, project_root, trust, policy, egress)?;
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -797,33 +798,36 @@ fn loopback_socket(proxy_port: Option<u16>) -> Option<std::path::PathBuf> {
     None
 }
 
+/// The process for the model's `command`, which runs `spawned`: `command`,
+/// behind the shell-search prelude when that's on.
 fn command_for(
     command: &str,
+    spawned: &str,
     project_root: &Path,
     trust: &crate::trust::TrustMode,
     policy: &koda_sandbox::SandboxPolicy,
     egress: Egress,
 ) -> Result<tokio::process::Command> {
-    match egress {
+    let mut cmd = match egress {
         Egress::Sandboxed {
             proxy_port,
             socks5_port,
             loopback,
         } => crate::sandbox::build_with_loopback(
-            command,
+            spawned,
             project_root,
             trust,
             policy,
             proxy_port,
             socks5_port,
             &loopback,
-        ),
-        Egress::Unsandboxed => Ok(crate::sandbox::build_unsandboxed(
-            command,
-            project_root,
-            policy,
-        )),
-    }
+        )?,
+        Egress::Unsandboxed => crate::sandbox::build_unsandboxed(spawned, project_root, policy),
+    };
+    // Which tool's variables it gets (`CARGO_HOME` for `cargo`) goes by the
+    // model's own command: `spawned` may start with the prelude.
+    koda_sandbox::env::add_tool_extras(&mut cmd, command);
+    Ok(cmd)
 }
 
 /// Spawn a command in the background and register it.
@@ -869,9 +873,9 @@ fn spawn_background(
         Some((_, device)) => {
             let mut own = policy.clone();
             own.fs.terminal = Some(device.clone());
-            command_for(spawned, project_root, trust, &own, egress)?
+            command_for(command, spawned, project_root, trust, &own, egress)?
         }
-        None => command_for(spawned, project_root, trust, policy, egress)?,
+        None => command_for(command, spawned, project_root, trust, policy, egress)?,
     };
     let (controller, pipe) = if let Some((pty, _)) = pty {
         koda_sandbox::pty::attach(&mut cmd, &pty.terminal)
@@ -1002,6 +1006,7 @@ pub(crate) async fn spawn_monitor(
     };
     let serve = loopback.serve.clone();
     let mut cmd = command_for(
+        command,
         command,
         project_root,
         trust,

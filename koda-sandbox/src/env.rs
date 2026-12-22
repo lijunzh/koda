@@ -22,6 +22,10 @@
 //!    the user-supplied command (so `cargo build` gets `CARGO_HOME` /
 //!    `RUSTUP_HOME` but `ls -la` doesn't).
 //!
+//! A caller that puts shell code of its own in front of the command, as
+//! `Bash` does with its search functions, hides that first token from
+//! `scrub`, and gives the command itself to [`add_tool_extras`] after.
+//!
 //! Values are read from the *current* process env at scrub time. A
 //! missing var is silently skipped (no panic, no warning — locale vars
 //! in particular are often absent).
@@ -214,6 +218,15 @@ pub fn scrub(cmd: &mut Command, raw_command: &str) {
     });
 }
 
+/// Add the extras of the tool `raw_command` starts with to a `cmd` that
+/// [`scrub`] has already cleaned. For a caller whose `cmd` runs more than
+/// the user-supplied command, so `scrub` couldn't tell which tool it is.
+pub fn add_tool_extras(cmd: &mut Command, raw_command: &str) {
+    apply_tool_extras(raw_command, |name, value| {
+        cmd.env(name, value);
+    });
+}
+
 /// `std::process::Command` variant of [`scrub`]. The `is_available`
 /// probes use the std variant; production runtime calls go through the
 /// tokio variant.
@@ -233,6 +246,11 @@ fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, String)) {
             set(name, value);
         }
     }
+    apply_tool_extras(raw_command, set);
+}
+
+/// The per-tool part of [`apply_allowlist`].
+fn apply_tool_extras(raw_command: &str, mut set: impl FnMut(&str, String)) {
     let argv0 = parse_argv0(raw_command);
     for name in tool_extras_for(argv0) {
         if let Ok(value) = std::env::var(name) {
