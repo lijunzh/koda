@@ -116,7 +116,8 @@ and a recompile.
   no thinking budget, no 1M beta, no context table, no special thinking
   replay. It runs as if it were current, with a warning on its first turn
   (`model_effort::older_claude_notice`). A Claude model newer than Koda's
-  tables is treated as current too, with no effort sent until it's added.
+  tables is treated as current too, on its own default effort
+  unless one is chosen.
 
 ### P2: Simple enough to own alone
 
