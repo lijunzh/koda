@@ -118,6 +118,7 @@ pub(crate) fn clean(agent: &KodaAgent) -> BackgroundTerminalsCleanResponse {
         .count()
         + agents
             .iter()
+            .filter(|agent| agent.state == koda_core::tools::bg_agents::AgentState::Running)
             .filter(|agent| registry.agents().stop_for_the_user(&agent.id))
             .count();
     BackgroundTerminalsCleanResponse {

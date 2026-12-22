@@ -563,7 +563,7 @@ impl TurnLoop<'_> {
         // this one.
         if self.goal_active {
             self.last = Some(done);
-            // A goal waiting on background commands starts its turn when
+            // A goal waiting on background work starts its turn when
             // they end, however long they take.
             let waiting = background(self.client, self.session_id).await?.waiting;
             self.next_goal_turn = (!waiting)

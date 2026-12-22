@@ -2532,7 +2532,8 @@ async fn a_goals_agent_is_stopped(stop: impl Fn(&str, &Value) -> (&'static str, 
 }
 
 /// What the user stops while the goal is paused is told once it is resumed;
-/// what they stop with no goal to wait for it isn't told to the next goal.
+/// what they stop with no goal to wait for it isn't told to the next goal
+/// they set.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_is_told_to_the_goal_that_waited_and_no_other() {
     let sleep = |id: &str| {

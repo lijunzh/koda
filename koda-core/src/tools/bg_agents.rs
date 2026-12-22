@@ -685,6 +685,9 @@ impl BgAgents {
         let run = resume(entry, id, message, &self.changes);
         let agent_name = entry.agent_name.clone();
         drop(inner);
+        // It goes on, so it is no longer something the user stopped.
+        let noted = stopped_agent(id);
+        self.user_stopped.lock().retain(|what| *what != noted);
         self.changes.notify();
         Delivery::Resume {
             agent_name,
@@ -717,7 +720,7 @@ impl BgAgents {
     /// Stop `id` for the user ([`Self::stopping_for_the_user`]); whether it
     /// was running.
     pub fn stop_for_the_user(&self, id: &str) -> bool {
-        self.stopping_for_the_user(format!("agent {id}"), || self.stop(id) == Stop::Stopped)
+        self.stopping_for_the_user(stopped_agent(id), || self.stop(id) == Stop::Stopped)
     }
 
     /// Stop `id`.
@@ -1009,6 +1012,11 @@ impl crate::tools::Tool for SendMessageTool {
     }
 }
 
+/// What the model is told of an agent the user stopped.
+fn stopped_agent(id: &str) -> String {
+    format!("agent {id}")
+}
+
 /// Start a new run of `entry`'s agent on its session, with `message` as
 /// its task: what `SendMessage` to a finished agent does, and what a run
 /// that ended with messages unread goes on with.
@@ -1141,6 +1149,29 @@ mod tests {
         assert_eq!(table.stop(&run.id), Stop::NotRunning(AgentState::Stopped));
         assert_eq!(table.stop("a000"), Stop::Unknown);
         assert_eq!(table.running(), 0);
+    }
+
+    /// What the user stopped is kept to tell the model once, unless the
+    /// agent goes on again meanwhile; the model's own stop isn't kept.
+    #[test]
+    fn an_agent_the_user_stopped_is_noted_until_it_goes_on() {
+        let table = BgAgents::new();
+        let run = table.start("explore", "look").unwrap();
+        assert!(table.stop_for_the_user(&run.id));
+        assert!(!table.stop_for_the_user(&run.id), "it had stopped");
+        assert_eq!(table.take_user_stopped(), [format!("agent {}", run.id)]);
+        assert!(table.take_user_stopped().is_empty(), "told once");
+
+        let run = table.start("explore", "look").unwrap();
+        *run.session.lock() = Some("s1".into());
+        assert!(table.stop_for_the_user(&run.id));
+        assert!(matches!(
+            table.deliver(&run.id, "go on"),
+            Delivery::Resume { .. }
+        ));
+        assert!(table.take_user_stopped().is_empty(), "it goes on");
+        table.stop(&run.id);
+        assert!(table.take_user_stopped().is_empty());
     }
 
     #[test]
