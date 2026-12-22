@@ -103,6 +103,110 @@ impl Served {
     }
 }
 
+/// An MCP server stuck in a tool call as Koda exits is killed with its
+/// session, as Codex kills one's process group: it stops for neither its
+/// input closing nor `SIGTERM`, and nothing would end it once Koda is gone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_mcp_server_goes_with_koda() {
+    let call = json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0, "id": "c1", "type": "function",
+        "function": {"name": "stuck__wait", "arguments": "{}"},
+    }]}}]});
+    let end = json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]});
+    let body = format!("data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body.clone())
+        })
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let pid = root.path().join("pid");
+    let script = root.path().join("stuck.sh");
+    std::fs::write(
+        &script,
+        r#"trap '' TERM
+echo $$ > "$1"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stuck","version":"0.1.0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*) echo called > "$1.called"; sleep 600 ;;
+  esac
+done
+sleep 600
+"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.path().join("koda")).unwrap();
+    std::fs::write(
+        root.path().join("koda/config.toml"),
+        format!(
+            "[mcp_servers.stuck]\ncommand = \"sh\"\nargs = [{:?}, {:?}]\n",
+            script.display().to_string(),
+            pid.display().to_string()
+        ),
+    )
+    .unwrap();
+    let mut koda = Served::spawn(root.path());
+    koda.send(
+        1,
+        "initialize",
+        json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
+    )
+    .await;
+    koda.send(
+        2,
+        "session/start",
+        json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"}),
+    )
+    .await;
+    koda.result(1).await;
+    let session = koda.result(2).await["session"]["id"].clone();
+    let input = json!([{"type": "text", "text": "Wait"}]);
+    koda.send(
+        3,
+        "turn/start",
+        json!({"sessionId": session, "input": input}),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + WAIT;
+    while !root.path().join("pid.called").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tool wasn't called"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(koda.stdin.take());
+    koda.exits_in_time().await;
+
+    let pid = std::fs::read_to_string(pid).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        if std::time::Instant::now() >= deadline {
+            let group = format!("-{}", pid.trim());
+            let _ = std::process::Command::new("kill")
+                .args(["-9", "--", &group])
+                .status();
+            panic!("the server outlived Koda");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_runs_a_turn_and_eof_ends_the_process() {
     let server = FakeLlmServer::spawn().await;

@@ -314,9 +314,7 @@ impl TuiContext {
             return;
         };
         let prompt = target.items.iter().find_map(|item| match &item.item {
-            Item::UserMessage { content, .. } => {
-                Some(koda_client::protocol::turn::text_of(content))
-            }
+            Item::UserMessage { content, .. } => Some(crate::widgets::rewind_menu::typed(content)),
             _ => None,
         });
         let target = target.id.clone();

@@ -23,10 +23,12 @@ import {
   statusLine,
   turnRows,
   type TurnView,
+  typedPrompt,
   runningAgents,
   withEvents,
   workedFor,
 } from '../src/renderer/transcript';
+import { INIT_PROMPT } from '../src/protocol/commands.gen';
 
 const S = 's1';
 const ev = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { sessionId: S, ...params } });
@@ -466,6 +468,12 @@ describe('rewind', () => {
       ['b', 'second', 5],
       ['a', 'first', 6],
     ]);
+  });
+
+  it("lists /init as typed, not the prompt Koda sent for it", () => {
+    const turn = t('i', INIT_PROMPT.trimEnd());
+    expect(rewindChoices([turn]).map((c) => c.prompt)).toEqual(['/init']);
+    expect(typedPrompt(turn)).toBe('/init');
   });
 
   it("gives back the turn's prompt, and says what went in the TUI's words", () => {

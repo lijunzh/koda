@@ -107,6 +107,12 @@ pub fn record_compact_failure(session_id: &str) -> bool {
     *count == MAX_CONSECUTIVE_FAILURES
 }
 
+/// Whether the latest failure is the one that tripped the breaker: said
+/// for a compaction that counted itself, as one with no summary does.
+pub(crate) fn just_tripped(session_id: &str) -> bool {
+    consecutive_failures(session_id) == MAX_CONSECUTIVE_FAILURES
+}
+
 /// Record a compaction success — resets the session's failure counter.
 fn record_compact_success(session_id: &str) {
     reset_compact_failures(session_id);
