@@ -154,10 +154,15 @@ fn levels_with<'a>(model: &str, live: Option<&'a ClaudeLines>) -> Option<&'a [&'
     let resolved = crate::model_alias::resolve(model).map(|r| r.model_id);
     let id = resolved.as_deref().unwrap_or(model);
     live.and_then(|lines| {
-        lines
-            .efforts
-            .get(id)
-            .or_else(|| lines.efforts.get(undated(id)))
+        // As listed, else by its name without the snapshot date, which the
+        // id or the listing may have.
+        lines.efforts.get(id).or_else(|| {
+            let same = |listed: &str| undated(listed) == undated(id);
+            lines
+                .efforts
+                .iter()
+                .find_map(|(listed, levels)| same(listed).then_some(levels))
+        })
     })
     .map(Vec::as_slice)
     .or_else(|| lookup(model).map(|entry| entry.levels))
@@ -319,8 +324,8 @@ pub fn older_claude_notice(model: &str) -> Option<String> {
     })
 }
 
-/// The effort a request to `provider` carries, for the log: the table's
-/// level on Anthropic, the chosen one passed through elsewhere.
+/// The effort a request to `provider` carries, for the log: on Anthropic
+/// what [`applied`] gives, the chosen one passed through elsewhere.
 pub fn sent(provider: &str, model: &str, chosen: Option<&str>) -> Option<String> {
     match provider {
         "anthropic" => applied(model, chosen).map(str::to_string),
@@ -449,7 +454,7 @@ mod tests {
             efforts: [
                 ("claude-opus-9".to_string(), vec!["low", "medium", "high"]),
                 ("claude-haiku-5-5".to_string(), vec!["low", "medium"]),
-                ("claude-haiku-9".to_string(), vec![]),
+                ("claude-haiku-9-20270101".to_string(), vec![]),
                 ("claude-opus-5-5".to_string(), vec!["high"]),
             ]
             .into(),
@@ -464,8 +469,9 @@ mod tests {
             ("claude-opus-9", None, None),
             ("claude-opus-9", Some("minimal"), None),
             ("claude-haiku-5-5", Some("max"), Some("medium")),
-            // Listed as taking none.
+            // Listed as taking none, by its dated id.
             ("claude-haiku-9", Some("high"), None),
+            ("claude-haiku-9-20270101", Some("high"), None),
             // The table's default isn't one of the API's levels.
             ("claude-opus-5-5", None, None),
             // Not in the answer: the table's.
