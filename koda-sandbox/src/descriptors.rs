@@ -11,16 +11,18 @@
 //!
 //! So a command that may run for long starts through [`stdio_only`], as
 //! Codex's MCP servers and commands get only the files they are given
-//! (`DescriptorPolicy::Explicit`). Two don't: `koda serve`, which a client
-//! starts in the background, and the model server `koda-oss` starts. The
-//! process that starts them runs its commands one after another then.
+//! (`DescriptorPolicy::Explicit`).
 //!
 //! The price: started this way, the child reports on a pipe whether its
 //! program could be started, and the start waits for that, unable to time
 //! out. That pipe is made in two steps too, so a command started without
 //! [`stdio_only`] can keep it, and the start then takes until that command
-//! ends. So only commands that soon end, such as Koda's own `git`, start
-//! without it.
+//! ends.
+//!
+//! So what starts without it soon ends, such as Koda's own `git`, but for
+//! two: `koda serve`, which a client starts in the background, and the model
+//! server `koda-oss` starts. The process that starts those runs its commands
+//! one after another then.
 
 use tokio::process::Command;
 
