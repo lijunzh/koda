@@ -999,7 +999,7 @@ pub(crate) struct SessionTask {
     /// What the goal evaluator said remains after the last turn, for the
     /// next turn on the goal.
     check: Option<String>,
-    /// The goal waiting on background commands, and when to check in.
+    /// The goal waiting on background work, and when to check in.
     checkin: crate::goal::CheckIn,
     /// The host, told of this session's turns.
     turns: Arc<dyn TurnWatch>,
@@ -1238,10 +1238,20 @@ impl SessionTask {
             let command = match self.waiting.take() {
                 Some(command) => command,
                 None => {
-                    // While the model's background commands run, look in on
-                    // them: an exit starts a turn that tells the model.
-                    let watching =
-                        self.background().any_working() || self.background().has_notices();
+                    // While the model's background work goes on, look in on
+                    // it: its end starts a turn that tells the model. Work
+                    // that is gone with nothing to tell, as when the user
+                    // stopped it, no longer holds the goal that waits for
+                    // it, which goes on, as Claude Code asks for when its
+                    // background work stops without reporting.
+                    let watching = self.background().is_awaited();
+                    if !watching && self.checkin.is_waiting() {
+                        self.checkin.done_waiting();
+                        if !self.follow(Next::Idle).await {
+                            return;
+                        }
+                        continue;
+                    }
                     tokio::select! {
                         command = self.commands.recv() => match command {
                             Some(command) => command,

@@ -5,7 +5,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use koda_core::agent::KodaAgent;
-use koda_core::tools::bg_process::BgProcessStatus;
+use koda_core::tools::bg_process::{BgProcessSnapshot, BgProcessStatus, BgRegistry};
 use koda_protocol::agent::{AgentInfo, AgentListResponse, AgentSource};
 use koda_protocol::background::{
     BackgroundAgent, BackgroundTerminal, BackgroundTerminalsCleanResponse,
@@ -65,45 +65,62 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
     agents.sort_by_key(|a| a.started_at);
     BackgroundTerminalsListResponse {
         data: data.into_iter().map(|(_, terminal)| terminal).collect(),
-        waiting: registry.any_working() || registry.has_notices(),
+        waiting: registry.is_awaited(),
         agents,
     }
 }
 
-/// Stop the running process `process_id`, and its group.
+/// Stop the running process `process_id`, and its group, or the agent with
+/// that id, for the user.
 pub(crate) fn terminate(
     agent: &KodaAgent,
     process_id: &str,
 ) -> Result<BackgroundTerminalsTerminateResponse, ErrorObject> {
+    let registry = &agent.tools.bg_registry;
     if koda_core::tools::bg_agents::BgAgents::is_agent_id(process_id) {
-        let stopped = agent.tools.bg_registry.agents().stop(process_id);
         return Ok(BackgroundTerminalsTerminateResponse {
-            terminated: stopped == koda_core::tools::bg_agents::Stop::Stopped,
+            terminated: registry.agents().stop_for_the_user(process_id),
         });
     }
     let pid: u32 = process_id
         .parse()
         .map_err(|_| invalid(format!("no background process {process_id:?}")))?;
-    let registry = &agent.tools.bg_registry;
-    let running = registry
-        .snapshot()
-        .iter()
-        .any(|p| p.pid == pid && p.status == BgProcessStatus::Running);
     Ok(BackgroundTerminalsTerminateResponse {
-        terminated: running && registry.kill(pid),
+        terminated: registry
+            .snapshot()
+            .iter()
+            .any(|process| process.pid == pid && stop_process(registry, process)),
     })
+}
+
+/// Stop `process` if it is running.
+fn stop_process(registry: &BgRegistry, process: &BgProcessSnapshot) -> bool {
+    if process.status != BgProcessStatus::Running {
+        return false;
+    }
+    let kill = || registry.kill(process.pid);
+    // A sub-agent's own is nothing the session's model waits for.
+    if process.spawner.is_some() {
+        return kill();
+    }
+    let what = format!("`{}` (PID {})", process.command, process.pid);
+    registry.agents().stopping_for_the_user(what, kill)
 }
 
 /// Stop every running one.
 pub(crate) fn clean(agent: &KodaAgent) -> BackgroundTerminalsCleanResponse {
     let registry = &agent.tools.bg_registry;
-    let terminated = registry
-        .snapshot()
+    let processes = registry.snapshot();
+    let agents = registry.agents().snapshot();
+    let terminated = processes
         .iter()
-        .filter(|p| p.status == BgProcessStatus::Running)
-        .filter(|p| registry.kill(p.pid))
+        .filter(|process| stop_process(registry, process))
         .count()
-        + registry.agents().stop_all();
+        + agents
+            .iter()
+            .filter(|agent| agent.state == koda_core::tools::bg_agents::AgentState::Running)
+            .filter(|agent| registry.agents().stop_for_the_user(&agent.id))
+            .count();
     BackgroundTerminalsCleanResponse {
         terminated: u32::try_from(terminated).unwrap_or(u32::MAX),
     }

@@ -411,10 +411,9 @@ async fn run(
                     }
                 }
                 Some(HostCommand::BackgroundWork { session_id, reply }) => {
-                    let busy = host.agent(&session_id).is_ok_and(|agent| {
-                        let background = &agent.tools.bg_registry;
-                        background.any_working() || background.has_notices()
-                    });
+                    let busy = host
+                        .agent(&session_id)
+                        .is_ok_and(|agent| agent.tools.bg_registry.is_awaited());
                     let _ = reply.send(busy);
                 }
                 Some(HostCommand::Interrupted { reply }) => {

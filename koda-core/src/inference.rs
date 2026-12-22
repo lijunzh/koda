@@ -2912,11 +2912,11 @@ async fn judge_and_conform(
     let active_tool_defs = turn.tool_defs;
     // A goal under the evaluator is judged now, as Claude Code's
     // Stop hook judges one: the turn's own request, its last reply
-    // included, then the question. Not while a background command
-    // runs, as Claude Code waits for background work: its exit
-    // starts a turn, judged when it ends.
+    // included, then the question. Not while background work goes on or
+    // its end is still to be told, as Claude Code waits for background
+    // work: that starts a turn, judged when it ends.
     if config.goals
-        && !tools.bg_registry.any_running()
+        && !tools.bg_registry.is_awaited()
         && config.goal_judge == koda_config::GoalJudge::Evaluator
         && mode != crate::trust::TrustMode::Plan
         && usage.stop_reason != "max_tokens"

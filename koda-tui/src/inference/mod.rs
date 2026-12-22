@@ -160,8 +160,8 @@ impl TurnStop {
             .await;
     }
 
-    /// `/goal` during the turn: an interrupt stops only the turn, so this is
-    /// how the goal is paused or cleared while Koda works on it.
+    /// `/goal` during the turn: how the goal is paused, changed or cleared
+    /// while Koda goes on with the turn.
     pub(crate) async fn goal(&self, arg: &str, buffer: &mut crate::scroll_buffer::ScrollBuffer) {
         crate::tui_context::goal::command(&self.requests, &self.session_id, arg, buffer).await;
     }

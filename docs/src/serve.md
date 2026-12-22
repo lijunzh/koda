@@ -515,7 +515,8 @@ reports every change, by a client, by the model's `CreateGoal` or `UpdateGoal`
 `session/goal/cleared` follows a clear.
 
 With `goal_judge = "evaluator"`, a check after each turn on an active goal
-decides, and `session/goal/judged` reports what it found, with the `turnId`:
+decides, except while background work goes on or its end is still to be told,
+and `session/goal/judged` reports what it found, with the `turnId`:
 `verdict` `met` (the goal is then `complete`), `notYet` (the next turn takes the
 `reason` as guidance) or `impossible` (the goal is then `blocked`):
 
@@ -598,9 +599,11 @@ with the `turnId` of the turn that tells the model:
 {"jsonrpc":"2.0","method":"session/backgroundTerminals/exited","params":{"sessionId":"a3f8bc12-…","turnId":"7c1e…","data":[{"processId":"5821","command":"cargo test","exitCode":0}]}}
 ```
 
-A process a client or Koda stopped isn't reported. While one the model started
-is running, Koda starts no turn on the session's goal by itself; its exit
-does, and a check-in follows if the goal waits past `goal_checkin_minutes`.
+A process a client or Koda stopped isn't reported. While a process or an agent
+the model started is running, Koda starts no turn on the session's goal by
+itself. Its end does, and so does a client stopping it: the goal's next turn
+says what was stopped. A check-in follows if the goal waits past
+`goal_checkin_minutes`.
 
 ### Told as it changes
 
@@ -957,10 +960,11 @@ it was waiting for is still there.
   own server again when nothing answers (not one given with `--remote`). The
   session opens again where it was, and an approval it was waiting for comes
   back. It opens with the settings it runs with there, its mode among them:
-  a mode you switched to that the server hasn't applied (sent while the
-  connection was down, or queued behind a turn still running) is dropped, as
-  in Codex. The TUI says the server didn't confirm it, and a prompt that set
-  off the reconnect waits in the input box for you to check the mode.
+  a mode you switched to that the server hasn't applied isn't shown, as in
+  Codex. One sent while the connection was down is lost; one queued behind a
+  turn the server kept running still applies when that turn ends. The TUI
+  says the server didn't confirm it, and a prompt that set off the reconnect
+  waits in the input box for you to check the mode.
   A turn the server kept running is followed again; a turn that was
   running when the server itself stopped ended with it, and the TUI says so.
   A side conversation ends with the connection: the TUI returns to the main
