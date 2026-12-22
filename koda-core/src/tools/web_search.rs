@@ -261,10 +261,16 @@ fn format_provider_results(query: &str, parts: &[crate::providers::SearchPart]) 
     if parts.is_empty() {
         out.push_str("No links found.\n");
     }
-    out.push_str(
-        "\nREMINDER: You MUST include the sources above in your response to the user using \
-         markdown hyperlinks.",
-    );
+    // With no links there is nothing to cite.
+    if parts
+        .iter()
+        .any(|part| matches!(part, SearchPart::Links(links) if !links.is_empty()))
+    {
+        out.push_str(
+            "\nREMINDER: You MUST include the sources above in your response to the user using \
+             markdown hyperlinks.",
+        );
+    }
     out
 }
 
@@ -1441,6 +1447,7 @@ mod tests {
             out.contains("Web search error: too_many_requests\nNo links found.\n"),
             "{out}"
         );
+        assert!(!out.contains("REMINDER"), "nothing to cite: {out}");
         assert!(format_provider_results("q", &[]).contains("No links found."));
     }
 

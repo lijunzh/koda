@@ -785,9 +785,9 @@ pub fn stored_thinking(model: &str, blocks: Vec<serde_json::Value>) -> Result<St
 /// Blocks to replay on a turn: every stored block, whichever Claude model
 /// wrote it. The API keeps the ones the model reads (a newer model reads most
 /// older ones: Haiku 5.5 and Sonnet 5.5 blocks go up to Opus 5.5, Opus 5.5
-/// blocks up to Fable 5.1 and 5.2) and leaves out the rest, unbilled; a model
-/// switch never fails a request. So moving a conversation up keeps its
-/// reasoning, as does coming back to a model after another. Koda is built for
+/// blocks up to Fable 5.1 and 5.2, Sonnet 5.6 blocks to Opus 5.6) and leaves
+/// out the rest, unbilled; a model switch never fails a request. So moving a
+/// conversation up mostly keeps its reasoning, as does coming back to a model after another. Koda is built for
 /// the current Claude models and doesn't adapt to older ones (`DESIGN.md`).
 /// Which blocks a model reads is the API's rule, for the Claude API; Koda
 /// doesn't check it.
@@ -1473,8 +1473,9 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
 /// One `WebSearch` call on Claude: a separate request to the session's
 /// model with only Anthropic's search tool, at the model's default effort
 /// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
-/// isn't forced and thinking isn't turned off: from the 5.6 models on, the
-/// API refuses both with a 400.
+/// isn't forced and thinking isn't turned off: of the current models only
+/// Haiku 5.5 takes thinking turned off, and the 5.6 models refuse a forced
+/// tool, both with a 400.
 struct AnthropicWebSearch {
     client: reqwest::Client,
     base_url: String,
@@ -1569,7 +1570,23 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
             "the model's safety checks declined the search{area}"
         ))]
     } else {
-        search_parts(response)
+        let parts = search_parts(response);
+        let searched = parts
+            .iter()
+            .any(|part| !matches!(part, super::SearchPart::Text(_)));
+        // The search isn't forced, so there may have been none. Text alone is
+        // the model's own words, which mustn't pass for results.
+        if searched {
+            parts
+        } else if matches!(tokens.stop_reason.as_str(), "max_tokens" | "pause_turn") {
+            vec![super::SearchPart::Error(
+                "the search was cut off before any results arrived; try again".into(),
+            )]
+        } else {
+            vec![super::SearchPart::Error(
+                "the model answered without searching; try again with a more specific query".into(),
+            )]
+        }
     };
     super::SearchAnswer {
         parts,
@@ -1691,6 +1708,33 @@ mod web_search_tests {
         assert_eq!(empty.web_search_requests, 0);
     }
 
+    /// Words with no search behind them aren't results: the answer says the
+    /// search was cut off, or that there was none.
+    #[test]
+    fn an_answer_without_a_search_is_an_error() {
+        let text = serde_json::json!({"type": "text", "text": "I'll search for that."});
+        for (stop, content, expected) in [
+            ("max_tokens", serde_json::json!([text]), "cut off"),
+            ("pause_turn", serde_json::json!([]), "cut off"),
+            ("end_turn", serde_json::json!([text]), "without searching"),
+        ] {
+            let answer =
+                search_answer(&serde_json::json!({"content": content, "stop_reason": stop}));
+            assert!(
+                matches!(&answer.parts[..], [SearchPart::Error(why)] if why.contains(expected)),
+                "{stop}: {:?}",
+                answer.parts
+            );
+        }
+        // A search that found nothing did run, and a summary cut off after
+        // the results keeps them.
+        for stop in ["end_turn", "max_tokens"] {
+            let answer = search_answer(&serde_json::json!({"stop_reason": stop, "content": [
+                {"type": "web_search_tool_result", "content": []}, text]}));
+            assert_eq!(answer.parts.len(), 2, "{stop}: {:?}", answer.parts);
+        }
+    }
+
     /// A declined search says so, with the area when there is one, and not
     /// that it found nothing; its tokens count.
     #[test]
@@ -1779,7 +1823,7 @@ mod web_search_tests {
             body["messages"][0]["content"],
             "Perform a web search for the query: rust 2024 edition"
         );
-        // The 5.6 models refuse a forced tool and thinking turned off.
+        // Most current models refuse a forced tool or thinking turned off.
         assert_eq!(body["tool_choice"], serde_json::json!({"type": "auto"}));
         assert!(body.get("thinking").is_none(), "{body}");
         assert_eq!(body["output_config"]["effort"], "medium");

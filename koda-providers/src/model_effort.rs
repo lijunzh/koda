@@ -7,7 +7,8 @@
 //! knows it. The API doesn't say which level is a model's default, so the
 //! defaults are a table here, which also has the levels for when there is no
 //! answer. A model that isn't in the table gets no effort unless one was
-//! chosen, so its server's default applies. Each default is what
+//! chosen, so its server's default applies; a current Claude model gets the
+//! chosen one even when the API gave no answer about it. Each default is what
 //! Claude Code sends for that model, `medium` from the 5.5 generation on and
 //! `high` before it, so Koda thinks as hard as its peer does on the same model.
 //! The default is sent, not left out: the API treats a model's own default the
@@ -215,8 +216,8 @@ pub fn takes_tool_search(model: &str) -> bool {
 }
 
 /// The level to send to `model`, given the one chosen for the session, if
-/// any. `None` sends nothing: for a model neither the Models API nor the
-/// table knows, and for one only the API knows when no level was chosen.
+/// any. `None` sends nothing: for a model that isn't in the table when no
+/// level was chosen, and for one that isn't a current Claude model.
 ///
 /// A chosen level the model doesn't take drops to the highest it takes at or
 /// below, and one that isn't a level at all falls back to the default. Either
@@ -235,7 +236,15 @@ fn applied_with(
     let Some(chosen) = chosen else {
         return default;
     };
-    let levels = levels_with(model, live)?;
+    // A Claude model newer than Koda, and than the API's answer or without
+    // one, takes the ladder every current model does.
+    let levels = levels_with(model, live).unwrap_or_else(|| {
+        if model.starts_with("claude-") && !is_older_claude(model) {
+            CLAUDE_LADDER
+        } else {
+            &[]
+        }
+    });
     if let Some(level) = levels.iter().find(|l| **l == chosen) {
         return Some(level);
     }
@@ -412,8 +421,31 @@ mod tests {
         assert!(check_typed("ornith", "anything").is_ok());
     }
 
-    /// The Models API's levels let a chosen effort reach a model Koda has no
-    /// entry for, and win over the table's for one it has.
+    /// With no answer from the Models API about it, a current Claude model
+    /// Koda has no entry for still gets the level chosen; an older one, or
+    /// another maker's, gets none.
+    #[test]
+    fn a_chosen_level_reaches_a_claude_model_nobody_knows() {
+        let other = ClaudeLines::default();
+        for live in [None, Some(&other)] {
+            for (model, chosen, sent) in [
+                ("claude-opus-9", Some("high"), Some("high")),
+                ("claude-opus-9", Some("minimal"), None),
+                ("claude-opus-9", None, None),
+                ("claude-haiku-4-5-20251001", Some("high"), None),
+                ("ornith", Some("high"), None),
+            ] {
+                assert_eq!(
+                    applied_with(model, chosen, live),
+                    sent,
+                    "{model} {chosen:?}"
+                );
+            }
+        }
+    }
+
+    /// The Models API's levels hold for a model Koda has no entry for, and
+    /// win over the table's for one it has.
     #[test]
     fn the_models_apis_levels_come_before_the_tables() {
         let live = ClaudeLines {

@@ -122,15 +122,10 @@ pub(crate) fn check_model(model: &str, ptype: ProviderType) -> Result<(), ErrorO
     resolve_model(model, ptype).map(|_| ())
 }
 
-/// Ask the Models API first when `model` is an alias that follows it, so it
-/// resolves to its line's newest model, or a Claude id Koda has no entry
-/// for, whose effort levels only the API knows.
+/// Fetch the live Claude ids first when `model` is an alias that follows
+/// the Models API, so it resolves to its line's newest model.
 async fn refresh_for(model: Option<&str>) {
-    let asks = |model: &str| {
-        model_alias::follows_models_api(model)
-            || (model.starts_with("claude-") && koda_core::model_effort::lookup(model).is_none())
-    };
-    if model.is_some_and(asks) {
+    if model.is_some_and(model_alias::follows_models_api) {
         model_alias::ensure_live_claude_ids().await;
     }
 }
