@@ -25,6 +25,8 @@ use std::sync::{Arc, Mutex};
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 /// Lets a request say what happens to a thinking block whose history changed.
 const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+/// The output cap of a request whose settings give none.
+const DEFAULT_MAX_TOKENS: u32 = 16384;
 /// Lets a request carry `output_config.task_budget`.
 const TASK_BUDGET_BETA: &str = "task-budgets-2026-03-13";
 
@@ -1033,7 +1035,7 @@ impl LlmProvider for AnthropicProvider {
 
         let request = MessagesRequest {
             model: api_model.to_string(),
-            max_tokens: settings.max_tokens.unwrap_or(16384),
+            max_tokens: settings.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             system,
             tool_choice: (settings.no_tool_calls && !api_tools.is_empty())
                 .then(|| serde_json::json!({ "type": "none" })),
@@ -1218,7 +1220,7 @@ impl LlmProvider for AnthropicProvider {
             Self::build_cached_tools(tools)
         };
 
-        let max_tokens = settings.max_tokens.unwrap_or(16384);
+        let max_tokens = settings.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
 
         // Build request body with stream: true
         let mut body = serde_json::json!({
@@ -1463,8 +1465,6 @@ fn output_config(api_model: &str, settings: &crate::ModelSettings) -> Option<ser
 const WEB_SEARCH_TYPE: &str = "web_search_20250305";
 /// Searches the model may run in one request, as in Claude Code.
 const WEB_SEARCH_MAX_USES: u32 = 8;
-/// Room for the searching model's thinking and summary.
-const WEB_SEARCH_MAX_TOKENS: u32 = 16384;
 /// What the searching model is told: the model that called `WebSearch` is
 /// waiting, so one search and a short summary.
 const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude model, which \
@@ -1476,7 +1476,8 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
 /// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
 /// isn't forced and thinking isn't turned off: of each line's newest model
 /// only Haiku 5.5 takes thinking turned off, and the others refuse a forced
-/// tool too, both with a 400.
+/// tool too, both with a 400. It is streamed, so a long think isn't a silent
+/// connection.
 struct AnthropicWebSearch {
     client: reqwest::Client,
     base_url: String,
@@ -1484,6 +1485,9 @@ struct AnthropicWebSearch {
     model: String,
     /// The effort the session's own requests carry.
     effort: Option<&'static str>,
+    /// The output cap the session's own requests carry: the search's
+    /// thinking and summary count toward it.
+    max_tokens: u32,
 }
 
 impl AnthropicProvider {
@@ -1496,6 +1500,7 @@ impl AnthropicProvider {
             api_key: self.api_key.clone(),
             model: model.to_string(),
             effort: crate::model_effort::applied(model, settings.reasoning_effort.as_deref()),
+            max_tokens: settings.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
         })
     }
 }
@@ -1520,7 +1525,8 @@ impl AnthropicWebSearch {
         }
         let mut body = serde_json::json!({
             "model": self.model,
-            "max_tokens": WEB_SEARCH_MAX_TOKENS,
+            "max_tokens": self.max_tokens,
+            "stream": true,
             "system": WEB_SEARCH_SYSTEM,
             "messages": [{
                 "role": "user",
@@ -1552,9 +1558,75 @@ impl super::WebSearcher for AnthropicWebSearch {
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .json(&body);
-        let response: serde_json::Value =
-            super::http::send_and_parse_json(req, "Anthropic web search").await?;
-        Ok(search_answer(&response))
+        let response = super::http::send_or_bail(req, "Anthropic web search").await?;
+        Ok(search_answer(&whole_message(response).await?))
+    }
+}
+
+/// A streamed reply put together as the message the API would have sent
+/// whole. A stream that reports an error, or ends before `message_stop`, is
+/// an error: what came may be missing results.
+async fn whole_message(response: reqwest::Response) -> Result<serde_json::Value> {
+    let mut message = StreamedMessage::default();
+    super::stream_collector::read_sse_data(response, |data| {
+        if let Ok(event) = serde_json::from_str(data) {
+            message.take(&event);
+        }
+        message.end.is_none()
+    })
+    .await
+    .context("The Anthropic web search was cut off")?;
+    match message.end {
+        Some(Ok(())) => Ok(message.message),
+        Some(Err(why)) => anyhow::bail!("{why}"),
+        None => anyhow::bail!("The Anthropic web search was cut off: the connection closed early"),
+    }
+}
+
+/// [`whole_message`]'s state: the message so far, and how it ended.
+#[derive(Default)]
+struct StreamedMessage {
+    message: serde_json::Value,
+    end: Option<std::result::Result<(), String>>,
+}
+
+impl StreamedMessage {
+    /// Take one stream event. Only text grows by deltas here: a search and
+    /// its results come whole, and thinking isn't read.
+    fn take(&mut self, event: &serde_json::Value) {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.message = event["message"].clone();
+                self.message["content"] = serde_json::json!([]);
+            }
+            Some("content_block_start") => {
+                if let Some(content) = self.message["content"].as_array_mut() {
+                    content.push(event["content_block"].clone());
+                }
+            }
+            Some("content_block_delta") => {
+                let block = event["index"]
+                    .as_u64()
+                    .and_then(|i| self.message["content"].get_mut(i as usize));
+                if let (Some(block), Some(text)) = (block, event["delta"]["text"].as_str()) {
+                    let so_far = block["text"].as_str().unwrap_or_default();
+                    block["text"] = format!("{so_far}{text}").into();
+                }
+            }
+            Some("message_delta") => {
+                let fields = |name: &str| event[name].as_object().into_iter().flatten();
+                for (key, value) in fields("delta") {
+                    self.message[key] = value.clone();
+                }
+                // Counts so far, which replace the first ones.
+                for (key, value) in fields("usage") {
+                    self.message["usage"][key] = value.clone();
+                }
+            }
+            Some("message_stop") => self.end = Some(Ok(())),
+            Some("error") => self.end = Some(Err(stream_error_message(event))),
+            _ => {}
+        }
     }
 }
 
@@ -1587,15 +1659,21 @@ fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
             "the model's safety checks declined the search{area}"
         ))]
     } else {
-        let parts = search_parts(response);
+        let mut parts = search_parts(response);
+        let cut_off = matches!(tokens.stop_reason.as_str(), "max_tokens" | "pause_turn");
         let searched = parts
             .iter()
             .any(|part| !matches!(part, super::SearchPart::Text(_)));
         // The search isn't forced, so there may have been none. Text alone is
         // the model's own words, which mustn't pass for results.
         if searched {
+            if cut_off {
+                parts.push(super::SearchPart::Error(
+                    "the summary of these results was cut off".into(),
+                ));
+            }
             parts
-        } else if matches!(tokens.stop_reason.as_str(), "max_tokens" | "pause_turn") {
+        } else if cut_off {
             vec![super::SearchPart::Error(
                 "the search was cut off before any results arrived; try again".into(),
             )]
@@ -1744,11 +1822,11 @@ mod web_search_tests {
             );
         }
         // A search that found nothing did run, and a summary cut off after
-        // the results keeps them.
-        for stop in ["end_turn", "max_tokens"] {
+        // the results keeps them and says so.
+        for (stop, parts) in [("end_turn", 2), ("max_tokens", 3)] {
             let answer = search_answer(&serde_json::json!({"stop_reason": stop, "content": [
                 {"type": "web_search_tool_result", "content": []}, text]}));
-            assert_eq!(answer.parts.len(), 2, "{stop}: {:?}", answer.parts);
+            assert_eq!(answer.parts.len(), parts, "{stop}: {:?}", answer.parts);
         }
     }
 
@@ -1794,16 +1872,19 @@ mod web_search_tests {
     }
 
     /// A search runs at the effort chosen for the session, else the model's
-    /// default.
+    /// default, with the session's output cap, and is streamed.
     #[test]
-    fn a_search_carries_the_sessions_effort() {
+    fn a_search_carries_the_sessions_effort_and_output_cap() {
         let provider = AnthropicProvider::new("k".into(), None);
         for (chosen, sent) in [(Some("low"), "low"), (None, "medium")] {
             let mut settings = settings("claude-opus-5-6");
             settings.reasoning_effort = chosen.map(str::to_string);
+            settings.max_tokens = Some(128_000);
             let searcher = provider.anthropic_searcher(&settings).unwrap();
             let body = searcher.request_body("q", &[], &[]);
             assert_eq!(body["output_config"]["effort"], sent, "{chosen:?}");
+            assert_eq!(body["max_tokens"], 128_000);
+            assert_eq!(body["stream"], true);
         }
     }
 
@@ -1829,10 +1910,94 @@ mod web_search_tests {
         State(seen): State<Seen>,
         headers: HeaderMap,
         body: String,
-    ) -> ([(&'static str, &'static str); 1], &'static str) {
+    ) -> ([(&'static str, &'static str); 1], String) {
         let body = serde_json::from_str(&body).unwrap();
         seen.lock().unwrap().push((headers, body));
-        ([("content-type", "application/json")], RESPONSE)
+        ([("content-type", "text/event-stream")], streamed(RESPONSE))
+    }
+
+    /// `response` as the API streams it: text in pieces, a search and its
+    /// results whole, the final usage and stop reason at the end.
+    fn streamed(response: &str) -> String {
+        let whole: serde_json::Value = serde_json::from_str(response).unwrap();
+        let mut start = whole.clone();
+        start["content"] = serde_json::json!([]);
+        start["stop_reason"] = serde_json::Value::Null;
+        start["usage"] = serde_json::json!({"input_tokens": 1, "output_tokens": 1});
+        let mut events = vec![serde_json::json!({"type": "message_start", "message": start})];
+        for (index, block) in whole["content"].as_array().unwrap().iter().enumerate() {
+            let mut first = block.clone();
+            let text = block["text"].as_str().unwrap_or_default();
+            if block["type"] == "text" {
+                first["text"] = "".into();
+            }
+            events.push(serde_json::json!(
+                {"type": "content_block_start", "index": index, "content_block": first}));
+            for piece in text.split_inclusive(' ') {
+                events.push(
+                    serde_json::json!({"type": "content_block_delta", "index": index,
+                    "delta": {"type": "text_delta", "text": piece}}),
+                );
+            }
+            events.push(serde_json::json!({"type": "content_block_stop", "index": index}));
+        }
+        events.push(serde_json::json!({"type": "message_delta",
+            "delta": {"stop_reason": whole["stop_reason"]}, "usage": whole["usage"]}));
+        events.push(serde_json::json!({"type": "message_stop"}));
+        events
+            .iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    /// The streamed reply reads as the whole one does: joined text, results,
+    /// the stop reason and the last counts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_streamed_search_reads_as_a_whole_one() {
+        let got = whole_message(reply(streamed(RESPONSE)).await)
+            .await
+            .unwrap();
+        let whole: serde_json::Value = serde_json::from_str(RESPONSE).unwrap();
+        assert_eq!(search_parts(&got), search_parts(&whole));
+        for field in ["stop_reason", "usage"] {
+            for (key, value) in whole[field].as_object().into_iter().flatten() {
+                assert_eq!(got[field][key], *value, "{field}.{key}");
+            }
+        }
+        assert_eq!(got["stop_reason"], "end_turn");
+    }
+
+    /// Half a reply is no answer: an error in the stream, or one that ends
+    /// early, fails the search and says why.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_stream_that_breaks_fails() {
+        let whole = streamed(RESPONSE);
+        let (before, _) = whole.split_once("event: message_delta").unwrap();
+        let overloaded = format!(
+            "{before}data: {}\n\n",
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+        );
+        for (body, why) in [
+            (before.to_string(), "closed early"),
+            (overloaded, "Overloaded"),
+        ] {
+            let error = whole_message(reply(body).await).await.unwrap_err();
+            assert!(format!("{error:#}").contains(why), "{error:#}");
+        }
+    }
+
+    /// `body` as a response read off a socket.
+    async fn reply(body: String) -> reqwest::Response {
+        let app = Router::new().route("/", axum::routing::get(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        reqwest::get(url).await.unwrap()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

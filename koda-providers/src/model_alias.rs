@@ -181,8 +181,12 @@ static ALIASES: &[ModelAlias] = &[
 /// The fetch runs at most once. Its outcome, success or failure, is kept
 /// for the life of the cache, so a dead network costs one capped request
 /// per run rather than one per `/model`.
+///
+/// A later answer ([`Self::learn`]) replaces it, so a server that stays up
+/// for weeks follows a model released meanwhile.
 pub struct LiveClaudeIds {
     cell: tokio::sync::OnceCell<Option<ClaudeLines>>,
+    later: std::sync::RwLock<Option<&'static ClaudeLines>>,
 }
 
 impl LiveClaudeIds {
@@ -190,6 +194,7 @@ impl LiveClaudeIds {
     pub const fn new() -> Self {
         Self {
             cell: tokio::sync::OnceCell::const_new(),
+            later: std::sync::RwLock::new(None),
         }
     }
 
@@ -198,9 +203,31 @@ impl LiveClaudeIds {
         self.lines().map(|lines| &lines.newest)
     }
 
-    /// The whole answer, lines included, if the fetch succeeded.
+    /// The whole answer, lines included, if the fetch succeeded: the latest,
+    /// if one was learnt since.
     pub fn lines(&self) -> Option<&ClaudeLines> {
-        self.cell.get().and_then(|outcome| outcome.as_ref())
+        self.later()
+            .or_else(|| self.cell.get().and_then(|outcome| outcome.as_ref()))
+    }
+
+    fn later(&self) -> Option<&'static ClaudeLines> {
+        *self
+            .later
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Use `lines` from now on. Kept for the life of the process, as readers
+    /// hold what they were given, but only when it says something new, which
+    /// is as often as Anthropic changes its models.
+    pub fn learn(&self, lines: ClaudeLines) {
+        if self.lines() == Some(&lines) {
+            return;
+        }
+        *self
+            .later
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::leak(Box::new(lines)));
     }
 
     /// Run `fetch` unless an outcome is already cached, and return the ids
@@ -211,6 +238,9 @@ impl LiveClaudeIds {
         Fut: Future<Output = anyhow::Result<T>>,
         T: Into<ClaudeLines>,
     {
+        if let Some(later) = self.later() {
+            return Some(&later.newest);
+        }
         self.cell
             .get_or_init(|| async {
                 match fetch().await {
@@ -271,6 +301,26 @@ pub async fn ensure_live_claude_ids() -> Option<&'static ClaudeLineIds> {
             .map_err(|_| anyhow::anyhow!("timed out after {LIVE_LOOKUP_TIMEOUT:?}"))?
     })
     .await
+}
+
+/// Ask the Models API again, for a list the user is about to pick from: a
+/// model released since the last answer becomes its line's newest, and its
+/// alias follows it at once. Without a key or an answer, what was known
+/// stands.
+pub async fn refresh_live_claude_ids() {
+    let ptype = ProviderType::Anthropic;
+    let Some(key) = koda_config::runtime_env::get(ptype.env_key_name()).filter(|k| !k.is_empty())
+    else {
+        return;
+    };
+    let provider = crate::anthropic::AnthropicProvider::new(key, Some(ptype.default_base_url()));
+    match tokio::time::timeout(LIVE_LOOKUP_TIMEOUT, provider.claude_lines()).await {
+        Ok(Ok(lines)) => LIVE.learn(lines),
+        Ok(Err(e)) => {
+            tracing::info!("the Models API didn't answer; aliases stay as they were: {e:#}")
+        }
+        Err(_) => tracing::info!("the Models API didn't answer in {LIVE_LOOKUP_TIMEOUT:?}"),
+    }
 }
 
 // ── New models ──────────────────────────────────────────────
@@ -647,6 +697,30 @@ mod tests {
             resolve_with("claude-opus", cache.get()).unwrap().model_id,
             "claude-opus-5-6"
         );
+    }
+
+    /// A later answer wins over the first one, and over a first failure.
+    #[tokio::test]
+    async fn a_later_answer_is_followed() {
+        for first in [Some("claude-opus-7"), None] {
+            let cache = LiveClaudeIds::new();
+            cache
+                .get_or_fetch(|| async {
+                    first
+                        .map(|id| live(&[(ClaudeLine::Opus, id)]))
+                        .ok_or_else(|| anyhow::anyhow!("network down"))
+                })
+                .await;
+            cache.learn(live(&[(ClaudeLine::Opus, "claude-opus-8")]).into());
+            let opus = |ids| resolve_with("claude-opus", ids).unwrap().model_id;
+            assert_eq!(opus(cache.get()), "claude-opus-8", "{first:?}");
+            let ids = cache
+                .get_or_fetch(|| async {
+                    Err::<ClaudeLineIds, _>(anyhow::anyhow!("must not be called"))
+                })
+                .await;
+            assert_eq!(opus(ids), "claude-opus-8", "{first:?}");
+        }
     }
 
     #[test]

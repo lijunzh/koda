@@ -93,8 +93,8 @@ does.
 | `local` | LM Studio | auto-detect at runtime |
 
 The four Claude aliases follow the Anthropic Models API: when an API key is
-set, Koda asks at startup for the newest model in each line and uses it, with
-a 5-second cap. Picking Anthropic in `/provider` offers those same newest
+set, Koda asks at startup, and whenever you open a list of Anthropic's models,
+for the newest model in each line and uses it, with a 5-second cap. Picking Anthropic in `/provider` offers those same newest
 models, not every model the API lists; an older one can still be typed, and
 gets a warning that Koda is built for the current models. When a line's newest
 model is one this Koda doesn't support yet, the TUI says so at startup, with a

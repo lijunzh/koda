@@ -69,6 +69,32 @@ pub fn spawn_sse_collector(
     SseCollector { rx, handle }
 }
 
+/// Read `response`'s SSE data lines to its end, giving each to `on_data`,
+/// which returns `false` to stop. For a one-off request that reads its reply
+/// whole; dropping the future closes the connection.
+pub(crate) async fn read_sse_data(
+    response: reqwest::Response,
+    mut on_data: impl FnMut(&str) -> bool,
+) -> reqwest::Result<()> {
+    use futures_util::StreamExt;
+
+    let mut bytes = response.bytes_stream();
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some(read) = bytes.next().await {
+        buffer.extend_from_slice(&read?);
+        while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            if let Some(data) = line.trim().strip_prefix("data:")
+                && !on_data(data.trim_start())
+            {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Inner driver: read SSE lines from a byte stream and dispatch to the parser.
 ///
 /// Separated from [`spawn_sse_collector`] so the same logic can be tested
