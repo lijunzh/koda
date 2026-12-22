@@ -237,9 +237,6 @@ pub struct BgRegistry {
     time_limit: Mutex<Option<Duration>>,
     /// The model's background sub-agents.
     agents: Arc<crate::tools::bg_agents::BgAgents>,
-    /// What the user stopped that the model hasn't been told of
-    /// ([`Self::stopping_for_the_user`]).
-    user_stopped: Mutex<Vec<String>>,
 }
 
 impl BgRegistry {
@@ -249,29 +246,7 @@ impl BgRegistry {
             inner: Mutex::new(HashMap::new()),
             time_limit: Mutex::new(None),
             agents: Arc::default(),
-            user_stopped: Mutex::default(),
         }
-    }
-
-    /// Stop `what`, the model's own, for the user, with `stop`, which says
-    /// whether it was running. Nothing tells the model of it then, so it is
-    /// kept for the goal that waited for it ([`Self::take_user_stopped`]):
-    /// noted first, so whoever sees the work gone finds it.
-    pub fn stopping_for_the_user(&self, what: String, stop: impl FnOnce() -> bool) -> bool {
-        self.user_stopped.lock().unwrap().push(what.clone());
-        let stopped = stop();
-        if !stopped {
-            let mut noted = self.user_stopped.lock().unwrap();
-            if let Some(at) = noted.iter().rposition(|noted| *noted == what) {
-                noted.remove(at);
-            }
-        }
-        stopped
-    }
-
-    /// What the user stopped since the last call.
-    pub fn take_user_stopped(&self) -> Vec<String> {
-        std::mem::take(&mut *self.user_stopped.lock().unwrap())
     }
 
     /// The model's background sub-agents.

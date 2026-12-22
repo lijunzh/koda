@@ -326,6 +326,9 @@ pub struct BgAgents {
     session_mode: std::sync::OnceLock<crate::trust::SharedTrustMode>,
     /// Told of every change a client would list.
     changes: BgChanges,
+    /// What the user stopped, commands included, that the model hasn't been
+    /// told of ([`Self::stopping_for_the_user`]).
+    user_stopped: Mutex<Vec<String>>,
 }
 
 /// How a message to a sub-agent's session went
@@ -690,6 +693,33 @@ impl BgAgents {
         }
     }
 
+    /// Stop `what`, the model's own, for the user, with `stop`, which says
+    /// whether it was running. Nothing tells the model of it then, so it is
+    /// kept for the goal that waited for it ([`Self::take_user_stopped`]):
+    /// noted first, so whoever sees the work gone finds it.
+    pub fn stopping_for_the_user(&self, what: String, stop: impl FnOnce() -> bool) -> bool {
+        self.user_stopped.lock().push(what.clone());
+        let stopped = stop();
+        if !stopped {
+            let mut noted = self.user_stopped.lock();
+            if let Some(at) = noted.iter().rposition(|noted| *noted == what) {
+                noted.remove(at);
+            }
+        }
+        stopped
+    }
+
+    /// What the user stopped since the last call.
+    pub fn take_user_stopped(&self) -> Vec<String> {
+        std::mem::take(&mut *self.user_stopped.lock())
+    }
+
+    /// Stop `id` for the user ([`Self::stopping_for_the_user`]); whether it
+    /// was running.
+    pub fn stop_for_the_user(&self, id: &str) -> bool {
+        self.stopping_for_the_user(format!("agent {id}"), || self.stop(id) == Stop::Stopped)
+    }
+
     /// Stop `id`.
     pub fn stop(&self, id: &str) -> Stop {
         let mut inner = self.inner.lock();
@@ -767,7 +797,8 @@ impl BgAgents {
             })
     }
 
-    /// Stop the sub-agent whose run goes on in `session`; whether one was.
+    /// Stop the sub-agent whose run goes on in `session`, for the user, who
+    /// has its session open or its row picked; whether one was.
     /// A blocking one's caller goes on with "stopped", as when it is
     /// stopped at one of its approvals.
     pub fn stop_session(&self, session: &str) -> bool {
@@ -783,7 +814,7 @@ impl BgAgents {
                 e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
             })
             .map(|(id, _)| id.clone());
-        id.is_some_and(|id| self.stop(&id) == Stop::Stopped)
+        id.is_some_and(|id| self.stop_for_the_user(&id))
     }
 
     /// Stop every running agent, as `/stop` does; how many there were.

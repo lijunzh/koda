@@ -1234,7 +1234,6 @@ impl SessionTask {
     }
 
     async fn serve(&mut self) {
-        let mut watched = false;
         loop {
             let command = match self.waiting.take() {
                 Some(command) => command,
@@ -1242,11 +1241,12 @@ impl SessionTask {
                     // While the model's background work goes on, look in on
                     // it: its end starts a turn that tells the model. Work
                     // that is gone with nothing to tell, as when the user
-                    // stopped it, no longer holds the goal, which goes on, as
-                    // Claude Code asks for when its background work stops
-                    // without reporting.
+                    // stopped it, no longer holds the goal that waits for
+                    // it, which goes on, as Claude Code asks for when its
+                    // background work stops without reporting.
                     let watching = self.background().is_awaited();
-                    if std::mem::replace(&mut watched, watching) && !watching {
+                    if !watching && self.checkin.is_waiting() {
+                        self.checkin.done_waiting();
                         if !self.follow(Next::Idle).await {
                             return;
                         }

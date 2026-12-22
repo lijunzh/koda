@@ -2443,11 +2443,28 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
 }
 
 /// A goal held by a background agent alone gets check-ins, as one held by a
-/// command does; and once the user stops the agent, which is told to
-/// nobody, the goal goes on, as Claude Code goes on when background work
-/// stops without reporting.
+/// command does; and once the user stops the agent, which nothing tells the
+/// model, the goal goes on and says so, as Claude Code goes on when
+/// background work stops without reporting. The agent is stopped from the
+/// background list, or in its own session, as its row in the TUI does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped() {
+    tokio::join!(
+        a_goals_agent_is_stopped(|session, agent| {
+            let id = &agent["agentId"];
+            let params = json!({"sessionId": session, "processId": id});
+            ("session/backgroundTerminals/terminate", params)
+        }),
+        a_goals_agent_is_stopped(|_, agent| {
+            let params = json!({"sessionId": agent["sessionId"], "turnId": ""});
+            ("turn/interrupt", params)
+        }),
+    );
+}
+
+/// The scenario above, the agent stopped with the request `stop` gives for
+/// the session and the agent as listed.
+async fn a_goals_agent_is_stopped(stop: impl Fn(&str, &Value) -> (&'static str, Value)) {
     let server = model_with_agent(
         vec![
             background_agent("Audit the code."),
@@ -2493,14 +2510,8 @@ async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped(
         )
         .await
         .unwrap();
-    let stopped = client
-        .request(
-            "session/backgroundTerminals/terminate",
-            json!({"sessionId": session, "processId": listed["agents"][0]["agentId"]}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(stopped["terminated"], true, "{listed}");
+    let (method, params) = stop(&session, &listed["agents"][0]);
+    client.request(method, params).await.unwrap();
     client
         .until(|l| {
             l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
@@ -2517,6 +2528,87 @@ async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped(
         })
         .count();
     assert_eq!(told, 1, "the goal's next turn says its agent is gone");
+    koda.stop().await;
+}
+
+/// What the user stops while the goal is paused is told once it is resumed;
+/// what they stop with no goal to wait for it isn't told to the next goal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_told_to_the_goal_that_waited_and_no_other() {
+    let sleep = |id: &str| {
+        tool_call(
+            id,
+            "Bash",
+            json!({"command": "sleep 600", "background": true}),
+        )
+    };
+    let complete = |id: &str| tool_call(id, "UpdateGoal", json!({"status": "complete"}));
+    let server = model(vec![
+        sleep("a"),
+        text("Waiting."),
+        // The goal resumed.
+        complete("b"),
+        text("Done."),
+        // A turn of the user's, with no goal to reach.
+        sleep("c"),
+        text("Started."),
+        // Another goal.
+        complete("d"),
+        text("Done."),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let session = client.start_session().await;
+    let set = |params: Value| {
+        let mut params = params;
+        params["sessionId"] = json!(session);
+        ("session/goal/set", params)
+    };
+    let clean = || {
+        (
+            "session/backgroundTerminals/clean",
+            json!({"sessionId": session}),
+        )
+    };
+    let (method, params) = set(json!({"objective": "Run it"}));
+    client.request(method, params).await.unwrap();
+    client.until_method("turn/completed").await;
+    for (method, params) in [
+        set(json!({"status": "paused"})),
+        clean(),
+        set(json!({"status": "active"})),
+    ] {
+        client.request(method, params).await.unwrap();
+    }
+    client.until_method("turn/completed").await;
+
+    let input = json!([{"type": "text", "text": "start it again"}]);
+    let turn = json!({"sessionId": session, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    client.until_method("turn/completed").await;
+    // As `/goal` sets one after a goal that was reached.
+    let other = set(json!({"objective": "Something else", "status": "active"}));
+    for (method, params) in [clean(), other] {
+        client.request(method, params).await.unwrap();
+    }
+    client.until_method("turn/completed").await;
+
+    let requests = chat_requests(&server).await;
+    let last = |n: usize| {
+        let messages = requests[n]["messages"].as_array().unwrap();
+        messages.last().unwrap().to_string()
+    };
+    assert!(
+        last(2).contains("The user stopped background work you had started:\\n- `sleep 600` (PID "),
+        "{}",
+        last(2)
+    );
+    assert!(
+        last(6).contains("Continue working toward") && !last(6).contains("The user stopped"),
+        "{}",
+        last(6)
+    );
     koda.stop().await;
 }
 

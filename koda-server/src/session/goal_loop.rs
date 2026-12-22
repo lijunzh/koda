@@ -27,6 +27,11 @@ impl SessionTask {
         let Some(set) = set else {
             return;
         };
+        if set.starts {
+            // What the user stopped before it was another goal's, or no
+            // goal's.
+            self.background().agents().take_user_stopped();
+        }
         // A session started with a goal is named by it, as by a first prompt.
         if !self.session.title_set {
             self.session.title_set = true;
@@ -81,7 +86,6 @@ impl SessionTask {
             .collect();
         // An agent waiting for the user to approve a call isn't stuck, and
         // the model can't answer for them.
-        // The wait counts from when they answer.
         if running.is_empty() && agents.iter().all(|agent| agent.waiting) {
             self.checkin.wait_anew();
             return None;
@@ -98,6 +102,16 @@ impl SessionTask {
     /// Whether Koda may start a turn on the goal by itself now.
     pub(super) fn goal_may_run(&self) -> bool {
         self.config.goals && !self.held && self.session.mode() != koda_core::trust::TrustMode::Plan
+    }
+
+    /// Whether the session has a goal that isn't reached yet: active, or
+    /// one that can be resumed.
+    async fn has_goal_to_reach(&self) -> bool {
+        let goal = self.session.db.get_goal(&self.session.id).await;
+        // Unread, it may.
+        goal.map_or(true, |goal| {
+            goal.is_some_and(|goal| goal.status != koda_core::goal::GoalStatus::Complete)
+        })
     }
 
     /// The session's goal, if it is active.
@@ -123,7 +137,15 @@ impl SessionTask {
     }
 
     /// Save `message`, unseen by clients, and run the goal's turn on it.
+    /// It says first what the user stopped, which nothing else tells the
+    /// model.
     pub(super) async fn start_goal_turn(&mut self, message: &str) -> Option<Next> {
+        let stopped = self.background().agents().take_user_stopped();
+        let message = &if stopped.is_empty() {
+            message.to_string()
+        } else {
+            format!("{}\n\n{message}", crate::goal::stopped_message(&stopped))
+        };
         // Where the history stands before the message, for `session/revert`.
         let boundary = self.session.db.message_boundary(&self.session.id).await;
         if let Err(e) = self
@@ -151,15 +173,15 @@ impl SessionTask {
     /// and the user didn't just interrupt: Codex's continuation when a
     /// thread goes idle.
     pub(super) async fn continue_goal(&mut self) -> Option<Next> {
+        if !self.has_goal_to_reach().await {
+            // Nothing waits for what the user stopped.
+            self.background().agents().take_user_stopped();
+        }
         // A client's command goes first; with the host gone, nothing starts.
         if !self.goal_may_run() || !self.peek_command() || self.waiting.is_some() {
             return None;
         }
-        let Some(goal) = self.active_goal().await else {
-            // Nothing waits for what the user stopped: not for a later goal.
-            self.background().take_user_stopped();
-            return None;
-        };
+        let goal = self.active_goal().await?;
         // Background work still going holds the goal, as Claude Code's waits
         // for it: its end starts a turn, and the goal goes on after it. A
         // check-in catches what hangs.
@@ -168,11 +190,7 @@ impl SessionTask {
             return None;
         }
         self.checkin.done_waiting();
-        let mut message = self.continuation(&goal);
-        let stopped = self.background().take_user_stopped();
-        if !stopped.is_empty() {
-            message = format!("{}\n\n{message}", crate::goal::stopped_message(&stopped));
-        }
+        let message = self.continuation(&goal);
         self.start_goal_turn(&message).await
     }
 }

@@ -74,6 +74,8 @@ pub(crate) struct GoalSet {
     pub goal: Goal,
     /// The same goal's objective changed, so a turn on it is told.
     pub objective_changed: bool,
+    /// The session had no goal, or had finished the one it had.
+    pub starts: bool,
 }
 
 /// `session/goal/set`, as Codex's `thread/goal/set`: a new goal when the
@@ -125,8 +127,10 @@ pub(crate) async fn set(
         return Ok(GoalSet {
             goal,
             objective_changed: false,
+            starts: true,
         });
     };
+    let starts = existing.status == GoalStatus::Complete;
     let objective_changed = objective.is_some_and(|objective| objective != existing.objective);
     let update = GoalUpdate {
         objective: objective.map(str::to_string),
@@ -142,6 +146,7 @@ pub(crate) async fn set(
     Ok(GoalSet {
         goal,
         objective_changed,
+        starts,
     })
 }
 
@@ -358,8 +363,8 @@ impl CheckIn {
         self.since.get_or_insert_with(std::time::Instant::now);
     }
 
-    /// What the goal waits for only now went on, as an agent that waited for
-    /// the user: the wait before the next check-in starts here.
+    /// A check-in was due and there was nothing to check in on: all the goal
+    /// waits for waits for the user. The next is due after as long again.
     pub(crate) fn wait_anew(&mut self) {
         self.since = Some(std::time::Instant::now());
     }
@@ -373,6 +378,11 @@ impl CheckIn {
     /// The user started a turn: check-ins may happen again.
     pub(crate) fn user_turn(&mut self) {
         self.count = 0;
+    }
+
+    /// Whether the goal waits.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.since.is_some()
     }
 
     /// How long the goal has waited, if a check-in is due after `first`.

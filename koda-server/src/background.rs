@@ -79,7 +79,7 @@ pub(crate) fn terminate(
     let registry = &agent.tools.bg_registry;
     if koda_core::tools::bg_agents::BgAgents::is_agent_id(process_id) {
         return Ok(BackgroundTerminalsTerminateResponse {
-            terminated: stop_agent(registry, process_id),
+            terminated: registry.agents().stop_for_the_user(process_id),
         });
     }
     let pid: u32 = process_id
@@ -90,12 +90,6 @@ pub(crate) fn terminate(
             .snapshot()
             .iter()
             .any(|process| process.pid == pid && stop_process(registry, process)),
-    })
-}
-
-fn stop_agent(registry: &BgRegistry, id: &str) -> bool {
-    registry.stopping_for_the_user(format!("agent {id}"), || {
-        registry.agents().stop(id) == koda_core::tools::bg_agents::Stop::Stopped
     })
 }
 
@@ -110,7 +104,7 @@ fn stop_process(registry: &BgRegistry, process: &BgProcessSnapshot) -> bool {
         return kill();
     }
     let what = format!("`{}` (PID {})", process.command, process.pid);
-    registry.stopping_for_the_user(what, kill)
+    registry.agents().stopping_for_the_user(what, kill)
 }
 
 /// Stop every running one.
@@ -124,7 +118,7 @@ pub(crate) fn clean(agent: &KodaAgent) -> BackgroundTerminalsCleanResponse {
         .count()
         + agents
             .iter()
-            .filter(|agent| stop_agent(registry, &agent.id))
+            .filter(|agent| registry.agents().stop_for_the_user(&agent.id))
             .count();
     BackgroundTerminalsCleanResponse {
         terminated: u32::try_from(terminated).unwrap_or(u32::MAX),
