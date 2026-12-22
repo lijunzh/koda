@@ -577,8 +577,8 @@ impl AnthropicProvider {
     /// by the Models API's `line` and `created_at`.
     ///
     /// This is what the `claude-haiku`, `-sonnet`, `-opus` and `-fable`
-    /// aliases follow; `crate::model_alias` asks once per process and
-    /// keeps its pinned ids when this fails.
+    /// aliases follow; `crate::model_alias` keeps its pinned
+    /// ids when this fails.
     pub async fn latest_claude_ids(&self) -> Result<ClaudeLineIds> {
         let page = self.fetch_models().await?;
         Ok(latest_by_line(&page.data))

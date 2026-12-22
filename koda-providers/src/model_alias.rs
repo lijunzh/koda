@@ -285,7 +285,8 @@ pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
 /// timeout is 30 s, which is too long to stall a session's start.
 const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Resolve the Claude line aliases against the Models API, once per process.
+/// Resolve the Claude line aliases against the Models API, asking it if it
+/// hasn't been asked this run.
 ///
 /// Returns the live ids when an Anthropic key is configured and the API
 /// answered, now or earlier this run. Returns `None`, leaving the pinned
