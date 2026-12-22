@@ -340,7 +340,7 @@ prompts and the sandbox ([Approval](approval.md), [Sandbox](sandbox.md)).
 | Read-only | Read, Grep, Glob, List, ListAgents, WebSearch, RecallContext, SearchSessions, ReadSession, TodoWrite, WrapUp, GetGoal, CreateGoal, UpdateGoal, WebFetch on a documentation site | ✅ Auto | ✅ Auto |
 | Fetching a page | WebFetch on any other site ("this session" covers the site) | ⏸ Prompt | ⏸ Prompt |
 | Internal | ActivateSkill | ✅ Auto | ✅ Auto |
-| Mutations | Write, Edit, Cargo | ❌ Deny | ✅ Auto |
+| Mutations | Write, Edit | ❌ Deny | ✅ Auto |
 | Agent calls | InvokeAgent, SpawnAgent | ✅ Auto | ✅ Auto |
 | User interaction | AskUser | ⏸ Prompt | ⏸ Prompt |
 | Shell, inside the sandbox | `git status`, `cargo test`, `echo > file`, `gh issue create` | ✅ Auto (read-only sandbox) | ✅ Auto |

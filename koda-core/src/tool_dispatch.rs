@@ -425,8 +425,8 @@ async fn run_registry_tool(
     }
     // `Bash` streams its output; `WebSearch` and `WebFetch` report what
     // their model requests used; `TodoWrite` sends the plan;
-    // `Monitor`, like the other two, needs its call's id to be named in
-    // a network question. A call run early, while the reply streams
+    // `Monitor`, like `Bash`, needs its call's id to be named in a
+    // network question. A call run early, while the reply streams
     // (Anthropic's), always gets the sink.
     let streaming = if matches!(
         tc.function_name.as_str(),
@@ -454,7 +454,6 @@ async fn run_registry_tool(
             &tc.arguments,
             streaming,
             caller_spawner,
-            sink.can_ask(),
             mode,
             approval,
         )

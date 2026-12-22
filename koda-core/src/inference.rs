@@ -1176,7 +1176,6 @@ impl StreamCollector {
                     &tc.arguments,
                     Some((sink, &tc.id)),
                     None,
-                    sink.can_ask(),
                     mode,
                     crate::tools::CallApproval::default(),
                 )

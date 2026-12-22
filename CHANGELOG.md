@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Removed
 
-- **The `Cargo` tool is gone: the model runs `cargo` through `Bash`, like any other command.** On an eval task that asks for a fix and a test, Claude Haiku 5.5 put the test where the project keeps its tests in 31 of 40 runs without the tool, and in 15 of 40 with it. `cargo` in `Bash` runs in the same sandbox, under the same approval rules.
+- **The `Cargo` tool is gone: the model runs `cargo` through `Bash`, like any other command.** On an eval task that asks for a fix and a test, Claude Haiku 5.5 put the test where the project keeps its tests in 31 of 40 runs without the tool, and in 15 of 40 with it. `cargo` in `Bash` runs in the same sandbox, under `Bash`'s approval rules. A run is stopped after 2 minutes unless the model asks for more, up to 10, as for any foreground command; the tool allowed 10.
 
 ## [0.9.4] - 2026-12-21
 

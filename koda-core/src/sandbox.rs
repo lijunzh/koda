@@ -1052,9 +1052,9 @@ print(\"connected\")'";
             None,
         )
         .unwrap();
-        // Hermetic, as in tools/cargo.rs `run_cargo_with_env`: under `cargo
-        // llvm-cov` the env allowlist forwards RUSTC_WRAPPER=cargo-llvm-cov to
-        // the nested cargo, which then fails with "expected subcommand".
+        // Hermetic: under `cargo llvm-cov` the env allowlist forwards
+        // RUSTC_WRAPPER=cargo-llvm-cov to the nested cargo, which then fails
+        // with "expected subcommand".
         cmd.env("RUSTC_WRAPPER", "")
             .env("CARGO_TARGET_DIR", p.join("target"));
         let out = cmd.output().await.unwrap();

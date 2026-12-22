@@ -12,7 +12,6 @@
 //! | **Edit** | `file_tools` | LocalMutation | Find-and-replace in an existing file |
 //! | **List** | `file_tools` | ReadOnly | List files and directories |
 //! | **Bash** | `shell` | LocalMutation | Execute shell commands (with background mode) |
-//! | **Cargo** | `cargo` | LocalMutation | `cargo check`/`clippy`/`test`/`build` with parsed diagnostics |
 //! | **Grep** | `grep` | ReadOnly | Recursive text search (respects .gitignore) |
 //! | **Glob** | `glob_tool` | ReadOnly | Find files by glob pattern |
 //! | **WebFetch** | `web_fetch` | RemoteAction | Fetch URL content (HTML→text) |
@@ -177,8 +176,8 @@ pub struct ToolResult {
     ///
     /// Set automatically by `ToolRegistry::execute()` — `Ok(…)` → `true`,
     /// `Err(…)` → `false`. Individual tools never set this directly;
-    /// they just return `Result<String>`. Bash and Cargo are the exception:
-    /// they return the output of a command that failed, with `false`.
+    /// they just return `Result<String>`. Bash is the exception: it
+    /// returns the output of a command that failed, with `false`.
     pub success: bool,
     /// Full untruncated output, stored separately in DB for later retrieval.
     ///
@@ -884,48 +883,29 @@ impl ToolRegistry {
         // Every other tool ignores this. Top-level callers pass `None`.
         caller_spawner: Option<u32>,
     ) -> ToolResult {
-        let can_ask = sink_for_streaming.is_none_or(|(sink, _)| sink.can_ask());
-        self.execute_for(name, arguments, sink_for_streaming, caller_spawner, can_ask)
-            .await
-    }
-
-    /// [`Self::execute`] for the dispatcher, which knows whether anyone can
-    /// approve a call even when it streams nothing to the tool
-    /// ([`tool_trait::ToolExecCtx::can_ask`]).
-    pub async fn execute_for(
-        &self,
-        name: &str,
-        arguments: &str,
-        sink_for_streaming: Option<(&dyn crate::engine::EngineSink, &str)>,
-        caller_spawner: Option<u32>,
-        can_ask: bool,
-    ) -> ToolResult {
         self.execute_in(
             name,
             arguments,
             sink_for_streaming,
             caller_spawner,
-            can_ask,
             self.trust,
             CallApproval::default(),
         )
         .await
     }
 
-    /// [`Self::execute_for`] in the turn's `mode`, which a session a
+    /// [`Self::execute`] in the turn's `mode`, which a session a
     /// person answers can change between turns. A Plan turn on a registry
     /// built for another mode runs a command under Plan's sandbox policy
     /// ([`Self::policy_in`]), so the project is read-only
     /// in the kernel too, as in a headless Plan session. `approval` is what
     /// the person allowed this call beyond the mode ([`CallApproval`]).
-    #[allow(clippy::too_many_arguments)]
     pub async fn execute_in(
         &self,
         name: &str,
         arguments: &str,
         sink_for_streaming: Option<(&dyn crate::engine::EngineSink, &str)>,
         caller_spawner: Option<u32>,
-        can_ask: bool,
         mode: crate::trust::TrustMode,
         approval: CallApproval,
     ) -> ToolResult {
@@ -942,7 +922,6 @@ impl ToolRegistry {
         let call = CallParams {
             sink: sink_for_streaming,
             caller_spawner,
-            can_ask,
             mode,
             approval,
         };
@@ -1065,7 +1044,6 @@ impl ToolRegistry {
             caps: &self.caps,
             sink: call.sink,
             caller_spawner: call.caller_spawner,
-            can_ask: call.can_ask,
             bg_registry: &self.bg_registry,
             trust: &call.mode,
             sandbox_policy: policy,
@@ -1263,7 +1241,6 @@ fn parse_arguments(arguments: &str) -> Result<Value, ToolResult> {
 struct CallParams<'a> {
     sink: Option<(&'a dyn crate::engine::EngineSink, &'a str)>,
     caller_spawner: Option<u32>,
-    can_ask: bool,
     mode: crate::trust::TrustMode,
     approval: CallApproval,
 }
@@ -1991,7 +1968,6 @@ mod tests {
                     &args,
                     None,
                     None,
-                    true,
                     crate::trust::TrustMode::Auto,
                     CallApproval {
                         confirmed,
@@ -2381,15 +2357,7 @@ mod tests {
             let registry = &registry;
             async move {
                 registry
-                    .execute_in(
-                        "Bash",
-                        &args,
-                        None,
-                        None,
-                        true,
-                        mode,
-                        CallApproval::default(),
-                    )
+                    .execute_in("Bash", &args, None, None, mode, CallApproval::default())
                     .await
             }
         };
@@ -2433,7 +2401,6 @@ mod tests {
                         &args,
                         None,
                         None,
-                        true,
                         crate::trust::TrustMode::Auto,
                         CallApproval::default(),
                     )
@@ -2508,7 +2475,6 @@ mod tests {
                 &args,
                 None,
                 None,
-                true,
                 crate::trust::TrustMode::Auto,
                 CallApproval::default(),
             )

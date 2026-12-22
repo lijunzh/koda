@@ -214,7 +214,6 @@ async fn a_write_in_git_lands_only_once_approved() {
             &args,
             None,
             None,
-            false,
             TrustMode::Auto,
             CallApproval {
                 confirmed,
@@ -263,7 +262,6 @@ async fn an_approved_write_lands_in_a_vault_outside_the_sandbox() {
                     &args,
                     None,
                     None,
-                    false,
                     TrustMode::Auto,
                     CallApproval {
                         confirmed,
