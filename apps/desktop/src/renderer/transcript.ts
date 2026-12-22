@@ -12,6 +12,7 @@
 // - Verbose: every item and all its output.
 //
 // The grouping and wording are the TUI's (koda-tui's `tui_render.rs`).
+import { INIT_PROMPT } from '../protocol/commands.gen';
 import { SIDE_BOUNDARY } from '../protocol/side.gen';
 import type {
   CommandAction,
@@ -367,6 +368,12 @@ export function promptOf(turn: TurnView): string {
   return user ? userRow(user).text : '';
 }
 
+/** The prompt that started a turn as you typed it: `/init`, not the prompt Koda sent for it. */
+export function typedPrompt(turn: TurnView): string {
+  const prompt = promptOf(turn);
+  return prompt.trim() === INIT_PROMPT.trim() ? '/init' : prompt;
+}
+
 /** A prompt `/rewind` lists: the turn it started, and how many later turns go with it. */
 export interface RewindChoice {
   turn: TurnView;
@@ -393,7 +400,7 @@ export function rewindChoices(turns: readonly TurnView[]): RewindChoice[] {
     const first = turn.items[0];
     // A review starts with entering review mode.
     if (first?.type !== 'userMessage') return;
-    const prompt = promptOf(turn);
+    const prompt = typedPrompt(turn);
     if (prompt.trim()) choices.push({ turn, prompt, after: turns.length - i - 1 });
   });
   return choices.reverse();

@@ -110,6 +110,28 @@ describe.skipIf(!koda)('/rewind', () => {
     await picker.waitFor({ state: 'detached', timeout: 30_000 });
     expect(await box.evaluate((el) => el === document.activeElement)).toBe(true);
 
+    // Back in the box with the list open, Esc twice gives the list the keys;
+    // typing closes it.
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    await box.focus();
+    await box.press('Escape');
+    await box.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.closest('[data-testid="rewind"]') !== null);
+    await box.press('x');
+    await picker.waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await box.inputValue()).toBe('x');
+    await box.fill('');
+    // So does a prompt recalled from the history.
+    await box.press('Escape');
+    await box.press('Escape');
+    await picker.waitFor({ timeout: 30_000 });
+    await box.press('ArrowUp');
+    await picker.waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await box.inputValue()).toBe('third prompt');
+    await box.fill('');
+
     // ↓ goes to older prompts and ↑ back; Enter rewinds to before the one picked.
     await box.press('Escape');
     await box.press('Escape');

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The TUI's `/rewind` list takes Claude Code's keys, and closes on any other.** `Ctrl+P`, `Ctrl+N`, `PgUp`, `PgDn`, `Home` and `End` move in it. `Ctrl+Y` and `Alt+Enter` put text in the input box with the list still open, so `Enter` rewound instead of sending it; now they close it. In the app, text in the prompt box, typed or recalled, closes the list, and `Esc` twice there gives an open list the keys.
+- **The `Enter` that picks a prompt in the TUI's `/rewind` list, pressed twice, no longer sends it:** one within three quarters of a second of the last is ignored while the prompt is as it came back. In the app, a held `Enter` no longer sends.
+- **`/rewind` lists an `/init` as `/init`,** and puts that back, in the TUI and the app; it showed the prompt Koda sends for it. A mouse click between two presses of `Esc` no longer counts them as `Esc` twice.
+- **An MCP server that won't stop is ended before Koda exits,** with what it started, as Codex ends one's process group. A second after its input closes it gets `SIGTERM`, and two seconds after that it is killed; one stuck in a tool call as Koda exits is killed with its session. Koda left it running. A server that stops cleanly but takes longer than a second now gets the `SIGTERM` too, two seconds sooner than before.
+- **A failed MCP call's text no longer shows the server's own key when another address is right before it.** An address with a query took everything up to the next blank with it, the server's own address and its key included.
+- **Koda says so whenever failed compactions turn automatic compaction off.** After a compaction with no summary, one after a turn, or a history too large to summarize, it stopped compacting without a word.
+- **Back from a sub-agent's session, the TUI shows the main session's settings as they are now,** if another window changed them meanwhile, its mode among them. A `Shift+Tab` pressed there no longer changes the mode shown for the main session.
+
 ### Added
 
 - **`koda serve --install` keeps the background server running on macOS, and `--uninstall` undoes it.** launchd starts it when you log in, and again after a crash or an update, with the `PATH` of the shell you installed it from. A server already running goes on, and the service takes over once it stops. See [Always on](docs/src/background-server.md#always-on).

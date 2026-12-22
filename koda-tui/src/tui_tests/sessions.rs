@@ -148,13 +148,15 @@ async fn a_resumed_session_takes_commands_before_a_prompt() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn rewind_lists_your_prompts_to_pick_from() {
-    let tui = TestTui::start(vec![
+    let mut tui = TestTui::start(vec![
         text("One."),
         text("Two."),
         text("Three."),
         text("Again."),
     ])
     .await;
+    // However slow the machine, the second Enter below is a double press.
+    tui.ctx.refill_window = std::time::Duration::from_secs(3600);
     tui.run(async |driver: Driver| {
         driver.submit_and_finish("first prompt", "One.").await;
         driver.submit_and_finish("second prompt", "Two.").await;
@@ -180,13 +182,41 @@ async fn rewind_lists_your_prompts_to_pick_from() {
                 "show the key typed in the input box",
             )
             .await;
+        // So does Ctrl+Y, which puts back what Ctrl+U cut.
+        driver.key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('u'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        driver.submit("/rewind").await;
+        driver
+            .wait_for_screen("Rewind the conversation to before")
+            .await;
+        driver.key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('y'),
+            crossterm::event::KeyModifiers::CONTROL,
+        ));
+        driver
+            .wait_for_screen_without("Rewind the conversation to before")
+            .await;
+        driver
+            .wait_for_screen_that(
+                |screen| crate::test_tui::input_box(screen).ends_with('x'),
+                "show what Ctrl+Y put back",
+            )
+            .await;
         driver.key(esc());
         driver.submit("/rewind").await;
         driver
             .wait_for_screen("Rewind the conversation to before")
             .await;
 
-        driver.press(KeyCode::Down);
+        // Claude Code's keys for a list move in it: to the oldest, back to
+        // the newest, down two and up one.
+        driver.press(KeyCode::End);
+        driver.press(KeyCode::Home);
+        driver.key(ctrl('n'));
+        driver.key(ctrl('n'));
+        driver.key(ctrl('p'));
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("Took the last 2 turns out").await;
         driver
@@ -195,10 +225,13 @@ async fn rewind_lists_your_prompts_to_pick_from() {
                 "show the prompt picked back in the input box",
             )
             .await;
+        // The Enter that picked it, pressed twice, doesn't send it.
+        driver.press(KeyCode::Enter);
+        driver.type_keys("!");
         driver.press(KeyCode::Enter);
         let sent = driver.model_call(4).await;
         assert!(sent.contains("first prompt"), "{sent}");
-        assert_eq!(sent.matches("second prompt").count(), 1, "{sent}");
+        assert_eq!(sent.matches("second prompt!").count(), 1, "{sent}");
         assert!(!sent.contains("third prompt"), "{sent}");
         assert!(!sent.contains("Two."), "{sent}");
         driver
@@ -378,6 +411,28 @@ async fn rewind_with_a_draft_in_the_box_asks_to_clear_it() {
         );
         // Cleared, so Ctrl+D quits.
         driver.key(esc());
+        driver
+    })
+    .await;
+}
+
+/// A click between two presses of Esc makes them two, not Esc twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_click_disarms_esc_twice() {
+    let mut tui = TestTui::start(vec![text("One.")]).await;
+    tui.ctx.rewind_window = std::time::Duration::from_secs(3600);
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("first prompt", "One.").await;
+        driver.key(esc());
+        driver.click();
+        driver.key(esc());
+        // Were the list open, this would rewind.
+        driver.press(KeyCode::Enter);
+        driver.submit("/rename after").await;
+        driver.wait_for_screen("Renamed to \"after\"").await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Took the last"), "{screen}");
         driver
     })
     .await;
@@ -1078,18 +1133,28 @@ async fn a_mode_chosen_while_archived_goes_to_a_copy() {
     }
 }
 
-/// Back from a side conversation, the main session is in a mode another
-/// window gave it meanwhile: the TUI doesn't send its own back. The test
-/// hands the side conversation the main session's settings report itself,
-/// as it arrives there, so the return can't come first.
+/// Back from a side conversation or a sub-agent's session, the main session
+/// is in a mode another window gave it meanwhile: the TUI doesn't send its
+/// own back. The test hands the TUI the main session's settings report
+/// itself, as it arrives there, so the return can't come first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
+async fn back_from_another_session_a_mode_set_elsewhere_holds() {
     use koda_client::protocol::ServerNotification;
     use koda_client::protocol::session::SessionSettingsUpdatedNotification;
     use koda_client::protocol::state::TrustMode;
     let mut tui = TestTui::start(vec![text("All done."), text("Side answer.")]).await;
     let main = tui.ctx.session.id.clone();
+    let switched = |tui: &TestTui, mode| {
+        let mut settings = tui.ctx.side.as_ref().unwrap().main_settings.clone();
+        settings.mode = mode;
+        koda_client::ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(
+            SessionSettingsUpdatedNotification {
+                session_id: main.clone(),
+                session_settings: settings,
+            },
+        ))
+    };
     super::start_turn(&tui.ctx, "pick a colour").await;
     super::read_until(&mut tui.ctx, |message| {
         matches!(
@@ -1103,14 +1168,7 @@ async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
     assert_eq!(tui.ctx.mode, TrustMode::Auto);
 
     // Another window switched the main session to Plan.
-    let mut settings = tui.ctx.side.as_ref().unwrap().main_settings.clone();
-    settings.mode = TrustMode::Plan;
-    let report = koda_client::ServerEvent::Notification(
-        ServerNotification::SessionSettingsUpdated(SessionSettingsUpdatedNotification {
-            session_id: main.clone(),
-            session_settings: settings,
-        }),
-    );
+    let report = switched(&tui, TrustMode::Plan);
     assert!(tui.ctx.note_main_session(&report));
     tui.ctx.leave_side().await;
     assert_eq!(tui.ctx.session.id, main);
@@ -1119,6 +1177,19 @@ async fn back_from_a_side_conversation_a_mode_set_elsewhere_holds() {
         TrustMode::Plan,
         "the TUI's own mode went back"
     );
+
+    // Back from a sub-agent's session, for which any other stands in, it is
+    // in Auto again.
+    let agent = crate::child_activity::PanelTarget::Agent {
+        name: "task".into(),
+        session: Some(main.clone()),
+        id: None,
+    };
+    tui.ctx.enter_agent(agent, None).await;
+    let report = switched(&tui, TrustMode::Auto);
+    assert!(tui.ctx.note_main_session(&report));
+    tui.ctx.leave_side().await;
+    assert_eq!(tui.ctx.mode, TrustMode::Auto, "the mode from before stayed");
 }
 
 /// Reconnected, the TUI shows the mode the session runs in on the server: a

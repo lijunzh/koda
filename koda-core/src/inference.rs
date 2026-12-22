@@ -444,6 +444,9 @@ async fn finish_preflight_compaction(
                 status: compaction_completed(&result),
                 notice: Some(notice),
             });
+            if result.no_summary {
+                compacted_without_summary(turn.session_id, turn.sink);
+            }
             turn.compacted();
             turn.context_correction.store(0, Ordering::Relaxed);
             let (messages, context_used) = assemble_context(turn).await?;
@@ -452,9 +455,6 @@ async fn finish_preflight_compaction(
         Ok(Err(skip)) => {
             tracing::info!("Pre-flight compact skipped: {skip:?}");
             let too_large = matches!(skip, crate::compact::CompactSkip::HistoryTooLarge);
-            if too_large {
-                crate::compact::record_compact_failure(turn.session_id);
-            }
             turn.sink.emit(EngineEvent::Compaction {
                 trigger: CompactionTrigger::Threshold,
                 status: CompactionStatus::Skipped {
@@ -469,6 +469,9 @@ async fn finish_preflight_compaction(
                     )
                 }),
             });
+            if too_large {
+                compaction_failed(turn.session_id, turn.sink);
+            }
             shrink_if_over_window(turn, messages, context_used).await
         }
         Err(e) => {
@@ -585,6 +588,9 @@ pub(crate) async fn compact_now(
                 status: compaction_completed(&result),
                 notice: Some(notice),
             });
+            if result.no_summary {
+                compacted_without_summary(session_id, sink);
+            }
             CompactOutcome::Done
         }
         Ok(Err(skip)) => {
@@ -769,14 +775,26 @@ pub(crate) async fn try_with_rate_limit(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Retries exhausted")))
 }
 
-/// Count a compaction after a context overflow that failed, saying so if
-/// that turns automatic compaction off, as the pre-flight does.
-fn overflow_compaction_failed(turn: &TurnState<'_>) {
-    if crate::compact::record_compact_failure(turn.session_id) {
-        turn.sink.emit(EngineEvent::Warn {
-            message: "Auto-compact disabled after repeated failures.".into(),
-        });
+/// Count a compaction that failed, saying so if that turns automatic
+/// compaction off.
+fn compaction_failed(session_id: &str, sink: &dyn EngineSink) {
+    if crate::compact::record_compact_failure(session_id) {
+        say_auto_compact_is_off(sink);
     }
+}
+
+/// As [`compaction_failed`], for one that replaced history with no summary,
+/// which has counted itself.
+fn compacted_without_summary(session_id: &str, sink: &dyn EngineSink) {
+    if crate::compact::just_tripped(session_id) {
+        say_auto_compact_is_off(sink);
+    }
+}
+
+fn say_auto_compact_is_off(sink: &dyn EngineSink) {
+    sink.emit(EngineEvent::Warn {
+        message: "Auto-compact disabled after repeated failures.".into(),
+    });
 }
 
 /// Recover from a context overflow error: compact the session, re-assemble
@@ -851,6 +869,9 @@ async fn try_overflow_recovery(
                     result.deleted
                 ))),
             });
+            if result.no_summary {
+                compacted_without_summary(turn.session_id, turn.sink);
+            }
             turn.compacted();
             None
         }
@@ -858,14 +879,14 @@ async fn try_overflow_recovery(
             // As the pre-flight counts them: a history too large to
             // summarize fails every time.
             if matches!(skip, crate::compact::CompactSkip::HistoryTooLarge) {
-                overflow_compaction_failed(turn);
+                compaction_failed(turn.session_id, turn.sink);
             }
             Some(CompactionStatus::Skipped {
                 reason: skip.reason().to_string(),
             })
         }
         Err(e) => {
-            overflow_compaction_failed(turn);
+            compaction_failed(turn.session_id, turn.sink);
             Some(CompactionStatus::Failed {
                 error: format!("{e:#}"),
             })
@@ -3039,7 +3060,7 @@ async fn compact_after_turn(
             )
             .await;
             if let CompactOutcome::Failed(_) = outcome {
-                crate::compact::record_compact_failure(session_id);
+                compaction_failed(session_id, sink);
             }
         }
     }

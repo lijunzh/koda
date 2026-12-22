@@ -46,10 +46,55 @@ pub struct DiscoveredTool {
     pub original_name: String,
 }
 
-/// How long Koda waits for a stdio server to stop as it disconnects: the
-/// two seconds Codex gives one between `SIGTERM` and a kill
-/// (`PROCESS_GROUP_TERM_GRACE_PERIOD`).
-const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a stdio server gets to stop once its input closes, before
+/// `SIGTERM`.
+const EOF_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long it gets after `SIGTERM`, before it is killed: Codex's
+/// (`PROCESS_GROUP_TERM_GRACE_PERIOD`). With [`EOF_GRACE`], under the four
+/// seconds a session has to stop.
+const TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The process group of a stdio server that is to stop, killed if this is
+/// dropped before it has: a session cut off as Koda exits takes its server
+/// with it, as Codex's `KillProcessGroupOnDrop` does.
+#[cfg(unix)]
+struct StoppingGroup(Option<i32>);
+
+#[cfg(unix)]
+impl StoppingGroup {
+    /// Send `signal`; whether anything in the group was there to get it.
+    fn signal(&self, signal: i32) -> bool {
+        // SAFETY: kill touches no memory. The group is the server's own:
+        // its id isn't given out again while anything is in it, and it is
+        // asked for only until it was seen empty.
+        self.0
+            .is_some_and(|group| unsafe { libc::kill(-group, signal) } == 0)
+    }
+
+    /// `SIGTERM`, then a kill for what is left. Returns once it is gone, or
+    /// a second after the kill, as Codex's does.
+    async fn end(mut self) {
+        for (signal, wait) in [(libc::SIGTERM, TERM_GRACE), (libc::SIGKILL, EOF_GRACE)] {
+            let deadline = tokio::time::Instant::now() + wait;
+            let mut there = self.signal(signal);
+            while there && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                there = self.signal(0);
+            }
+            if !there {
+                break;
+            }
+        }
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StoppingGroup {
+    fn drop(&mut self) {
+        self.signal(libc::SIGKILL);
+    }
+}
 
 /// Client for a single MCP server.
 pub struct McpClient {
@@ -59,6 +104,8 @@ pub struct McpClient {
     config: McpServerConfig,
     /// Running rmcp service (None when disconnected).
     service: Option<RunningService<RoleClient, KodaClientHandler>>,
+    /// The process group of a stdio server running, to end it by.
+    process_group: Option<i32>,
     /// Who answers the server's requests for input.
     elicitor: crate::elicitation::ElicitorSlot,
     /// The server's requests for input the user hasn't answered yet.
@@ -142,6 +189,7 @@ impl McpClient {
             name,
             config,
             service: None,
+            process_group: None,
             tools: Vec::new(),
             status: McpClientStatus::Disconnected,
             last_error: None,
@@ -366,11 +414,15 @@ impl McpClient {
 
         let transport =
             TokioChildProcess::new(cmd).context("failed to spawn MCP server process")?;
+        // rmcp starts it as the leader of a group of its own, and ends it
+        // itself if the handshake fails.
+        let group = transport.id().and_then(|id| id.try_into().ok());
         let service = self
             .handler()
             .serve(transport)
             .await
             .context("MCP handshake failed")?;
+        self.process_group = group;
         self.finish_handshake(service).await
     }
 
@@ -626,20 +678,31 @@ impl McpClient {
     /// Disconnect from the MCP server.
     pub async fn disconnect(&mut self) {
         if let Some(mut service) = self.service.take() {
-            // rmcp's close follows the MCP spec's stdio shutdown: the
-            // server's input closes, and it gets three seconds to exit
-            // before `SIGTERM`, then a kill. Dropping the service started the
-            // same in the background, unwaited. A stdio server is waited for,
-            // as Codex waits for one; one slower than that goes on stopping
-            // in the background. An HTTP session is let go, as in Codex.
+            // The MCP spec's stdio shutdown: the server's input closes, then
+            // `SIGTERM`, then a kill. rmcp's own takes three seconds a step
+            // in the background, which Koda exiting cuts off, leaving the
+            // server running; Codex ends one's process group even as it
+            // exits. An HTTP session is let go, as in Codex.
             if matches!(self.config.transport, McpTransport::Stdio { .. }) {
-                if let Ok(None) = service.close_with_timeout(STOP_GRACE).await {
-                    tracing::warn!(server = %self.name, "MCP server still stopping after {STOP_GRACE:?}");
+                #[cfg(unix)]
+                let mut group = StoppingGroup(self.process_group.take());
+                match service.close_with_timeout(EOF_GRACE).await {
+                    Ok(None) => {
+                        tracing::warn!(server = %self.name, "MCP server still running; ending it");
+                        #[cfg(unix)]
+                        group.end().await;
+                    }
+                    // It has stopped, or rmcp has stopped it.
+                    _ => {
+                        #[cfg(unix)]
+                        group.0.take();
+                    }
                 }
             } else {
                 drop(service);
             }
         }
+        self.process_group = None;
         self.tools.clear();
         self.status = McpClientStatus::Disconnected;
         self.last_error = None;
@@ -764,11 +827,21 @@ fn bearer_token(var: Option<&str>) -> Result<Option<String>> {
     }
 }
 
+/// A client dropped with its stdio server running, as when its session is
+/// cut off, kills it: rmcp's own cleanup is a task that an exiting runtime
+/// never runs. A server that has ended is left alone, since its id may be
+/// another process's by now.
 impl Drop for McpClient {
     fn drop(&mut self) {
-        // Ensure the service is dropped (child process cleaned up).
-        if self.service.is_some() {
-            tracing::debug!(server = %self.name, "McpClient dropped while still connected");
+        let Some(service) = &self.service else {
+            return;
+        };
+        tracing::debug!(server = %self.name, "McpClient dropped while still connected");
+        #[cfg(unix)]
+        if !service.is_transport_closed() {
+            drop(StoppingGroup(self.process_group));
         }
+        #[cfg(not(unix))]
+        let _ = service;
     }
 }

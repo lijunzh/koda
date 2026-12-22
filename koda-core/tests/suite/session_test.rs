@@ -866,6 +866,10 @@ async fn a_compaction_with_no_summary_counts_toward_the_breaker() {
         sink.events()
     );
     assert!(is_compact_circuit_broken(&env.session_id));
+    let said = sink.events().iter().any(
+        |e| matches!(e, EngineEvent::Warn { message } if message.contains("Auto-compact disabled")),
+    );
+    assert!(said, "turning it off went unsaid: {:?}", sink.events());
 }
 
 /// An image sent with a prompt stays in the conversation, as in Claude
