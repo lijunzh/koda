@@ -155,6 +155,7 @@ pub fn resize(_controller: &OwnedFd, _columns: u16, _rows: u16) -> std::io::Resu
 /// Give `cmd` the terminal as stdin, stdout and stderr, and make it the
 /// terminal's session leader. Use this instead of
 /// [`crate::process_group::isolate`]: a group leader can't start a session.
+/// As there, it gets no other open file of Koda's.
 #[cfg(unix)]
 pub fn attach(cmd: &mut Command, terminal: &OwnedFd) -> std::io::Result<()> {
     let stdio = || terminal.try_clone().map(std::process::Stdio::from);
@@ -174,6 +175,7 @@ pub fn attach(cmd: &mut Command, terminal: &OwnedFd) -> std::io::Result<()> {
             Ok(())
         });
     }
+    crate::descriptors::stdio_only(cmd);
     Ok(())
 }
 

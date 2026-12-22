@@ -132,3 +132,32 @@ async fn a_large_file_fits() {
     fs.write(&path, &content).await.unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 << 20);
 }
+
+/// The worker serves a session's writes for as long as it is open, so it
+/// keeps no pipe of another command's: that one's reader sees its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_keeps_no_other_commands_pipe_open() {
+    use std::os::fd::AsRawFd as _;
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    // As macOS has a new pipe for a moment: not marked close-on-exec yet.
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: fcntl on a descriptor owned here.
+    let unmarked = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
+    assert_eq!(unmarked, 0, "{}", std::io::Error::last_os_error());
+
+    let fs = SandboxedFileSystem::spawn_in_sandbox(project.path(), &project_policy(project.path()))
+        .await
+        .unwrap();
+    drop(writer);
+    let read = tokio::task::spawn_blocking(move || {
+        std::io::Read::read_to_end(&mut reader, &mut Vec::new())
+    });
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), read).await;
+    let file = project.path().join("after.txt");
+    fs.write(&file, b"still here").await.unwrap();
+    drop(fs);
+    assert!(ended.is_ok(), "the worker kept the pipe");
+}

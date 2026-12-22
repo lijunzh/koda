@@ -364,6 +364,49 @@ async fn legacy_stdio_server_2024_11_05() {
     client.disconnect().await;
 }
 
+/// A stdio server keeps no pipe of another command's: that one's reader sees
+/// its end while the server runs. On macOS a server started at the same
+/// moment as a session's `git` could keep git's, and opening the session
+/// hung.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_keeps_no_other_commands_pipe_open() {
+    use std::os::fd::AsRawFd as _;
+    // As macOS has a new pipe for a moment: not marked close-on-exec yet.
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: fcntl on a descriptor owned here.
+    let unmarked = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
+    assert_eq!(unmarked, 0, "{}", std::io::Error::last_os_error());
+
+    let config = McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), LEGACY_STDIO_SERVER.into()],
+            env: HashMap::new(),
+            cwd: None,
+        },
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 10,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: false,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
+    };
+    let mut client = McpClient::new("stays".into(), config);
+    client.connect().await.expect("stdio server should connect");
+    drop(writer);
+
+    let read = tokio::task::spawn_blocking(move || {
+        std::io::Read::read_to_end(&mut reader, &mut Vec::new())
+    });
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), read).await;
+    assert_eq!(echo(&client, "still here").await, "still here");
+    client.disconnect().await;
+    assert!(ended.is_ok(), "the server kept the pipe");
+}
+
 /// Shutting down gives a stdio server its time to stop, as the MCP spec's
 /// stdio shutdown does and Codex waits for it: cleanup it does once its
 /// input closes is done before `shutdown` returns. Dropped, it was killed.

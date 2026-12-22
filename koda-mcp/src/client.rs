@@ -411,6 +411,10 @@ impl McpClient {
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
+        // It runs as long as the session, so if it kept a pipe of another
+        // command's, whoever reads that pipe would wait as long. Codex starts
+        // its servers this way too.
+        koda_sandbox::descriptors::stdio_only(&mut cmd);
 
         let transport =
             TokioChildProcess::new(cmd).context("failed to spawn MCP server process")?;

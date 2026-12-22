@@ -49,6 +49,7 @@ pub mod bwrap_loopback;
 #[cfg(target_os = "linux")]
 pub mod bwrap_proxy;
 pub mod defaults;
+pub mod descriptors;
 pub mod env;
 pub mod fs;
 pub mod ipc;
