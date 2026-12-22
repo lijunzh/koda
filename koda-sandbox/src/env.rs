@@ -54,7 +54,9 @@
 //!   may fail to find its cache; but `MY_VAR` reaches the inner `cargo`
 //!   because the *shell* sets it inline, so the user's intent survives).
 //! - `cd sub && cargo build` → argv\[0\] = `cd` (no extras: only the first
-//!   program of a chain counts, in a subshell's parens too).
+//!   word of a chain counts).
+//! - `(cargo build)` → argv\[0\] = `(cargo` (no extras → subshell parens are
+//!   rare enough to accept the failure).
 //!
 //! These cases fail *closed* (no extras forwarded), which is the
 //! correct security posture. Users can work around by setting vars

@@ -48,7 +48,9 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
         ])
         .env("CASE_PROGRAM", program)
         .env("CASE_ARGS", args.to_string())
-        .env("CASE_PROJECT", project.path());
+        .env("CASE_PROJECT", project.path())
+        // One of the developer's own passes through, as any proxy does.
+        .env_remove("HTTPS_PROXY");
     for (_, name, value) in TOOL_VARS {
         child.env(name, value);
     }
@@ -85,6 +87,13 @@ fn assert_env(args: &serde_json::Value) {
                 !seen.contains(name) && !seen.contains(value),
                 "`{program}` run with {args} saw {name}:\n{seen}"
             );
+        }
+        // Only the route through stage 2 sets this.
+        if cfg!(target_os = "linux")
+            && args["outside_sandbox"] != true
+            && !seen.contains("KODA_SANDBOX_PROXY_PORT_DEBUG=")
+        {
+            koda_sandbox::skip_test("the command didn't go through stage 2");
         }
     }
 }
