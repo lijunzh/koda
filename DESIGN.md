@@ -673,7 +673,7 @@ id. The model still runs, as a current one, on its own default effort: Koda
 sends none unless one was chosen. The levels it takes come from the same
 Models API answer (`capabilities.effort`), as Codex's come from its model
 catalog, so one can be chosen before Koda knows the model; without an
-answer, the one chosen is sent as it is. The API doesn't
+answer, a new Claude model is taken to have every level. The API doesn't
 say which level is the default, so the table keeps those, with the levels
 for when there is no answer. The
 notice goes away when Koda is updated for it, which is the reminder. Codex

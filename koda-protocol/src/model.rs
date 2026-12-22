@@ -37,7 +37,7 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     /// The reasoning efforts it takes (`low` … `max`), as Codex's
-    /// `supportedReasoningEfforts`; empty where Koda doesn't set one.
+    /// `supportedReasoningEfforts`; empty where Koda knows of none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_reasoning_efforts: Vec<String>,
     /// The effort sent when none is chosen, as Codex's

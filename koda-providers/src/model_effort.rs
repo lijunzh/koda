@@ -7,8 +7,8 @@
 //! knows it. The API doesn't say which level is a model's default, so the
 //! defaults are a table here, which also has the levels for when there is no
 //! answer. A model that isn't in the table gets no effort unless one was
-//! chosen, so its server's default applies; a current Claude model gets the
-//! chosen one even when the API gave no answer about it. Each default is what
+//! chosen, so its server's default applies. A current Claude model that
+//! neither knows is taken to have every level, as all of them do. Each default is what
 //! Claude Code sends for that model, `medium` from the 5.5 generation on and
 //! `high` before it, so Koda thinks as hard as its peer does on the same model.
 //! The default is sent, not left out: the API treats a model's own default the
@@ -142,8 +142,9 @@ pub fn lookup(model: &str) -> Option<&'static ModelEffort> {
 }
 
 /// The levels `model` takes, in [`LEVELS`] order: the Models API's when it
-/// has answered this run and lists the model, else the table's. `None` when
-/// neither knows it.
+/// has answered this run and lists the model, else the table's, else every
+/// level for a Claude model newer than both. Empty for a model that takes
+/// none; `None` for an older Claude model or another maker's.
 pub fn levels(model: &str) -> Option<&'static [&'static str]> {
     levels_with(model, crate::model_alias::live_lines())
 }
@@ -160,6 +161,7 @@ fn levels_with<'a>(model: &str, live: Option<&'a ClaudeLines>) -> Option<&'a [&'
     })
     .map(Vec::as_slice)
     .or_else(|| lookup(model).map(|entry| entry.levels))
+    .or_else(|| (id.starts_with("claude-") && !is_older_claude(id)).then_some(CLAUDE_LADDER))
 }
 
 /// Claude models that take a task budget (`task-budgets-2026-03-13`), by
@@ -217,7 +219,7 @@ pub fn takes_tool_search(model: &str) -> bool {
 
 /// The level to send to `model`, given the one chosen for the session, if
 /// any. `None` sends nothing: for a model that isn't in the table when no
-/// level was chosen, and for one that isn't a current Claude model.
+/// level was chosen, and for one with no levels ([`levels`]).
 ///
 /// A chosen level the model doesn't take drops to the highest it takes at or
 /// below, and one that isn't a level at all falls back to the default. Either
@@ -232,19 +234,13 @@ fn applied_with(
     chosen: Option<&str>,
     live: Option<&ClaudeLines>,
 ) -> Option<&'static str> {
-    let default = lookup(model).map(|entry| entry.default);
+    let levels = levels_with(model, live).unwrap_or_default();
+    let default = lookup(model)
+        .map(|entry| entry.default)
+        .filter(|level| levels.contains(level));
     let Some(chosen) = chosen else {
         return default;
     };
-    // A Claude model newer than Koda, and than the API's answer or without
-    // one, takes the ladder every current model does.
-    let levels = levels_with(model, live).unwrap_or_else(|| {
-        if model.starts_with("claude-") && !is_older_claude(model) {
-            CLAUDE_LADDER
-        } else {
-            &[]
-        }
-    });
     if let Some(level) = levels.iter().find(|l| **l == chosen) {
         return Some(level);
     }
@@ -271,6 +267,7 @@ fn applied_with(
 /// passes.
 pub fn check_typed(model: &str, level: &str) -> Result<(), String> {
     match levels(model) {
+        Some([]) => Err(format!("{model} doesn't take an effort.")),
         Some(levels) if !levels.contains(&level) => Err(format!(
             "{model} doesn't take effort {level:?}. Use one of: {}.",
             levels.join(", ")
@@ -452,6 +449,8 @@ mod tests {
             efforts: [
                 ("claude-opus-9".to_string(), vec!["low", "medium", "high"]),
                 ("claude-haiku-5-5".to_string(), vec!["low", "medium"]),
+                ("claude-haiku-9".to_string(), vec![]),
+                ("claude-opus-5-5".to_string(), vec!["high"]),
             ]
             .into(),
             ..Default::default()
@@ -465,6 +464,10 @@ mod tests {
             ("claude-opus-9", None, None),
             ("claude-opus-9", Some("minimal"), None),
             ("claude-haiku-5-5", Some("max"), Some("medium")),
+            // Listed as taking none.
+            ("claude-haiku-9", Some("high"), None),
+            // The table's default isn't one of the API's levels.
+            ("claude-opus-5-5", None, None),
             // Not in the answer: the table's.
             ("claude-sonnet-5-6", Some("max"), Some("max")),
         ] {
@@ -489,6 +492,9 @@ mod tests {
     #[test]
     fn a_typed_level_the_model_does_not_take_is_refused_with_the_list() {
         assert!(check_typed("claude-haiku-5-5", "xhigh").is_ok());
+        // One Koda doesn't know has every current model's levels.
+        assert!(check_typed("claude-opus-9", "max").is_ok());
+        assert!(check_typed("claude-opus-9", "minimal").is_err());
         let err = check_typed("claude-haiku-5-5", "ultra").unwrap_err();
         assert!(err.contains("low, medium, high, xhigh, max"), "{err}");
     }

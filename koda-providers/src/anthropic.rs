@@ -505,13 +505,16 @@ struct ModelsListEntry {
 
 impl ModelsListEntry {
     /// The effort levels the model takes that Koda knows, from least to
-    /// most (`capabilities.effort.<level>.supported`).
-    fn effort_levels(&self) -> Vec<&'static str> {
-        let effort = &self.capabilities["effort"];
-        crate::model_effort::LEVELS
-            .into_iter()
-            .filter(|level| effort[*level]["supported"] == true)
-            .collect()
+    /// most (`capabilities.effort.<level>.supported`); empty when it takes
+    /// none, `None` when the entry doesn't say.
+    fn effort_levels(&self) -> Option<Vec<&'static str>> {
+        let effort = self.capabilities["effort"].as_object()?;
+        Some(
+            crate::model_effort::LEVELS
+                .into_iter()
+                .filter(|level| effort.get(*level).is_some_and(|l| l["supported"] == true))
+                .collect(),
+        )
     }
 }
 
@@ -587,8 +590,7 @@ impl AnthropicProvider {
             efforts: page
                 .data
                 .iter()
-                .map(|entry| (entry.id.clone(), entry.effort_levels()))
-                .filter(|(_, levels)| !levels.is_empty())
+                .filter_map(|entry| Some((entry.id.clone(), entry.effort_levels()?)))
                 .collect(),
         })
     }
@@ -1473,9 +1475,9 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
 /// One `WebSearch` call on Claude: a separate request to the session's
 /// model with only Anthropic's search tool, at the model's default effort
 /// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
-/// isn't forced and thinking isn't turned off: of the current models only
-/// Haiku 5.5 takes thinking turned off, and the 5.6 models refuse a forced
-/// tool, both with a 400.
+/// isn't forced and thinking isn't turned off: of each line's newest model
+/// only Haiku 5.5 takes thinking turned off, and the others refuse a forced
+/// tool too, both with a 400.
 struct AnthropicWebSearch {
     client: reqwest::Client,
     base_url: String,
@@ -2626,13 +2628,16 @@ mod tests {
         let e: ModelsListEntry = serde_json::from_str(old).unwrap();
         assert!(e.line.is_none());
         assert!(e.lifecycle.is_none());
-        assert!(e.effort_levels().is_empty());
+        assert_eq!(e.effort_levels(), None);
 
         // `xhigh` is documented as nullable, and a level Koda doesn't know
         // is passed over.
         let efforts = r#"{"id":"claude-opus-9","capabilities":{"effort":{"supported":true,"max":{"supported":false},"xhigh":null,"high":{"supported":true},"medium":{"supported":true},"low":{"supported":true},"ultra":{"supported":true}}}}"#;
         let e: ModelsListEntry = serde_json::from_str(efforts).unwrap();
-        assert_eq!(e.effort_levels(), ["low", "medium", "high"]);
+        assert_eq!(e.effort_levels(), Some(vec!["low", "medium", "high"]));
+        let none = r#"{"id":"claude-opus-9","capabilities":{"effort":{"supported":false,"low":{"supported":false}}}}"#;
+        let e: ModelsListEntry = serde_json::from_str(none).unwrap();
+        assert_eq!(e.effort_levels(), Some(vec![]), "takes none");
     }
 
     mod models_api {

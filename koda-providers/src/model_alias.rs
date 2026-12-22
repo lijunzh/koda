@@ -73,8 +73,8 @@ pub struct ClaudeLines {
     /// Every listed model's line.
     pub line_of: HashMap<String, ClaudeLine>,
     /// The effort levels each listed model takes, in
-    /// [`LEVELS`](crate::model_effort::LEVELS) order; a model that takes
-    /// none, or that the API gives none for, isn't here.
+    /// [`LEVELS`](crate::model_effort::LEVELS) order: empty for one that
+    /// takes none. A model the API doesn't say it for isn't here.
     pub efforts: HashMap<String, Vec<&'static str>>,
 }
 

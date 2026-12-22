@@ -3425,7 +3425,7 @@
           "type": "boolean"
         },
         "supportedReasoningEfforts": {
-          "description": "The reasoning efforts it takes (`low` … `max`), as Codex's\n`supportedReasoningEfforts`; empty where Koda doesn't set one.",
+          "description": "The reasoning efforts it takes (`low` … `max`), as Codex's\n`supportedReasoningEfforts`; empty where Koda knows of none.",
           "items": {
             "type": "string"
           },
