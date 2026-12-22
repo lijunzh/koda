@@ -2434,6 +2434,11 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
         .map(|(n, _)| n)
         .collect();
     assert_eq!(judged, [3], "judged while the agent ran");
+    let told = chat_requests(&server)
+        .await
+        .iter()
+        .any(|body| body.to_string().contains("The user stopped"));
+    assert!(!told, "nobody stopped the agent");
     koda.stop().await;
 }
 
@@ -2507,7 +2512,8 @@ async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped(
         .filter(|body| {
             let messages = body["messages"].as_array().unwrap();
             let last = messages.last().unwrap().to_string();
-            last.contains("the user stopped it") && last.contains("Continue working toward")
+            last.contains("The user stopped background work you had started:\\n- agent ")
+                && last.contains("Continue working toward")
         })
         .count();
     assert_eq!(told, 1, "the goal's next turn says its agent is gone");

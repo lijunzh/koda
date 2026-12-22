@@ -81,7 +81,9 @@ impl SessionTask {
             .collect();
         // An agent waiting for the user to approve a call isn't stuck, and
         // the model can't answer for them.
+        // The wait counts from when they answer.
         if running.is_empty() && agents.iter().all(|agent| agent.waiting) {
+            self.checkin.wait_anew();
             return None;
         }
         let last = self.checkin.checked_in(interval);
@@ -153,7 +155,11 @@ impl SessionTask {
         if !self.goal_may_run() || !self.peek_command() || self.waiting.is_some() {
             return None;
         }
-        let goal = self.active_goal().await?;
+        let Some(goal) = self.active_goal().await else {
+            // Nothing waits for what the user stopped: not for a later goal.
+            self.background().take_user_stopped();
+            return None;
+        };
         // Background work still going holds the goal, as Claude Code's waits
         // for it: its end starts a turn, and the goal goes on after it. A
         // check-in catches what hangs.
@@ -163,8 +169,9 @@ impl SessionTask {
         }
         self.checkin.done_waiting();
         let mut message = self.continuation(&goal);
-        if std::mem::take(&mut self.work_stopped) {
-            message = format!("{}\n\n{message}", crate::goal::WORK_STOPPED);
+        let stopped = self.background().take_user_stopped();
+        if !stopped.is_empty() {
+            message = format!("{}\n\n{message}", crate::goal::stopped_message(&stopped));
         }
         self.start_goal_turn(&message).await
     }

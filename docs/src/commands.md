@@ -250,7 +250,7 @@ starts by itself. `goals = false` in `config.toml` turns goals off.
 or an agent the model started is running, Koda starts no turn on the goal, and
 runs no evaluator check until the model has heard how it ended; its end starts
 the next turn. If you stop it, the goal goes on at once, its next turn told
-that you did; Claude Code goes on at its next check-in. If the work keeps the
+what you stopped; Claude Code goes on at its next check-in. If the work keeps the
 goal waiting for 30 minutes, Koda checks in: a turn that lists it and asks the
 model to keep waiting if it's progressing, or fix or stop what's stuck; not
 while all it waits for is your approval of an agent's call. Later

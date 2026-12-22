@@ -338,12 +338,6 @@ pub(crate) async fn after_turn(
 /// Code makes at most three.
 const CHECK_INS: u8 = 3;
 
-/// What the goal's turn says first when the background work it waited for
-/// is gone and nothing told the model so: the last it heard was to wait.
-pub(crate) const WORK_STOPPED: &str = "The background work this goal was waiting for is no longer \
-     running, and there is nothing more to hear from it: the user stopped it. Don't wait for it, \
-     and don't start or message it again unless the goal can't be reached without it.";
-
 /// A goal waiting on running background work, and when Koda checks in
 /// on it, as Claude Code does: first after the configured time (30 min),
 /// then twice as long each time, up to four times the first, and at most
@@ -362,6 +356,12 @@ impl CheckIn {
     /// The goal is waiting on background work.
     pub(crate) fn wait(&mut self) {
         self.since.get_or_insert_with(std::time::Instant::now);
+    }
+
+    /// What the goal waits for only now went on, as an agent that waited for
+    /// the user: the wait before the next check-in starts here.
+    pub(crate) fn wait_anew(&mut self) {
+        self.since = Some(std::time::Instant::now());
     }
 
     /// The work is done; the goal goes on.
@@ -389,6 +389,20 @@ impl CheckIn {
         self.since = Some(std::time::Instant::now());
         self.count >= CHECK_INS
     }
+}
+
+/// What the goal's turn says first when the user stopped background work:
+/// nothing else tells the model, and the last it heard was to wait for it.
+pub(crate) fn stopped_message(stopped: &[String]) -> String {
+    let mut text = String::from("The user stopped background work you had started:\n");
+    for what in stopped {
+        text.push_str(&format!("- {what}\n"));
+    }
+    text.push_str(
+        "There is nothing more to hear from it: don't wait for it, and don't start or message it \
+         again unless the goal can't be reached without it.",
+    );
+    text
 }
 
 /// What a check-in on a waiting goal says before the goal's continuation:
