@@ -2231,6 +2231,7 @@ dependencies = [
  "koda-config",
  "koda-providers",
  "koda-sandbox",
+ "libc",
  "reqwest",
  "rmcp",
  "serde",

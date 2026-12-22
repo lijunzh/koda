@@ -372,9 +372,10 @@ async fn legacy_stdio_server_2024_11_05() {
 async fn a_server_finishes_stopping_before_shutdown_returns() {
     let dir = tempfile::tempdir().unwrap();
     let stopped = dir.path().join("stopped");
-    // Its loop ends with its input; then it takes a moment to clean up.
+    // Its loop ends with its input; then it takes a moment to clean up,
+    // also when a slow machine makes that long enough for a `SIGTERM`.
     let script = format!(
-        "{LEGACY_STDIO_SERVER}\nsleep 0.3\ntouch '{}'\n",
+        "trap '' TERM\n{LEGACY_STDIO_SERVER}\nsleep 0.3\ntouch '{}'\n",
         stopped.display()
     );
     let config = McpServerConfig {
@@ -403,6 +404,61 @@ async fn a_server_finishes_stopping_before_shutdown_returns() {
         stopped.exists(),
         "the server was stopped before its cleanup"
     );
+}
+
+/// A stdio server that stops for neither its input closing nor `SIGTERM` is
+/// killed, with what it started, before `shutdown` returns: Koda exits
+/// next, and nothing would end it then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_wont_stop_is_killed_before_shutdown_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let pids = dir.path().join("pids");
+    let script = format!(
+        "trap '' TERM\nsleep 600 &\necho $$ $! > '{}'\n{LEGACY_STDIO_SERVER}\nwait\n",
+        pids.display()
+    );
+    let config = McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), script],
+            env: HashMap::new(),
+            cwd: None,
+        },
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 10,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: false,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
+    };
+    let mut client = McpClient::new("wont-stop".into(), config);
+    client.connect().await.expect("stdio server should connect");
+    let mut manager = crate::McpManager::new();
+    manager.insert_client_for_test(client);
+
+    manager.shutdown().await;
+    let pids = std::fs::read_to_string(pids).unwrap();
+    // Without the kill, rmcp's own shutdown would still take five seconds
+    // from here: Koda has exited by then.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    for pid in pids.split_whitespace() {
+        while std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{pid} is still running"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
 
 /// What an MCP server returns reaches the model as data: wrapped in markers

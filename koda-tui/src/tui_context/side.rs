@@ -333,9 +333,11 @@ impl TuiContext {
     /// as they were left, and the host applies the mode once it ends.
     pub(crate) async fn leave_side(&mut self) -> Option<(String, Vec<ServerEvent>)> {
         let (side, fork) = self.step_out_of_side()?;
-        // The main session's settings never changed in a sub-agent's.
         let Some(fork) = fork else {
             self.host_session = self.session.id.clone();
+            // Another window may have changed them meanwhile.
+            self.adopt(side.main_settings);
+            self.mode = side.main_mode;
             self.redraw_main().await;
             tui_output::dim_msg(&mut self.scroll_buffer, AGENT_BACK_MESSAGE.to_string());
             let waiting: Vec<ServerEvent> =

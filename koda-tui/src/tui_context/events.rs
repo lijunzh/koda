@@ -10,6 +10,11 @@ use super::*;
 /// Ctrl+C minutes later won't accidentally exit.
 pub(crate) const QUIT_ARM_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// How long after a rewind put its prompt in the input box an Enter counts
+/// as the one that picked it: longer than a double press, and than the half
+/// second a held key takes to start repeating by macOS's default.
+pub(crate) const REFILL_WINDOW: std::time::Duration = std::time::Duration::from_millis(750);
+
 impl TuiContext {
     pub(crate) async fn handle_idle_event(&mut self, ev: Event) -> anyhow::Result<bool> {
         match ev {
@@ -37,6 +42,7 @@ impl TuiContext {
 
     pub(crate) fn handle_idle_paste(&mut self, text: &str) {
         self.close_rewind_list();
+        self.refilled_at = None;
         // Text typed just before the paste may still be held as a possible
         // paste of its own (the burst): it goes in first, as it does before
         // a key, so the paste lands after it. Codex's `handle_paste` flushes
@@ -101,6 +107,7 @@ impl TuiContext {
         // the second Esc and reaches it: whatever else takes a key, a menu's
         // Esc included, disarms it.
         let armed = self.rewind_armed_at.take();
+        let refilled = self.refilled_at.take();
         // Non-bracketed paste-burst integration (#1186). Any modified key
         // (Ctrl/Alt + something, special keys, etc.) commits whatever's
         // accumulated so the user's modifier sequence acts on the full
@@ -128,6 +135,11 @@ impl TuiContext {
             }
             (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) => {
                 self.textarea.insert_str("\n");
+            }
+            (KeyCode::Enter, KeyModifiers::NONE)
+                if refilled.is_some_and(|at| at.elapsed() < self.refill_window) =>
+            {
+                self.refilled_at = Some(std::time::Instant::now());
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 return self.handle_idle_enter().await;
@@ -505,6 +517,11 @@ impl TuiContext {
 
         // Check if mouse is in the history area
         let in_history = mouse.row >= hist_y && mouse.row < hist_y + hist_h;
+
+        // As any key but the second Esc does.
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.rewind_armed_at = None;
+        }
 
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll_buffer.scroll_up(3, w, hist_h as usize),

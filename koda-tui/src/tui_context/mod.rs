@@ -106,6 +106,13 @@ pub(crate) struct TuiContext {
     /// How soon the second Esc must come: [`QUIT_ARM_WINDOW`], as for
     /// Ctrl+C. Tests widen it, so a slow runner can't split the two.
     pub(crate) rewind_window: std::time::Duration,
+    /// When a prompt picked in the rewind list went back in the input box,
+    /// or an Enter was last held off after one: an Enter within [`Self::refill_window`] is
+    /// the one that picked the prompt, pressed twice or held, and doesn't
+    /// send it.
+    pub(crate) refilled_at: Option<std::time::Instant>,
+    /// How long that is.
+    pub(crate) refill_window: std::time::Duration,
     pub inference_start: Option<std::time::Instant>,
     /// Whether the working area shows the turn's plan under its status
     /// line; Ctrl+T hides and shows it, as Claude Code's task list.
@@ -889,6 +896,8 @@ impl TuiContext {
             quit_armed_at: None,
             rewind_armed_at: None,
             rewind_window: events::QUIT_ARM_WINDOW,
+            refilled_at: None,
+            refill_window: events::REFILL_WINDOW,
             inference_start: None,
             plan_shown: true,
             context_left: 100,

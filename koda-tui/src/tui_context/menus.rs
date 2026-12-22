@@ -660,13 +660,9 @@ impl TuiContext {
         // overlay above the status bar; Esc and Ctrl+C cancel all of it.)
 
         // Typing while "Implement this plan?" is up is a reply to the
-        // model: the menu goes and the key reaches the input box. So does
-        // typing in the rewind list, whose prompt would go back only to an
-        // empty box.
-        if matches!(
-            self.menu,
-            MenuContent::PlanImplement(_) | MenuContent::Rewind(_)
-        ) && matches!(key.code, KeyCode::Char(_))
+        // model: the menu goes and the key reaches the input box.
+        if matches!(self.menu, MenuContent::PlanImplement(_))
+            && matches!(key.code, KeyCode::Char(_))
             && !key.modifiers.contains(KeyModifiers::CONTROL)
         {
             self.menu = MenuContent::None;
@@ -690,6 +686,39 @@ impl TuiContext {
                 self.archive_picked_session().await;
                 return Some(true);
             }
+        }
+
+        // The rewind list takes Claude Code's keys for a list of its own.
+        if let MenuContent::Rewind(dd) = &mut self.menu {
+            const PAGE: usize = 10;
+            let to = match (key.code, key.modifiers) {
+                (KeyCode::Char('p'), KeyModifiers::CONTROL) => Some(dd.selected.saturating_sub(1)),
+                (KeyCode::Char('n'), KeyModifiers::CONTROL) => Some(dd.selected + 1),
+                (KeyCode::PageUp, _) => Some(dd.selected.saturating_sub(PAGE)),
+                (KeyCode::PageDown, _) => Some(dd.selected + PAGE),
+                (KeyCode::Home, _) => Some(0),
+                (KeyCode::End, _) => Some(usize::MAX),
+                _ => None,
+            };
+            if let Some(to) = to {
+                dd.select(to);
+                return Some(true);
+            }
+        }
+        // Typing closes it too, as does any key that isn't the list's own: it
+        // may put text in the input box (typing, Ctrl+Y, Alt+Enter), which
+        // Enter then sends, and a prompt picked goes back only to an empty
+        // box.
+        if matches!(self.menu, MenuContent::Rewind(_))
+            && !is_up
+            && !is_down
+            && !matches!(
+                (key.code, key.modifiers),
+                (KeyCode::Enter, KeyModifiers::NONE) | (KeyCode::Esc, _)
+            )
+        {
+            self.menu = MenuContent::None;
+            return None;
         }
 
         if is_up {
@@ -835,6 +864,7 @@ impl TuiContext {
                 if let Some(picked) = picked {
                     self.rewind_to(&picked.turn_id, picked.after + 1, Some(picked.prompt))
                         .await;
+                    self.refilled_at = Some(std::time::Instant::now());
                 }
                 return;
             }

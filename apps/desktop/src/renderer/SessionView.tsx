@@ -39,7 +39,6 @@ import { RewindPicker } from './Rewind';
 import {
   lastGoalCheck,
   nextStep,
-  promptOf,
   proposedPlan,
   rewindChoices,
   rewindTarget,
@@ -50,6 +49,7 @@ import {
   type TurnView,
   type View,
   VIEWS,
+  typedPrompt,
 } from './transcript';
 import { useWorkingTree } from './workingTree';
 
@@ -113,8 +113,12 @@ export function SessionView({
   onClose,
 }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
-  // `/rewind` alone: the picker of the session's prompts.
-  const [rewinding, setRewinding] = useState(false);
+  // `/rewind` alone: the picker of the session's prompts. A number, new
+  // each time it is asked for, so asking again gives the open one the keys.
+  const [rewinding, setRewinding] = useState(0);
+  // Text in the prompt box, typed, recalled or suggested, closes the list, as
+  // in the TUI: a prompt picked goes back only to an empty box.
+  const closeRewind = useCallback(() => setRewinding(0), []);
   // A prompt that goes back into the box, as after a rewind.
   const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
   // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
@@ -125,7 +129,7 @@ export function SessionView({
   /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
   const rewind = (turn: TurnView) =>
     call('session/revert', { sessionId: selected.id, beforeTurnId: turn.id }).then(() => {
-      const prompt = promptOf(turn);
+      const prompt = typedPrompt(turn);
       if (prompt) setRefill({ text: prompt, at: Date.now() });
     });
   // The side panel: whether it shows, whether it has the session's width
@@ -272,7 +276,7 @@ export function SessionView({
   // The prompts listed to rewind to are the turns' as they were: a turn
   // starting or going closes the list, so a pick takes out what it said.
   const turnCount = transcript?.turns.length ?? 0;
-  useEffect(() => setRewinding(false), [running?.id, turnCount]);
+  useEffect(() => setRewinding(0), [running?.id, turnCount]);
   // The next-step box under the last turn, until another starts or it is closed.
   const [closedStep, setClosedStep] = useState<string | null>(null);
   const step = transcript && !archived && !running ? nextStep(transcript.turns) : null;
@@ -479,7 +483,7 @@ export function SessionView({
         const turns = transcript?.turns ?? [];
         if (!args) {
           if (!rewindChoices(turns).length) return 'No prompt in this session to rewind to.';
-          setRewinding(true);
+          setRewinding((asked) => asked + 1);
           return null;
         }
         const target = rewindTarget(turns, args);
@@ -741,8 +745,8 @@ export function SessionView({
           <div className="bottom">
             {controls && <GoalIndicator sessionId={selected.id} goal={controls.goal} lastCheck={lastGoalCheck(transcript)} />}
             {controls && <PlanPanel controls={controls} shown={planShown} />}
-            {rewinding && (
-              <RewindPicker turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(false)} />
+            {rewinding > 0 && (
+              <RewindPicker key={rewinding} turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(0)} />
             )}
             <Requests requests={requests} onAnswer={onAnswer} />
             <Composer
@@ -756,6 +760,7 @@ export function SessionView({
               commands={COMMANDS}
               onCommand={runCommand}
               refill={refill}
+              onText={closeRewind}
               suggestion={suggestedPrompt(transcript)}
               foot={
                 controls && (

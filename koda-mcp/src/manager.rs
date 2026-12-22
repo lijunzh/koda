@@ -784,7 +784,8 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
         // URL, and is left out whole. The query of an address being cut runs
         // on past a backtick or angle bracket too, to the next blank or
         // double quote, so a key with one in it goes whole; another's stops
-        // there, so an address of the server's own after it is still found.
+        // there, and at an address to cut, which may follow it with nothing
+        // between or be part of it.
         let (_, past_scheme) = url.split_at(url.find("://").map_or(0, |at| at + 3));
         let scheme = url.len() - past_scheme.len();
         let next = next_url(past_scheme).map_or(url.len(), |next| scheme + next);
@@ -800,7 +801,12 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
                 let (_, from_query) = url.split_at(query);
                 let ends = |c: char| c.is_whitespace() || c == '"';
                 let ends_query = |c: char| if cut { ends(c) } else { closes(c) };
-                query + from_query.find(ends_query).unwrap_or(from_query.len())
+                let end = query + from_query.find(ends_query).unwrap_or(from_query.len());
+                if cut {
+                    end
+                } else {
+                    address_to_cut(url, query, end, &scrub).unwrap_or(end)
+                }
             }
             Some((closed, _)) => closed,
             None => next,
@@ -829,6 +835,30 @@ fn scrub_urls(text: &str, scrub: impl Fn(&str) -> bool) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Where in `text[from..to]`, an address's query, an address that `scrub`
+/// picks starts.
+fn address_to_cut(
+    text: &str,
+    from: usize,
+    to: usize,
+    scrub: &impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let mut at = from;
+    loop {
+        let rest = text.get(at..to)?;
+        let start = next_url(rest)?;
+        let (_, url) = rest.split_at(start);
+        // Written with nothing after its host, it may be closed by what is
+        // around it; those characters can be in a sign-in too.
+        let closes = |c: char| matches!(c, ',' | ')' | '\'' | '&' | ';');
+        let (closed, _) = url.split_at(url.find(closes).unwrap_or(url.len()));
+        if scrub(&host_of(url)) || scrub(&host_of(closed)) {
+            return Some(at + start);
+        }
+        at += start + url.find("://")? + 3;
+    }
 }
 
 /// A tool's description as its server gave it: without the `[MCP:<server>]`
@@ -992,6 +1022,20 @@ mod tests {
         );
         let other = "404 for https://api.example/search?q=rust&page=2; see https://y.example/#a";
         assert_eq!(cut(other), other);
+        // Another's query ends at the server's own address, whatever is
+        // between the two.
+        for between in [",", ")", "'", "&next=", "](", ""] {
+            assert_eq!(
+                cut(&format!(
+                    "https://other.example/x?a=1{between}https://x.example/mcp?apiKey=SECRET"
+                )),
+                format!("https://other.example/x?a=1{between}https://x.example/mcp")
+            );
+        }
+        assert_eq!(
+            cut("https://other.example/x?a=1&next=https://me:p,w@x.example/mcp?k=SECRET"),
+            "https://other.example/x?a=1&next=https://x.example/mcp"
+        );
         // Another address closed by a backtick or angle bracket ends there,
         // with a query or without: the server's own after it is still cut.
         for (text, clean) in [

@@ -5,6 +5,7 @@
 
 use super::dropdown::DropdownItem;
 use koda_client::protocol::item::{CompactionStatus, Item};
+use koda_client::protocol::slash_commands::INIT_PROMPT;
 use koda_client::protocol::turn::{Turn, UserInput, text_of};
 
 /// The line above the prompts.
@@ -15,7 +16,7 @@ pub const TITLE: &str = "Rewind the conversation to before…";
 pub struct RewindItem {
     /// The turn the prompt started, the first one taken out.
     pub turn_id: String,
-    /// The prompt as sent, for the input box.
+    /// The prompt as you sent it, for the input box.
     pub prompt: String,
     /// Its first line, as listed.
     label: String,
@@ -35,6 +36,14 @@ impl DropdownItem for RewindItem {
     }
     fn matches_filter(&self, filter: &str) -> bool {
         self.prompt.to_lowercase().contains(&filter.to_lowercase())
+    }
+}
+
+/// A prompt as you typed it: `/init`, not the prompt Koda sent for it.
+pub fn typed(content: &[UserInput]) -> String {
+    match text_of(content) {
+        sent if sent.trim() == INIT_PROMPT.trim() => "/init".to_string(),
+        sent => sent,
     }
 }
 
@@ -67,7 +76,7 @@ pub fn items(newest_first: &[Turn]) -> Vec<RewindItem> {
             else {
                 return None;
             };
-            let prompt = text_of(content);
+            let prompt = typed(content);
             let images = content
                 .iter()
                 .filter(|part| !matches!(part, UserInput::Text { .. }))
@@ -197,5 +206,16 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// `/init`'s turn is listed as what you typed, and that is what comes
+    /// back, not the prompt Koda sent for it.
+    #[test]
+    fn an_init_turn_is_listed_as_the_command() {
+        let listed = items(&[turn("t1", vec![user(INIT_PROMPT.trim_end())])]);
+        assert_eq!(listed[0].label, "/init");
+        assert_eq!(listed[0].prompt, "/init");
+        // `/rewind N` puts it back so too.
+        assert_eq!(typed(&[UserInput::text(INIT_PROMPT.trim_end())]), "/init");
     }
 }

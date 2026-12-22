@@ -51,6 +51,8 @@ interface Props {
   onCommand?(command: Command, args: string): string | null;
   /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
   refill?: { text: string; at: number } | null;
+  /** The box has text in it, however it came there. */
+  onText?(): void;
   /**
    * The suggested next prompt, as Claude Code's: gray text in the empty
    * box, which Tab or → puts in it to edit or send.
@@ -101,6 +103,7 @@ export function Composer({
   commands = NO_COMMANDS,
   onCommand,
   refill,
+  onText,
   suggestion,
 }: Props) {
   // What is typed and queued is the session's, kept while it is off screen
@@ -117,6 +120,9 @@ export function Composer({
   useEffect(() => {
     if (refill) setText((draft) => (draft.trim() ? draft : refill.text));
   }, [refill]);
+  useEffect(() => {
+    if (text.trim()) onText?.();
+  }, [text, onText]);
   const error = draft.error;
   const setError = fieldSetter(edit, 'error');
   // Enter came while the session was opening: the prompt goes once it is open.
@@ -425,7 +431,9 @@ export function Composer({
             // Enter that confirms an input method's candidate doesn't send.
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
-              send();
+              // Held: the press that came first sent it, or picked the prompt
+              // that is in the box now.
+              if (!e.repeat) send();
             } else if (e.key === 'Escape' && pending) {
               e.preventDefault();
               setPending(false);

@@ -97,7 +97,7 @@ these itself:
 | `/rename` `[name]` | Renames the session, or starts editing its title |
 | `/memory` | Opens the folder's instruction file (`AGENTS.md`, say) in Files, as the Environment card's **Instructions** does; with none, says `/init` drafts one |
 | `/init` | Has the model write an `AGENTS.md` for the folder, as the TUI's `/init` (and **Draft for me**) does; with an instruction file there already, it leaves it alone |
-| `/rewind` `[n]` | Alone, or Esc twice in the empty box, lists the prompts you sent in this session, newest first, to pick the one to go back before: `↑`/`↓` move, Enter rewinds, Esc closes. With n, takes the last n turns out of the conversation. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
+| `/rewind` `[n]` | Alone, or Esc twice in the empty box, lists the prompts you sent in this session, newest first, to pick the one to go back before: `↑`/`↓` move, Enter rewinds, Esc closes, and so does text in the prompt box. With n, takes the last n turns out of the conversation. Files those turns changed stay as they are, as Claude Code's **Restore conversation** keeps the code. The prompt goes back in the box, to edit or send again |
 | `/fork`, `/archive` | Forks or archives the session |
 | `/diff` | Opens Changes |
 | `/review` `[branch \| commit \| instructions]` | Reviews the working tree's changes, or the branch, commit or instructions named, as the TUI's [`/review`](./commands.md#review). The findings come back as a [Code review card](./desktop-changes.md#code-review) |

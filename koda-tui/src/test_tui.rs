@@ -298,6 +298,16 @@ impl Driver {
         let _ = self.keys.send(Event::Key(key));
     }
 
+    /// Click the left button at the top left, in the conversation.
+    pub fn click(&self) {
+        let _ = self.keys.send(Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+
     /// Paste `text`, as a terminal's bracketed paste delivers it.
     pub fn paste(&self, text: &str) {
         let _ = self.keys.send(Event::Paste(text.to_string()));
