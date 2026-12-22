@@ -2,22 +2,24 @@
 //! open files.
 //!
 //! Rust marks what it opens close-on-exec, so a child normally gets nothing
-//! else. For a pipe on macOS its standard library takes two steps (on Linux
-//! one, `pipe2`): the pipe is made, then marked. A command started by
-//! another thread between the two keeps the pipe. If it is one that stays,
-//! such as an MCP server, whoever reads that pipe to its end waits as long as
-//! it runs: a session's `git` had long exited, and opening the session hung
-//! on it.
+//! else that Koda opened. For a pipe on macOS its standard library takes two
+//! steps (on Linux one, `pipe2`): the pipe is made, then marked. A command
+//! started by another thread between the two keeps the pipe. If it is one
+//! that stays, such as an MCP server, whoever reads that pipe to its end
+//! waits as long as it runs: a session's `git` had long exited, and opening
+//! the session hung on it.
 //!
 //! So a command that may run for long starts through [`stdio_only`], as
-//! Codex starts its MCP servers, the model's commands and its file helper
-//! (`DescriptorPolicy::Explicit`). Codex starts some of them with macOS's
-//! own flag for this, which Rust's `Command` can't set; this is its other
-//! way, in the child before the program runs.
+//! Codex starts its MCP servers and the model's commands
+//! (`DescriptorPolicy::Explicit`). Where it can, Codex has macOS do this
+//! with a flag of `posix_spawn`, which Rust's `Command` can't set. This is
+//! its other way: in the child, before the program runs.
 //!
-//! Commands that soon end (`git`, a PDF's text) start as before. One of them
-//! can still keep a pipe made at the same moment, and with it hold up that
-//! pipe's reader, or the start of another command, until it ends.
+//! That way has a pipe of its own, on which the child says that the program
+//! couldn't be started, and it is made in two steps too. A command started
+//! as before, such as `git`, can keep one of these pipes, and then holds up
+//! that start, or that pipe's reader, until it ends. Only commands that soon
+//! end may start so.
 
 use tokio::process::Command;
 

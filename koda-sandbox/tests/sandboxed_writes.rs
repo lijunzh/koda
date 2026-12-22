@@ -142,7 +142,7 @@ async fn the_worker_keeps_no_other_commands_pipe_open() {
         return;
     }
     let project = tempfile::tempdir().unwrap();
-    // As Rust has a new pipe on macOS for a moment: not marked yet.
+    // Not marked close-on-exec, as a new pipe is for a moment on macOS.
     let (mut reader, writer) = std::io::pipe().unwrap();
     // SAFETY: fcntl on a descriptor owned here.
     let unmarked = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };

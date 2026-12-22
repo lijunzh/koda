@@ -372,7 +372,7 @@ async fn legacy_stdio_server_2024_11_05() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_keeps_no_other_commands_pipe_open() {
     use std::os::fd::AsRawFd as _;
-    // As Rust has a new pipe on macOS for a moment: not marked yet.
+    // Not marked close-on-exec, as a new pipe is for a moment on macOS.
     let (mut reader, writer) = std::io::pipe().unwrap();
     // SAFETY: fcntl on a descriptor owned here.
     let unmarked = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
