@@ -584,11 +584,14 @@ impl AnthropicProvider {
         Ok(latest_by_line(&page.data))
     }
 
-    /// [`Self::latest_claude_ids`], with the line and the effort levels of
-    /// every model listed.
+    /// [`Self::latest_claude_ids`], with the line, the effort levels and the
+    /// name of every model listed.
     pub async fn claude_lines(&self) -> Result<crate::model_alias::ClaudeLines> {
-        let page = self.fetch_models().await?;
-        Ok(crate::model_alias::ClaudeLines {
+        Ok(Self::lines_of(&self.fetch_models().await?))
+    }
+
+    fn lines_of(page: &ModelsListResponse) -> crate::model_alias::ClaudeLines {
+        crate::model_alias::ClaudeLines {
             newest: latest_by_line(&page.data),
             line_of: lines_by_id(&page.data),
             efforts: page
@@ -596,7 +599,12 @@ impl AnthropicProvider {
                 .iter()
                 .filter_map(|entry| Some((entry.id.clone(), entry.effort_levels()?)))
                 .collect(),
-        })
+            names: page
+                .data
+                .iter()
+                .filter_map(|entry| Some((entry.id.clone(), entry.display_name.clone()?)))
+                .collect(),
+        }
     }
 }
 
@@ -1113,20 +1121,21 @@ impl LlmProvider for AnthropicProvider {
     /// lists: Koda is built for the latest models. An older one can still be
     /// typed, and gets a warning on its first turn.
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let listed = self.fetch_models().await?.data;
-        let newest = latest_by_line(&listed);
-        Ok(ClaudeLine::ALL
+        let lines = self.claude_lines().await?;
+        let listed = ClaudeLine::ALL
             .iter()
-            .filter_map(|line| newest.get(line))
+            .filter_map(|line| lines.newest.get(line))
             .map(|id| ModelInfo {
                 id: id.clone(),
-                display_name: listed
-                    .iter()
-                    .find(|entry| entry.id == *id)
-                    .and_then(|entry| entry.display_name.clone()),
+                display_name: lines.names.get(id).cloned(),
                 owned_by: Some("anthropic".to_string()),
             })
-            .collect())
+            .collect();
+        // Anthropic's own answer is the aliases' too; a gateway's is its own.
+        if self.base_url == crate::provider_catalog::ProviderType::Anthropic.default_base_url() {
+            crate::model_alias::learn_live_lines(lines);
+        }
+        Ok(listed)
     }
 
     /// A change of `tool_choice` keeps the tools and system caches but not
@@ -1591,8 +1600,8 @@ struct StreamedMessage {
 }
 
 impl StreamedMessage {
-    /// Take one stream event. Only text grows by deltas here: a search and
-    /// its results come whole, and thinking isn't read.
+    /// Take one stream event. Only text is grown by its deltas: a search's
+    /// results come whole, and neither its query nor thinking is read.
     fn take(&mut self, event: &serde_json::Value) {
         match event["type"].as_str() {
             Some("message_start") => {
@@ -1924,7 +1933,7 @@ mod web_search_tests {
         ([("content-type", "text/event-stream")], streamed(RESPONSE))
     }
 
-    /// `response` as the API streams it: text in pieces, a search and its
+    /// `response` as the API streams it: text in pieces, a search's
     /// results whole, the final usage and stop reason at the end.
     fn streamed(response: &str) -> String {
         let whole: serde_json::Value = serde_json::from_str(response).unwrap();

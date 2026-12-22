@@ -108,8 +108,8 @@ startup: "You're on claude-opus-5-6; claude-opus-6 is newer. /model
 claude-opus follows the newest." A resumed session runs on your current
 choice, not the model it was started with. The ids above are
 the offline fallback, used with no key, no network or an API error. A model
-picked by alias is remembered as the alias, so a newer release is picked up on
-the next start.
+picked by alias is remembered as the alias, so a newer release is picked up by
+the next session once Koda has heard of it.
 
 You can also use **any literal model ID** your provider supports — aliases
 are just shortcuts. `koda --model gpt-4o-mini` or `/model o3` both work.

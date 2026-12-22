@@ -19,9 +19,17 @@ describe('the model menu\'s models', () => {
 
   it('keeps a session on the model it runs once its alias names a newer one, which can be picked', () => {
     const { choices, current } = menuModels([newer], 'claude-opus-5-6', 'claude-opus');
-    expect(current).toEqual({ id: 'claude-opus-5-6', supportedReasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'low' });
-    expect(choices).toEqual([current, newer]);
+    expect(current).toEqual({ id: 'claude-opus-5-6', supportedReasoningEfforts: ['low', 'high'] });
+    // Last, so the others keep their number keys.
+    expect(choices).toEqual([newer, current]);
     expect(modelName(current!)).toBe('claude-opus-5-6');
+  });
+});
+
+describe('a model the provider doesn\'t list', () => {
+  it('leads the menu', () => {
+    const listed = [{ id: 'other' }];
+    expect(menuModels(listed, 'loaded-by-hand').choices.map((m) => m.id)).toEqual(['loaded-by-hand', 'other']);
   });
 });
 

@@ -6,10 +6,11 @@
 //! Anthropic API has no floating alias (every id from the 4.6 generation
 //! on is a pinned snapshot), so the Claude family aliases are resolved
 //! at runtime from `GET /v1/models`: the newest `created_at` in each
-//! `line` (`haiku` / `sonnet` / `opus`) wins. That lookup happens once
-//! per process, the first time an alias is shown, chosen or restored at
-//! startup (a Claude alias saved by `/model`), and only when an Anthropic
-//! key is configured. The pinned ids in the alias
+//! `line` (`haiku` / `sonnet` / `opus`) wins. That lookup happens the first
+//! time an alias is shown, chosen or restored at startup (a Claude alias
+//! saved by `/model`), and only when an Anthropic key is configured; its
+//! outcome is kept until a list of Anthropic's models is asked for, whose
+//! answer replaces it. The pinned ids in the alias
 //! table are the offline fallback: no key, no network, a timeout or an
 //! API error leaves them in force.
 //!
@@ -76,6 +77,8 @@ pub struct ClaudeLines {
     /// [`LEVELS`](crate::model_effort::LEVELS) order: empty for one that
     /// takes none. A model the API doesn't say it for isn't here.
     pub efforts: HashMap<String, Vec<&'static str>>,
+    /// Every listed model's name for people, such as "Claude Opus 5.6".
+    pub names: HashMap<String, String>,
 }
 
 impl From<ClaudeLineIds> for ClaudeLines {
@@ -176,11 +179,10 @@ static ALIASES: &[ModelAlias] = &[
 
 // ── Live Claude ids ─────────────────────────────────────────
 
-/// Once-per-process cache of the live Claude line ids.
+/// The live Claude line ids, as last heard.
 ///
-/// The fetch runs at most once. Its outcome, success or failure, is kept
-/// for the life of the cache, so a dead network costs one capped request
-/// per run rather than one per `/model`.
+/// The first fetch runs at most once, and its outcome, success or failure,
+/// is kept, so a dead network costs a session start one capped request.
 ///
 /// A later answer ([`Self::learn`]) replaces it, so a server that stays up
 /// for weeks follows a model released meanwhile.
@@ -279,8 +281,8 @@ pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
     LIVE.lines()
 }
 
-/// Cap on the one `/v1/models` request per process. The provider's own
-/// connect timeout is 30 s, which is too long to stall the `/model` picker.
+/// Cap on that first `/v1/models` request. The provider's own connect
+/// timeout is 30 s, which is too long to stall a session's start.
 const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Resolve the Claude line aliases against the Models API, once per process.
@@ -303,24 +305,17 @@ pub async fn ensure_live_claude_ids() -> Option<&'static ClaudeLineIds> {
     .await
 }
 
-/// Ask the Models API again, for a list the user is about to pick from: a
-/// model released since the last answer becomes its line's newest, and its
-/// alias follows it at once. Without a key or an answer, what was known
-/// stands.
-pub async fn refresh_live_claude_ids() {
-    let ptype = ProviderType::Anthropic;
-    let Some(key) = koda_config::runtime_env::get(ptype.env_key_name()).filter(|k| !k.is_empty())
-    else {
-        return;
-    };
-    let provider = crate::anthropic::AnthropicProvider::new(key, Some(ptype.default_base_url()));
-    match tokio::time::timeout(LIVE_LOOKUP_TIMEOUT, provider.claude_lines()).await {
-        Ok(Ok(lines)) => LIVE.learn(lines),
-        Ok(Err(e)) => {
-            tracing::info!("the Models API didn't answer; aliases stay as they were: {e:#}")
-        }
-        Err(_) => tracing::info!("the Models API didn't answer in {LIVE_LOOKUP_TIMEOUT:?}"),
-    }
+/// Take a later answer of the Models API, from a list just asked for
+/// (`model/list`): a model released since the last one becomes its line's
+/// newest, and its alias follows it at once.
+pub(crate) fn learn_live_lines(lines: ClaudeLines) {
+    LIVE.learn(lines);
+}
+
+/// The Claude model `id`'s name for people, such as "Claude Opus 5.6", as the
+/// Models API last gave it.
+pub fn display_name(id: &str) -> Option<&'static str> {
+    live_lines()?.names.get(id).map(String::as_str)
 }
 
 // ── New models ──────────────────────────────────────────────

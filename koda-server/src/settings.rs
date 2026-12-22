@@ -280,17 +280,13 @@ pub(crate) async fn list_models(
         None if ptype == host.provider_type => host.base_url.clone(),
         None => ptype.default_base_url().to_string(),
     };
-    let provider = koda_core::providers::create_provider(&config.provider_settings());
-    // The newest models as they are now, so the aliases below name the ones
-    // the list gives.
-    let (listed, ()) = tokio::join!(
-        tokio::time::timeout(LIST_TIMEOUT, provider.list_models()),
-        async {
-            if ptype == ProviderType::Anthropic {
-                model_alias::refresh_live_claude_ids().await;
-            }
-        }
-    );
+    // First, since Anthropic's answer also moves the aliases to the newest
+    // models, which the list below names.
+    let listed = tokio::time::timeout(
+        LIST_TIMEOUT,
+        koda_core::providers::create_provider(&config.provider_settings()).list_models(),
+    )
+    .await;
     let mut data: Vec<Model> = model_alias::all()
         .into_iter()
         .filter(|a| a.provider == ptype && a.alias != model_alias::LOCAL_ALIAS)
@@ -324,6 +320,10 @@ pub(crate) async fn list_models(
     for model in &mut data {
         if ptype == ProviderType::Anthropic {
             set_efforts(model);
+            // As last heard, when the list didn't answer this time.
+            if model.display_name.is_none() {
+                model.display_name = model_alias::display_name(&model.id).map(str::to_string);
+            }
         }
     }
     if let Some(model) = data

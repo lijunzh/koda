@@ -55,11 +55,11 @@ interface ModelProps {
   onOther(provider: string, model: string): void;
 }
 
-/** The models a provider offers; none if it can't be asked (a local server that isn't running). */
-function modelsOf(provider: string): Promise<Model[]> {
+/** The models a provider offers; null if the server can't say. */
+function modelsOf(provider: string): Promise<Model[] | null> {
   return call('model/list', { modelProvider: provider }).then(
     (answer) => answer.data,
-    () => [],
+    () => null,
   );
 }
 
@@ -67,9 +67,11 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
   const [models, setModels] = useState<Model[]>([]);
   // Asked again each time the menu opens: a model may have come out since.
   const [opened, setOpened] = useState(0);
+  useEffect(() => setModels([]), [provider]);
   useEffect(() => {
     let live = true;
-    void modelsOf(provider).then((list) => live && setModels(list));
+    // Without an answer, the list it had stands.
+    void modelsOf(provider).then((list) => live && list && setModels(list));
     return () => {
       live = false;
     };
@@ -124,7 +126,7 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     entries: async () => {
       const providers = (await call('modelProvider/list', {})).data as ModelProviderSummary[];
       const usable = providers.filter((p) => p.id !== provider && (p.hasApiKey || !p.requiresApiKey));
-      const lists = await Promise.all(usable.map(async (p) => ({ p, models: await modelsOf(p.id) })));
+      const lists = await Promise.all(usable.map(async (p) => ({ p, models: (await modelsOf(p.id)) ?? [] })));
       return lists
         .filter((l) => l.models.length)
         .flatMap((l): Entry[] => [
