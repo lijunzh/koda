@@ -112,7 +112,7 @@ pub use koda_providers::ModelSettings;
 ///   `Grep`, `Glob` or `List` gives the agent those tools only without `Bash`,
 ///   which it searches with otherwise
 ///   ([`KodaConfig::searches_through_shell`])
-/// - **`disallowed_tools`** — Denylist (excluded even if `allowed_tools` is empty)
+/// - **`disallowed_tools`** — Denylist, applied first: a tool in both lists is removed
 /// - **`model`** — Override the default model (e.g. `"gemini-2.5-flash"` for cheap workers)
 /// - **`write_access`** — Grant Write/Edit tools (default: `false`)
 /// - **`max_iterations`** — Cap inference loops (prevents runaway agents)
@@ -130,7 +130,7 @@ pub struct AgentConfig {
     /// Allowlisted tool names (empty = all tools).
     #[serde(default)]
     pub allowed_tools: Vec<String>,
-    /// Denylisted tool names — excluded even if `allowed_tools` is empty.
+    /// Denylisted tool names, excluded even if `allowed_tools` names them.
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
     /// Override model identifier.
@@ -497,7 +497,11 @@ impl KodaConfig {
             // Legacy mechanism: pre-#1250 JSONs that didn't set `trust`
             // relied on `write_access: false` to inject Write/Edit
             // into the deny list. Preserve that behavior.
-            Self::apply_default_deny(agent.disallowed_tools, agent.write_access)
+            Self::apply_default_deny(
+                agent.disallowed_tools,
+                &agent.allowed_tools,
+                agent.write_access,
+            )
         };
 
         Ok(Self {
@@ -547,11 +551,13 @@ impl KodaConfig {
     }
 
     /// Whether this agent searches through the shell: the session's setting
-    /// (`shell_search`), unless the agent's `allowed_tools` names the tools
-    /// that replaces and not `Bash`
-    /// ([`crate::shell_search::names_tools_without_bash`]).
+    /// (`shell_search`), unless its `allowed_tools`, without those its
+    /// `disallowed_tools` takes away, names the tools that replaces and not
+    /// `Bash` ([`crate::shell_search::names_tools_without_bash`]).
     pub fn searches_through_shell(&self) -> bool {
-        self.shell_search && !crate::shell_search::names_tools_without_bash(&self.allowed_tools)
+        let mut allowed = self.allowed_tools.clone();
+        allowed.retain(|name| !self.disallowed_tools.contains(name));
+        self.shell_search && !crate::shell_search::names_tools_without_bash(&allowed)
     }
 
     /// Who decides this agent's goal is achieved: as `goal_judge` says, but
@@ -668,12 +674,18 @@ impl KodaConfig {
     const WRITE_TOOLS: &'static [&'static str] = &["Write", "Edit"];
 
     /// Apply default-deny for write tools. If `write_access` is false,
-    /// inject Write/Edit into disallowed_tools (deduped).
-    fn apply_default_deny(mut disallowed: Vec<String>, write_access: bool) -> Vec<String> {
+    /// inject Write/Edit into disallowed_tools (deduped), except one that
+    /// `allowed` names: the file asks for that tool, and the deny list would
+    /// take it away.
+    fn apply_default_deny(
+        mut disallowed: Vec<String>,
+        allowed: &[String],
+        write_access: bool,
+    ) -> Vec<String> {
         if !write_access {
             for tool in Self::WRITE_TOOLS {
                 let name = tool.to_string();
-                if !disallowed.contains(&name) {
+                if !disallowed.contains(&name) && !allowed.contains(&name) {
                     disallowed.push(name);
                 }
             }
@@ -1470,22 +1482,25 @@ mod tests {
 
     #[test]
     fn test_default_deny_blocks_write_tools() {
-        let result = KodaConfig::apply_default_deny(vec![], false);
+        let result = KodaConfig::apply_default_deny(vec![], &[], false);
         assert!(result.contains(&"Write".to_string()));
         assert!(result.contains(&"Edit".to_string()));
     }
 
     #[test]
     fn test_write_access_true_allows_write_tools() {
-        let result = KodaConfig::apply_default_deny(vec![], true);
+        let result = KodaConfig::apply_default_deny(vec![], &[], true);
         assert!(result.is_empty());
     }
 
     #[test]
     fn test_default_deny_deduplicates() {
         // If Write is already in disallowed, don't add it again
-        let result =
-            KodaConfig::apply_default_deny(vec!["Write".to_string(), "Bash".to_string()], false);
+        let result = KodaConfig::apply_default_deny(
+            vec!["Write".to_string(), "Bash".to_string()],
+            &[],
+            false,
+        );
         assert_eq!(result.iter().filter(|t| *t == "Write").count(), 1);
         assert!(result.contains(&"Edit".to_string()));
         assert!(result.contains(&"Bash".to_string()));
@@ -1507,6 +1522,112 @@ mod tests {
         let config = KodaConfig::load(tmp.path(), "custom").unwrap();
         assert!(config.disallowed_tools.contains(&"Write".to_string()));
         assert!(config.disallowed_tools.contains(&"Edit".to_string()));
+    }
+
+    /// Without `trust`, Koda's own default denies `Write` and `Edit`, except
+    /// one the file's `allowed_tools` names. What the file itself denies is
+    /// denied either way.
+    #[test]
+    fn the_default_deny_spares_a_write_tool_the_file_names() {
+        let cases: [(serde_json::Value, &[&str]); 6] = [
+            (serde_json::json!({}), &[]),
+            (serde_json::json!({ "allowed_tools": ["Read"] }), &[]),
+            (
+                serde_json::json!({ "allowed_tools": ["Read", "Write"] }),
+                &["Write"],
+            ),
+            (
+                serde_json::json!({
+                    "allowed_tools": ["Write", "Edit"],
+                    "disallowed_tools": ["Write"]
+                }),
+                &["Edit"],
+            ),
+            (
+                serde_json::json!({ "trust": "auto", "allowed_tools": ["Write", "Edit"] }),
+                &["Write", "Edit"],
+            ),
+            (
+                serde_json::json!({
+                    "trust": "auto",
+                    "allowed_tools": ["Write", "Edit"],
+                    "disallowed_tools": ["Write"]
+                }),
+                &["Edit"],
+            ),
+        ];
+        for (lists, has) in cases {
+            let tmp = TempDir::new().unwrap();
+            let agents_dir = tmp.path().join(".koda/agents");
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            let mut agent = serde_json::json!({ "name": "custom", "system_prompt": "Custom." });
+            let fields = agent.as_object_mut().unwrap();
+            fields.extend(lists.as_object().unwrap().clone());
+            std::fs::write(agents_dir.join("custom.json"), agent.to_string()).unwrap();
+            let config = KodaConfig::load(tmp.path(), "custom").unwrap();
+            let left: Vec<&str> = ["Write", "Edit"]
+                .into_iter()
+                .filter(|name| {
+                    crate::tools::catalog::lists_have(
+                        name,
+                        &config.allowed_tools,
+                        &config.disallowed_tools,
+                    )
+                })
+                .collect();
+            assert_eq!(left, has, "{lists}");
+        }
+    }
+
+    /// An agent's `allowed_tools`, then its `disallowed_tools`.
+    fn with_lists(allowed: &[&str], denied: &[&str]) -> KodaConfig {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect();
+        let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        config.allowed_tools = names(allowed);
+        config.disallowed_tools = names(denied);
+        config
+    }
+
+    /// `Grep` gives way to search through the shell only for an agent that
+    /// has `Bash`: one whose deny list takes `Bash` keeps it, or it couldn't
+    /// search at all.
+    #[test]
+    fn an_agent_denied_bash_keeps_the_search_tools_it_names() {
+        let cases: [(&[&str], &[&str], bool); 4] = [
+            (&["Read", "Grep", "Bash"], &[], true),
+            (&["Read", "Grep", "Bash"], &["Bash"], false),
+            (&["Read", "Grep", "Bash"], &["Grep"], true),
+            (&["Read", "Grep"], &[], false),
+        ];
+        for (allowed, denied, through_shell) in cases {
+            let mut config = with_lists(allowed, denied);
+            config.shell_search = true;
+            assert_eq!(
+                config.searches_through_shell(),
+                through_shell,
+                "allowed {allowed:?}, denied {denied:?}"
+            );
+        }
+    }
+
+    /// An agent without `UpdateGoal` can't say its goal is done, so the
+    /// evaluator does.
+    #[test]
+    fn an_agent_denied_update_goal_has_the_evaluator_judge() {
+        use koda_config::GoalJudge::{Evaluator, Model};
+        let cases: [(&[&str], &[&str], koda_config::GoalJudge); 4] = [
+            (&[], &[], Model),
+            (&["Read", "UpdateGoal"], &[], Model),
+            (&["Read"], &[], Evaluator),
+            (&["Read", "UpdateGoal"], &["UpdateGoal"], Evaluator),
+        ];
+        for (allowed, denied, judge) in cases {
+            assert_eq!(
+                with_lists(allowed, denied).judge_of_goals(),
+                judge,
+                "allowed {allowed:?}, denied {denied:?}"
+            );
+        }
     }
 
     // ── #1250: trust replaces write_access ────────────────────

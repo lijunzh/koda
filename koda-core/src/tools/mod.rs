@@ -826,10 +826,9 @@ impl ToolRegistry {
     ///
     /// Includes MCP tool definitions if a manager is attached.
     ///
-    /// - `allowed` non-empty → only those tools (allowlist).
-    /// - `denied` non-empty → all tools except those (denylist).
+    /// - `denied` comes first: a tool it names is never offered.
+    /// - `allowed` non-empty → of the rest, only the tools it names.
     /// - Both empty → all tools.
-    /// - If both are specified, allowlist wins (deny is ignored).
     ///
     /// Delegates to [`ToolCatalog::get_definitions`] (#1265 item 5 PR-1).
     pub fn get_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
@@ -2845,19 +2844,6 @@ mod describe_action_tests {
         assert!(!names.contains(&"Edit"));
         assert!(names.contains(&"Read"));
         assert!(names.contains(&"Grep"));
-    }
-
-    #[test]
-    fn test_get_definitions_allow_list_wins_over_deny() {
-        let registry = ToolRegistry::new(PathBuf::from("/tmp"), 128_000);
-        let allowed = vec!["Read".to_string(), "Write".to_string()];
-        let denied = vec!["Write".to_string()];
-        // allow wins — Write should be present
-        let defs = registry.get_definitions(&allowed, &denied);
-        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names.len(), 2);
-        assert!(names.contains(&"Read"));
-        assert!(names.contains(&"Write"));
     }
 
     #[test]
