@@ -11,6 +11,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
 import { CloseIcon } from './Icons';
 import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
+import { SHORTCUTS } from './shortcuts';
 
 interface Props {
   prefs: Prefs;
@@ -49,33 +50,6 @@ const VIEWS: Array<{ value: DefaultView; label: string }> = [
   { value: 'normal', label: 'Normal' },
   { value: 'thinking', label: 'Thinking' },
   { value: 'verbose', label: 'Verbose' },
-];
-
-/** The app's shortcuts, as its manual lists them. */
-const SHORTCUTS: Array<[string, string]> = [
-  ['⌘/', 'Show keyboard shortcuts'],
-  ['⌘N', 'New session'],
-  ['⌘,', 'Settings'],
-  ['⌘B', 'Hide or show the sidebar'],
-  ['⌘[  ⌘]', 'Back and Forward'],
-  ['Enter', 'Send, or add to the running turn'],
-  ['Shift Enter', 'A new line in the prompt'],
-  ['Esc', 'Stop the turn; close a menu'],
-  ['⌘⇧I', 'The model menu'],
-  ['⌘⇧M', 'The mode menu'],
-  ['Ctrl O', 'Cycle Normal, Thinking, Verbose'],
-  ['Ctrl T', 'Hide or show the plan'],
-  ['⌘.', 'Hide or show the side panel'],
-  ['⌘⇧D', 'Open Changes in the side panel'],
-  ['⇧⌘B', 'Open the Browser'],
-  ['⇧⌘F', 'Open Files'],
-  ['⌘J', 'Open the Terminal'],
-  ['⌘;', 'Open a side chat'],
-  ['⌘F', 'Find in the conversation; in a side pane (Changes, Terminal), find there'],
-  ['⇧⌘Y', "Show or hide the Changes pane's file list"],
-  ['⌥ click', 'Open a session in split view'],
-  ['⌘⌃W', 'Take the session out of split view'],
-  ['⌘↵', 'Send review comments; submit an answer'],
 ];
 
 function Setting({ label, description, children }: { label: string; description?: string; children: ReactNode }) {

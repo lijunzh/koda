@@ -22,6 +22,12 @@ no-section-label     = false
 "/debugging.html" = "troubleshooting.html"
 "/debugging.html#the-log" = "troubleshooting.html#the-log"
 "/debugging.html#what-to-put-in-a-bug-report" = "troubleshooting.html#report-a-bug"
+"/desktop-quickstart.html" = "desktop-app.html#your-first-session"
+"/desktop-sessions.html" = "desktop-app.html#sessions"
+"/desktop-sessions.html#archiving-a-session" = "desktop-app.html#sessions"
+"/desktop-changes.html" = "desktop-conversation.html#reviewing-changes"
+"/desktop-changes.html#code-review" = "desktop-conversation.html#code-review"
+"/desktop-settings.html" = "desktop-app.html#settings"
 "/development.html" = "https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md"
 
 [output.html.search]

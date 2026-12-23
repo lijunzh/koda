@@ -24,12 +24,8 @@
 
 # The desktop app
 
-- [Overview and install](./desktop-app.md)
-- [Your first session](./desktop-quickstart.md)
-- [Sessions and the window](./desktop-sessions.md)
-- [Working in a session](./desktop-conversation.md)
-- [Reviewing changes](./desktop-changes.md)
-- [Settings and shortcuts](./desktop-settings.md)
+- [The desktop app](./desktop-app.md)
+- [Working in the app](./desktop-conversation.md)
 
 # Managing sessions
 

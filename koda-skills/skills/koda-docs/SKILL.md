@@ -34,12 +34,8 @@ Using Koda:
 
 The desktop app:
 
-- https://lijunzh.github.io/koda/desktop-app.html — overview and install
-- https://lijunzh.github.io/koda/desktop-quickstart.html — a first session
-- https://lijunzh.github.io/koda/desktop-sessions.html — sessions and the window
-- https://lijunzh.github.io/koda/desktop-conversation.html — working in a session: files, terminal, browser
-- https://lijunzh.github.io/koda/desktop-changes.html — reviewing changes
-- https://lijunzh.github.io/koda/desktop-settings.html — settings and shortcuts
+- https://lijunzh.github.io/koda/desktop-app.html — installing, sessions, settings, shortcuts, updates
+- https://lijunzh.github.io/koda/desktop-conversation.html — the conversation, prompt box, approvals, reviewing changes, the panes
 
 Managing sessions:
 

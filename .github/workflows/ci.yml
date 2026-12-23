@@ -552,7 +552,7 @@ jobs:
             exit 1
           fi
           changed=$(git diff --name-only 'HEAD^1' HEAD)
-          if printf '%s\n' "$changed" | grep -qE '^(apps/desktop/|docs/src/protocol-schema\.json$|koda-protocol/|koda-client/|koda-server/|koda-cli/src/app\.rs$|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then
+          if printf '%s\n' "$changed" | grep -qE '^(apps/desktop/|docs/src/(protocol-schema\.json|desktop-(app|conversation)\.md)$|koda-protocol/|koda-client/|koda-server/|koda-cli/src/app\.rs$|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice title=Desktop app::No change the koda serve test exercises; it runs on main and nightly."
