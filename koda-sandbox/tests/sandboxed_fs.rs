@@ -49,9 +49,8 @@ mod unix {
         let client = WorkerClient::spawn().await.expect("spawn");
         let path = client.socket_path().expect("a socket worker").to_path_buf();
         assert!(path.exists());
-        // `WorkerClient::Drop` is fully synchronous: it issues
-        // `start_kill()` (a non-blocking syscall) and
-        // `std::fs::remove_file()` (a blocking syscall). By the time
+        // `WorkerClient::Drop` is fully synchronous: it kills the worker
+        // and calls `std::fs::remove_file()`. By the time
         // `drop(client)` returns, the socket dirent is unlinked.
         // No race — no settle window needed. (#1265 item 8a follow-up:
         // "test the decision, not the side effect". The decision here

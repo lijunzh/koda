@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **What a command left running is stopped by the number Koda gives.** Koda told the model to use any PID the command had started; on Linux those count only inside the command's sandbox, so the `kill` found nothing. It now names the process group's number, which works everywhere.
 - **On macOS `Bash` tells the model to find processes with `lsof`, which works in the sandbox:** what has a port, or processes by program name with their folders. It named `pgrep`, which can't run there since 0.8.8 ("Cannot get process list"). Nor can `pkill`, `ps` or `top`, and the description now says so.
 - **A `kill` the sandbox refuses is reported to the model as a refused signal** (`deny signal`). It read `deny file-write*`, as if the command had tried to change a file.
+- **A command no longer shares the terminal session Koda was started in,** as in Codex, whether the model runs it in `Bash` or `Monitor` or a client does (`command/exec`). Neither does the worker that writes files. A command has no terminal unless it is started with `tty`, and then only its own. A program that asks for something on the terminal itself, a password say, now fails at once; it waited until the command's time limit. An approved `sudo` no longer goes by the password you last gave it in that terminal.
 
 ### Added
 
