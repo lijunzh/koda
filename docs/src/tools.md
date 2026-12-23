@@ -12,7 +12,8 @@ with `grep` and `find` in `Bash`, which run the ugrep and bfs built into
 version-control folders, and searches hidden files; `find` runs bfs, with
 `-regextype findutils-default`. `Grep`, `Glob` and `List` (marked *with
 `shell_search = false`* below) are offered only when `shell_search = false`
-is in `config.toml`. See [Searching through the shell](#searching-through-the-shell).
+is in `config.toml`, or to an agent that names them and not `Bash`. See
+[Searching through the shell](#searching-through-the-shell).
 
 | Tool | Effect | Description |
 |------|--------|-------------|
@@ -69,7 +70,9 @@ after an upgrade while Koda runs, the functions fall back to the system's
 doesn't ask, in Plan as in Auto.
 
 `shell_search = false` in `config.toml` brings back `Grep`, `Glob` and
-`List` and runs `grep` and `find` as the system has them.
+`List` and runs `grep` and `find` as the system has them. Without it, an
+[agent](./agents.md#agent-fields) whose `allowed_tools` names any of the three
+and not `Bash` has the ones it names, as in Claude Code.
 
 ### Background output
 

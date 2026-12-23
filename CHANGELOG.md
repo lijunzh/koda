@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A failed MCP call's text no longer shows the server's own key when another address is right before it.** An address with a query took everything up to the next blank with it, the server's own address and its key included.
 - **Koda says so whenever failed compactions turn automatic compaction off.** After a compaction with no summary, one after a turn, or a history too large to summarize, it stopped compacting without a word.
 - **Back from a sub-agent's session, the TUI shows the main session's settings as they are now,** if another window changed them meanwhile, its mode among them. A `Shift+Tab` pressed there no longer changes the mode shown for the main session.
+- **An agent whose `allowed_tools` names `Grep`, `Glob` or `List` and not `Bash` can search again,** as in Claude Code. With search through the shell, the default, those tools are gone and the agent had no shell either, so one listing `Read`, `Grep` and `Glob` was given only `Read`. It now has the tools it names, as a sub-agent and with `--agent`. One that names `Bash` too searches through it, as before.
+- **A call to `Grep`, `Glob` or `List` where the session searches through the shell says what to use instead** (`grep`, `find` or `ls` through `Bash`), as Claude Code's does. It said only that the tool is unknown.
 
 ### Added
 
