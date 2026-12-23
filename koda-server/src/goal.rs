@@ -35,7 +35,8 @@ const STRIKES: u8 = 3;
 
 /// Goal turns in a row that run no tool before Koda stops starting them,
 /// as Claude Code overrides its goal's Stop hook after eight blocks with
-/// no tool call between them. A call that is refused runs none.
+/// no tool call between them. That a refused call counts as none is Koda's
+/// own: Claude Code's docs don't say.
 pub(crate) const NO_TOOL_TURNS: u8 = 8;
 
 /// A goal as the protocol sends it.
@@ -204,7 +205,7 @@ impl TurnActivity {
                 self.tool_ran = true;
                 match outcome {
                     ToolOutcome::Success => self.tool_succeeded = true,
-                    // As Codex counts a failure only of a command it ran.
+                    // Like Codex, not one that failed before it ran.
                     ToolOutcome::Error if name == "Bash" => self.command_failed = true,
                     _ => {}
                 }
@@ -267,7 +268,7 @@ impl Strikes {
         } else if turn.command_failed {
             self.failed_commands += 1;
         }
-        self.no_tools = if automatic && !turn.tool_ran {
+        self.no_tools = if automatic && !turn.tool_ran && !turn.interrupted {
             self.no_tools + 1
         } else {
             0
@@ -892,6 +893,16 @@ mod tests {
         }
         strikes.count("g", false, &talking);
         assert_eq!(strikes.take_stalled(), None, "the user's turn resets");
+        for _ in 0..NO_TOOL_TURNS - 1 {
+            strikes.count("g", true, &talking);
+        }
+        // Stopped while its command ran, which is why none counts as run.
+        let stopped = TurnActivity {
+            interrupted: true,
+            ..turn(true)
+        };
+        strikes.count("g", true, &stopped);
+        assert_eq!(strikes.take_stalled(), None, "a turn the user stopped");
         for _ in 0..NO_TOOL_TURNS {
             strikes.count("g", true, &talking);
         }
