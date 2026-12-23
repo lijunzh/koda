@@ -104,7 +104,7 @@ async fn a_call_outside_the_agents_lists_is_refused() {
 }
 
 /// A sub-agent whose file has the lists, called on by the main agent.
-/// `InvokeAgent`, which no sub-agent is offered, keeps its own answer.
+/// `InvokeAgent`, which a sub-agent can't use, keeps its own answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agents_lists_hold() {
     let _lock = ENV_MUTEX.lock().await;
@@ -268,6 +268,7 @@ done
             command: "sh".into(),
             args: vec!["-c".into(), SERVER.into()],
             env: Default::default(),
+            env_vars: Default::default(),
             cwd: None,
         },
         startup_timeout_sec: 30,

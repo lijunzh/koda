@@ -128,7 +128,7 @@ impl SessionTask {
 
     /// What starts a turn Koda runs on the goal by itself, by its judge.
     pub(super) fn continuation(&self, goal: &koda_core::goal::Goal) -> String {
-        match self.config.goal_judge {
+        match self.config.judge_of_goals() {
             koda_config::GoalJudge::Model => koda_core::goal::continuation_message(goal),
             koda_config::GoalJudge::Evaluator => {
                 koda_core::goal::evaluated_continuation_message(goal, self.check.as_deref())

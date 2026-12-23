@@ -540,6 +540,16 @@ pub async fn mcp_request(
     }
 }
 
+/// Whether an agent's lists have the tool `name`: named in `allowed`, or, with
+/// no allowlist, not in `denied`.
+pub(crate) fn lists_have(name: &str, allowed: &[String], denied: &[String]) -> bool {
+    if allowed.is_empty() {
+        !denied.iter().any(|d| d == name)
+    } else {
+        allowed.iter().any(|a| a == name)
+    }
+}
+
 /// `mgr`'s tool definitions, sorted by name, with the same allow/deny
 /// semantics as [`ToolCatalog::get_definitions`].
 pub fn mcp_definitions_from(
@@ -553,11 +563,7 @@ pub fn mcp_definitions_from(
         defs.extend(crate::mcp::resource_tools::definitions());
     }
     defs.sort_by(|a, b| a.name.cmp(&b.name));
-    if !allowed.is_empty() {
-        defs.retain(|d| allowed.contains(&d.name));
-    } else if !denied.is_empty() {
-        defs.retain(|d| !denied.contains(&d.name));
-    }
+    defs.retain(|d| lists_have(&d.name, allowed, denied));
     defs
 }
 

@@ -2920,7 +2920,7 @@ async fn judge_and_conform(
     // work: that starts a turn, judged when it ends.
     if config.goals
         && !tools.bg_registry.is_awaited()
-        && config.goal_judge == koda_config::GoalJudge::Evaluator
+        && config.judge_of_goals() == koda_config::GoalJudge::Evaluator
         && mode != crate::trust::TrustMode::Plan
         && usage.stop_reason != "max_tokens"
         && !is_failed_stop(&usage.stop_reason)

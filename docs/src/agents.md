@@ -43,10 +43,19 @@ needs its own provider goes in your own folder.
 is offered, and they hold if it calls another one anyway: the call is refused
 with a result that says the tool isn't available, as in Claude Code. If an
 agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
-an agent with no `trust` that lists `Write` or `Edit` there has it. The model
-of an agent that isn't offered `ActivateSkill` can't activate
-[skills](./skills.md), and its prompt doesn't list them; one you name with `$`
-still loads.
+an agent with no `trust` that lists `Write` or `Edit` there has it.
+
+An allowlist leaves out Koda's own tools too, unless you name them. Without:
+
+- **`ActivateSkill`,** the model can't activate [skills](./skills.md), and its
+  prompt doesn't list them. One you name with `$` still loads.
+- **`InvokeAgent`,** it can't start sub-agents (no sub-agent can).
+- **`WrapUp`,** there is no next-step box.
+- **`WriteStdin`,** it can't read what a background command prints or type into
+  it. In the main session it is still told how the command ended, with its last
+  lines.
+- **`UpdateGoal`,** it can't mark a [goal](./commands.md#goal) done, so a check
+  after each turn decides, as with `goal_judge = "evaluator"`.
 
 ## Three example shapes
 
@@ -70,7 +79,7 @@ For agents that should only investigate, never modify state:
 syscall level — strictly stronger than denying `Write`/`Edit` in
 `disallowed_tools`, which leaves `Bash` able to write. (`disallowed_tools`
 is still the way to keep an agent from tools the mode doesn't gate, like
-`WebFetch`.)
+`WebSearch`.)
 
 ### Write-capable worker (Auto trust)
 

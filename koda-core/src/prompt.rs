@@ -94,9 +94,11 @@ const SANDBOX_NEVER: &str = "\n## The sandbox\n\n\
 ///
 /// `skill_registry` is used to build the live `## Skills` section so the model
 /// sees every available skill — with its `when_to_use` hint — without needing
-/// to call `ListSkills` first. `None` for an agent that isn't offered
-/// `ActivateSkill`: the section tells the model to call it, and the call would
-/// be refused.
+/// to call `ListSkills` first.
+///
+/// `offered` is the agent's tools. The skills, the sub-agents and how to end a
+/// turn each tell the model to call a tool, so each is there only for an agent
+/// that has it: the call would be refused.
 ///
 /// Note on MCP server instructions: these are not built in here. Each
 /// request adds them as the servers stand then
@@ -107,8 +109,10 @@ pub fn build_system_prompt(
     env: &EnvironmentInfo<'_>,
     interactive: bool,
     can_approve: bool,
-    skill_registry: Option<&SkillRegistry>,
+    skill_registry: &SkillRegistry,
+    offered: &[crate::providers::ToolDefinition],
 ) -> String {
+    let offers = |name: &str| crate::tool_dispatch::is_offered(name, offered);
     let mut prompt = base_prompt.to_string();
 
     // Behavioral instructions (CC-aligned, #587)
@@ -149,7 +153,9 @@ pub fn build_system_prompt(
             "- Koda keeps no history of file changes. Git is how to get them back, so \
              tell the user to commit anything they want to keep.\n",
         );
-        prompt.push_str(WRAP_UP);
+        if offers(crate::tools::wrap_up::NAME) {
+            prompt.push_str(WRAP_UP);
+        }
     }
 
     // Tool definitions intentionally NOT rendered here — each provider
@@ -170,7 +176,9 @@ pub fn build_system_prompt(
     // tool.` and decline to dispatch even when the user explicitly
     // asked it to ("use explore the repo to ...").
     let available_agents = list_available_agents(env.project_root, env.koda_home);
-    if !available_agents.is_empty() {
+    if !offers("InvokeAgent") {
+        // Nothing to say of agents this one can't call.
+    } else if !available_agents.is_empty() {
         prompt.push_str("\n\n## Available Sub-Agents\n\n");
         prompt.push_str(
             "Delegation is opt-in. Call `InvokeAgent` only when the user, a skill or the \
@@ -200,15 +208,17 @@ pub fn build_system_prompt(
     }
 
     // Skills — live listing so the model sees every skill upfront, no ListSkills call needed.
-    let skills = skill_registry.map(SkillRegistry::list);
-    if let Some([]) = skills.as_deref() {
+    let skills = skill_registry.list();
+    if !offers("ActivateSkill") {
+        // Nothing to say of skills this agent can't activate.
+    } else if skills.is_empty() {
         prompt.push_str(SKILLS_HEADING);
         prompt.push_str(
             "\n\
              No skills are currently available. \
              Add custom skills to `.koda/skills/<name>/SKILL.md`.\n",
         );
-    } else if let Some(skills) = &skills {
+    } else {
         prompt.push_str(SKILLS_HEADING);
         prompt.push_str(
             "\n\
@@ -217,7 +227,7 @@ pub fn build_system_prompt(
              `ActivateSkill` FIRST — before writing any response. \
              Do not answer from training data when a skill covers the topic.\n\n",
         );
-        for meta in skills {
+        for meta in &skills {
             // Base: "- **name** — description"
             let mut line = format!("- **{}** — {}", meta.name, meta.description);
             // Append when_to_use if present
@@ -483,6 +493,11 @@ turn. The box never replaces it, and the message doesn't repeat the box's questi
 mod tests {
     use super::*;
 
+    /// The tools of an agent with no lists.
+    fn every_tool() -> Vec<crate::providers::ToolDefinition> {
+        crate::tools::ToolCatalog::default_static().get_definitions(&[], &[])
+    }
+
     #[test]
     fn the_deferred_section_names_the_search_exactly() {
         let section = render_deferred_tools_section(&["mail".into()]);
@@ -526,7 +541,14 @@ mod tests {
     fn test_build_system_prompt_no_agents_no_memory() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("You are helpful.", &env, false, false, Some(&registry));
+        let result = build_system_prompt(
+            "You are helpful.",
+            &env,
+            false,
+            false,
+            &registry,
+            &every_tool(),
+        );
         assert!(result.starts_with("You are helpful."));
         assert!(result.contains("Doing Tasks"));
         assert!(!result.contains("Koda Quick Reference"));
@@ -651,7 +673,7 @@ mod tests {
         .unwrap();
         let env = test_env_with_root(dir.path());
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("scout"));
         assert!(result.contains("Scouting agent."));
         assert!(result.contains("Sub-Agents"));
@@ -674,7 +696,7 @@ mod tests {
         .unwrap();
         let env = test_env_with_root(dir.path());
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         // koda (the main agent) must not appear in the sub-agents listing.
         // Check the full result: the agent formatter produces "- **name**" (with desc)
         // or "- name" (without). Neither should match "koda".
@@ -693,7 +715,7 @@ mod tests {
     fn test_environment_section_present() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("## Environment"));
         assert!(result.contains("/test/project"));
         assert!(result.contains("test-model"));
@@ -712,7 +734,7 @@ mod tests {
     fn test_instructions_included() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         // Spot-check key sections from instructions.md
         assert!(result.contains("## Doing Tasks"));
         assert!(result.contains("## Executing Actions"));
@@ -724,12 +746,12 @@ mod tests {
     fn only_a_session_a_person_is_in_is_told_to_wrap_up() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let attended = build_system_prompt("Base.", &env, true, true, Some(&registry));
+        let attended = build_system_prompt("Base.", &env, true, true, &registry, &every_tool());
         assert!(attended.contains("## Ending a turn"), "{attended}");
         assert!(attended.contains("`WrapUp`"));
         // As Claude's app tells its model: a question is the exception.
         assert!(attended.contains("Most turns leave none"), "{attended}");
-        let headless = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let headless = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(!headless.contains("WrapUp"), "{headless}");
     }
 
@@ -737,7 +759,7 @@ mod tests {
     fn an_interactive_session_gets_the_quick_reference_without_commands() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, true, true, Some(&registry));
+        let result = build_system_prompt("Base.", &env, true, true, &registry, &every_tool());
         assert!(result.contains("## Koda Quick Reference"));
         assert!(result.contains("Shift+Tab"));
         assert!(
@@ -750,7 +772,7 @@ mod tests {
     fn test_no_quick_reference_without_a_repl() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(!result.contains("Koda Quick Reference"));
         assert!(!result.contains("Shift+Tab"));
     }
@@ -761,7 +783,7 @@ mod tests {
     fn test_quick_reference_names_the_real_trust_modes() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, true, true, Some(&registry));
+        let result = build_system_prompt("Base.", &env, true, true, &registry, &every_tool());
         use crate::trust::TrustMode;
         for mode in [TrustMode::Plan, TrustMode::Auto] {
             assert!(
@@ -776,7 +798,7 @@ mod tests {
     fn test_skills_section_empty_registry() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("## Skills"));
         assert!(result.contains("No skills are currently available"));
     }
@@ -791,7 +813,7 @@ mod tests {
             Some("Use when asked to review code or a PR."),
             "# Review\nDo it.",
         );
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("code-review"));
         assert!(result.contains("Senior code review"));
         assert!(result.contains("Use when asked to review code or a PR."));
@@ -804,7 +826,7 @@ mod tests {
         let env = test_env();
         let mut registry = SkillRegistry::default();
         registry.add_builtin("plain", "Plain skill", None, "content");
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("**plain**"));
         assert!(result.contains("Plain skill"));
     }
@@ -830,7 +852,7 @@ mod tests {
             },
             content: "scoped content".to_string(),
         });
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(result.contains("**scoped**"), "skill name");
         assert!(result.contains("Scoped skill"), "description");
         assert!(result.contains("Use for scoped work"), "when_to_use");
@@ -862,7 +884,7 @@ mod tests {
         // fresh install with no user or project agents configured.
         let env = test_env_with_root(dir.path());
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
 
         assert!(
             result.contains("## Available Sub-Agents"),
@@ -901,7 +923,7 @@ mod tests {
         .unwrap();
         let env = test_env_with_root(dir.path());
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         let alpha_pos = result.find("alpha").unwrap();
         let zebra_pos = result.find("zebra").unwrap();
         assert!(alpha_pos < zebra_pos, "agents should be sorted A→Z");
@@ -935,7 +957,7 @@ mod tests {
         // re-introduction that would re-create the bootstrap-order bug.
         let env = test_env();
         let registry = SkillRegistry::default();
-        let result = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(
             !result.contains("# MCP Server Instructions"),
             "static system prompt must not contain MCP block (composed per-turn instead)"
@@ -953,7 +975,8 @@ mod tests {
     fn prompt_does_not_lie_about_git_checkpointing() {
         let env = test_env();
         let registry = SkillRegistry::default();
-        let prompt = build_system_prompt("You are koda.", &env, true, true, Some(&registry));
+        let prompt =
+            build_system_prompt("You are koda.", &env, true, true, &registry, &every_tool());
 
         // Phrases from the old (deleted) lie. If any of these come back,
         // either ship the feature or delete them again — do not just
@@ -986,11 +1009,11 @@ mod tests {
             koda_home: None,
         };
         let registry = SkillRegistry::default();
-        let asked = build_system_prompt("Base.", &env, false, true, Some(&registry));
+        let asked = build_system_prompt("Base.", &env, false, true, &registry, &every_tool());
         assert!(asked.contains(SANDBOX_ON_REQUEST), "{asked}");
         assert!(asked.contains("a dependency download"));
         assert!(!asked.contains(SANDBOX_NEVER));
-        let headless = build_system_prompt("Base.", &env, false, false, Some(&registry));
+        let headless = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
         assert!(headless.contains(SANDBOX_NEVER), "{headless}");
         assert!(!headless.contains(SANDBOX_ON_REQUEST));
     }

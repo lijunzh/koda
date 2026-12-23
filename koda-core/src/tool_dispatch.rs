@@ -234,8 +234,9 @@ pub(crate) fn is_offered(name: &str, offered: &[crate::providers::ToolDefinition
 /// was never shown, so this is where they hold. Codex's thread allowlist also
 /// keeps a tool from being run and not only from being offered ("unsupported
 /// call"), and Claude Code answers "No such tool available" for any tool the
-/// agent doesn't have. A sub-agent, which never has the tools below, is told
-/// what to do instead.
+/// agent doesn't have. A sub-agent is told what to do instead of the tools
+/// below. An allowlist can still offer it one of them: the call then goes on,
+/// and [`execute_one_tool`] or [`answer_ask_user`] refuses it.
 pub(crate) fn refuse_unoffered(
     name: &str,
     offered: &[crate::providers::ToolDefinition],
