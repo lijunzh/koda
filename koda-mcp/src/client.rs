@@ -901,7 +901,8 @@ fn server_env(
 /// The variable `name` of Koda's environment. No variable has a `=` in its
 /// name, but `getenv` can find one for `TOKEN=value`, written by mistake:
 /// macOS's stops reading the name at the `=`, and finds `TOKEN`. The server
-/// would get a variable `TOKEN` whose value is garbled.
+/// would get a variable `TOKEN` whose value is garbled, as Codex's does;
+/// here it gets none, and the log says so.
 fn named_var(name: &str) -> Option<OsString> {
     if name.contains('=') {
         return None;
