@@ -208,6 +208,9 @@ impl Project {
             .args(["--provider", "lmstudio", "--model", "stub"])
             .args(["--base-url", &server.url()])
             .args(["--mode", "auto"])
+            // What's checked is what a failed call leaves behind; retrying
+            // it only adds the backoff's 15 seconds.
+            .args(["-c", "model_providers.lm-studio.request_max_retries=0"])
             .arg("--project-root")
             .arg(self.root())
             .env("XDG_CONFIG_HOME", self.home())
