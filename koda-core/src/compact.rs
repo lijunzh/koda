@@ -1093,8 +1093,7 @@ fn summary_instruction() -> String {
          7. **Pending Tasks**: Outline anything unfinished or deferred.\n\
             **Preserve every outstanding TodoWrite item verbatim** with its current status\n\
             (pending / in_progress). Compaction is the only mechanism that defends plan\n\
-            continuity across context-window pressure (`DESIGN.md § Progress Tracking:\n\
-            Model-Owned, History-Persisted, Engine-Surfaced`) — the system prompt does NOT\n\
+            continuity across context-window pressure — the system prompt does NOT\n\
             re-inject the todo list, so anything dropped here is gone.\n\
          8. **Current Work**: Describe precisely what was being worked on immediately before \n\
             this summary. Include file names and code snippets.\n\

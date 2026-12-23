@@ -24,7 +24,7 @@
 //! since nobody is there to ask and a 400 would end the run.
 //!
 //! Koda is built for the current Claude models: the latest model always
-//! outranks backward compatibility (`DESIGN.md`). A Claude model missing from
+//! outranks backward compatibility. A Claude model missing from
 //! the table is treated as current, on its own default effort. The older line
 //! ([`crate::model_effort::is_older_claude`]) is recognized only to warn
 //! ([`crate::model_effort::older_claude_notice`]).

@@ -3,7 +3,8 @@
 //! Reusable dropdown with type-to-filter, scroll, and fixed-height
 //! rendering. Used by slash commands, `/model`, `/provider`, etc.
 //!
-//! See DESIGN.md (Interaction section) for the interaction system design.
+//! It draws in the menu area under the input, so the conversation stays in
+//! view.
 
 use ratatui::{
     style::{Color, Modifier, Style},

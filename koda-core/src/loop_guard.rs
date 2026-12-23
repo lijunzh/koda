@@ -25,11 +25,11 @@
 //!
 //! 1. **Consecutive identical calls** — same `(tool, args)` called
 //!    `CONSECUTIVE_REPEAT_THRESHOLD` times in a row → inject feedback.
-//! 2. **Hard iteration cap (top-level only)** — absolute ceiling on
-//!    the main inference loop. User can extend interactively.
-//!    Sub-agent loops are **uncapped** as of #1110; they trust the
-//!    model and rely on consecutive-identical detection, provider
-//!    stop reasons, cancellation, and context bounds (P3 in DESIGN.md).
+//! 2. **Hard iteration cap** — absolute ceiling on the inference
+//!    loop. In the main session the user can extend it. A sub-agent
+//!    runs the same loop under the same cap, or its agent file's
+//!    `max_iterations`, and stops there without asking. It has no
+//!    lower cap of its own (#1110): the model is trusted to stop.
 //! 3. **A reply repeating itself** ([`crate::loop_guard::ReplyRepetition`]), for local models
 //!    only. A model can loop inside one reply, reasoning the same paragraph
 //!    over and over, and never make a tool call for the check above to see.
@@ -48,11 +48,11 @@ pub const MAX_ITERATIONS_DEFAULT: u32 = 200;
 /// Replies in a row cut off at the token cap before the turn ends.
 pub const MAX_TRUNCATED_REPLIES: u32 = 3;
 
-// `MAX_SUB_AGENT_ITERATIONS` deleted in #1110: per `DESIGN.md` P3 ("Build for
-// the world six months from now"), sub-agents trust the model and rely on
+// `MAX_SUB_AGENT_ITERATIONS` deleted in #1110: a low cap made for today's
+// models would only get in the way of better ones. Sub-agents rely on
 // `LoopDetector`, provider stop reasons, cancellation, and context bounds
-// instead of a hardcoded iteration count. Codex and Zed both ship without
-// any per-sub-agent iteration cap.
+// under the main loop's cap. Codex and Zed both ship without any
+// per-sub-agent iteration cap.
 
 /// How many **consecutive** identical tool calls (same name + args) trigger
 /// loop detection. "Consecutive" means the same fingerprint appears this

@@ -27,12 +27,12 @@
 //! - **Sub-agents**: `InvokeAgent` calls spawn a nested inference loop
 //! - **Cancellation**: `Ctrl+C` cancels the current inference gracefully
 //!
-//! ## Design (DESIGN.md)
+//! ## Design
 //!
-//! - **Let the model drive (P3)**: The engine is a mechanical loop. It does
+//! - **Let the model drive**: The engine is a mechanical loop. It does
 //!   not plan, verify, or make decisions — the model does. This loop streams
 //!   the response, dispatches tool calls, and feeds results back.
-//! - **Rate Limit Retry (P2)**: Exponential backoff for 429 errors. Long
+//! - **Rate Limit Retry**: Exponential backoff for 429 errors. Long
 //!   sessions with Opus hit rate limits regularly.
 
 use crate::approval_flow::CommandInbox;
@@ -2134,9 +2134,7 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     // Build system prompt with git context.
     //
     // (#1077 Phase B) Progress and todo sections are no longer
-    // injected here. Per `DESIGN.md § Progress Tracking:
-    // Model-Owned, History-Persisted, Engine-Surfaced`, the model
-    // owns its own plan via `TodoWrite`, the conversation history
+    // injected here. The model owns its own plan via `TodoWrite`, the conversation history
     // persists it (the tool calls are themselves in the message
     // stream), and the engine surfaces transitions via
     // `EngineEvent::TodoUpdate`. Re-injecting either was the

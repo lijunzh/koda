@@ -30,10 +30,10 @@
 //! would ask no more than the one before it isn't a tier: the second
 //! needs two pieces, the third and fourth two words ([`Query::fallbacks`]).
 //!
-//! The reason is measured (DESIGN.md, "Session Search Falls Back"): a
-//! model that searched for `retry helper uploader`, or for `duty_code`
-//! where the session said "duty code", was told nothing mentions it and
-//! asked the user.
+//! Codex and Claude Code stop at the exact text. Koda goes on because of what
+//! an eval showed: a model that searched for `retry helper uploader`, or for
+//! `duty_code` where the session said "duty code", was told nothing mentions
+//! it and asked the user.
 
 use std::cell::OnceCell;
 use std::ops::Range;

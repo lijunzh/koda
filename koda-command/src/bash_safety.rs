@@ -36,8 +36,8 @@
 //! argument (e.g. `grep "cargo publish" .`) and missed `$'...'` ANSI-C quoting.
 //!
 //! The LLM is semi-trusted (not adversarial). Classification is a UX layer
-//! (auto-approve vs prompt), not a security enforcement boundary. Kernel-level
-//! sandboxing is tracked separately in DESIGN.md.
+//! (auto-approve vs prompt), not a security enforcement boundary: the kernel
+//! sandbox (`koda-sandbox`) is what bounds a command.
 
 use crate::ToolEffect;
 use regex::Regex;

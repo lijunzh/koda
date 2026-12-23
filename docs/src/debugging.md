@@ -325,8 +325,8 @@ the hash within a run.
 
 ## How compaction works
 
-[DESIGN.md](https://github.com/lijunzh/koda/blob/main/DESIGN.md#compaction-two-layers-p2-p3)
-has the reasons. In short:
+Koda makes room in the context by summarizing the older part of the
+conversation:
 
 - It fires at 85% of the window, measured on the estimate plus the gap the
   provider's last count showed. `/compact` runs it by hand.

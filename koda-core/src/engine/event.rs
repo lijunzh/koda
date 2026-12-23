@@ -4,11 +4,11 @@
 //! They are serde-serializable so they can be sent over in-process channels
 //! (the TUI) or projected onto the client protocol by `koda-server`.
 //!
-//! ## Design (DESIGN.md)
+//! ## Design
 //!
-//! - **Engine as a Library, Not a Process (P2, P3)**: The engine communicates
-//!   exclusively through these enums. Zero IO in the engine crate.
-//! - **Async Approval Flow (P3)**: `ApprovalRequest` / `ApprovalResponse` is
+//! - **Engine as a Library, Not a Process**: The engine communicates
+//!   exclusively through these enums. Zero terminal IO in the engine crate.
+//! - **Async Approval Flow**: `ApprovalRequest` / `ApprovalResponse` is
 //!   async request/response, not a blocking call. Works identically over
 //!   in-process channels or network transport.
 //!
@@ -184,10 +184,9 @@ pub enum EngineEvent {
     /// same animation primitives (added / changed / removed) without
     /// having to maintain its own previous-list snapshot.
     ///
-    /// Establishes the principle from `DESIGN.md § Progress Tracking:
-    /// Model-Owned, History-Persisted, Engine-Surfaced` — the engine
-    /// surfaces transitions, the conversation history persists the
-    /// list, the system prompt does not re-inject it.
+    /// The model owns the list: the engine only surfaces transitions,
+    /// the conversation history persists the list, and the system
+    /// prompt does not re-inject it.
     TodoUpdate {
         /// The full todo list as written by the model on this call.
         items: Vec<crate::tools::todo::TodoItem>,

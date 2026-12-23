@@ -802,7 +802,7 @@ pub fn stored_thinking(model: &str, blocks: Vec<serde_json::Value>) -> Result<St
 /// blocks up to Fable 5.1 and 5.2, Sonnet 5.6 blocks to Opus 5.6) and leaves
 /// out the rest, unbilled; a model switch never fails a request. So moving a
 /// conversation up mostly keeps its reasoning, as does coming back to a model after another. Koda is built for
-/// the current Claude models and doesn't adapt to older ones (`DESIGN.md`).
+/// the current Claude models and doesn't adapt to older ones.
 /// Which blocks a model reads is the API's rule, for the Claude API; Koda
 /// doesn't check it.
 fn replayable_thinking(stored: Option<&str>) -> Vec<ContentBlock> {

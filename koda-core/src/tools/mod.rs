@@ -1775,10 +1775,10 @@ mod tests {
     // 3. always return the model-facing message string regardless.
     //
     // These are the contract a future TUI renderer will rely on.
-    // If you find yourself loosening any of them, revisit `DESIGN.md
-    // § Progress Tracking: Model-Owned, History-Persisted,
-    // Engine-Surfaced` first — the suppression rule in particular is
-    // load-bearing for not spamming clients on idempotent rewrites.
+    // The model owns the list and the engine only surfaces its
+    // transitions, so think twice before loosening any of them — the
+    // suppression rule in particular is load-bearing for not
+    // spamming clients on idempotent rewrites.
 
     async fn registry_with_session() -> (
         ToolRegistry,

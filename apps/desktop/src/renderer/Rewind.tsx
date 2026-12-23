@@ -3,8 +3,8 @@
 // conversation goes back to before, as Claude Code's rewind menu lists them
 // and its "Restore conversation" keeps the code. ↑ and ↓ move, Enter
 // rewinds, Esc closes. Koda takes the turns out of the history only
-// (`session/revert`); files they changed stay as they are, as DESIGN.md's
-// "No File Undo" has it.
+// (`session/revert`); files they changed stay as they are, since Koda keeps
+// no file history: git is how a change comes back.
 import { useEffect, useRef, useState } from 'react';
 import { rewindChoices, type TurnView } from './transcript';
 
