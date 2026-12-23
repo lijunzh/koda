@@ -56,7 +56,7 @@
 //! [`ToolDefinition`]: crate::providers::ToolDefinition
 
 use crate::providers::ToolDefinition;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use super::{
@@ -433,9 +433,13 @@ impl ToolCatalog {
         let mut defs: Vec<ToolDefinition> = if allowed.is_empty() {
             self.definitions.values().cloned().collect()
         } else {
+            // Two entries can name one tool, and a request takes each once.
+            let mut taken = HashSet::new();
             allowed
                 .iter()
-                .filter_map(|name| self.definitions.get(name).cloned())
+                .filter_map(|entry| self.definitions.get(without_specifier(entry)))
+                .filter(|def| taken.insert(def.name.as_str()))
+                .cloned()
                 .collect()
         };
         defs.retain(|d| lists_have(&d.name, allowed, denied));
@@ -505,7 +509,8 @@ pub async fn mcp_request(
     // search tool in the list from the first turn, and a server that
     // connects later only adds deferred tools, which the API keeps out of
     // the cached prefix.
-    let deferred_tools = if searches && mgr.has_servers() {
+    let tool_defs = mcp_definitions_from(&mgr, &config.allowed_tools, denied);
+    let mut deferred_tools = if searches && mgr.has_servers() {
         let mut names = mgr.deferrable_tool_names();
         names.extend(
             crate::mcp::resource_tools::definitions()
@@ -516,26 +521,160 @@ pub async fn mcp_request(
     } else {
         Vec::new()
     };
+    deferred_tools.retain(|name| crate::tool_dispatch::is_offered(name, &tool_defs));
+    // The prompt tells the agent only about servers whose tools its lists
+    // leave it. In Codex a server's instructions describe its tools'
+    // namespace, so they go when its tools do.
+    let reads_resources = tool_defs
+        .iter()
+        .any(|tool| crate::mcp::resource_tools::is_resource_tool(&tool.name));
     let deferred_note = if deferred_tools.is_empty() {
         String::new()
     } else {
-        crate::prompt::render_deferred_tools_section(&mgr.deferrable_servers())
+        let mut servers = mgr.deferrable_servers();
+        servers.retain(|server| has_tool_of(server, &tool_defs));
+        crate::prompt::render_deferred_tools_section(&servers, reads_resources)
     };
+    let mut instructions = mgr.server_instructions();
+    let all = mgr.all_tool_definitions();
+    instructions.retain(|(server, _)| {
+        // One with no tools at all has only its resources to tell of.
+        has_tool_of(server, &tool_defs) || (reads_resources && !has_tool_of(server, &all))
+    });
     McpRequest {
-        tool_defs: mcp_definitions_from(&mgr, &config.allowed_tools, denied),
+        tool_defs,
         deferred_tools,
-        instructions: crate::prompt::render_mcp_instructions_section(&mgr.server_instructions()),
+        instructions: crate::prompt::render_mcp_instructions_section(&instructions),
         deferred_note,
         searches,
     }
 }
 
+/// Whether one of `tools` is the MCP server `server`'s.
+fn has_tool_of(server: &str, tools: &[ToolDefinition]) -> bool {
+    tools
+        .iter()
+        .filter_map(|tool| crate::mcp::parse_mcp_tool_name(&tool.name))
+        .any(|(of, _)| of == server)
+}
+
 /// Whether an agent's lists have the tool `name`: not in `denied`, and named
 /// in `allowed` if there is an allowlist. A tool in both is removed, as in
 /// Claude Code, which applies `disallowedTools` first and resolves `tools`
-/// against what is left.
+/// against what is left. The entries are read as Claude Code (2.1.346) reads
+/// its own ([`entry_names`], [`entry_allows`], [`entry_denies`]).
 pub(crate) fn lists_have(name: &str, allowed: &[String], denied: &[String]) -> bool {
-    !denied.iter().any(|d| d == name) && (allowed.is_empty() || allowed.iter().any(|a| a == name))
+    !denied.iter().any(|entry| entry_denies(entry, name))
+        && (allowed.is_empty() || allowed.iter().any(|entry| entry_allows(entry, name)))
+}
+
+/// Whether an entry of an agent's lists names the tool `name`. A specifier
+/// doesn't narrow it: the lists give and take whole tools. An MCP tool also
+/// goes by the name Claude Code and Codex give it (`mcp__github__get_issue`
+/// for `github__get_issue`), and all of a server's by `github__*`,
+/// `mcp__github__*` or `mcp__github`.
+pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
+    let entry = without_specifier(entry);
+    if entry == name {
+        return true;
+    }
+    let Some((server, _)) = crate::mcp::parse_mcp_tool_name(name) else {
+        return false;
+    };
+    let prefixed = entry.strip_prefix("mcp__");
+    let entry = prefixed.unwrap_or(entry);
+    entry == name || entry.strip_suffix("__*").or(prefixed) == Some(server)
+}
+
+/// Whether an entry of `allowed_tools` gives the tool `name`: one it names,
+/// but not `InvokeAgent` for `InvokeAgent(explore)`. In Claude Code that names
+/// the agents a session may start, a limit Koda doesn't have, and the whole
+/// tool would start any.
+fn entry_allows(entry: &str, name: &str) -> bool {
+    entry_names(entry, name) && (!starts_agents(name) || entry.trim() == name)
+}
+
+/// Whether `name` is `InvokeAgent` or its other name.
+fn starts_agents(name: &str) -> bool {
+    matches!(name, "InvokeAgent" | "SpawnAgent")
+}
+
+/// Whether an entry of `disallowed_tools` takes the tool `name` away: one it
+/// names, every MCP server's for `mcp__*`, and a tool that would do what the
+/// denied one does. `SpawnAgent` is `InvokeAgent` by another name, and
+/// `Monitor` runs any command, so Claude Code's goes with `Bash` too.
+fn entry_denies(entry: &str, name: &str) -> bool {
+    entry_names(entry, name)
+        || match without_specifier(entry) {
+            "mcp__*" => crate::mcp::is_mcp_tool_name(name),
+            "Bash" => name == "Monitor",
+            tool => starts_agents(tool) && starts_agents(name),
+        }
+}
+
+/// `Bash` for an entry such as `Bash(git push *)`; one without a specifier as
+/// it is.
+fn without_specifier(entry: &str) -> &str {
+    let entry = entry.trim();
+    entry
+        .strip_suffix(')')
+        .and_then(|entry| entry.split_once('('))
+        .map_or(entry, |(tool, _)| tool.trim_end())
+}
+
+/// The entries of an agent's `allowed_tools` that give a sub-agent nothing,
+/// when none gives it a tool, by what is wrong with each.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct NoTools {
+    /// No tool has this name.
+    pub unrecognized: Vec<String>,
+    /// A tool no sub-agent gets.
+    pub withheld: Vec<String>,
+    /// An MCP tool or server this session doesn't have.
+    pub absent: Vec<String>,
+}
+
+/// What is wrong with a sub-agent's `allowed_tools` if they leave it without a
+/// tool, as Claude Code finds it before it refuses to start one. `None` if it
+/// has a tool, and if only the agent's own `disallowed_tools` keep it from
+/// having one, or it has no allowlist: Claude Code starts those. `withheld`
+/// are the tools no sub-agent gets.
+pub(crate) async fn names_no_tool(
+    mgr: Option<&Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+    config: &crate::config::KodaConfig,
+    withheld: &[String],
+) -> Option<NoTools> {
+    if config.allowed_tools.is_empty() {
+        return None;
+    }
+    let mut known = ToolCatalog::default_static().all_builtin_tool_names();
+    if let Some(mgr) = mgr {
+        let mcp = mcp_definitions_from(&*mgr.read().await, &[], &[]);
+        known.extend(mcp.into_iter().map(|tool| tool.name));
+    }
+    let mut wrong = NoTools::default();
+    for entry in &config.allowed_tools {
+        let mut named: Vec<&String> = known.iter().filter(|n| entry_names(entry, n)).collect();
+        let tool = without_specifier(entry);
+        let group = if !named.is_empty() {
+            named.retain(|name| lists_have(name, &[], &config.disallowed_tools));
+            if named.is_empty() {
+                continue; // the agent's own `disallowed_tools` took it
+            }
+            if named.iter().any(|name| !withheld.contains(name)) {
+                return None;
+            }
+            &mut wrong.withheld
+        } else if crate::mcp::resource_tools::is_resource_tool(tool)
+            || (crate::mcp::is_mcp_tool_name(tool) && tool != "mcp__*")
+        {
+            &mut wrong.absent
+        } else {
+            &mut wrong.unrecognized
+        };
+        group.push(entry.clone());
+    }
+    (wrong != NoTools::default()).then_some(wrong)
 }
 
 /// `mgr`'s tool definitions, sorted by name, with the same allow/deny
@@ -719,6 +858,168 @@ mod tests {
                 .map(|d| d.name)
                 .collect();
             assert_eq!(offered, left, "allowed {allowed:?}, denied {denied:?}");
+        }
+    }
+
+    /// What an entry takes away or gives, as in Claude Code: the whole tool
+    /// whatever its specifier, each tool once, and with a denied tool the ones
+    /// that do the same.
+    #[test]
+    fn an_entry_stands_for_whole_tools() {
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
+        let catalog = ToolCatalog::new();
+        let all = catalog.all_builtin_tool_names();
+        let offered = |allowed: &[&str], denied: &[&str]| -> Vec<String> {
+            catalog
+                .get_definitions(&names(allowed), &names(denied))
+                .into_iter()
+                .map(|d| d.name)
+                .collect()
+        };
+        let denied: [(&str, &[&str]); 10] = [
+            ("InvokeAgent", &["InvokeAgent", "SpawnAgent"]),
+            ("SpawnAgent", &["InvokeAgent", "SpawnAgent"]),
+            ("Bash", &["Bash", "Monitor"]),
+            ("Bash(git push *)", &["Bash", "Monitor"]),
+            (" Bash (git push *) ", &["Bash", "Monitor"]),
+            ("InvokeAgent(explore)", &["InvokeAgent", "SpawnAgent"]),
+            ("Monitor", &["Monitor"]),
+            // Not a specifier, or no tool's name.
+            ("Bash(git push", &[]),
+            ("bash", &[]),
+            ("*", &[]),
+        ];
+        for (entry, gone) in denied {
+            let mut left = all.clone();
+            left.retain(|name| !gone.contains(&name.as_str()));
+            assert_eq!(offered(&[], &[entry]), left, "denied {entry:?}");
+        }
+        let allowed: [(&[&str], &[&str], &[&str]); 7] = [
+            (&["Read", "Bash", "Read"], &[], &["Read", "Bash"]),
+            (
+                &["Bash(git *)", "Read", "Bash(ls *)", "Bash"],
+                &[],
+                &["Bash", "Read"],
+            ),
+            (&["Read", "Bash(git *)"], &["Bash(git push *)"], &["Read"]),
+            (&["Read", "Monitor"], &["Bash"], &["Read"]),
+            // An allowlist gives what it names and no more.
+            (&["InvokeAgent", "Bash"], &[], &["InvokeAgent", "Bash"]),
+            // Naming the agents it may start asks for less than the tool.
+            (&["Read", "InvokeAgent(explore)"], &[], &["Read"]),
+            (&["Read", "SpawnAgent(explore)"], &[], &["Read"]),
+        ];
+        for (allowed, denied, left) in allowed {
+            assert_eq!(
+                offered(allowed, denied),
+                left,
+                "allowed {allowed:?}, denied {denied:?}"
+            );
+        }
+    }
+
+    /// The forms that name MCP tools, Koda's own and Claude Code's, for the
+    /// tools `docs__look_up`, `docs__find` and `mail__find`, and the built-in
+    /// `Read`.
+    #[test]
+    fn an_entry_can_name_an_mcp_servers_tools() {
+        const ALL: [&str; 4] = ["docs__look_up", "docs__find", "mail__find", "Read"];
+        const DOCS: &[&str] = &["docs__look_up", "docs__find"];
+        // With whether `allowed_tools` takes the form too.
+        let cases: [(&str, &[&str], bool); 13] = [
+            ("docs__look_up", &["docs__look_up"], true),
+            ("mcp__docs__look_up", &["docs__look_up"], true),
+            ("mcp__docs__look_up(x)", &["docs__look_up"], true),
+            ("docs__*", DOCS, true),
+            ("mcp__docs__*", DOCS, true),
+            ("mcp__docs", DOCS, true),
+            ("mcp__docs(x)", DOCS, true),
+            // Every server's tools: only to deny them.
+            (
+                "mcp__*",
+                &["docs__look_up", "docs__find", "mail__find"],
+                false,
+            ),
+            ("docs", &[], true),
+            ("mcp__doc", &[], true),
+            ("mcp__docs__look*", &[], true),
+            ("mcp__", &[], true),
+            ("__*", &[], true),
+        ];
+        for (entry, named, allows) in cases {
+            let list = [entry.to_string()];
+            for name in ALL {
+                let denied = !lists_have(name, &[], &list);
+                assert_eq!(denied, named.contains(&name), "{entry:?} denies {name}");
+                let allowed = lists_have(name, &list, &[]);
+                let expected = allows && named.contains(&name);
+                assert_eq!(allowed, expected, "{entry:?} allows {name}");
+            }
+        }
+    }
+
+    /// A sub-agent's allowlist that gives it nothing, sorted by what is wrong
+    /// with each entry; `None` where the agent may start.
+    #[tokio::test]
+    async fn an_allowlist_that_names_no_tool_says_what_is_wrong() {
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
+        // Unrecognized, withheld from sub-agents, absent from the session.
+        type Wrong = [&'static [&'static str]; 3];
+        let cases: [(&[&str], &[&str], Option<Wrong>); 11] = [
+            (&[], &[], None),
+            (&[], &["mcp__*", "Bash"], None),
+            (&["Read"], &[], None),
+            (&["Grpe", "Read"], &[], None),
+            (&["Bash(git *)"], &[], None),
+            // The agent's own deny list took all it names.
+            (&["Read"], &["Read"], None),
+            (&["Bash"], &["Bash(git push *)"], None),
+            (&["InvokeAgent"], &["InvokeAgent"], None),
+            (
+                &["Grpe", "Read", "mcp__*"],
+                &["Read"],
+                Some([&["Grpe", "mcp__*"], &[], &[]]),
+            ),
+            (
+                &["InvokeAgent", "Bsah(ls)", "InvokeAgent(explore)"],
+                &[],
+                Some([&["Bsah(ls)"], &["InvokeAgent", "InvokeAgent(explore)"], &[]]),
+            ),
+            (
+                &[
+                    "github__*",
+                    "mcp__github",
+                    "github__find",
+                    "ReadMcpResource",
+                ],
+                &[],
+                Some([
+                    &[],
+                    &[],
+                    &[
+                        "github__*",
+                        "mcp__github",
+                        "github__find",
+                        "ReadMcpResource",
+                    ],
+                ]),
+            ),
+        ];
+        for (allowed, denied, wrong) in cases {
+            let mut config = crate::config::KodaConfig::default_for_testing(
+                crate::config::ProviderType::LMStudio,
+            );
+            config.allowed_tools = names(allowed);
+            config.disallowed_tools = names(denied);
+            let found = names_no_tool(None, &config, &names(&["InvokeAgent", "AskUser"])).await;
+            let expected = wrong.map(|[unrecognized, withheld, absent]| NoTools {
+                unrecognized: names(unrecognized),
+                withheld: names(withheld),
+                absent: names(absent),
+            });
+            assert_eq!(found, expected, "allowed {allowed:?}, denied {denied:?}");
         }
     }
 

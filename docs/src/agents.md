@@ -34,7 +34,7 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `name`, `system_prompt` | Required: the agent's name and its instructions |
 | `description` | What it is for, in a line; the model picks an agent by it |
 | `trust` | What it may do **as a sub-agent**: `"auto"`, or `"plan"` to only read. Without it the agent runs in Auto, and has `Write` or `Edit` only if `allowed_tools` names them. Any other value counts as `"plan"` |
-| `allowed_tools` | The only tools it has, MCP tools included. Empty: all of them |
+| `allowed_tools` | The only tools it has, MCP tools included, [by name](#naming-tools). Empty: all of them |
 | `disallowed_tools` | Tools it doesn't have, even if `allowed_tools` names them |
 | `isolation` | `"worktree"`: work in a git worktree of its own and leave the result on a branch |
 | `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
@@ -63,6 +63,29 @@ session's mode, Auto unless you say otherwise. For a read-only one, add `--mode 
 | `RecallContext` | Look up the part of a long result that was cut |
 | `UpdateGoal` | Mark a [goal](./commands.md#goal) done. A check after each turn decides instead |
 | `WrapUp` | Leave the next-step box |
+
+### Naming tools
+
+An entry in either list is a tool's exact name, and it stands for the whole tool:
+
+- **What is in brackets doesn't narrow it.** `Bash(git push *)` is all of `Bash`,
+  whether you allow it or deny it. Only `InvokeAgent(explore)` in `allowed_tools` gives
+  nothing: Koda can't limit which agents a session starts.
+- **Denying `Bash` takes `Monitor` too,** which also runs commands. The agent then can't
+  search either, unless `allowed_tools` names `Grep`, `Glob` or `List`, or
+  `shell_search` is off. Denying `InvokeAgent` takes `SpawnAgent`, the same tool by
+  another name, and the reverse.
+- **An MCP server's tools go by the server's name.** `github__create_issue` is one tool
+  and `github__*` all of them. `mcp__*` is every server's, in `disallowed_tools` only.
+  Claude Code's names, such as `mcp__github`, work too. The three tools that read MCP
+  resources belong to no server: `ListMcpResources`, `ListMcpResourceTemplates` and
+  `ReadMcpResource`.
+
+An agent with none of a server's tools isn't given the server's instructions either.
+
+**A sub-agent whose `allowed_tools` names no tool it can have doesn't start,** and the
+main agent is told which entries are wrong. If its own `disallowed_tools` takes away all
+it allows, it runs without tools. So does a session you run as such an agent.
 
 ## What a sub-agent may do
 

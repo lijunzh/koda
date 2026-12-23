@@ -557,9 +557,15 @@ impl KodaConfig {
     /// `disallowed_tools` takes away, names the tools that replaces and not
     /// `Bash` ([`crate::shell_search::names_tools_without_bash`]).
     pub fn searches_through_shell(&self) -> bool {
-        let mut allowed = self.allowed_tools.clone();
-        allowed.retain(|name| !self.disallowed_tools.contains(name));
-        self.shell_search && !crate::shell_search::names_tools_without_bash(&allowed)
+        let mut has = Vec::new();
+        if !self.allowed_tools.is_empty() {
+            has.extend(crate::shell_search::REPLACED_TOOLS.map(String::from));
+            has.push("Bash".to_string());
+            has.retain(|name| {
+                crate::tools::catalog::lists_have(name, &self.allowed_tools, &self.disallowed_tools)
+            });
+        }
+        self.shell_search && !crate::shell_search::names_tools_without_bash(&has)
     }
 
     /// Who decides this agent's goal is achieved: as `goal_judge` says, but
@@ -685,10 +691,13 @@ impl KodaConfig {
         write_access: bool,
     ) -> Vec<String> {
         if !write_access {
+            let names = |list: &[String], tool: &str| {
+                list.iter()
+                    .any(|entry| crate::tools::catalog::entry_names(entry, tool))
+            };
             for tool in Self::WRITE_TOOLS {
-                let name = tool.to_string();
-                if !disallowed.contains(&name) && !allowed.contains(&name) {
-                    disallowed.push(name);
+                if !names(&disallowed, tool) && !names(allowed, tool) {
+                    disallowed.push(tool.to_string());
                 }
             }
         }
@@ -1531,8 +1540,12 @@ mod tests {
     /// denied either way.
     #[test]
     fn the_default_deny_spares_a_write_tool_the_file_names() {
-        let cases: [(serde_json::Value, &[&str]); 6] = [
+        let cases: [(serde_json::Value, &[&str]); 7] = [
             (serde_json::json!({}), &[]),
+            (
+                serde_json::json!({ "allowed_tools": ["Write(src/**)"] }),
+                &["Write"],
+            ),
             (serde_json::json!({ "allowed_tools": ["Read"] }), &[]),
             (
                 serde_json::json!({ "allowed_tools": ["Read", "Write"] }),
@@ -1595,7 +1608,10 @@ mod tests {
     /// it keeps them, or it couldn't search at all.
     #[test]
     fn an_agent_denied_bash_keeps_the_search_tools_it_names() {
-        let cases: [(&[&str], &[&str], bool); 4] = [
+        let cases: [(&[&str], &[&str], bool); 7] = [
+            (&[], &["Bash"], true),
+            (&["Read", "Grep", "Bash(ls *)"], &[], true),
+            (&["Read", "Grep", "Bash"], &["Bash(rm *)"], false),
             (&["Read", "Grep", "Bash"], &[], true),
             (&["Read", "Grep", "Bash"], &["Bash"], false),
             (&["Read", "Grep", "Bash"], &["Grep"], true),
