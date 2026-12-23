@@ -30,7 +30,7 @@ are collected or transmitted anywhere.
 - With an Anthropic key, the Claude aliases ask Anthropic's Models API for the
   newest model ids
 - You can audit every byte sent to the model: `RUST_LOG=koda_providers=trace`
-  logs each request body (see [Debugging a run](./debugging.md))
+  logs each request body (see [The log](./troubleshooting.md#the-log))
 
 ## Database location
 

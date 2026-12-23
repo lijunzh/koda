@@ -65,8 +65,7 @@ environment; it has no `config.toml` key.
 | `RUST_LOG` | What Koda logs, by crate and level: `RUST_LOG=debug`, or `RUST_LOG=koda_providers=trace` to log each request body sent to the model |
 | `RUST_BACKTRACE=1` | A backtrace when Koda crashes |
 
-See [Debugging a run](./debugging.md) and
-[Troubleshooting](./troubleshooting.md).
+See [Troubleshooting](./troubleshooting.md).
 
 ## The terminal
 

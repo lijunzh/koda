@@ -12,9 +12,14 @@ edit-url-template    = "https://github.com/lijunzh/koda/edit/main/docs/src/{path
 additional-css       = []
 no-section-label     = false
 
-# The ACP page became a section of the upgrade guide; old links land there.
+# Pages that are gone, and where their content is now. Released versions of
+# Koda and the READMEs on crates.io still link to them.
 [output.html.redirect]
 "/acp.html" = "upgrading-0.7.html#acp-is-gone"
+"/debugging.html" = "troubleshooting.html"
+"/debugging.html#the-log" = "troubleshooting.html#the-log"
+"/debugging.html#what-to-put-in-a-bug-report" = "troubleshooting.html#report-a-bug"
+"/development.html" = "https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md"
 
 [output.html.search]
 enable         = true

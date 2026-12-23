@@ -1,56 +1,62 @@
 # Contributing to Koda
 
-[docs/src/development.md](docs/src/development.md) has the full workspace tree,
-the release checklist, and how CI works.
+Bug reports, fixes and ideas are welcome.
 
-## Quick Start
+- **A bug:** open a [bug
+  report](https://github.com/lijunzh/koda/issues/new?template=bug_report.md).
+  [Troubleshooting](docs/src/troubleshooting.md#report-a-bug) says what helps.
+- **A new direction for Koda:** open a [feature
+  request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
+  before you build it, so it can be talked through first.
+
+## Build and test
 
 ```bash
 git clone https://github.com/lijunzh/koda.git
 cd koda
 cargo build
 cargo install --locked cargo-nextest
-cargo nextest run --workspace
-cargo test --workspace --doc
+cargo nextest run --workspace      # every test but the doc tests
+cargo test --workspace --doc       # the doc tests
 ```
 
-CI runs tests with [cargo-nextest](https://nexte.st), which runs every test in
-its own process and tests from all binaries at once; `.config/nextest.toml`
-holds its settings. Plain `cargo test` still works, one binary at a time.
+rustup installs the pinned toolchain by itself. No test needs an API key or a
+model: they script a mock provider or a stub server (`koda-test-utils`).
 
-## Local checks (one-time setup)
+- **One test file:** `cargo nextest run -p koda-core -E
+  'test(/^suite::session_test::/)'`. The integration tests of `koda-core` and
+  of `koda-cli` are one binary each, with a module per file in `tests/suite/`.
+- **`koda-core` or `koda-server` alone:** run `cargo build -p koda-sandbox
+  --bins` first. `Write` and `Edit` go through a helper program it builds.
+- **Linux tests from a Mac** need a virtual machine, not Docker, whose default
+  security profile blocks the namespaces bubblewrap uses.
 
-Activate the pre-push hook to catch `fmt` and `clippy` failures before they
-hit CI:
+## Before you push
 
 ```bash
-git config core.hooksPath .githooks
+git config core.hooksPath .githooks    # once
 ```
 
-The hook runs:
-1. `cargo fmt --all --check`
-2. `cargo clippy --workspace --all-targets -- -D warnings`
+The hook then runs `cargo fmt --all --check` and `cargo clippy --workspace
+--all-targets -- -D warnings`. CI runs the rest, on Linux and macOS. Three of
+its checks catch people out:
 
-That's it — typical wall-clock is ~6–35s depending on cache warmth. CI runs
-everything else (`cargo check`, full test matrix on Linux + macOS, `cargo doc`,
-`cargo audit`).
+- **`koda-tui` and `koda-cli` can't use `koda-core`.** They reach the engine
+  through the client protocol; add a request to it instead.
+- **The protocol's schema is generated.** After changing a type in
+  `koda-protocol`, run `KODA_UPDATE_PROTOCOL_SCHEMA=1 cargo test -p koda-protocol
+  --lib schema`.
+- **`koda --help` has a snapshot.** The failing test prints the command that
+  updates it.
 
-> **`--no-verify` is for genuine WIP pushes only** (draft PR, CI debugging,
-> mid-refactor checkpoint). Using it on a branch you intend to merge defeats
-> the hook entirely — CI will catch what you skipped, usually at the worst
-> time.
+If users will notice the change, say so in `CHANGELOG.md` and in the manual
+(`docs/src/`).
 
-## Reporting Issues
+## Finding your way
 
-The easiest contribution is
-[reporting a bug](https://github.com/lijunzh/koda/issues/new).
-[Debugging a run](docs/src/debugging.md) shows how to triage a run from its logs,
-what to put in the report, and how to reproduce a bug without an API key.
-
-Issues are for bug reports and feature requests. If you'd like to take Koda
-somewhere new, open a
-[feature request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
-before you build it, so it can be talked through first.
+The [README](README.md#crates) says what each crate is. The desktop app is in
+`apps/desktop`, an Electron app apart from the Rust workspace: `npm ci`, then
+`npm test`, and `npm start` to open it.
 
 ## License
 

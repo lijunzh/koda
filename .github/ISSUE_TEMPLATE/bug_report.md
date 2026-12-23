@@ -24,5 +24,5 @@ labels: ["bug"]
   In the TUI, attach the .zip that /feedback saves. For `koda exec`, paste
   `koda-logs --session <id>`. Both can hold your prompts and the files Koda
   read, so check them first. Never attach koda.db: it holds your API keys.
-  More: https://lijunzh.github.io/koda/debugging.html#what-to-put-in-a-bug-report
+  More: https://lijunzh.github.io/koda/troubleshooting.html#report-a-bug
 -->
