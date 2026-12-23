@@ -4,8 +4,7 @@ name: Rust bump
 # request of its own ("Toolchain: Rust X.Y.Z"), as the pin's comment in
 # rust-toolchain.toml asks a bump to be: one deliberate change that CI
 # checks (fmt, clippy with -D warnings, the tests) on the new release. It
-# merges itself once CI is green (Lijun, 2026-12-04: "Auto-merge on
-# green"); when a new release's lints fail it, it stays open for the fix,
+# merges itself once CI is green; when a new release's lints fail it, it stays open for the fix,
 # pushed to its branch. Every workflow reads the pin from
 # rust-toolchain.toml, so the bump touches only that file and Cargo.toml's
 # rust-version, which this workflow's own token may push.

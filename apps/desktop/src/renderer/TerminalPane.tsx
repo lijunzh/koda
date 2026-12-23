@@ -1,5 +1,5 @@
 // The Terminal pane, as Claude Code's desktop app has one beside the
-// session (Lijun's screenshots, 2026-11-29): a shell in the session's
+// session (as of 2026-11-29): a shell in the session's
 // folder, drawn by xterm.js, with a "⋯" menu of Find in terminal (Cmd+F),
 // Cursor style, Blink cursor, Copy on select and Scrollback.
 //

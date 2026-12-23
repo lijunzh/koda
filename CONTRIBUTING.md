@@ -40,23 +40,6 @@ everything else (`cargo check`, full test matrix on Linux + macOS, `cargo doc`,
 > the hook entirely — CI will catch what you skipped, usually at the worst
 > time.
 
-## What fits Koda
-
-Koda is a coding agent shaped for one person, its author. A change fits when it
-keeps to these:
-
-- **Built for one person.** What Koda does is compiled in; endpoints, models
-  and keys are data. A new flag or setting needs a case that a code change
-  can't meet, and a feature nobody uses is deleted.
-- **Simple enough for one person to own.** One cohesive file beats two halves
-  that must be read together, a trait needs a second real implementation, and
-  code copied from another agent is read in full and adapted.
-- **The model drives.** The engine runs tools and hands back what they say. It
-  doesn't plan, decide or check on the model's behalf, or work around one
-  model's mistakes.
-- **Follow the peers.** The engine and the protocol follow Codex; what you see
-  follows Claude Code. A difference needs a reason.
-
 ## Reporting Issues
 
 The easiest contribution is
@@ -64,8 +47,10 @@ The easiest contribution is
 [Debugging a run](docs/src/debugging.md) shows how to triage a run from its logs,
 what to put in the report, and how to reproduce a bug without an API key.
 
-Issues are for bug reports and feature requests. Koda's design discussion
-happens in the maintainer's own notes, not in the issue tracker.
+Issues are for bug reports and feature requests. If you'd like to take Koda
+somewhere new, open a
+[feature request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
+before you build it, so it can be talked through first.
 
 ## License
 

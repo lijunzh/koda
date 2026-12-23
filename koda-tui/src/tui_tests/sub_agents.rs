@@ -317,8 +317,8 @@ async fn a_background_agents_request_kept_in_a_side_conversation_outlives_the_tu
 
 /// The panel below the prompt, as Claude Code's subagent panel: `↓` on an
 /// empty prompt focuses a running sub-agent's row, Enter opens its own
-/// session, what is typed there goes to it at its next step (as Lijun
-/// chose, after Claude Code), and Ctrl+C on an empty prompt returns to the
+/// session, what is typed there goes to it at its next step (as in
+/// Claude Code), and Ctrl+C on an empty prompt returns to the
 /// main session, whose turn went on meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]

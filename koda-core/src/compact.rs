@@ -34,7 +34,7 @@
 //! the conversation's requests do, so a prompt cache, a local server's or
 //! the provider's, reuses the conversation instead of reading it again.
 //!
-//! **One deviation from Codex, decided by Lijun (2026-12-03):** Codex sends
+//! **One deviation from Codex (2026-12-03):** Codex sends
 //! no tools with its summary; Koda sends the conversation's own. The tools
 //! sit at the start of a request (Anthropic renders `tools` → `system` →
 //! `messages`; local chat templates put them in the system block), so

@@ -5,8 +5,8 @@
 //! prompt cache (a local server's, or the provider's) reuses the
 //! conversation instead of reading it again. Koda also sends the
 //! conversation's tools, which Codex leaves out: the tools sit at the start
-//! of a request, so leaving them out would lose the cache on any provider
-//! (decided by Lijun, 2026-12-03). Without the request, as after a context
+//! of a request, so leaving them out would lose the cache on any
+//! provider. Without the request, as after a context
 //! overflow, the older history goes as text.
 
 use koda_core::compact::{self, ConversationRequest};

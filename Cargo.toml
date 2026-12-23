@@ -28,9 +28,8 @@ default-members = ["koda-cli"]
 version = "0.9.4"
 edition = "2024"
 # The MSRV equals the pinned toolchain in rust-toolchain.toml and moves
-# with it. Koda supports one environment, its author's, on the latest
-# dependencies, so there is no separate, lower floor for other
-# consumers. Bump this together with the pin.
+# with it. Koda is built and tested on that one version, so there is no
+# separate, lower floor. Bump this together with the pin.
 rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/lijunzh/koda"

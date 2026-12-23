@@ -1,7 +1,7 @@
 //! Whether a server's version is this client's.
 //!
-//! Every Koda client and the shared server run the same version (Lijun,
-//! 2026-11-26): Koda doesn't keep the protocol backward compatible, so a
+//! Every Koda client and the shared server run the same version:
+//! Koda doesn't keep the protocol backward compatible, so a
 //! client uses only a server of its own version. A client that finds an
 //! older server replaces it (`serve/stop` with `forUpdate`); one that finds
 //! a newer server says Koda was updated and doesn't use it. Codex's TUI

@@ -16,8 +16,8 @@
 # workflow or `rust-version` drifts from it.
 #
 # This is also the MSRV. `rust-version` in the workspace Cargo.toml
-# equals this channel and moves with it: koda supports one environment,
-# its author's, so there is no separate floor for other consumers.
+# equals this channel and moves with it: Koda is built and tested on this
+# one version, so there is no separate, lower floor.
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]

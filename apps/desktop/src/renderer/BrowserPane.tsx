@@ -1,5 +1,5 @@
-// The Browser pane, as Claude Code's desktop app has one (Lijun's
-// screenshots, 2026-11-29): Back, Forward, Reload and "Type a URL" over
+// The Browser pane, as Claude Code's desktop app has one (as of
+// 2026-11-29): Back, Forward, Reload and "Type a URL" over
 // the page, and a "⋯" of Open in your browser, Copy link, Save screenshot,
 // Open HTML file, Viewport, Keep cookies, Import cookies…, Manage imported
 // cookies and Clear browsing data; empty, it

@@ -1,9 +1,7 @@
 # Development reference
 
-Reference for working on Koda itself. The maintainer's agent instructions hold
-what an agent needs on every turn and are kept outside this repository; this
-page holds what it needs only for a particular job: the full workspace tree, the release and new-capability
-checklists, and how CI, the security audit and coverage work.
+Reference for working on Koda itself: the full workspace tree, the release and
+new-capability checklists, and how CI, the security audit and coverage work.
 
 ## Workspace
 
@@ -602,7 +600,7 @@ npm start                 # build into out/ and open the app
   stored sessions only added to (an older shape still reads), no command or
   flag removed. A release that breaks one of those is the next minor.
 - The wire protocol isn't held to that. Koda's clients and server ship together
-  and run one version (Lijun, 2026-11-26), so a release may change the protocol;
+  and run one version, so a release may change the protocol;
   the Koda version is the protocol's, as Codex has no separate protocol
   number, and `koda exec --json` readers such as koda-evals pick their reader
   by it. Only what two versions need to update in
