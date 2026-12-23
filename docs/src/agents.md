@@ -29,7 +29,7 @@ needs its own provider goes in your own folder.
 |-------|----------|-------------|
 | `name` | ✓ | Identifier used with `--agent <name>` and `InvokeAgent` |
 | `system_prompt` | ✓ | The agent's persona and instructions |
-| `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
+| `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless its `allowed_tools` names them or it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
 | `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
 | `model` | | Model alias or ID (defaults to current saved model) |
 | `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |

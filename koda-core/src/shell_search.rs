@@ -23,7 +23,7 @@
 //! It's on only where the programs are: in the `koda` binary, which records
 //! itself at start ([`koda_search::exe`]). `shell_search = false` in the
 //! config file brings the tools back, as Claude Code's launch option does,
-//! and an agent whose tool list names them without `Bash` has them
+//! and an agent whose tool list names them and that has no `Bash` has them
 //! ([`names_tools_without_bash`](crate::shell_search::names_tools_without_bash)).
 
 use std::path::Path;

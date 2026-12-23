@@ -109,8 +109,8 @@ pub use koda_providers::ModelSettings;
 /// - **`name`** — Agent identifier (used with `InvokeAgent`)
 /// - **`system_prompt`** — Behavioral instructions for the LLM
 /// - **`allowed_tools`** — Allowlist (empty = all tools available). Naming
-///   `Grep`, `Glob` or `List` gives the agent those tools only without `Bash`,
-///   which it searches with otherwise
+///   `Grep`, `Glob` or `List` gives the agent those tools only if it has no
+///   `Bash`, which it searches with otherwise
 ///   ([`KodaConfig::searches_through_shell`])
 /// - **`disallowed_tools`** — Denylist, applied first: a tool in both lists is removed
 /// - **`model`** — Override the default model (e.g. `"gemini-2.5-flash"` for cheap workers)
@@ -480,7 +480,9 @@ impl KodaConfig {
         //   trust set + write_access false  → trust wins, no warning (old default)
         //   trust unset + write_access true → inferred trust=Auto, no default-deny
         //   trust unset + write_access false→ inferred trust=Auto, default-deny
-        //                                     applied (pre-#1250 behavior)
+        //                                     applied (pre-#1250 behavior),
+        //                                     except to a tool that
+        //                                     `allowed_tools` names
         if agent.write_access && trust_explicit {
             tracing::warn!(
                 agent = %agent.name,
@@ -1588,9 +1590,9 @@ mod tests {
         config
     }
 
-    /// `Grep` gives way to search through the shell only for an agent that
-    /// has `Bash`: one whose deny list takes `Bash` keeps it, or it couldn't
-    /// search at all.
+    /// The search tools an allowlist names give way to search through the
+    /// shell only if the agent has `Bash`. One that names `Bash` too and denies
+    /// it keeps them, or it couldn't search at all.
     #[test]
     fn an_agent_denied_bash_keeps_the_search_tools_it_names() {
         let cases: [(&[&str], &[&str], bool); 4] = [
