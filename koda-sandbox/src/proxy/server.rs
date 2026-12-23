@@ -24,12 +24,12 @@
 //!
 //! ## What's not here
 //!
-//! - **No TLS interception (MITM)** — Phase 3d. Today the proxy never
-//!   sees the cleartext payload; it just blindly relays bytes.
+//! - **No TLS interception (MITM)**. The proxy never sees the cleartext
+//!   payload; it just blindly relays bytes.
 //! - **No HTTP/2 / QUIC** — out of scope. Curl / Node / Python / Go
 //!   all degrade cleanly to HTTP/1.1 CONNECT when `HTTPS_PROXY` is set.
-//! - **No SOCKS5** — Phase 3d (separate ≤200-LOC module).
-//! - **No upload/idle timeouts** — Phase 3d (resource limits).
+//! - **SOCKS5** — [`super::socks5`].
+//! - **Idle and total timeouts** — [`super::relay`].
 
 use super::Filter;
 #[cfg(test)]
@@ -581,7 +581,7 @@ mod tests {
 
     /// Phase 3d.3: NO_PROXY entries take a host out of the chained
     /// upstream and back onto the direct path. Critical because
-    /// `*.walmart.com` (and friends) are corp-internal and routing
+    /// `*.corp.example.com` hosts are corp-internal and routing
     /// them through Zscaler produces 403s.
     ///
     /// Test the *decision*, not the *side effect*: the negative

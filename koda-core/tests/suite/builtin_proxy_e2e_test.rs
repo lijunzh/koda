@@ -20,7 +20,7 @@
 //!   real `sh -c` child sees HTTPS_PROXY
 //! ```
 //!
-//! Run with: `cargo test -p koda-core --test builtin_proxy_e2e_test`
+//! Run with: `cargo test -p koda-core --test all builtin_proxy_e2e_test`
 //! Add `--ignored` to also run the live curl-through-proxy test.
 
 use koda_core::{

@@ -25,10 +25,8 @@
 //!
 //! ## Message envelope
 //!
-//! - [`Request`] — host → worker. New variants get added in Phase 2c
-//!   (Read/Write/Edit/Glob/Grep). Today only `Ping` and `Shutdown` are
-//!   implemented; the rest are reserved variants that return
-//!   `Response::Error { code: Unimplemented }`.
+//! - [`Request`] — host → worker: `Ping`, `Shutdown` and the file operations,
+//!   all implemented.
 //! - [`Response`] — worker → host. Always either the variant matching
 //!   the request kind or `Response::Error`.
 //!

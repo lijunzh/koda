@@ -13,9 +13,9 @@
 //! an empty poll, 5 s by default and from 5 s to 5 minutes. The wait ends
 //! early when the command exits.
 //!
-//! Typing is a mutation and reading isn't: in Plan mode only polls run, Safe
-//! mode confirms each input, and Auto types without asking, as Codex does by
-//! default, since the command runs in the sandbox it started in.
+//! Typing is a mutation and reading isn't: in Plan mode only polls run, and
+//! Auto types without asking, as Codex does by default, since the command runs
+//! in the sandbox it started in.
 
 use crate::providers::ToolDefinition;
 use crate::tools::bg_process::OutputLookup;

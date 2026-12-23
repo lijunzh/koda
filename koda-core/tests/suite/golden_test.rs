@@ -3,7 +3,7 @@
 //! Demonstrates replaying recorded LLM conversations from JSON fixtures.
 //! A golden file is a scripted conversation written by hand.
 //!
-//! Run: `cargo test -p koda-core --test golden_test`
+//! Run: `cargo test -p koda-core --test all golden_test`
 
 use koda_core::engine::EngineEvent;
 use koda_test_utils::{Env, golden};

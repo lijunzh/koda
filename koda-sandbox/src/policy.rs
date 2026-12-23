@@ -2,19 +2,7 @@
 //! capabilities a sandbox slot should have.
 //!
 //! Schema mirrors the design in <https://github.com/lijunzh/koda/issues/934>
-//! §4.2. The *structure* is in place from Phase 0 onward; the *enforcement*
-//! of individual fields lands incrementally across phases:
-//!
-//! | Phase | Fields enforced                                                  |
-//! |-------|------------------------------------------------------------------|
-//! | 0     | (none — seatbelt/bwrap builders use built-in defaults)           |
-//! | 1     | `fs.deny_read`, `fs.allow_write`, `fs.deny_write_within_allow`   |
-//! | 3     | `net.*`                                                          |
-//! | 5     | `limits.*`, `trust`                                              |
-//!
-//! Until a phase lands, the corresponding fields are *parsed and stored*
-//! but ignored by the runtime. This intentional "schema first, enforcement
-//! second" sequencing keeps wire formats stable across phase rollouts.
+//! §4.2. Every field is enforced; the crate's README lists where.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

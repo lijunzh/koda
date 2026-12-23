@@ -4,12 +4,12 @@
 //! Uses `tokio::fs` for the IO methods so it stays cooperatively async,
 //! and `spawn_blocking` for the CPU/sync-blocking ones (glob expansion,
 //! recursive walk for grep). No policy enforcement happens here — that's
-//! `SandboxedFileSystem`'s job in Phase 2c. This impl exists for two
-//! callers:
+//! `SandboxedFileSystem`'s job. This impl exists for:
 //!
-//! 1. The `--no-sandbox` debug escape hatch (#934 Phase 2 acceptance).
-//! 2. Unit tests for the file tools (Phase 2d) — much faster than
-//!    spinning up a worker process per test.
+//! 1. Reads, and writes on a machine with no sandbox, in Koda's own process.
+//! 2. The worker, which does the work with it inside the kernel sandbox.
+//! 3. Unit tests for the file tools — much faster than spinning up a worker
+//!    process per test.
 //!
 //! ## Why not just use `std::fs` synchronously?
 //!

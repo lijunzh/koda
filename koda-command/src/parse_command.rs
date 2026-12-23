@@ -9,7 +9,7 @@
 //!   `try_parse_word_only_commands_sequence` rule) instead of tree-sitter.
 //!   A script that isn't plain words joined by `&&`, `||`, `;` and `|` is
 //!   `Unknown`, as in Codex.
-//! - PowerShell is left out: Koda runs commands through `bash -c`.
+//! - PowerShell is left out: Koda runs commands through `sh -c`.
 //!
 //! `ParsedCommand` is Codex's `codex_protocol::parse_command::ParsedCommand`.
 

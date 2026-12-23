@@ -2,7 +2,8 @@
 //! and read the answers.
 //!
 //! [`InProcessClient`] runs Koda's host, [`koda_server`], on a task in the
-//! same process. A
+//! same process, or connects to the shared server's socket instead
+//! ([`InProcessClient::connect`]). A
 //! request goes out typed and comes back typed, but passes through its JSON
 //! form on the way, exactly as it would over stdio or a socket; one contract
 //! by construction. Codex's `app-server-client` is the model.
@@ -25,7 +26,7 @@
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
-//! its own: a 0.7.x release may change it. The Koda crates pin each other
+//! its own: any release may change it. The Koda crates pin each other
 //! exactly, so every koda-cli builds against the crates it shipped with.
 
 use std::path::PathBuf;

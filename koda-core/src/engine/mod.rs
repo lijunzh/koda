@@ -2,22 +2,22 @@
 //!
 //! The engine communicates exclusively through `EngineEvent` (output) and
 //! `EngineCommand` (input) enums. This decoupling allows the same engine
-//! to power the TUI, headless mode, or a future desktop app.
+//! to power every client: `koda-server` turns them into the client protocol.
 //!
 //! ## Event flow
 //!
 //! ```text
-//! Client (TUI/CLI)
-//!   ── EngineCommand::UserMessage → Engine
-//!   ── EngineCommand::ApproveAction → Engine
-//!   ── EngineCommand::Cancel → Engine
+//! Host (koda-server)
+//!   ── EngineCommand::ApprovalResponse → Engine
+//!   ── EngineCommand::QueueNext → Engine  (steering text)
+//!   ── EngineCommand::Interrupt → Engine
 //!
 //! Engine
-//!   ── EngineEvent::Token → Client  (streaming text)
-//!   ── EngineEvent::ToolCall → Client  (tool invocation)
-//!   ── EngineEvent::ToolResult → Client  (tool output)
-//!   ── EngineEvent::NeedApproval → Client  (confirmation request)
-//!   ── EngineEvent::Done → Client  (turn complete)
+//!   ── EngineEvent::TextDelta → Host  (streaming text)
+//!   ── EngineEvent::ToolCallStart → Host  (tool invocation)
+//!   ── EngineEvent::ToolCallResult → Host  (tool output)
+//!   ── EngineEvent::ApprovalRequest → Host  (confirmation request)
+//!   ── EngineEvent::TurnEnd → Host  (turn complete)
 //! ```
 //!
 //! The engine is a library, not a process: it does no terminal IO and speaks

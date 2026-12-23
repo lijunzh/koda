@@ -6,9 +6,8 @@
 //! 1. The command's stderr — `"Operation not permitted"` or similar.
 //! 2. The OS audit log — `log stream` on macOS, `dmesg`/journald on Linux.
 //!
-//! [`SandboxViolationStore`] is the in-process aggregation point for both.
-//! Clients (the bash tool, `/sandbox status`, the inference loop) read
-//! recent violations from here and present them to the model as
+//! Koda reads the first ([`crate::monitor`]). [`SandboxViolationStore`] is
+//! where they are collected; the Bash tool also shows them to the model as
 //! `<sandbox_violations>` stderr annotations (CC pattern, #934 §4.7).
 //!
 //! ## Concurrency

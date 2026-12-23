@@ -207,14 +207,14 @@ mod tests {
 
     #[test]
     fn pii_corp_id_dropped_entirely() {
-        // HOME, USER, PWD all contain corp ID at Walmart and shouldn't
+        // HOME, USER and PWD can all contain a corporate user ID and shouldn't
         // appear in a report that might be shared cross-team or with
         // an external LLM for debugging.
         let result = filter([
-            ("HOME", "/Users/l0z05rg"),
-            ("USER", "l0z05rg"),
-            ("PWD", "/Users/l0z05rg/repo/koda"),
-            ("LOGNAME", "l0z05rg"),
+            ("HOME", "/Users/jdoe42"),
+            ("USER", "jdoe42"),
+            ("PWD", "/Users/jdoe42/repo/koda"),
+            ("LOGNAME", "jdoe42"),
         ]);
         assert!(!result.contains_key("HOME"), "HOME leaked corp ID");
         assert!(!result.contains_key("USER"), "USER leaked corp ID");

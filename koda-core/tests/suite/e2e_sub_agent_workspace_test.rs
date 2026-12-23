@@ -6,7 +6,7 @@
 //!
 //! Run with:
 //!   cargo test -p koda-core \
-//!              --test e2e_sub_agent_workspace_test
+//!              --test all e2e_sub_agent_workspace_test
 
 use koda_core::approval_flow::{AgentApproval, Approver};
 use koda_core::engine::ApprovalDecision;

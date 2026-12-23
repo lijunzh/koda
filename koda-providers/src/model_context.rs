@@ -1,11 +1,11 @@
 //! Model context window lookup.
 //!
 //! Maps model names to their known context window sizes (in tokens).
-//! Falls back to a conservative default (100K) for unknown models.
+//! Falls back to a default (128K) for unknown models.
 //!
 //! Context window size drives:
 //! - Output caps (`koda_core::output_caps`) — larger windows get more tool output
-//! - Auto-compaction threshold — triggers at ~80% of context window
+//! - Auto-compaction threshold — triggers at 85% of the context window
 
 /// Default context window when the model is unknown.
 const DEFAULT_CONTEXT: usize = 128_000;

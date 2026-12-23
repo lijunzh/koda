@@ -1,11 +1,11 @@
 //! Live background-work activity overlay (#1210).
 //!
-//! Renders above the composer whenever there's at least one running
-//! bg agent or bg shell process:
+//! Renders between the prompt and the status bar whenever there's at least
+//! one running agent or background shell process:
 //!
 //! ```text
 //!   🤖 explore   (12s)  · Read src/auth.rs
-//!   🤖 verify    ( 4s)  · Bash cargo test --lib
+//!   🤖 task      ( 4s)  · Bash cargo test --lib
 //!   🐚 process:42 ( 8s) · cargo build --release
 //!   + 2 more  ·  Esc to interrupt · /stop to stop background processes
 //! ```

@@ -24,7 +24,7 @@
 //!   addresses that were checked (DNS rebinding, #1314).
 //! - Binary content (PDFs, images) isn't decoded as text.
 //! - Approval: a preapproved documentation site is read-only; any other
-//!   site is a remote action, which Safe and Plan ask about.
+//!   site is a remote action, which asks in Auto and in Plan.
 
 use crate::providers::ToolDefinition;
 use anyhow::Result;

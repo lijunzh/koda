@@ -23,7 +23,7 @@
 //!
 //! ## Why no criterion
 //!
-//! koda's existing bench (`koda-cli/benches/render_bench.rs`) is
+//! koda's existing bench (`koda-tui/benches/render_bench.rs`) is
 //! handwritten with `Instant`. Following that convention keeps the
 //! dep tree small and avoids the criterion-vs-real-world reporting
 //! mismatch (criterion's "best of N" hides tail latency, but tail

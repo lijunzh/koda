@@ -1,8 +1,8 @@
 //! `SpawnAgent` — codex v2 peer-style spawn tool (#1325 Phase 5a).
 //!
 //! Mirrors codex's `spawn_agent` shape: `task_name` + `message` (no
-//! `background` flag, no `fork_turns`) so prompts written against
-//! codex v2 are structurally compatible with koda.
+//! `fork_turns`) so prompts written against codex v2 are structurally
+//! compatible with koda. `run_in_background` is Koda's, as for `InvokeAgent`.
 //!
 //! ## Relationship to `InvokeAgent`
 //!
@@ -11,7 +11,7 @@
 //!
 //! | | `InvokeAgent` | `SpawnAgent` |
 //! |---|---|---|
-//! | `agent_name` field | explicit | `agent` (built-in only for now) |
+//! | which agent | `agent_name` | `task_name` |
 //! | task description | `prompt` | `message` |
 //! | style | koda-native | codex v2 / Claude Code compatible |
 //!
@@ -19,10 +19,6 @@
 //! `InvokeAgent`. The actual dispatch path is reused; this file just
 //! provides the schema and the catalog stub so the LLM can call it.
 //!
-//! ## Phase 5a scope
-//!
-//! Phase 5a adds the tool shape + dispatch wiring. Phase 5b will retire
-//! `WaitTask`/`ListBackgroundTasks`/`CancelTask` once all callers migrate.
 
 use crate::providers::ToolDefinition;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};

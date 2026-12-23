@@ -13,18 +13,15 @@
 //! - **Fork context**: `InvokeAgent { agent_name: "fork", prompt: "..." }`
 //!   (inherits parent's full conversation)
 //!
-//! All sub-agents run **synchronously** as tool delegations. The
+//! By default a sub-agent runs **synchronously** as a tool delegation. The
 //! `InvokeAgent` tool BLOCKS until the sub-agent's loop completes
 //! and returns the sub-agent's final answer as the tool result —
 //! the same shape as any other tool call. Multiple `InvokeAgent`
 //! calls in the same assistant message fan out concurrently on the
-//! dispatch path; that's the supported scale-out pattern.
+//! dispatch path. With `run_in_background` the call returns at once, and
+//! the answer comes later as a notice ([`crate::tools::bg_agents`]).
 //!
-//! `agent_name` is **required** — see #1232 §5 for rationale. The
-//! `background:bool` flag was removed in #1163 (Lean A); #1366
-//! removed the bg-spawn dispatch path itself in favor of sync
-//! delegation, matching Codex's ExecCell semantics and Gemini-CLI's
-//! `SubagentGroupDisplay` model.
+//! `agent_name` is **required** — see #1232 §5 for rationale.
 //!
 //! ## Delegation is opt-in (2026-11-06)
 //!

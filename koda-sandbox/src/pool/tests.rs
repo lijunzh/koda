@@ -9,7 +9,7 @@
 //! tests in the same workspace; unit tests in this module
 //! (`#[cfg(test)]`) get it via the `[[bin]]` declaration in
 //! `koda-sandbox/Cargo.toml`. If you see "koda-fs-worker not found"
-//! while developing, run `cargo build -p koda-fs-worker` first or
+//! while developing, run `cargo build -p koda-sandbox --bins` first or
 //! set `KODA_FS_WORKER_BIN` to its target/debug/ path.
 
 use super::*;

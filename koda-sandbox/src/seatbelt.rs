@@ -3,18 +3,10 @@
 //! Generates a Scheme-syntax sandbox profile and spawns commands via
 //! `sandbox-exec -p <profile> sh -c <cmd>`.
 //!
-//! ## Phase 0
-//!
-//! Lifted verbatim from `koda-core/src/sandbox.rs::macos_*`. The
-//! [`crate::policy::SandboxPolicy`] argument is currently *unused* — the
-//! profile is built from the [`crate::defaults`] baseline, which preserves
-//! pre-#934 byte-for-byte behavior.
-//!
-//! ## Phase 1
-//!
-//! The two-layer rule support (deny + allow-within / allow + deny-within)
-//! lands here, plus `<sandbox_violations>` annotations parsed from the
-//! macOS unified log.
+//! The profile is the [`crate::defaults`] baseline with the
+//! [`crate::policy::SandboxPolicy`]'s rules on top, in two layers (deny +
+//! allow-within / allow + deny-within). What it refuses is read from the
+//! command's stderr ([`crate::monitor`]).
 //!
 //! ## Profile-passing strategy
 //!

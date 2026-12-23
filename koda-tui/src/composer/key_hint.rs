@@ -12,10 +12,8 @@
 //!
 //! ## Vendor-sync skips
 //!
-//! The vendor-sync workflow reads `skip <SHA>` lines below and excludes
-//! those upstream commits from drift reports. Each entry must justify
-//! WHY koda intentionally does not port the commit. To unskip, delete
-//! the line and re-port the commit.
+//! Upstream commits that Koda intentionally does not port, each with WHY. To
+//! unskip, delete the line and re-port the commit.
 //!
 //! - skip 48402be6fa: feat(tui): improve TUI keymap coverage (#20798) —
 //!   the key_hint changes here support new keymap actions whose only

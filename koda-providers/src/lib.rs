@@ -26,8 +26,10 @@
 //! | OpenRouter | `openai_compat` | OpenAI-compat | No |
 //! | Together | `openai_compat` | OpenAI-compat | No |
 //! | Mistral | `openai_compat` | OpenAI-compat | No |
-//! | Cerebras | `openai_compat` | OpenAI-compat | No |
+//! | MiniMax | `openai_compat` | OpenAI-compat | No |
 //! | Fireworks | `openai_compat` | OpenAI-compat | No |
+//! | vLLM | `openai_compat` | OpenAI-compat | Yes |
+//! | llama.cpp | `openai_compat` | OpenAI-compat | Yes |
 //! | Custom | `openai_compat` | OpenAI-compat | Varies |
 //!
 //! All OpenAI-compatible providers share the same module with different

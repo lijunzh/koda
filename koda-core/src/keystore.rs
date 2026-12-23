@@ -9,7 +9,7 @@
 //! or the onboarding wizard to manage keys.
 //!
 //! Keys are also read from environment variables (e.g., `ANTHROPIC_API_KEY`).
-//! The keystore is checked first, then the environment.
+//! A variable that is set wins over a stored key.
 
 use anyhow::Result;
 use koda_state::db::Database;

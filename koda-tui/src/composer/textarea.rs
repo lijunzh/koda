@@ -11,10 +11,8 @@
 //!
 //! ## Vendor-sync skips
 //!
-//! The vendor-sync workflow reads `skip <SHA>` lines below and excludes
-//! those upstream commits from drift reports. Each entry must justify
-//! WHY koda intentionally does not port the commit. To unskip, delete
-//! the line and re-port the commit.
+//! Upstream commits that Koda intentionally does not port, each with WHY. To
+//! unskip, delete the line and re-port the commit.
 //!
 //! - skip 48402be6fa: feat(tui): improve TUI keymap coverage (#20798) —
 //!   2/3 of this commit (new `kill_whole_line`/`fast_mode` keymap actions,
@@ -79,7 +77,7 @@
 //! Everything else — the editor logic, kill-buffer semantics, vim
 //! mode, soft-wrap, cursor motion, element handling, paste burst
 //! integration — is preserved verbatim from codex. Future codex syncs
-//! against this file should be a 3-way merge anchored at SHA d55479
+//! against this file should be a 3-way merge anchored at SHA 87d223
 //! with our adaptations re-applied.
 //!
 //! # Original module documentation follows

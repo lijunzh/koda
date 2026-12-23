@@ -18,9 +18,9 @@
 //!   top would create double-MITM chains. See [`super`] for the longer
 //!   discussion.
 //!
-//! Phase 3d will add a third path: `BuiltInProxy` chained to an
-//! `ExternalProxy` upstream via a Unix socket, for corp users who want
-//! both hostname filtering AND TLS interception.
+//! A `BuiltInProxy` also goes through the user's `HTTPS_PROXY` when one is set
+//! ([`super::upstream`]), so a corp user has both hostname filtering and their
+//! own proxy.
 
 use super::{Filter, ProxyHandle, Server};
 use anyhow::{Context, Result};

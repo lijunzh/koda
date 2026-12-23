@@ -1,7 +1,6 @@
-//! E2E tests: tool coverage (Glob, Grep, Edit, Delete, AST verification).
+//! E2E tests: tool coverage (Glob, Grep, Edit).
 //!
-//! Covers tools that are only unit-tested elsewhere, plus v0.1.14
-//! regression tests for post-edit AST verification (#467/#504).
+//! Covers tools that are only unit-tested elsewhere.
 
 use koda_core::engine::EngineEvent;
 use koda_test_utils::{Env, MockProvider, MockResponse};

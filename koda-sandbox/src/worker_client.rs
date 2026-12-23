@@ -1,10 +1,12 @@
 //! Host-side client for the `koda-fs-worker` process (Phase 2c of #934).
 //!
-//! [`WorkerClient`] owns a spawned `koda-fs-worker` binary and
-//! communicates with it over a Unix domain socket using the
-//! length-prefixed JSON protocol defined in [`crate::ipc`].
+//! [`WorkerClient`] owns a spawned worker and communicates with it using the
+//! length-prefixed JSON protocol defined in [`crate::ipc`]: over its stdin and
+//! stdout for the one `Write` and `Edit` use
+//! ([`WorkerClient::spawn_sandboxed`]), over a Unix domain socket for the
+//! pool's.
 //!
-//! ## Lifecycle
+//! ## Lifecycle, over a socket
 //!
 //! ```text
 //! WorkerClient::spawn()
@@ -24,7 +26,7 @@
 //!   └─ remove socket file
 //! ```
 //!
-//! ## Why Unix sockets over stdin/stdout for production?
+//! ## Why Unix sockets for the pool?
 //!
 //! 1. **Bidirectional framing** — no fighting over stdout between the
 //!    readiness signal and IPC messages.
@@ -37,8 +39,8 @@
 //! ## Binary discovery
 //!
 //! Tests find the binary via `CARGO_BIN_EXE_koda-fs-worker` (set by
-//! Cargo). In production the binary is expected to live next to the
-//! `koda` executable (same installation directory).
+//! Cargo). An installed Koda has no such binary: it runs the worker itself
+//! ([`sandboxed_worker_command`]).
 
 use crate::fs::FsError;
 use crate::ipc::{Request, Response, read_message, write_message};

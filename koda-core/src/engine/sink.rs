@@ -2,8 +2,8 @@
 //!
 //! The `EngineSink` trait abstracts how the engine delivers events to clients.
 //! Implementations decide how to render or transport events:
-//! - `CliSink` (in koda-cli): renders to terminal
-//! - Future `AcpSink`: serializes over WebSocket
+//! - `HostSink` (in koda-server): makes them the client protocol's messages
+//! - `PersistingSink` (here): stores some on their way to another sink
 //! - `TestSink`: collects events for assertions
 
 use super::event::EngineEvent;
@@ -11,8 +11,8 @@ use super::event::EngineEvent;
 /// Trait for consuming engine events.
 ///
 /// Implementors decide how to render or transport events:
-/// - `CliSink`: renders to terminal via `display::` and `markdown::`
-/// - Future `AcpSink`: serializes over WebSocket
+/// - `HostSink` (in koda-server): makes them the client protocol's messages
+/// - [`PersistingSink`]: stores some on their way to another sink
 /// - `TestSink`: collects events for assertions
 pub trait EngineSink: Send + Sync {
     /// Emit an engine event to the client.

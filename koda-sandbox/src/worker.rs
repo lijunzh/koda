@@ -10,11 +10,10 @@
 //! }
 //! ```
 //!
-//! Phase 2c implements all FS request kinds by delegating to
-//! [`LocalFileSystem`]. Policy enforcement (checking requests against
-//! [`crate::policy::SandboxPolicy`]) is wired in Phase 2f once the
-//! CC defense patterns land. For now the worker enforces nothing —
-//! the kernel-level sandbox does that job.
+//! All FS request kinds are done by [`LocalFileSystem`]. A worker started with
+//! a writable root ([`run_with_policy`]) checks each write against the
+//! [`crate::policy::SandboxPolicy`] itself; one started without leaves that to
+//! the kernel sandbox it runs in.
 //!
 //! The transport is either:
 //! - **stdin/stdout** ([`run_stdio`]): the worker Koda's `Write` and `Edit`
@@ -22,9 +21,9 @@
 //!   ([`crate::worker_client::WorkerClient::spawn_sandboxed`]), where the
 //!   kernel is what refuses a path outside the writable roots; also the
 //!   `worker_binary` integration tests.
-//! - **Unix domain socket** (Phase 2c+): the host spawns
-//!   the binary with `--socket <path>`, the worker binds and signals
-//!   "ready\n" on stdout, the host connects. See [`run_unix_socket`].
+//! - **Unix domain socket** (the pool): the host spawns the binary with
+//!   `--socket <path>`, the worker binds and signals "ready\n" on stdout, the
+//!   host connects. See [`run_unix_socket`].
 
 use crate::fs::{FileSystem, FsError, LocalFileSystem};
 use crate::ipc::{ErrorCode, Request, Response, read_message, write_message};

@@ -1,7 +1,7 @@
 //! Context analysis — per-tool token breakdown and duplicate detection.
 //!
 //! Analyzes conversation history to identify where tokens are being spent.
-//! Used by compaction decisions and `/usage` reporting.
+//! The inference loop logs it at debug level before each model call.
 //!
 //! ## What it reports
 //!

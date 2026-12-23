@@ -7,6 +7,7 @@
 //! ## Parameters
 //!
 //! - **`question`** (required) — The question to ask the user
+//! - **`options`** (optional) — Answers to offer
 //!
 //! ## When the model should use this
 //!

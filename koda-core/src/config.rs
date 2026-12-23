@@ -17,7 +17,7 @@
 //! |---|---|---|
 //! | `default` | Main interactive agent | All |
 //! | `task` | General-purpose delegated worker | All (write access) |
-//! | `explore` | Read-only code search | Read, Grep, Glob, List |
+//! | `explore` | Read-only code search (Plan) | All but `Write`, `Edit`, `InvokeAgent`, `TodoWrite`, `AskUser` |
 
 use anyhow::{Context, Result};
 

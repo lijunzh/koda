@@ -1,9 +1,7 @@
 //! MCP server configuration types.
 //!
 //! Servers are config: `[mcp_servers.<name>]` in `~/.config/koda/config.toml`
-//! (`koda-config`), which the host reads. Earlier versions kept them in the
-//! database's `kv_store` under `mcp:<name>`; `koda-client` reads those rows
-//! once, to move them into the file.
+//! (`koda-config`), which the host reads.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};

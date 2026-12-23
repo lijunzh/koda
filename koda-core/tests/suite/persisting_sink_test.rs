@@ -19,8 +19,8 @@
 //! only the inner-decision unit tests at the bottom of `sink.rs`.
 //! A regression that swapped the branches, dropped the parent id, or
 //! quietly stopped persisting one of the kinds would have surfaced
-//! only when a user noticed `/export` produced flat (un-folded)
-//! markdown, which is exactly the kind of slow-burn regression
+//! only when someone read a stored session and found a sub-agent's rows
+//! beside its parent's, which is exactly the kind of slow-burn regression
 //! integration tests are for.
 //!
 //! ## Why the real `Database`, not a mock
@@ -50,7 +50,7 @@
 //! (#1134), which exercises the same retry loop at the HTTP layer
 //! via `FakeLlmServer::mount_chat_silent_then_resume`. That test
 //! gives stronger coverage than the issue's mock-provider sketch
-//! (it stalls a real socket past `KODA_READ_TIMEOUT_SECS`), so we
+//! (it stalls a real socket past the provider's idle timeout), so we
 //! deliberately don't duplicate it here.
 
 use koda_core::engine::EngineEvent;

@@ -1,8 +1,8 @@
 //! TodoWrite tool — session-scoped task list.
 //!
 //! The model maintains the full todo list by rewriting it on every call.
-//! Items are persisted to session metadata (survives compaction) and injected
-//! into the system prompt each turn so the model always has its plan in view.
+//! Items are persisted to session metadata (survives compaction). They aren't
+//! repeated in the prompt: the model has its last call in the conversation.
 //!
 //! ## Schema (matches Claude Code's TodoWrite)
 //!
