@@ -32,7 +32,7 @@ can edit:
 | `env`, `env_vars` | A stdio server's [environment](#a-servers-environment) |
 | `bearer_token_env_var` | The name of the variable that holds an HTTP server's token |
 | `scopes` | What `koda mcp login` asks for |
-| `enabled_tools`, `disabled_tools` | Only these tools, or all but these. If both are set, `enabled_tools` wins |
+| `enabled_tools`, `disabled_tools` | Only these tools, and never these. A tool in both isn't offered |
 | `required` | `true`: a session doesn't start without this server |
 | `startup_timeout_sec`, `tool_timeout_sec` | How long it may take to start (30) and to answer a call (120) |
 | `tool_input_schema_max_bytes`, `omit_tools_from` | For servers with many or large tools ([below](#many-tools)) |
