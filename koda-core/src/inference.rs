@@ -3087,11 +3087,6 @@ async fn run_tools(
     // Calls run one at a time read it again, each as it starts
     // ([`crate::tool_dispatch::execute_tools_sequential`]).
     let batch_turn = turn_ctx.now();
-    let mode = batch_turn.mode;
-    let tool_ctx = crate::turn_context::ToolExecutionContext {
-        turn: &batch_turn,
-        ..tool_ctx
-    };
     let tool_calls = &reply.tool_calls;
     let eager_results = &reply.eager_results;
     st.made_tool_calls = true;
@@ -3110,20 +3105,38 @@ async fn run_tools(
     let remaining_tools =
         refuse_blocked_tools(sink, turn_ctx, &st.skill_scope, remaining_tools).await?;
 
-    // Execute remaining tool calls — parallelize when possible.
-    if remaining_tools.len() > 1
-        && can_parallelize(
-            &remaining_tools,
-            mode,
-            project_root,
-            tools.notes_vault().as_deref(),
-        )
-    {
-        execute_tools_parallel(&remaining_tools, tool_ctx).await?;
-    } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
-        execute_tools_split_batch(&remaining_tools, tool_ctx, cmd_rx).await?;
-    } else if !remaining_tools.is_empty() {
-        execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
+    // A command the skill scope lets through only to read runs in Plan's
+    // read-only sandbox, whatever the turn's mode; nothing is stricter, so it
+    // follows no other. The rest of the batch runs in the turn's, and the
+    // model's order holds between them.
+    let read_only_turn = crate::turn_context::TurnContext {
+        mode: TrustMode::Plan,
+        follows: None,
+        ..batch_turn.clone()
+    };
+    let reads_only = |tc: &ToolCall| st.skill_scope.runs_read_only(&tc.function_name);
+    for calls in remaining_tools.chunk_by(|a, b| reads_only(a) == reads_only(b)) {
+        let turn = if reads_only(&calls[0]) {
+            &read_only_turn
+        } else {
+            &batch_turn
+        };
+        let tool_ctx = crate::turn_context::ToolExecutionContext { turn, ..tool_ctx };
+        // Execute the calls — parallelize when possible.
+        if calls.len() > 1
+            && can_parallelize(
+                calls,
+                turn.mode,
+                project_root,
+                tools.notes_vault().as_deref(),
+            )
+        {
+            execute_tools_parallel(calls, tool_ctx).await?;
+        } else if calls.len() > 1 && !has_file_conflict(calls) {
+            execute_tools_split_batch(calls, tool_ctx, cmd_rx).await?;
+        } else {
+            execute_tools_sequential(calls, tool_ctx, cmd_rx).await?;
+        }
     }
 
     update_skill_scope(sink, tools, &mut st.skill_scope, tool_calls);
@@ -3184,7 +3197,8 @@ async fn record_eager_results(
 }
 
 /// The calls the active skill scope allows; the others get an error result
-/// recorded without running.
+/// recorded without running, and so does a command let through only to read
+/// that Plan refuses, which would otherwise be told the session is in Plan.
 async fn refuse_blocked_tools(
     sink: &dyn EngineSink,
     turn_ctx: &crate::turn_context::TurnContext<'_>,
@@ -3194,9 +3208,19 @@ async fn refuse_blocked_tools(
     let remaining_tools = if skill_scope.is_active() {
         let mut allowed = Vec::with_capacity(remaining_tools.len());
         for tc in remaining_tools {
-            if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
-                let parsed_args: serde_json::Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_default();
+            let parsed_args: serde_json::Value =
+                serde_json::from_str(&tc.arguments).unwrap_or_default();
+            let refusal = skill_scope.check_tool_call(&tc.function_name).or_else(|| {
+                let refused = skill_scope.runs_read_only(&tc.function_name)
+                    && crate::trust::check_tool(
+                        &tc.function_name,
+                        &parsed_args,
+                        TrustMode::Plan,
+                        Some(turn_ctx.project_root),
+                    ) == crate::trust::ToolApproval::Blocked;
+                refused.then(|| crate::skill_scope::READ_ONLY_BASH_REFUSAL.to_string())
+            });
+            if let Some(err_msg) = refusal {
                 sink.emit(EngineEvent::ToolCallStart {
                     id: tc.id.clone(),
                     name: tc.function_name.clone(),
@@ -3241,7 +3265,7 @@ fn update_skill_scope(
         })
         .collect();
     let was_active = skill_scope.is_active();
-    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry);
+    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry, tools.shell_search());
     // Say so on the `ActivateSkill` call that changed the scope, as
     // its progress.
     let skill_call = tool_calls

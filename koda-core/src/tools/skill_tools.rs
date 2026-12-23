@@ -114,8 +114,13 @@ pub fn list_skills(registry: &SkillRegistry, args: &serde_json::Value) -> String
 /// Load a skill's full SKILL.md content by name.
 ///
 /// Returns the skill content along with metadata about scoped tools
-/// (if `allowed_tools` is set in the skill's frontmatter).
-pub fn activate_skill(registry: &SkillRegistry, args: &serde_json::Value) -> String {
+/// (if `allowed_tools` is set in the skill's frontmatter), as they are where
+/// the session searches through the shell or doesn't (`shell_search`).
+pub fn activate_skill(
+    registry: &SkillRegistry,
+    args: &serde_json::Value,
+    shell_search: bool,
+) -> String {
     let name = match args.get("skill_name").and_then(|v| v.as_str()) {
         Some(n) => n,
         None => return "Missing 'skill_name' parameter.".to_string(),
@@ -136,7 +141,7 @@ pub fn activate_skill(registry: &SkillRegistry, args: &serde_json::Value) -> Str
             if !skill.meta.allowed_tools.is_empty() {
                 result.push_str(&format!(
                     "\n\n[Skill scope: only use these tools: {}]",
-                    skill.meta.allowed_tools.join(", ")
+                    crate::skill_scope::tools_line(&skill.meta.allowed_tools, shell_search)
                 ));
             }
             result
@@ -209,7 +214,7 @@ impl Tool for ActivateSkillTool {
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
         ToolResult {
-            output: activate_skill(ctx.skill_registry, args),
+            output: activate_skill(ctx.skill_registry, args, ctx.shell_search),
             success: true,
             full_output: None,
             images: Vec::new(),
@@ -353,14 +358,14 @@ mod tests {
     #[test]
     fn test_activate_skill_missing_param() {
         let registry = SkillRegistry::default();
-        let result = activate_skill(&registry, &json!({}));
+        let result = activate_skill(&registry, &json!({}), false);
         assert_eq!(result, "Missing 'skill_name' parameter.");
     }
 
     #[test]
     fn test_activate_skill_unknown_name() {
         let registry = SkillRegistry::default();
-        let result = activate_skill(&registry, &json!({"skill_name": "does-not-exist"}));
+        let result = activate_skill(&registry, &json!({"skill_name": "does-not-exist"}), false);
         assert!(result.contains("not found"));
     }
 
@@ -369,7 +374,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         write_project_skill(&tmp, "alpha", "Alpha skill");
         let registry = SkillRegistry::discover(tmp.path());
-        let result = activate_skill(&registry, &json!({"skill_name": "alpha"}));
+        let result = activate_skill(&registry, &json!({"skill_name": "alpha"}), false);
         assert!(
             result.contains("activated"),
             "expected activation message: {result}"
@@ -388,7 +393,7 @@ mod tests {
         )
         .unwrap();
         let registry = SkillRegistry::discover(tmp.path());
-        let result = activate_skill(&registry, &json!({"skill_name": "scoped"}));
+        let result = activate_skill(&registry, &json!({"skill_name": "scoped"}), false);
         assert!(result.contains("activated"), "should activate: {result}");
         assert!(result.contains("Do stuff."));
         assert!(
