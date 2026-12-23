@@ -316,11 +316,17 @@ fn write_copy(dir: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
 /// Run poppler's `tool` with `args`; its stdout, or an error with its
 /// stderr. A tool that isn't on `PATH` says how to install poppler, as
 /// Claude Code's "pdftoppm is not installed" does.
+///
+/// It reads a file Koda didn't write, and a flaw in it could hand that file
+/// control of the program. So it gets the short environment the model's
+/// commands get, without the API keys exported to Koda. Codex has no PDF
+/// tools whose environment this could follow.
 async fn run(tool: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
     let mut cmd = tokio::process::Command::new(tool);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    koda_sandbox::env::scrub(&mut cmd, tool);
     // A large PDF takes a while: it keeps no other command waiting.
     koda_sandbox::descriptors::stdio_only(&mut cmd);
     let out = match tokio::time::timeout(TOOL_TIMEOUT, cmd.output()).await {
@@ -439,6 +445,59 @@ pub(crate) mod tests {
         );
         let out = run("sh", &["-c".as_ref(), look.as_ref()]).await.unwrap();
         assert_eq!(String::from_utf8_lossy(&out).trim(), "closed");
+    }
+
+    /// A tool is found on Koda's `PATH` and gets its home, but no key that
+    /// was exported to Koda. One that isn't installed still says so.
+    ///
+    /// The key must be in the environment of the process that starts the
+    /// tool, and a test may not change its own, so this runs
+    /// [`environment_case`] in a process that has it. Only what is set here
+    /// is written down, since the rest is the machine's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_gets_no_exported_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("case-tool")).unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let case = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tools::pdf::tests::environment_case"])
+            .args(["--ignored", "--nocapture"])
+            .env("CASE_SEEN", &seen)
+            .env("CASE_API_KEY", "sk-exported")
+            .env("HOME", dir.path())
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&case.stderr);
+        assert!(case.status.success(), "{said}");
+        let seen = std::fs::read_to_string(&seen).expect("the tool ran");
+        let mut seen: Vec<&str> = seen.lines().collect();
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            [
+                format!("HOME={}", dir.path().display()),
+                format!("PATH={path}")
+            ]
+        );
+    }
+
+    /// Run by the test above: a tool that shows the test's variables, as it
+    /// has them, which go to the file `CASE_SEEN` names.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "run by another test"]
+    async fn environment_case() {
+        let show = "env | grep -E '^(CASE_|(HOME|PATH)=)'";
+        let out = run("case-tool", &["-c".as_ref(), show.as_ref()])
+            .await
+            .unwrap();
+        std::fs::write(std::env::var_os("CASE_SEEN").unwrap(), out).unwrap();
+
+        let missing = run("case-not-installed", &[]).await.unwrap_err();
+        assert!(is_missing(&missing), "{missing}");
     }
 
     #[tokio::test]
