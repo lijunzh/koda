@@ -50,9 +50,9 @@ fn test_cli_invalid_flag() {
 ///
 /// Fails when any CLI flag is added, removed, renamed, or its description
 /// edited. To update: run `COLUMNS=100 cargo run -p koda-cli --bin koda --
-/// --help > koda-cli/tests/snapshots/help.snap`, then edit
-/// `docs/src/cli-reference.md`. Help wraps to the terminal, at most 100
-/// columns, so the snapshot is taken at 100.
+/// --help > koda-cli/tests/snapshots/help.snap`. The manual's CLI reference
+/// (`docs/src/cli-reference.md`) includes that file. Help wraps to the
+/// terminal, at most 100 columns, so the snapshot is taken at 100.
 #[test]
 fn test_cli_help_snapshot() {
     let output = Command::new(koda_bin())
@@ -68,11 +68,67 @@ fn test_cli_help_snapshot() {
         actual.trim(),
         snapshot.trim(),
         concat!(
-            "\n\nkoda --help output changed — update snapshot + docs:\n",
+            "\n\nkoda --help output changed — update the snapshot:\n",
             "  COLUMNS=100 cargo run -p koda-cli --bin koda -- --help ",
             "> koda-cli/tests/snapshots/help.snap\n",
-            "  # then edit docs/src/cli-reference.md\n"
         )
+    );
+}
+
+/// The manual's CLI reference names every flag a command has, and none that
+/// it doesn't: the page includes `koda --help`, and lists what each command
+/// adds.
+#[test]
+fn the_cli_reference_names_every_flag() {
+    let manual = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/cli-reference.md");
+    // A published crate has no manual beside it.
+    let Ok(page) = std::fs::read_to_string(manual) else {
+        return;
+    };
+    let page = page + include_str!("../snapshots/help.snap");
+    let flags = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+            .filter(|word| word.len() > 3 && word.starts_with("--"))
+            .map(str::to_string)
+            .collect()
+    };
+    let on_page = flags(&page);
+    let mut in_help = flags(include_str!("../snapshots/help.snap"));
+    for command in [
+        "exec",
+        "exec resume",
+        "exec fork",
+        "resume",
+        "fork",
+        "archive",
+        "unarchive",
+        "mcp list",
+        "mcp get",
+        "mcp add",
+        "mcp remove",
+        "mcp login",
+        "mcp logout",
+        "serve",
+        "app",
+    ] {
+        let output = Command::new(koda_bin())
+            .args(command.split(' '))
+            .arg("--help")
+            .output()
+            .expect("Failed to run koda --help");
+        assert!(output.status.success(), "koda {command} --help");
+        let help = flags(&String::from_utf8_lossy(&output.stdout));
+        let missing: Vec<_> = help.difference(&on_page).collect();
+        assert!(
+            missing.is_empty(),
+            "docs/src/cli-reference.md doesn't name {missing:?} of `koda {command}`"
+        );
+        in_help.extend(help);
+    }
+    let gone: Vec<_> = on_page.difference(&in_help).collect();
+    assert!(
+        gone.is_empty(),
+        "docs/src/cli-reference.md names flags no command has: {gone:?}"
     );
 }
 

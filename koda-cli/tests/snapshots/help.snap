@@ -26,7 +26,8 @@ Options:
           which goes to the provider in use (add `--provider`)
 
       --provider <PROVIDER>
-          Provider: anthropic, openai, gemini, groq, grok, ollama, lm-studio or llama-cpp
+          Provider, such as anthropic, openai, gemini, lm-studio or llama-cpp (an unknown one lists
+          them all)
 
       --base-url <URL>
           Provider endpoint, for a local server or a gateway

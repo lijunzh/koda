@@ -112,7 +112,7 @@ struct SessionFlags {
     #[arg(short = 'm', long, display_order = 1)]
     model: Option<String>,
 
-    /// Provider: anthropic, openai, gemini, groq, grok, ollama, lm-studio or llama-cpp.
+    /// Provider, such as anthropic, openai, gemini, lm-studio or llama-cpp (an unknown one lists them all).
     #[arg(long, display_order = 2)]
     provider: Option<String>,
 
