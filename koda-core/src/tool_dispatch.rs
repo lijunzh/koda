@@ -149,6 +149,10 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
 /// A batch is parallel-eligible iff every call in it (a) auto-approves
 /// under the current trust mode and (b) doesn't conflict with another
 /// call in the batch on the same target file.
+///
+/// The batch must hold no `AskUser` beside other calls: it needs no approval,
+/// so it would count as eligible, and only [`execute_tools_sequential`] can
+/// ask it. The inference loop's `run_batch` gives it a group of its own.
 pub(crate) fn can_parallelize(
     tool_calls: &[ToolCall],
     mode: TrustMode,
