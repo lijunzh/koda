@@ -6,15 +6,16 @@ name: Deploy Docs
 #
 # It starts when the Release workflow has succeeded, not on the tag itself:
 # then the release is really out, and the run counts as `main`'s, the only
-# branch the `github-pages` environment takes a deployment from.
+# branch the `github-pages` environment takes a deployment from. A release
+# whose crates failed is out when `Publish crates` has succeeded.
 on:
   workflow_run:
-    workflows: [Release]
+    workflows: [Release, Publish crates]
     types: [completed]
   workflow_dispatch:
     inputs:
       ref:
-        description: "What to publish, for a correction that can't wait: a branch, tag or commit. Empty: the latest release."
+        description: "What to publish, for a correction that can't wait: a branch, a tag or a full commit ID. Empty: the latest release."
         type: string
         default: ""
 

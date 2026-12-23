@@ -20,7 +20,10 @@ cd "$(git rev-parse --show-toplevel)"
 status=0
 
 for crate in koda-cli koda-tui; do
-    if awk '/^\[dependencies\]/{d=1;next} /^\[/{d=0} d' "$crate/Cargo.toml" | grep -q '^koda-core'; then
+    # Not a pipe into `grep -q`, which stops at its match: a writer it leaves
+    # behind fails the pipe, and the dependency would pass.
+    dependencies=$(awk '/^\[dependencies\]/{d=1;next} /^\[/{d=0} d' "$crate/Cargo.toml")
+    if grep -q '^koda-core' <<< "$dependencies"; then
         echo "::error::$crate must not depend on koda-core. Use a client protocol request or a shared crate (koda-protocol, koda-config, koda-state) instead."
         status=1
     fi
