@@ -33,9 +33,9 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 |-------|-------------|
 | `name`, `system_prompt` | Required: the agent's name and its instructions |
 | `description` | What it is for, in a line; the model picks an agent by it |
-| `trust` | What it may do **as a sub-agent**: `"auto"`, or `"plan"` to only read. Without it the agent runs in Auto but has no `Write` or `Edit`. Any other value counts as `"plan"` |
+| `trust` | What it may do **as a sub-agent**: `"auto"`, or `"plan"` to only read. Without it the agent runs in Auto, and has `Write` or `Edit` only if `allowed_tools` names them. Any other value counts as `"plan"` |
 | `allowed_tools` | The only tools it has, MCP tools included. Empty: all of them |
-| `disallowed_tools` | Tools it doesn't have. Ignored when `allowed_tools` is set |
+| `disallowed_tools` | Tools it doesn't have, even if `allowed_tools` names them |
 | `isolation` | `"worktree"`: work in a git worktree of its own and leave the result on a branch |
 | `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
 | `skip_memory` | `true`: leave out the project's and your [instructions](./memory.md) |

@@ -33,7 +33,8 @@ same on macOS and Linux: `grep` skips what `.gitignore` ignores and binary files
 searches hidden files.
 
 `shell_search = false` in `config.toml` gives the model `Grep`, `Glob` and `List` instead. An
-[agent](./agents.md#choosing-tools) that names those and not `Bash` gets them too.
+[agent](./agents.md#choosing-tools) that has no `Bash` gets the ones its `allowed_tools`
+names.
 
 ## Background commands
 
