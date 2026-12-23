@@ -95,7 +95,7 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
 
 /// macOS won't run a setuid program under `sandbox-exec`, and `ps` is one, so
 /// it fails with "Operation not permitted"; `pgrep` works. Linux's sandbox
-/// runs `ps`.
+/// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
     " ps can't run in the sandbox; find processes with pgrep -fl <pattern>."
 } else {
@@ -609,12 +609,14 @@ async fn still_running_after(leader: u32, grace: std::time::Duration) -> bool {
     }
 }
 
-/// What a foreground call says about the processes it left running.
+/// What a foreground call says about the processes it left running. It names
+/// the group, not the PIDs the command may have printed: on Linux those
+/// count in the sandbox's own namespace and are nobody's outside it.
 fn left_running_note(group: u32) -> String {
     format!(
         "\n\nThe command left processes running (process group {group}). Koda now \
-         tracks them as a background process: check one with Bash{{command: \"kill -0 PID\"}} \
-         and stop it with Bash{{command: \"kill PID\"}}, using any PID it started. Koda doesn't \
+         tracks them as a background process: check it with Bash{{command: \"kill -0 {group}\"}} \
+         and stop it with Bash{{command: \"kill {group}\"}}. Koda doesn't \
          wait for them or tell you when they exit, and they stop when the session ends. Next \
          time, start long-running commands with background=true."
     )
@@ -2321,6 +2323,17 @@ mod tests {
         assert_eq!(registry.running_monitors(), 0);
     }
 
+    /// The number to check or stop the job of a `job & echo $!` by: the PID
+    /// it `printed`, or on Linux, where that one counts only inside the
+    /// sandbox, the job's group.
+    fn job_pid(registry: &BgRegistry, printed: u32) -> u32 {
+        if cfg!(target_os = "linux") {
+            started_group(registry)
+        } else {
+            printed
+        }
+    }
+
     /// The first number in a call's output: the PID an `echo $!` printed.
     fn first_pid(out: &ShellOutput) -> u32 {
         let text = out
@@ -2399,7 +2412,7 @@ mod tests {
 
     /// A job that keeps the call's output pipe open doesn't hold the call
     /// until its timeout: the call ends when its shell does. `kill -0` and
-    /// `kill` then work on the job's own PID, without asking.
+    /// `kill` then work on the job ([`job_pid`]), without asking.
     #[tokio::test]
     async fn a_job_holding_the_pipe_doesnt_hold_the_call() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2420,7 +2433,8 @@ mod tests {
             started.elapsed()
         );
         assert!(result.success, "{}", result.summary);
-        let pid = first_pid(&result);
+        let pid = job_pid(&registry, first_pid(&result));
+        let group = started_group(&registry);
 
         let check = run_with(
             tmp.path(),
@@ -2445,14 +2459,14 @@ mod tests {
             stop.summary
         );
         until("stopped", || {
-            !koda_sandbox::process_group::process_alive(pid)
+            !koda_sandbox::process_group::group_alive(group)
         })
         .await;
     }
 
     /// `server & echo $!` run with background=true: the shell Koda started
     /// exits at once, but the server is in its group, so the entry stays
-    /// running and the server's PID is Koda's to check.
+    /// running and the server ([`job_pid`]) is Koda's to check.
     #[tokio::test]
     async fn a_background_shell_that_exits_keeps_its_jobs_koda_s() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2473,7 +2487,8 @@ mod tests {
                 .and_then(|text| text.trim().parse::<u32>().ok())
         };
         until_or("wrote its PID", || pid().is_some(), why).await;
-        let pid = pid().unwrap();
+        let pid = job_pid(&registry, pid().unwrap());
+        let group = started_group(&registry);
         let snap = registry.snapshot();
         assert_eq!(snap[0].status, BgProcessStatus::Running, "{}", why());
 
@@ -2500,7 +2515,7 @@ mod tests {
             stop.summary
         );
         until("stopped", || {
-            !koda_sandbox::process_group::process_alive(pid)
+            !koda_sandbox::process_group::group_alive(group)
         })
         .await;
     }
@@ -2517,7 +2532,8 @@ mod tests {
             serde_json::json!({ "command": "sleep 30 > /dev/null 2>&1 & echo $!" }),
         )
         .await;
-        let pid = first_pid(&started);
+        let pid = job_pid(&registry, first_pid(&started));
+        let group = started_group(&registry);
         let pidfile = tmp.path().join("app.pid");
         std::fs::write(&pidfile, format!("{pid}\n")).unwrap();
         let hint = |command: String| {
@@ -2572,7 +2588,7 @@ mod tests {
             stop.summary
         );
         until("stopped", || {
-            !koda_sandbox::process_group::process_alive(pid)
+            !koda_sandbox::process_group::group_alive(group)
         })
         .await;
         assert!(
@@ -2592,7 +2608,6 @@ mod tests {
             "{}",
             check.summary
         );
-        let _ = started_group;
     }
 
     /// The one entry in `registry`: the group a test's call left running.

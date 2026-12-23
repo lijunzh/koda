@@ -16,6 +16,7 @@ kernel. It stops a command that tries to:
 - **reach** a host you haven't allowed, or a service on your machine or your
   network that Koda didn't start;
 - **read** the API keys and sign-ins Koda keeps;
+- **stop** your other programs, such as a dev server, with `kill` or `pkill`;
 - **get more through a sub-agent,** whose sandbox is never wider than its
   session's.
 
@@ -39,7 +40,7 @@ It doesn't protect against:
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Never your API keys or tokens | The same |
 
-Three things follow that you may notice:
+Four things follow that you may notice:
 
 - **Git commits ask.** `git status`, `diff` and `log` run; `add`, `commit` and
   `checkout` write to `.git`, so the model asks to run them outside.
@@ -47,6 +48,8 @@ Three things follow that you may notice:
   `~/.npm`) are read-only. A build that has everything already runs inside.
 - **On macOS, commands can't use** the clipboard, or connect to Docker or `ssh-agent`.
   On Linux a command can connect to a Unix socket it can see.
+- **On Linux, commands don't see your processes.** `ps` and `pgrep` list only the
+  command's own, or in some containers the container's.
 
 If the proxy itself can't start, commands run with the network open, and Koda logs a
 warning.

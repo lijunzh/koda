@@ -255,6 +255,33 @@ async fn the_sandbox_opens_the_command_s_own_terminal() {
     assert!(reply.output.contains("got s3"), "{}", reply.output);
 }
 
+/// The PID out here of the job a command of the session `session` leads
+/// printed as `printed`. On Linux a command counts PIDs in a namespace of its
+/// own: `NSpid` lists a process's out here first and in there last.
+#[cfg(target_os = "linux")]
+fn pid_outside(session: u32, printed: u32) -> u32 {
+    let ids = |status: &str, name: &str| -> Vec<u32> {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        let words = line.unwrap_or_default().split_whitespace();
+        words.filter_map(|id| id.parse().ok()).collect()
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .find_map(|entry| {
+            let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+            let pids = ids(&status, "NSpid:");
+            let ours = ids(&status, "NSsid:").first() == Some(&session);
+            (ours && pids.last() == Some(&printed)).then(|| pids[0])
+        })
+        .unwrap_or_else(|| panic!("no process of {session}'s session is {printed} in there"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pid_outside(_session: u32, printed: u32) -> u32 {
+    printed
+}
+
 /// Start, in a terminal, an interactive shell with a job: job control gives
 /// the job a process group of its own, out of the group of the command Koda
 /// started, as it does a server the model starts with `&` in `bash -i`. The
@@ -282,6 +309,7 @@ async fn start_a_shell_with_a_job(registry: &koda_core::tools::ToolRegistry) -> 
         .and_then(|job| job.trim().parse().ok())
         .unwrap_or_else(|| panic!("no job PID in {shown}"));
     let pid = u32::try_from(pid).unwrap();
+    let job = pid_outside(pid, job);
     let group = koda_sandbox::process_group::group_of(job);
     assert!(
         group.is_some() && group != Some(pid),
