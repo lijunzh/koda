@@ -581,7 +581,7 @@ mod tests {
 
     /// Phase 3d.3: NO_PROXY entries take a host out of the chained
     /// upstream and back onto the direct path. Critical because
-    /// `*.walmart.com` (and friends) are corp-internal and routing
+    /// `*.corp.example.com` hosts are corp-internal and routing
     /// them through Zscaler produces 403s.
     ///
     /// Test the *decision*, not the *side effect*: the negative

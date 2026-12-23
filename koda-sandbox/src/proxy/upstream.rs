@@ -4,7 +4,7 @@
 //! [`crate::proxy::socks5::Socks5Server`] need to reach a target host
 //! on behalf of a sandboxed client. In a plain home/dev environment
 //! that's a direct `TcpStream::connect`; in a corp environment
-//! (Walmart's Zscaler, Bluecoat, MS Defender, etc.) outbound 443 from
+//! (Zscaler, Bluecoat, MS Defender, etc.) outbound 443 from
 //! arbitrary processes is firewalled and the only path out is the
 //! corporate HTTPS_PROXY.
 //!
@@ -22,7 +22,7 @@
 //!   `TargetCheckedTcpConnector` does; the chained proxy resolves for
 //!   itself, as in Codex.
 //! - [`bypasses_proxy`] applies the NO_PROXY suffix rules so requests
-//!   to e.g. `pypi.ci.artifacts.walmart.com` skip the chained proxy
+//!   to e.g. `pypi.corp.example.com` skip the chained proxy
 //!   when NO_PROXY matches.
 //!
 //! What's deliberately out of scope:
@@ -486,14 +486,14 @@ mod tests {
 
     #[test]
     fn no_proxy_subdomain_match() {
-        let no_proxy = vec!["walmart.com".into()];
-        assert!(bypasses_proxy("pypi.ci.artifacts.walmart.com", &no_proxy));
-        assert!(bypasses_proxy("walmart.com", &no_proxy));
-        // Substring match must NOT count — "evilwalmart.com" is a
-        // different domain from "walmart.com" and routing it through
+        let no_proxy = vec!["corp.example.com".into()];
+        assert!(bypasses_proxy("pypi.corp.example.com", &no_proxy));
+        assert!(bypasses_proxy("corp.example.com", &no_proxy));
+        // Substring match must NOT count — "evilcorp.example.com" is a
+        // different host from "corp.example.com" and routing it through
         // bypass would be a security hole (someone registers it,
         // suddenly traffic skips the corp proxy).
-        assert!(!bypasses_proxy("evilwalmart.com", &no_proxy));
+        assert!(!bypasses_proxy("evilcorp.example.com", &no_proxy));
     }
 
     #[test]
