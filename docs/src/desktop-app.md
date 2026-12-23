@@ -2,22 +2,14 @@
 
 <img src="./assets/koda-logo.png" alt="The app's icon: a bear's paw print" width="96">
 
-Koda's desktop app is a window onto the same [background server](background-server.md)
-as the TUI. A session is in both at once: start it in the app, go on in the
-terminal with `koda resume`, or the other way round. The app follows Claude
-Code's desktop app in what you see and do, and Codex in how it talks to the
-server.
+Koda's desktop app shows the same sessions as the TUI, in a window: both work on
+one [background server](./background-server.md). Start a session in the app and
+go on with `koda resume` in a terminal, or the other way round. It runs on Apple
+Silicon Macs.
 
-It runs on Apple Silicon Macs.
-
-| Page | What it covers |
-|---|---|
-| This page | Installing and opening the app, updates, and what it doesn't do yet |
-| [Your first session](./desktop-quickstart.md) | A walk through one task, from opening the app to reviewing the changes |
-| [Sessions and the window](./desktop-sessions.md) | The session list, starting a session, the top bar, split view and archive |
-| [Working in a session](./desktop-conversation.md) | The conversation, the prompt box, the model and mode, approvals, and the two panels |
-| [Reviewing changes](./desktop-changes.md) | The Changes pane and commenting on lines |
-| [Settings and shortcuts](./desktop-settings.md) | Theme, notifications and every keyboard shortcut |
+This page covers installing, sessions and settings. [Working in the
+app](./desktop-conversation.md) covers the conversation, the panes and reviewing
+changes.
 
 ## Install and open it
 
@@ -26,62 +18,103 @@ brew install koda
 koda app
 ```
 
-There's nothing to download or drag into Applications. `koda app` puts the
-app in `~/Applications/Koda.app` (your own Applications folder, not the
-system's `/Applications`) the first time, says so, and opens it. After that
-you can open it from Launchpad, Spotlight or the Dock like any app.
+The first time, `koda app` puts Koda.app in `~/Applications`, your own
+Applications folder, and opens it. After that, open it like any app.
 
-After each `brew upgrade koda`, the open app offers to restart into the new
-version, and `koda app` installs it too, so the app and `koda` are always one
-version ([Updates and the server](#updates-and-the-server)).
+The app uses the provider, model and keys that `koda` has. If you haven't set up
+any, save a key under **Settings > API keys** and pick a model under the prompt
+box. A local server's address is set in [`config.toml`](./providers.md) or with
+`koda`.
 
-The app is signed ad hoc, not with an Apple Developer ID. macOS opens it
-because `koda app` installs it; a copy downloaded with a browser would be
-quarantined and refused.
+## Your first session
 
-The app carries its own `koda`, and uses it to start the background server
-when none is running, just as `koda` does. It reads your login shell's `PATH`,
-so the commands Koda runs find the same tools as in your terminal. It never
-reads your API keys or config: keys are set in Settings' **API keys** (or
-`koda`'s `/key`), and providers with `koda` (`/provider`).
+1. On **New session**, pick the folder Koda works in, under the prompt box.
+2. Leave the mode at **Auto**, or pick **Plan** to see a plan first ([Trust
+   modes](./approval.md)).
+3. Type what you want and press Enter.
+4. When a card says **Needs your input**, answer it.
+5. Press ⇧⌘D to see what changed.
+
+Closing the app stops nothing: the turn goes on in the background server.
+
+## Sessions
+
+The list on the left has every folder's sessions, the most recently active first.
+A spinner marks one that is working, and *needs you* one that waits for an answer.
+A session's **…** menu opens it in split view, renames, forks, archives or deletes
+it.
+
+- **Search** looks at names as you type, and from the second character at what was
+  said, too ([how it matches](./sessions.md)).
+- **Worktree,** beside the folder of a new session in a git repository, gives the
+  session a checkout of its own ([Sessions](./sessions.md#a-session-in-its-own-worktree)).
+- **Split view:** up to four sessions side by side. Option-click one in the list, or
+  drag it onto the window.
+- **Archive** puts a session away without deleting it, and stops a turn that is
+  running. **Archived**, under Search, has it; **Unarchive** brings it back. If the
+  session has a worktree of its own with work that would be lost, the app asks
+  first.
+
+## Settings
+
+⌘, opens them:
+
+| Section | What it sets |
+|---|---|
+| Appearance | The theme and the transcript's width |
+| Conversation | The view a conversation opens in, and [suggested prompts](./desktop-conversation.md#a-suggested-prompt) |
+| Notes | Your [notes vault](./approval.md#the-notes-vault) |
+| Network | The hosts that commands may or may not reach for good; **Remove** makes Koda ask about one again |
+| API keys | A key for each provider, and Brave Search for `WebSearch`. A saved key is never shown again |
+| Browser | What the [Browser](./desktop-conversation.md#the-panes) keeps, and importing cookies |
+| Desktop app | Notifications, keeping the computer awake, and the versions |
+| Keyboard shortcuts | The list below |
+
+A model or effort you pick under the prompt box becomes the default for new
+sessions, in the TUI too. The rest of Koda's settings are in
+[`config.toml`](./configuration.md).
+
+### Keyboard shortcuts
+
+| Keys | What they do |
+|---|---|
+| ⌘/ | Show keyboard shortcuts |
+| ⌘N | New session |
+| ⌘, | Settings |
+| ⌘B | Hide or show the sidebar |
+| ⌘[ ⌘] | Back and Forward |
+| Enter | Send, or add to the running turn |
+| Shift Enter | A new line in the prompt |
+| Esc | Stop the turn; close a menu |
+| ⌘⇧I | The model menu |
+| ⌘⇧M | The mode menu |
+| Ctrl O | Cycle Normal, Thinking, Verbose |
+| Ctrl T | Hide or show the plan |
+| ⌘. | Hide or show the side panel |
+| ⌘⇧D | Open Changes in the side panel |
+| ⇧⌘B | Open the Browser |
+| ⇧⌘F | Open Files |
+| ⌘J | Open the Terminal |
+| ⌘; | Open a side chat |
+| ⌘F | Find in the conversation; in a side pane (Changes, Terminal), find there |
+| ⇧⌘Y | Show or hide the Changes pane's file list |
+| ⌥ click | Open a session in split view |
+| ⌘⌃W | Take the session out of split view |
+| ⌘↵ | Send review comments; submit an answer |
 
 ## Updates and the server
 
-The app and the server must be one version. After `brew upgrade koda`, the
-app that is open says so: a banner reads "Koda 0.8.5 is installed; this
-window is 0.8.4", with **Restart now** and **Later**. You can go on working
-in the meantime; Later puts the banner away until a newer Koda still is
-installed. The app looks when it starts, when its window comes to the front
-(at most every ten seconds) and every hour, by asking the `koda` on your shell's
-`PATH` for its version.
+The app and the server are always one version. After `brew upgrade koda`, an open
+app says that a newer Koda is installed, with **Restart now** and **Later**. If
+sessions are working, it asks whether to wait for them or stop them.
 
-**Restart now** quits the app and runs `koda app`, which puts the new app in
-`~/Applications` and opens it. The new app then replaces the older server:
+If the server goes away, the app reconnects and starts a new one if none answers.
+Your sessions open again where they were. A shell in the Terminal ends with the
+connection.
 
-- With no turn running, at once. Other windows open on the old server, the
-  TUI's included, say Koda was updated and ask to be started again.
-- With turns running, it asks whether to wait for them or stop them, and
-  says in how many sessions they run.
+The app reads your login shell's `PATH`, so commands find the same tools as in your
+terminal. Of your shell's variables it reads nothing else, so save API keys in
+Settings.
 
-Running `koda app` yourself does the same, except for quitting: the open app
-comes to the front with its banner, and Restart now opens the new one. If a
-newer `koda` replaces the server first (you started the TUI, say), the app
-can't go on with it: it says Koda was updated, and offers Restart now.
-
-What the server says that belongs to no session shows in a banner over
-the sessions until you dismiss it: a problem in `config.toml` (an unknown
-key, say, with the file and line), a Claude model this Koda doesn't support
-yet, and how an MCP sign-in ended. A dismissed one doesn't come back while
-the app runs.
-
-If the server goes away, the app reconnects on its own and starts a new
-server if none answers. Once it is back, each open session joins again, as
-Codex's TUI does: the conversation catches up, and an approval or question
-still waiting shows again. A Terminal shell ends with the connection (Restart
-starts another), and Files reads the folder again. Closing the app stops nothing: a running turn goes
-on in the server, and you can open it again in the app or the TUI. See
-[The background server](background-server.md) for the whole picture.
-
-## What it doesn't do yet
-
-- Run on Intel Macs, Linux or Windows.
+The app is signed ad hoc, without an Apple Developer ID. macOS opens it because
+`koda app` installs it; a copy downloaded with a browser would be refused.
