@@ -13,7 +13,7 @@ provider say what the call used.
 window down by category: messages, Koda's tools, MCP tools, the system
 prompt, skills, memory files and MCP server instructions, with the
 autocompact buffer (the 15% Koda keeps free by compacting at 85%) and the
-free space. See [`/context`](./commands.md#context-all). Clients read it
+free space. See [`/context`](./commands.md#the-model-and-its-context). Clients read it
 with `session/context/read`.
 
 ## Auto-compact

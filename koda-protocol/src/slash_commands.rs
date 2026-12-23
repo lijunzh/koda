@@ -92,4 +92,27 @@ mod tests {
             );
         }
     }
+
+    /// The manual's page on commands has every command and other name of
+    /// one, and none that isn't here.
+    #[test]
+    fn the_manual_lists_every_command() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/commands.md");
+        // A published crate has no manual beside it.
+        let Ok(page) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let on_page: std::collections::BTreeSet<&str> = page
+            .split('`')
+            .filter_map(|code| code.strip_prefix('/')?.split(' ').next())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let known: std::collections::BTreeSet<&str> = slash_commands()
+            .iter()
+            .flat_map(|c| {
+                std::iter::once(c.name.as_str()).chain(c.aliases.iter().map(String::as_str))
+            })
+            .collect();
+        assert_eq!(on_page, known, "docs/src/commands.md and the command table");
+    }
 }
