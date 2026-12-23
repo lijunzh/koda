@@ -223,6 +223,28 @@ pub(crate) fn handled_by_dispatch(name: &str) -> bool {
     )
 }
 
+/// Whether a request offered the tool `name`.
+pub(crate) fn is_offered(name: &str, offered: &[crate::providers::ToolDefinition]) -> bool {
+    offered.iter().any(|tool| tool.name == name)
+}
+
+/// What the model reads for a call to a tool its request didn't offer, which
+/// isn't run; `None` for a call that may go on. An agent's `allowed_tools` and
+/// `disallowed_tools` decide what is offered, and a model can call a tool it
+/// was never shown, so this is where they hold. Both peers refuse such a call:
+/// Codex runs a call against the tools of its own request ("unsupported call"
+/// for any other), Claude Code answers "No such tool available".
+pub(crate) fn refuse_unoffered(
+    name: &str,
+    offered: &[crate::providers::ToolDefinition],
+    tools: &tools::ToolRegistry,
+) -> Option<String> {
+    // Refused in every sub-agent where they are handled, with what to do
+    // instead ([`SUB_AGENT_CANT_DELEGATE`], [`SUB_AGENT_CANT_ASK`]).
+    let refused_later = handled_by_dispatch(name) && tools.asking_agent().is_some();
+    (!is_offered(name, offered) && !refused_later).then(|| tools.not_offered_message(name))
+}
+
 /// Whether an `InvokeAgent` or `SpawnAgent` call asks to run in the
 /// background. Anything but a JSON `true` (or `"true"`) runs it blocking.
 fn runs_in_background(arguments: &str) -> bool {
@@ -1363,6 +1385,45 @@ mod tests {
             arguments: "{}".to_string(),
             thought_signature: None,
         }
+    }
+
+    /// A tool the request offered goes on; any other is refused, saying so
+    /// for a tool that exists and as an unknown name for one that doesn't. A
+    /// sub-agent's `InvokeAgent` and the like go on, to be refused with what
+    /// to do instead.
+    #[test]
+    fn a_tool_that_was_not_offered_is_refused() {
+        let tools = tools::ToolRegistry::new("/test/project".into(), 100_000);
+        tools.set_shell_search(true);
+        let offered = tools.get_definitions(&["Read".to_string()], &[]);
+        let refused = |name: &str| refuse_unoffered(name, &offered, &tools);
+        let none_here = "is not among the tools available here";
+        let cases = [
+            ("Write", none_here),
+            ("docs__lookup", none_here),
+            ("ReadMcpResource", none_here),
+            ("InvokeAgent", none_here),
+            ("AskUser", none_here),
+            // Replaced by search through the shell.
+            ("Grep", "Unknown tool: Grep"),
+            ("Frobnicate", "Unknown tool: Frobnicate"),
+        ];
+        assert_eq!(refused("Read"), None);
+        for (name, why) in cases {
+            let told = refused(name).unwrap_or_else(|| panic!("{name} went on"));
+            assert!(told.contains(why), "{name}: {told}");
+        }
+
+        tools.set_asking_agent(crate::approval_flow::AskingAgent {
+            name: "reader".into(),
+            id: None,
+            session_id: None,
+            waiting: None,
+        });
+        for name in ["InvokeAgent", "SpawnAgent", "SendMessage", "AskUser"] {
+            assert_eq!(refused(name), None, "{name}");
+        }
+        assert!(refused("Write").is_some());
     }
 
     #[test]

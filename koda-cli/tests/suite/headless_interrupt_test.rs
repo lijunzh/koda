@@ -164,6 +164,8 @@ impl Project {
             json!({
                 "name": "isolated",
                 "system_prompt": "You are a worker.",
+                // With no `trust`, an agent isn't given `Write`.
+                "trust": "auto",
                 "isolation": "worktree",
             })
             .to_string(),

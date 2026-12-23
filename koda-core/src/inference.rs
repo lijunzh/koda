@@ -954,12 +954,15 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 ///
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
 /// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
-/// call let through now runs in, read again for each call.
+/// call let through now runs in, read again for each call. `offered` is the
+/// request's tools: a call to any other waits for [`run_tools`] to refuse it.
+#[allow(clippy::too_many_arguments)]
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
     tools: &ToolRegistry,
+    offered: &[ToolDefinition],
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
@@ -989,7 +992,7 @@ async fn collect_stream(
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
                 collector
-                    .on_tool_call_ready(sink, tools, &mode, project_root, tc)
+                    .on_tool_call_ready(sink, tools, offered, &mode, project_root, tc)
                     .await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
@@ -1130,12 +1133,13 @@ impl StreamCollector {
     }
 
     /// A single tool call finished streaming (Anthropic content_block_stop).
-    /// If it's read-only and auto-approved, execute it now while
+    /// If it's offered, read-only and auto-approved, execute it now while
     /// subsequent tool calls are still being streamed.
     async fn on_tool_call_ready(
         &mut self,
         sink: &dyn EngineSink,
         tools: &ToolRegistry,
+        offered: &[ToolDefinition],
         mode: &impl Fn() -> TrustMode,
         project_root: &Path,
         tc: ToolCall,
@@ -1156,6 +1160,7 @@ impl StreamCollector {
         // for the normal dispatch.
         if is_read_only
             && is_auto_approved
+            && crate::tool_dispatch::is_offered(&tc.function_name, offered)
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
         {
             // Execute eagerly — read-only tools are fast (10–50ms),
@@ -2347,6 +2352,7 @@ async fn read_reply(
         sink,
         cancel,
         tools,
+        &request.tool_defs,
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
@@ -3065,8 +3071,9 @@ async fn compact_after_turn(
 }
 
 /// The reply's tool calls run: those run while it streamed are recorded,
-/// those the skill scope blocks are refused, the rest run in parallel or in
-/// order; then the skill scope and the loop guard are updated.
+/// those to a tool that wasn't offered or that the skill scope blocks are
+/// refused, the rest run in parallel or in order; then the skill scope and the
+/// loop guard are updated.
 async fn run_tools(
     env: &LoopEnv<'_>,
     st: &mut LoopState,
@@ -3079,6 +3086,7 @@ async fn run_tools(
     let LoopEnv {
         project_root,
         tools,
+        tool_defs,
         sink,
         ..
     } = *env;
@@ -3105,10 +3113,10 @@ async fn run_tools(
         .cloned()
         .collect();
 
-    // Skill scope enforcement: reject tool calls blocked by the active scope.
-    // Blocked tools get an error result recorded without execution.
+    // Refuse calls to tools the request didn't offer, and calls blocked by the
+    // active skill scope. Each gets an error result recorded without execution.
     let remaining_tools =
-        refuse_blocked_tools(sink, turn_ctx, &st.skill_scope, remaining_tools).await?;
+        refuse_blocked_tools(turn_ctx, tool_defs, &st.skill_scope, remaining_tools).await?;
 
     // Execute remaining tool calls — parallelize when possible.
     if remaining_tools.len() > 1
@@ -3183,46 +3191,43 @@ async fn record_eager_results(
     Ok(eager_ids)
 }
 
-/// The calls the active skill scope allows; the others get an error result
-/// recorded without running.
+/// The calls that may go on; one to a tool the request didn't offer, or that
+/// the active skill scope blocks, gets an error result recorded without
+/// running.
 async fn refuse_blocked_tools(
-    sink: &dyn EngineSink,
     turn_ctx: &crate::turn_context::TurnContext<'_>,
+    offered: &[ToolDefinition],
     skill_scope: &SkillToolScope,
     remaining_tools: Vec<ToolCall>,
 ) -> Result<Vec<ToolCall>> {
-    let remaining_tools = if skill_scope.is_active() {
-        let mut allowed = Vec::with_capacity(remaining_tools.len());
-        for tc in remaining_tools {
-            if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
-                let parsed_args: serde_json::Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_default();
-                sink.emit(EngineEvent::ToolCallStart {
-                    id: tc.id.clone(),
-                    name: tc.function_name.clone(),
-                    args: parsed_args,
-                    is_sub_agent: false,
-                    preview: None,
-                });
-                crate::tool_dispatch::record_tool_result(
-                    &tc,
-                    &err_msg,
-                    false,
-                    None,
-                    &[],
-                    crate::tool_dispatch::Ran::default(),
-                    turn_ctx,
-                )
-                .await?;
-            } else {
-                allowed.push(tc);
-            }
-        }
-        allowed
-    } else {
-        remaining_tools
-    };
-    Ok(remaining_tools)
+    let mut allowed = Vec::with_capacity(remaining_tools.len());
+    for tc in remaining_tools {
+        let name = &tc.function_name;
+        let refusal = crate::tool_dispatch::refuse_unoffered(name, offered, turn_ctx.tools)
+            .or_else(|| skill_scope.check_tool_call(name));
+        let Some(err_msg) = refusal else {
+            allowed.push(tc);
+            continue;
+        };
+        turn_ctx.sink.emit(EngineEvent::ToolCallStart {
+            id: tc.id.clone(),
+            name: tc.function_name.clone(),
+            args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
+            is_sub_agent: false,
+            preview: None,
+        });
+        crate::tool_dispatch::record_tool_result(
+            &tc,
+            &err_msg,
+            false,
+            None,
+            &[],
+            crate::tool_dispatch::Ran::default(),
+            turn_ctx,
+        )
+        .await?;
+    }
+    Ok(allowed)
 }
 
 // Update skill scope: if any ActivateSkill call was made, check whether
@@ -3453,6 +3458,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3585,6 +3591,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3626,6 +3633,7 @@ mod tests {
                 &sink,
                 &cancel,
                 &tools,
+                &tools.get_definitions(&[], &[]),
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
@@ -3633,6 +3641,45 @@ mod tests {
             .await;
             assert_eq!(result.tool_calls.len(), 1, "{name} is recorded");
             assert!(result.eager_results.is_empty(), "{name} ran early");
+        }
+    }
+
+    /// A call to a tool the request didn't offer never runs early: it is left
+    /// for [`run_tools`] to refuse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collect_stream_leaves_a_tool_that_was_not_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("hello.txt"), "file content").unwrap();
+        let tools = test_tools(tmp.path());
+        for (allowed, runs) in [("Read", true), ("Glob", false)] {
+            let tc = ToolCall {
+                id: "tc_read".into(),
+                function_name: "Read".into(),
+                arguments: r#"{"file_path":"hello.txt"}"#.into(),
+                thought_signature: None,
+            };
+            let (tx, mut rx) = mpsc::channel(32);
+            tx.send(StreamChunk::ToolCallReady(tc)).await.unwrap();
+            tx.send(StreamChunk::Done(TokenUsage::default()))
+                .await
+                .unwrap();
+            let result = collect_stream(
+                &mut rx,
+                &TestSink::new(),
+                &CancellationToken::new(),
+                &tools,
+                &tools.get_definitions(&[allowed.to_string()], &[]),
+                || TrustMode::Auto,
+                tmp.path(),
+                true,
+            )
+            .await;
+            assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
+            assert_eq!(
+                result.eager_results.len(),
+                usize::from(runs),
+                "offered {allowed}"
+            );
         }
     }
 
@@ -3714,6 +3761,7 @@ mod tests {
             sink.as_ref(),
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,

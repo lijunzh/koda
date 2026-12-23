@@ -39,6 +39,10 @@ needs its own provider goes in your own folder.
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
 | ~~`write_access`~~ | | **Deprecated** — use `trust` instead. Pre-existing JSONs still work; a warning is logged at load. See [Migration from `write_access`](#migration-from-write_access). |
 
+`allowed_tools` and `disallowed_tools` decide which tools the agent's model
+is offered, and they hold if it calls another one anyway: the call is refused
+with a result that says the tool isn't available, as in Codex and Claude Code.
+
 ## Three example shapes
 
 The `trust` field is the primary mechanism. Most custom agents fall
@@ -58,9 +62,10 @@ For agents that should only investigate, never modify state:
 ```
 
 `trust: "plan"` makes the kernel sandbox enforce read-only at the
-syscall level — strictly stronger than soft-denying `Write`/`Edit`
-in `disallowed_tools`. (Soft-denying still works as a behavioral floor
-for tools the matrix can't gate, like `InvokeAgent` or `AskUser`.)
+syscall level — strictly stronger than denying `Write`/`Edit` in
+`disallowed_tools`, which leaves `Bash` able to write. (`disallowed_tools`
+is still the way to keep an agent from tools the mode doesn't gate, like
+`WebFetch`.)
 
 ### Write-capable worker (Auto trust)
 
