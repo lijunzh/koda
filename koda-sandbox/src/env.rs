@@ -63,6 +63,7 @@
 //! inline (`CARGO_HOME=/path cargo build`) or by adding their own
 //! allowlist entries in a future config knob (#1229, follow-up).
 
+use std::ffi::OsString;
 use std::process::Command as StdCommand;
 use tokio::process::Command;
 
@@ -242,10 +243,11 @@ pub fn scrub_std(cmd: &mut StdCommand, raw_command: &str) {
 
 /// Inner: walk the allowlist and invoke `set(name, value)` for every
 /// var present in the parent env. Shared by both [`scrub`] variants
-/// to keep the allowlist application logic DRY.
-fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, String)) {
+/// to keep the allowlist application logic DRY. A value needn't be UTF-8:
+/// one folder in `PATH` with another name would otherwise lose all of it.
+fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, OsString)) {
     for name in SAFE_BASE_VARS {
-        if let Ok(value) = std::env::var(name) {
+        if let Some(value) = std::env::var_os(name) {
             set(name, value);
         }
     }
@@ -253,10 +255,10 @@ fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, String)) {
 }
 
 /// The per-tool part of [`apply_allowlist`].
-fn apply_tool_extras(raw_command: &str, mut set: impl FnMut(&str, String)) {
+fn apply_tool_extras(raw_command: &str, mut set: impl FnMut(&str, OsString)) {
     let argv0 = parse_argv0(raw_command);
     for name in tool_extras_for(argv0) {
-        if let Ok(value) = std::env::var(name) {
+        if let Some(value) = std::env::var_os(name) {
             set(name, value);
         }
     }

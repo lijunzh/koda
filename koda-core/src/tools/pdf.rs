@@ -317,10 +317,9 @@ fn write_copy(dir: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
 /// stderr. A tool that isn't on `PATH` says how to install poppler, as
 /// Claude Code's "pdftoppm is not installed" does.
 ///
-/// It reads a file Koda didn't write, and a flaw in it could hand that file
-/// control of the program. So it gets the short environment the model's
-/// commands get, without the API keys exported to Koda. Codex has no PDF
-/// tools whose environment this could follow.
+/// It parses a file Koda didn't write, so it isn't handed the API keys
+/// exported to Koda, only the variables on the list for the model's
+/// commands. It still runs outside the sandbox, as the user.
 async fn run(tool: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
     let mut cmd = tokio::process::Command::new(tool);
     cmd.args(args)
@@ -447,20 +446,22 @@ pub(crate) mod tests {
         assert_eq!(String::from_utf8_lossy(&out).trim(), "closed");
     }
 
-    /// A tool is found on Koda's `PATH` and gets its home, but no key that
-    /// was exported to Koda. One that isn't installed still says so.
+    /// A tool is found on Koda's `PATH`, a folder in it whose name isn't
+    /// UTF-8 included, and gets its home, but no key that was exported to
+    /// Koda. One that isn't installed still says so.
     ///
     /// The key must be in the environment of the process that starts the
     /// tool, and a test may not change its own, so this runs
-    /// [`environment_case`] in a process that has it. Only what is set here
-    /// is written down, since the rest is the machine's own.
+    /// [`environment_case`] in a process that has it.
     #[cfg(unix)]
     #[test]
     fn a_tool_gets_no_exported_key() {
+        use std::os::unix::ffi::OsStrExt as _;
         let dir = tempfile::tempdir().unwrap();
         let seen = dir.path().join("seen");
         std::os::unix::fs::symlink("/bin/sh", dir.path().join("case-tool")).unwrap();
-        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let mut path = dir.path().as_os_str().to_owned();
+        path.push(std::ffi::OsStr::from_bytes(b":/caf\xe9"));
         let case = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tools::pdf::tests::environment_case"])
             .args(["--ignored", "--nocapture"])
@@ -472,25 +473,27 @@ pub(crate) mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&case.stderr);
         assert!(case.status.success(), "{said}");
-        let seen = std::fs::read_to_string(&seen).expect("the tool ran");
-        let mut seen: Vec<&str> = seen.lines().collect();
-        seen.sort_unstable();
-        assert_eq!(
-            seen,
-            [
-                format!("HOME={}", dir.path().display()),
-                format!("PATH={path}")
-            ]
-        );
+        let seen = std::fs::read(&seen).expect("the tool ran");
+        // By the byte: a name made UTF-8 on the way is another folder's.
+        let expected = [
+            b"home ",
+            dir.path().as_os_str().as_bytes(),
+            b"\npath ",
+            path.as_bytes(),
+            b"\nkey none\n",
+        ]
+        .concat();
+        assert!(seen == expected, "{}", String::from_utf8_lossy(&seen));
     }
 
-    /// Run by the test above: a tool that shows the test's variables, as it
-    /// has them, which go to the file `CASE_SEEN` names.
+    /// Run by the test above: a tool that shows the variables set there, and
+    /// no others, since the rest are the machine's own. What it shows goes to
+    /// the file `CASE_SEEN` names.
     #[cfg(unix)]
     #[tokio::test]
     #[ignore = "run by another test"]
     async fn environment_case() {
-        let show = "env | grep -E '^(CASE_|(HOME|PATH)=)'";
+        let show = r#"printf '%s\n' "home $HOME" "path $PATH" "key ${CASE_API_KEY-none}""#;
         let out = run("case-tool", &["-c".as_ref(), show.as_ref()])
             .await
             .unwrap();
