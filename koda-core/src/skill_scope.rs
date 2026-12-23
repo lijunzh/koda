@@ -29,12 +29,12 @@
 //! those tools are gone, and refusing `Bash` too left such a skill no way to
 //! search. An agent with such a list has the tools back, which a skill can't:
 //! the tool list doesn't change for one. So `Bash` is let through, in Plan's
-//! read-only sandbox ([`SkillToolScope::runs_read_only`]): the skill searches,
-//! and can't change the project or reach the network through a shell it
-//! didn't ask for. What Plan refuses is refused, and so is a `kill` of a
-//! background process Koda started. The rest isn't limited to searches, because the
-//! sandbox and not the command's text decides what it can change; temporary
-//! files can be written, as in Plan.
+//! read-only sandbox ([`runs_read_only`](crate::skill_scope::SkillToolScope::runs_read_only)):
+//! the skill searches, and can't change the project or reach the network
+//! through a shell it didn't ask for. What Plan refuses is refused, and so is
+//! a `kill` of a background process Koda started. The rest isn't limited to
+//! searches, because the sandbox and not the command's text decides what it
+//! can change; temporary files can be written, as in Plan.
 //!
 //! ## Meta-tools
 //!
