@@ -99,9 +99,11 @@ You are <role>. <One-sentence statement of the goal>.
   with "Use when…" and include 1-2 example trigger phrases. **This drives
   auto-activation accuracy.**
 - `tags` — searchable tags; helps users find the skill via `/skills`
-- `allowed_tools` — when the model activates the skill, only these tools
-  (plus `ActivateSkill`, `InvokeAgent`, `AskUser` and the like) are sent
-  to it. Empty = all tools. List only what the skill needs.
+- `allowed_tools` — when the model activates the skill, calls to any other
+  tool are refused (`ActivateSkill`, `InvokeAgent`, `AskUser` and the like
+  always work). Empty = all tools. List only what the skill needs. `Grep`,
+  `Glob` or `List` without `Bash` lets it search and read through `Bash` in
+  a read-only sandbox; list `Bash` only if it runs commands.
 
 **Optional:**
 

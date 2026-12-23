@@ -207,16 +207,28 @@ use std::time::Duration;
 /// once. `config` is written to config.toml first. Returns the chat
 /// request bodies.
 async fn bash_turn(project: &Path, command: &str, config: &str) -> Vec<String> {
+    tool_turn(project, "Bash", json!({"command": command}), config, &[]).await
+}
+
+/// One headless turn in `project` whose model calls `tool` with `args` once,
+/// as [`bash_turn`], started with `koda_args` too.
+async fn tool_turn(
+    project: &Path,
+    tool: &'static str,
+    args: Value,
+    config: &str,
+    koda_args: &[&str],
+) -> Vec<String> {
     let server = FakeLlmServer::spawn().await;
     let turns = AtomicUsize::new(0);
-    let call = json!({"command": command}).to_string();
+    let call = args.to_string();
     server
         .mount_fn("POST", r".*/chat/completions$", move |_| {
             if turns.fetch_add(1, Ordering::SeqCst) == 0 {
                 sse(&[
                     json!({"choices": [{"delta": {"tool_calls": [{
                         "index": 0, "id": "call_1", "type": "function",
-                        "function": {"name": "Bash", "arguments": call},
+                        "function": {"name": tool, "arguments": call},
                     }]}}]}),
                     json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
                 ])
@@ -237,6 +249,7 @@ async fn bash_turn(project: &Path, command: &str, config: &str) -> Vec<String> {
         .args(["--base-url", &server.url()])
         .arg("--project-root")
         .arg(project)
+        .args(koda_args)
         .env("XDG_CONFIG_HOME", home.path())
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
@@ -330,4 +343,39 @@ async fn shell_search_false_brings_the_tools_back() {
         assert!(tools.iter().any(|t| t == back), "{back} missing: {tools:?}");
     }
     assert!(!is_function(&bodies[1]), "{}", bodies[1]);
+}
+
+/// `--agent` with one whose list names `Grep` and not `Bash`: the main agent
+/// has the tool, and it runs, as Claude Code's `--agent` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_given_grep_without_bash_searches_with_it() {
+    let p = project();
+    std::fs::create_dir_all(p.path().join(".koda/agents")).unwrap();
+    std::fs::write(
+        p.path().join(".koda/agents/finder.json"),
+        json!({
+            "name": "finder",
+            "system_prompt": "You find things.",
+            "trust": "plan",
+            "allowed_tools": ["Read", "Grep"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let args = json!({"pattern": "needle", "path": "src"});
+    let bodies = tool_turn(p.path(), "Grep", args, "", &["--agent", "finder"]).await;
+    let mut tools = tool_names(&bodies[0]);
+    tools.sort();
+    assert_eq!(tools, ["Grep", "Read"]);
+    let request: Value = serde_json::from_str(&bodies[1]).unwrap();
+    let result = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    assert!(
+        result["content"].as_str().unwrap().contains("lib.rs"),
+        "{result}"
+    );
 }

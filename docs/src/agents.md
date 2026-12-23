@@ -19,7 +19,7 @@ needs its own provider goes in your own folder.
   "system_prompt": "You are a test generation specialist. When asked to write tests, always use the project's existing test patterns.",
   "model": "gemini-2.5-flash",
   "trust": "auto",
-  "allowed_tools": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+  "allowed_tools": ["Read", "Write", "Edit", "Bash"]
 }
 ```
 
@@ -33,7 +33,7 @@ needs its own provider goes in your own folder.
 | `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
 | `model` | | Model alias or ID (defaults to current saved model) |
 | `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
-| `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included) |
+| `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included). An agent with `Bash` searches with `grep` and `find` through it; to let one search without `Bash`, name `Grep`, `Glob` or `List`, which it then has, as in Claude Code ([Searching through the shell](./tools.md#searching-through-the-shell)). |
 | `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
 | `max_iterations` | | Step limit: the agent stops there, and as a sub-agent its answer comes back marked partial (default: the main agent's, 200). See [Sub-agent budget](#sub-agent-budget). |
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
@@ -90,7 +90,7 @@ The default shape for agents that need to make changes:
   "name": "testgen",
   "system_prompt": "You write tests. Match the project's existing patterns.",
   "trust": "auto",
-  "allowed_tools": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+  "allowed_tools": ["Read", "Write", "Edit", "Bash"]
 }
 ```
 

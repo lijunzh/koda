@@ -493,7 +493,7 @@ pub(crate) async fn prepare(
     );
     system_prompt.push_str(&mcp_instructions);
     system_prompt.push_str(&deferred_note);
-    if sub_config.shell_search {
+    if sub_config.searches_through_shell() {
         system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
     }
     Ok(Setup::Ready(Box::new(Prepared {
@@ -963,7 +963,7 @@ async fn tool_definitions(
     // sub-agent's own invocation id — a sub-agent only sees
     // bg work *it* spawned. The earlier blanket denylist that
     // hid these tools from sub-agents has been removed.
-    tools.set_shell_search(sub_config.shell_search);
+    tools.set_shell_search(sub_config.searches_through_shell());
     let takes = sub_config.input_modalities();
     tools.set_takes_images(takes.contains(&koda_config::InputModality::Image));
     tools.set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
@@ -974,7 +974,7 @@ async fn tool_definitions(
         crate::tools::catalog::mcp_request(tools.mcp_manager().as_ref(), sub_config, &denied).await;
     let mut defs = tools.builtin_definitions(&sub_config.allowed_tools, &denied);
     defs.extend(mcp.tool_defs);
-    if sub_config.shell_search {
+    if sub_config.searches_through_shell() {
         crate::shell_search::adapt_tool_defs(&mut defs);
     }
     (

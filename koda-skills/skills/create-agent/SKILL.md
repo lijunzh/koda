@@ -137,7 +137,9 @@ keep the project read-only, and most builds would fail.
 
 **Tool scoping (pick at most one approach, in addition to `trust`):**
 
-- `allowed_tools` — allowlist; empty (default) = all tools available
+- `allowed_tools` — allowlist; empty (default) = all tools available.
+  With `Bash` the agent searches with `grep` and `find` through it; to let
+  one search without `Bash`, list `Grep`, `Glob` and `List`
 - `disallowed_tools` — denylist; behavioral floor for tools the trust
   matrix can't gate (`InvokeAgent`, `AskUser`, `TodoWrite` are
   classified as ReadOnly and need explicit denylisting if you want a

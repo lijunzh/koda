@@ -1309,3 +1309,75 @@ async fn a_sub_agent_is_not_offered_the_tools_for_other_sessions() {
         );
     }
 }
+
+/// With search through the shell on, an agent whose list names `Grep`,
+/// `Glob` or `List` and not `Bash` is given them, and they run, as Claude
+/// Code gives an agent the `Grep` and `Glob` its `tools` name: it has no
+/// shell to search with. One that names `Bash` too searches with that, and
+/// a call to `Grep` says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_without_bash_has_the_search_tools_its_list_names() {
+    let _lock = ENV_MUTEX.lock().await;
+    let cases: [(&[&str], &[&str], &str); 2] = [
+        (&["Read", "Grep", "Glob"], &["Glob", "Grep", "Read"], "a.rs"),
+        (
+            &["Read", "Grep", "Bash"],
+            &["Bash", "Read"],
+            "search file contents with `grep` through `Bash`",
+        ),
+    ];
+    for (listed, offered, answer) in cases {
+        let mut env = Env::new().await;
+        env.config.shell_search = true;
+        let server = FakeLlmServer::spawn().await;
+        env.config.base_url = server.url();
+        std::fs::write(env.root.join("a.rs"), "fn needle() {}\n").unwrap();
+        let agents_dir = env.root.join(".koda/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("finder.json"),
+            serde_json::json!({
+                "name": "finder",
+                "system_prompt": "You find things.",
+                "trust": "plan",
+                "allowed_tools": listed,
+                "model": "stub"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        server
+            .mount_script_json(
+                r#"[{"tool": "Grep", "args": {"pattern": "needle"}}, {"text": "Done."}]"#,
+            )
+            .await;
+        env.insert_user_message("delegate to finder").await;
+        let provider = MockProvider::new(vec![
+            MockResponse::tool_call(
+                "InvokeAgent",
+                serde_json::json!({"agent_name": "finder", "prompt": "find needle"}),
+            ),
+            MockResponse::Text("Found.".into()),
+        ]);
+        env.run_inference(&provider).await;
+
+        let requests = koda_test_utils::openai::chat_requests(&server).await;
+        assert_eq!(requests.len(), 2, "{listed:?}: a Grep call and a reply");
+        let mut names: Vec<&str> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, offered, "offered to an agent listing {listed:?}");
+        let result = requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .and_then(|message| message["content"].as_str())
+            .unwrap();
+        assert!(result.contains(answer), "{listed:?}: {result}");
+    }
+}

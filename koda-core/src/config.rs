@@ -99,7 +99,7 @@ pub use koda_providers::ModelSettings;
 ///   "system_prompt": "You are a test generation specialist.",
 ///   "model": "gemini-2.5-flash",
 ///   "write_access": true,
-///   "allowed_tools": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
+///   "allowed_tools": ["Read", "Write", "Edit", "Bash"],
 ///   "max_iterations": 20
 /// }
 /// ```
@@ -108,7 +108,10 @@ pub use koda_providers::ModelSettings;
 ///
 /// - **`name`** — Agent identifier (used with `InvokeAgent`)
 /// - **`system_prompt`** — Behavioral instructions for the LLM
-/// - **`allowed_tools`** — Allowlist (empty = all tools available)
+/// - **`allowed_tools`** — Allowlist (empty = all tools available). Naming
+///   `Grep`, `Glob` or `List` gives the agent those tools only without `Bash`,
+///   which it searches with otherwise
+///   ([`KodaConfig::searches_through_shell`])
 /// - **`disallowed_tools`** — Denylist (excluded even if `allowed_tools` is empty)
 /// - **`model`** — Override the default model (e.g. `"gemini-2.5-flash"` for cheap workers)
 /// - **`write_access`** — Grant Write/Edit tools (default: `false`)
@@ -267,7 +270,8 @@ pub struct KodaConfig {
     /// Whether the model searches through the shell instead of `Grep`,
     /// `Glob` and `List` (`shell_search`), as in Claude Code: on wherever
     /// the programs are ([`crate::shell_search::available`]), unless the
-    /// config file turns it off.
+    /// config file turns it off. Whether this agent does is
+    /// [`Self::searches_through_shell`].
     pub shell_search: bool,
     /// Who decides a goal is achieved (`goal_judge`): the working model, as
     /// in Codex, unless set to Claude Code's evaluator. Who does for this
@@ -540,6 +544,14 @@ impl KodaConfig {
             memories: koda_config::MemoriesConfig::default(),
             koda_home: koda_home.map(Path::to_path_buf),
         })
+    }
+
+    /// Whether this agent searches through the shell: the session's setting
+    /// (`shell_search`), unless the agent's `allowed_tools` names the tools
+    /// that replaces and not `Bash`
+    /// ([`crate::shell_search::names_tools_without_bash`]).
+    pub fn searches_through_shell(&self) -> bool {
+        self.shell_search && !crate::shell_search::names_tools_without_bash(&self.allowed_tools)
     }
 
     /// Who decides this agent's goal is achieved: as `goal_judge` says, but
