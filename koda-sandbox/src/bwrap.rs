@@ -520,15 +520,22 @@ pub fn is_available() -> bool {
 fn can_mount_proc() -> bool {
     use std::sync::OnceLock;
     static CAN_MOUNT: OnceLock<bool> = OnceLock::new();
-    *CAN_MOUNT.get_or_init(|| {
-        !std::process::Command::new("bwrap")
-            .args(["--ro-bind", "/", "/"])
-            .args(NAMESPACES)
-            .args(["--proc", "/proc", "--", "true"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .is_ok_and(|o| is_proc_mount_failure(&String::from_utf8_lossy(&o.stderr)))
-    })
+    *CAN_MOUNT.get_or_init(|| !is_proc_mount_failure(&try_proc_mount()))
+}
+
+/// What bwrap says when it runs `true` with a `/proc` of its own: nothing
+/// when that works.
+fn try_proc_mount() -> String {
+    let tried = std::process::Command::new("bwrap")
+        .args(["--ro-bind", "/", "/"])
+        .args(NAMESPACES)
+        .args(["--proc", "/proc", "--", "true"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match tried {
+        Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
+        Err(error) => error.to_string(),
+    }
 }
 
 /// Whether `stderr` is bwrap saying it couldn't mount `/proc`. Any other
@@ -779,13 +786,16 @@ mod tests {
     /// refuses a sandbox a `/proc` of its own, and bwrap then runs nothing.
     /// A command still runs there, in a PID namespace of its own.
     ///
-    /// The test runs itself again inside a sandbox with such a `/proc`.
+    /// The test runs itself again with such a `/proc`. It makes one with
+    /// `unshare` and `mount`, not bwrap: Ubuntu's AppArmor profile for bwrap
+    /// can keep what runs in a sandbox from making another.
     #[test]
     fn a_command_runs_where_proc_is_masked() {
         const INSIDE: &str = "KODA_TEST_MASKED_PROC";
-        let own = std::fs::read_link("/proc/self/ns/pid").unwrap();
         if std::env::var_os(INSIDE).is_some() {
-            assert!(!can_mount_proc(), "this /proc isn't masked");
+            let said = try_proc_mount();
+            assert!(is_proc_mount_failure(&said), "/proc isn't masked: {said:?}");
+            let own = std::fs::read_link("/proc/self/ns/pid").unwrap();
             let dir = tempfile::tempdir().unwrap();
             let script = "readlink /proc/self/ns/pid";
             let mut cmd =
@@ -801,24 +811,14 @@ mod tests {
             crate::skip_test(format_args!("bwrap not available; skipping"));
             return;
         }
-        // The machine's folders without `/dev`, `/proc` and `/sys`: another
-        // whole `/proc` anywhere in the sandbox would allow a new one, as
-        // LXC's under `/dev/.lxc` does.
-        let mut outer = std::process::Command::new("bwrap");
-        for entry in std::fs::read_dir("/").unwrap().flatten() {
-            let path = entry.path();
-            if matches!(path.to_str(), Some("/dev" | "/proc" | "/sys")) {
-                continue;
-            }
-            match std::fs::read_link(&path) {
-                Ok(target) => outer.arg("--symlink").arg(target).arg(&path),
-                Err(_) => outer.arg("--bind-try").arg(&path).arg(&path),
-            };
-        }
-        let out = outer
-            .args(["--dev", "/dev", "--unshare-user", "--unshare-pid"])
-            .args(["--proc", "/proc", "--ro-bind", "/proc/sys", "/proc/sys"])
-            .arg("--")
+        // Every `/proc` there is, since one left whole allows a new one: LXC
+        // keeps a second under `/dev/.lxc`.
+        let mask = "grep ' - proc ' /proc/self/mountinfo | cut -d' ' -f5 \
+                    | while read -r proc; do mount -t tmpfs none \"$proc/fs\" || exit; done \
+                    && exec \"$@\"";
+        let out = std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount"])
+            .args(["sh", "-c", mask, "sh"])
             .arg(std::env::current_exe().unwrap())
             .args([
                 "--exact",
