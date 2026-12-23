@@ -1,5 +1,9 @@
 //! Sandbox pool + slot lifecycle (Phases 4b + 4c of #934).
 //!
+//! **Koda doesn't use this yet:** only this crate's benches and tests do.
+//! `Write` and `Edit` keep one worker per policy
+//! (`koda_core::tools::write_sandbox`), and `Bash` uses no worker.
+//!
 //! ## What this gives you
 //!
 //! [`SandboxPool`] is a per-process LRU-free pool of pre-warmed
@@ -11,9 +15,8 @@
 //!
 //! ## Why the pool exists
 //!
-//! Every sandboxed FS / Bash invocation today spawns a fresh
-//! `koda-fs-worker`: fork + exec + binary startup + readiness
-//! handshake = ~60-250 ms wall clock on a warm laptop. Phase 4 wants
+//! Starting a `koda-fs-worker` costs fork + exec + binary startup +
+//! readiness handshake = ~60-250 ms wall clock on a warm laptop. Phase 4 wants
 //! `acquire_slot() < 15 ms p95 warm`, which means we have to amortize
 //! the spawn cost across multiple acquires of the same `(root, policy)`
 //! tuple — exactly the pattern the sub-agent dispatcher hits when it

@@ -32,9 +32,8 @@
 //! and updates status without blocking. The TUI / LLM tool layers call
 //! `reap()` before producing a snapshot so the displayed status is fresh.
 //!
-//! Entries persist past terminal status so the LLM can observe the exit
-//! code via `ListBackgroundTasks` / `WaitTask`. Manual purge is the
-//! caller's job for now (sessions are short; auto-purge can come later).
+//! Entries persist past terminal status, so the model can still be told the
+//! exit code and read the last output with `WriteStdin`.
 //!
 //! ## Design
 //!

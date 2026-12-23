@@ -16,13 +16,14 @@
 //!       → Append results to conversation
 //!       → Loop (re-inference with tool results)
 //!   → If text response:
-//!       → Done — return to REPL
+//!       → Done — the turn ends
 //! ```
 //!
 //! ## Key behaviors
 //!
 //! - **Streaming**: tokens are emitted as they arrive via `EngineSink`
-//! - **Loop guard**: detects repeated identical tool calls and prompts the user
+//! - **Loop guard**: detects repeated identical tool calls, tells the model, and
+//!   stops the turn if they go on
 //! - **Auto-compact**: triggers compaction when context usage exceeds threshold
 //! - **Sub-agents**: `InvokeAgent` calls spawn a nested inference loop
 //! - **Cancellation**: `Ctrl+C` cancels the current inference gracefully

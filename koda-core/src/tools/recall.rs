@@ -9,10 +9,6 @@
 //! details (e.g., the exact error message from an earlier test run). Rather
 //! than re-running the command, it can recall the original tool result.
 //!
-//! ## Availability
-//!
-//! Strong-tier models only — cheaper models don't benefit enough from
-//! the extra context to justify the cost.
 
 use crate::providers::ToolDefinition;
 use koda_state::db::Database;

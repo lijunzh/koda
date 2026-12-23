@@ -29,7 +29,7 @@
 //! migration is deliberately deferred to PR-4..PR-N so each cohort of
 //! tools moves over in a small reviewable diff with its own CI proof.
 //!
-//! **Status (post-PR-9):** all 18 built-in tools migrated; the four
+//! **Status (post-PR-9):** every built-in tool is migrated; the four
 //! legacy free functions called out above (`tools::classify_tool`,
 //! `tools::is_mutating_tool`, `undo::is_mutating_tool`,
 //! `undo::extract_file_path`) are deleted. Per-call classification
@@ -69,11 +69,9 @@
 //!
 //! # Why the defensive `classify()` default is `LocalMutation`
 //!
-//! New tools added without overriding `classify()` will require user
-//! approval before running. That's the safe failure mode: an
-//! accidentally-permissive default could ship a destructive tool that
-//! bypasses approval. An accidentally-restrictive default just
-//! prompts the user. We optimize for the former being impossible.
+//! A new tool that doesn't override `classify()` counts as changing something:
+//! Plan refuses it, and Auto runs it without asking, as it runs an edit. So a
+//! tool that can destroy something has to say so: `Destructive` is what asks.
 //!
 //! # On the ergonomic cost
 //!

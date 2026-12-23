@@ -1,4 +1,4 @@
-//! E2E tests: skills, compaction, and file ownership.
+//! E2E tests: skills and compaction.
 
 use koda_core::providers::ToolCall;
 use koda_core::{compact, engine::EngineEvent};

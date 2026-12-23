@@ -6,7 +6,7 @@
 //! Anthropic API has no floating alias (every id from the 4.6 generation
 //! on is a pinned snapshot), so the Claude family aliases are resolved
 //! at runtime from `GET /v1/models`: the newest `created_at` in each
-//! `line` (`haiku` / `sonnet` / `opus`) wins. That lookup happens the first
+//! `line` (`haiku`, `sonnet`, `opus`, `fable`) wins. That lookup happens the first
 //! time an alias is shown, chosen or restored at startup (a Claude alias
 //! saved by `/model`), and only when an Anthropic key is configured; its
 //! outcome is kept until a list of Anthropic's models is asked for, whose

@@ -36,12 +36,8 @@
 //!   verifier with a write-to-tmp + rename pattern (see
 //!   `koda-core::tools::file_tools::atomic_write`) so the post-write
 //!   lstat catches anything that snuck in.
-//! - **`--no-sandbox` / debug mode**: when the user explicitly opts
-//!   out of the kernel sandbox (#934 §6 Phase 2 acceptance), the
-//!   in-process verifier is still active — the user gets full kernel
-//!   access via `bash -c …` but Write/Edit/Delete tools remain gated.
-//!   This is intentional asymmetry: the sandbox bypass is for shell
-//!   tracing, not for letting the LLM scribble outside the project.
+//! - **Stop working without a sandbox**: on a machine with none, a command
+//!   can write anywhere once approved, but Write and Edit remain gated here.
 
 use crate::fs::{FsError, FsResult};
 use std::path::{Path, PathBuf};

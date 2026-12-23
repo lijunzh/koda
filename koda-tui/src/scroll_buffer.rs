@@ -2,8 +2,8 @@
 //!
 //! Stores styled `Line`s in a `VecDeque` and provides virtual scrolling
 //! with "sticky bottom" behavior. The buffer is a **render cache** — the
-//! DB is the source of truth. Lines evicted from the buffer can be
-//! re-rendered from DB on demand.
+//! host's store is the source of truth. Past its capacity the oldest lines
+//! are dropped; opening the session again draws its turns afresh.
 //!
 //! See #472 for the fullscreen migration RFC.
 

@@ -1,6 +1,6 @@
-//! Status bar widget for the inline TUI viewport.
+//! Status bar widget for the fullscreen TUI viewport.
 //!
-//! Shows: mode | model name | context usage bar | (conditional segments)
+//! Shows: mode | sandbox | model name | context left | (conditional segments)
 //!
 //! # Why no `cwd` segment?
 //!

@@ -1,10 +1,5 @@
-//! Native TUI wizard handlers — multi-step interactive flows.
-//!
-//! ## Wizards
-//!
-//! - **`/provider`** — provider selection menu (Anthropic, Gemini, etc.)
-//! - **`/trust`** — set approval mode for the session
-//! - **`/key`** — API key entry (masked input)
+//! What `/diff` and `/key` print: the summary of uncommitted changes, and the
+//! API keys that are set (masked).
 //!
 //! All output flows through the [`crate::scroll_buffer::ScrollBuffer`] render cache.
 

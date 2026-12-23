@@ -24,12 +24,12 @@
 //!
 //! ## What's not here
 //!
-//! - **No TLS interception (MITM)** — Phase 3d. Today the proxy never
-//!   sees the cleartext payload; it just blindly relays bytes.
+//! - **No TLS interception (MITM)**. The proxy never sees the cleartext
+//!   payload; it just blindly relays bytes.
 //! - **No HTTP/2 / QUIC** — out of scope. Curl / Node / Python / Go
 //!   all degrade cleanly to HTTP/1.1 CONNECT when `HTTPS_PROXY` is set.
-//! - **No SOCKS5** — Phase 3d (separate ≤200-LOC module).
-//! - **No upload/idle timeouts** — Phase 3d (resource limits).
+//! - **SOCKS5** — [`super::socks5`].
+//! - **Idle and total timeouts** — [`super::relay`].
 
 use super::Filter;
 #[cfg(test)]

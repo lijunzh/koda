@@ -1,8 +1,8 @@
 //! TUI renderer: draws a turn from the client protocol's messages as
 //! native ratatui `Line`s.
 //!
-//! All output is rendered as `ratatui::text::Line` / `Span` and written
-//! above the viewport via `insert_before()`. No ANSI strings.
+//! All output is rendered as `ratatui::text::Line` / `Span` and pushed to the
+//! scroll buffer. No ANSI strings.
 //!
 //! ## Pipeline
 //!

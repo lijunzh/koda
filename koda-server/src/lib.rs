@@ -3,16 +3,17 @@
 //! requests a client sends, as Codex's `app-server` does.
 //!
 //! [`in_process`] runs it in the caller's process, the way
-//! `koda_client::InProcessClient` (the TUI, `koda exec`) uses it;
-//! [`stdio::serve`] runs it for a client on the other end of a pipe,
-//! `koda serve --stdio`, as `codex app-server` serves stdio.
+//! `koda_client::InProcessClient` (`koda exec`, the TUI with `--no-daemon`)
+//! uses it; [`socket`] runs it as the server that the TUI and the desktop app
+//! share, `koda serve`; [`stdio::serve`] runs it for a client on the other end
+//! of a pipe, `koda serve --stdio`, as `codex app-server` serves stdio.
 //!
 //! [`events::EventProjector`] turns a session's engine events into the
 //! protocol's notifications; `koda exec --json` prints them.
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
-//! its own: a 0.7.x release may change it. The Koda crates pin each other
+//! its own: any release may change it. The Koda crates pin each other
 //! exactly, so every koda-cli builds against the crates it shipped with.
 
 #![cfg_attr(

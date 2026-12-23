@@ -22,9 +22,8 @@
 //!
 //! ## Config storage
 //!
-//! MCP server configs are stored globally in the SQLite `kv_store` table
-//! under the `mcp:` key prefix. Managed via `/mcp add`, `/mcp add-http`,
-//! `/mcp remove`, and `/mcp list` slash commands.
+//! Servers are config: `[mcp_servers.<name>]` in `~/.config/koda/config.toml`
+//! ([`config`]). `koda mcp add`, `remove` and `list` manage them.
 //!
 //! Supports both stdio (child process) and HTTP (Streamable HTTP) transports.
 //!
@@ -33,7 +32,7 @@
 //! - **Global scope (user-level)** — not per-project. Accepted trade-off.
 //! - **Tool annotations → ToolEffect** — `destructiveHint`/`readOnlyHint`
 //!   map directly to the TrustMode approval matrix.
-//! - **Resources** — not yet implemented.
+//! - **Resources** — the model lists and reads them ([`resource_tools`]).
 
 /// MCP server configuration types and database persistence.
 pub mod config;

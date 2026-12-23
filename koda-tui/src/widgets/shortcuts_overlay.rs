@@ -23,20 +23,9 @@
 //!
 //! # Layout
 //!
-//! ```text
-//!   Shortcuts                                                See /help
-//!
-//!   enter         send message      shift+tab    cycle trust mode
-//!   shift+enter   new line          ctrl+l       jump to bottom
-//!   tab           complete          ctrl+r       reverse history search
-//!   esc           clear / cancel    pgup/pgdn    scroll history
-//!   ↑/↓           history           ctrl+c       cancel / quit
-//!   /             commands          ctrl+d       quit (when empty)
-//!   @             file mention      ?            toggle this overlay
-//! ```
-//!
-//! Wide terminals get the two-column layout; narrow terminals fall back
-//! to a single column.
+//! A header that says how to close it, then the keys of `SHORTCUTS`, each with
+//! what it does. Wide terminals get the two-column layout; narrow terminals
+//! fall back to a single column.
 //!
 //! # Why the menu_area slot?
 //!

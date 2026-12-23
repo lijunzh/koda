@@ -3,11 +3,12 @@
 //!
 //! ## Transport selection
 //!
-//! - **`--socket <path>`** (production): bind a Unix domain socket at
-//!   `<path>`, write "ready\n" to stdout, accept one connection,
-//!   serve it. Used by [`koda_sandbox::worker_client::WorkerClient`].
-//! - **No arguments** (legacy / tests): run against stdin/stdout.
-//!   The `worker_binary` integration tests still use this path.
+//! - **No arguments**: run against stdin/stdout. This is how `Write` and
+//!   `Edit` use the worker, except that an installed Koda runs it itself
+//!   (`koda_sandbox::worker::FS_WORKER_ARG1`), not through this binary.
+//! - **`--socket <path>`** (the pool's benches and tests): bind a Unix domain
+//!   socket at `<path>`, write "ready\n" to stdout, accept one connection,
+//!   serve it.
 //!
 //! ## Policy injection (Phase 2f)
 //!
@@ -17,8 +18,8 @@
 //! JSON string. Both are set by
 //! [`koda_sandbox::worker_client::WorkerClient::spawn_with_policy`].
 //!
-//! If `--root` is absent the worker runs with no enforcement (legacy
-//! behavior, used by `WorkerClient::spawn()` and stdio tests).
+//! If `--root` is absent the worker enforces nothing itself: for `Write` and
+//! `Edit` it runs inside the kernel sandbox, which does.
 //!
 //! ## Accepted arguments
 //!

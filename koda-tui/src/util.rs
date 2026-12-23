@@ -1,4 +1,4 @@
-//! Shared utilities for `koda-cli`.
+//! Shared utilities for `koda-tui`.
 //!
 //! Centralises the one piece of logic that was previously duplicated:
 //! getting the current UTC time. Both callers then format the components

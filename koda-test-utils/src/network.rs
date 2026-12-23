@@ -2,7 +2,7 @@
 //!
 //! # Why this module exists
 //!
-//! Provider unit tests in `koda-core::providers::*` test serialization and
+//! Provider unit tests in `koda-providers` test serialization and
 //! parsing against static strings. They do **not** exercise the actual
 //! `reqwest::Client` round-trip: bearer-auth header injection, base-URL
 //! routing, status-code error handling, SSE chunk framing over a real TCP

@@ -1,13 +1,13 @@
 //! TUI main event loop.
 //!
 //! Thin entry point that creates a `TuiContext` and runs the event loop.
-//! All handler logic lives in `tui_context.rs` and its sub-modules.
+//! All handler logic lives in `tui_context` and its sub-modules.
 //!
 //! Supporting modules:
 //! - `tui_context` — shared state struct + handler methods
 //! - `tui_types` — enums, type aliases, constants
 //! - `tui_viewport` — viewport drawing and terminal lifecycle
-//! - `tui_history` — command history persistence
+//! - `input_history` — command history persistence
 //! - `tui_commands` — slash command dispatch
 //! - `tui_render` — streaming inference output rendering
 //! - `tui_output` — low-level terminal output helpers

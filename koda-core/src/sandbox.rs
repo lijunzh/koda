@@ -15,16 +15,12 @@
 //!
 //! ## Behavior
 //!
-//! All trust modes use the same kernel-enforced baseline today
-//! (project sandbox + credential write-protection + full deny on
-//! `~/.config/koda/db`) when a platform backend exists. When the
-//! backend is missing (e.g. `bwrap` not installed on Linux, unsupported
-//! OS), `Auto` refuses to start/resume because it auto-approves
-//! mutations and relies on the sandbox perimeter. `Safe`/`Plan` may
-//! still run with warning + human approval floors.
-//!
-//! Phase 1+ will let trust modes diverge by passing a richer
-//! [`koda_sandbox::SandboxPolicy`] through the shim.
+//! Every mode has the same kernel-enforced baseline (credential
+//! write-protection + full deny on `~/.config/koda/db`) when a platform
+//! backend exists, and its own [`koda_sandbox::SandboxPolicy`] on top: Auto's
+//! can write the project, Plan's can't. When the backend is missing (e.g.
+//! `bwrap` not installed on Linux, unsupported OS), Auto asks before every
+//! command and change, and Plan refuses commands.
 
 // `is_fully_denied` is intentionally pub(crate) but worth linking from
 // these module docs for any koda-core developer reading them.

@@ -37,12 +37,8 @@
 //!
 //! ## Migration policy
 //!
-//! - **PR-1 of #1265 item 4 (this PR)**: introduce the types only.
-//!   Zero callsite migration. Smoke-test via unit tests that construct
-//!   one and read its fields.
-//! - **PR-2**: migrate `tool_dispatch.rs` (6 functions, 6 allows).
-//! - **PR-3**: migrate `sub_agent_dispatch::execute_sub_agent`
-//!   (1 function, 1 allow).
+//! Done (#1265 item 4): `tool_dispatch.rs` and `sub_agent_dispatch.rs` both take
+//! these contexts.
 
 use std::path::Path;
 use std::sync::Arc;

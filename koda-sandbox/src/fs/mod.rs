@@ -2,21 +2,17 @@
 //! operations (Phase 2b of #934).
 //!
 //! [`FileSystem`] is the seam between the file tools (Read, Write, Edit,
-//! MultiEdit, Glob, Grep — currently in `koda-core::tools`) and the
-//! actual filesystem they operate on. Two implementations land in this
-//! crate:
+//! Glob, Grep — in `koda-core::tools`) and the actual filesystem they
+//! operate on. Two implementations are in this crate:
 //!
-//! - [`LocalFileSystem`] — direct `tokio::fs`, no policy enforcement.
-//!   Used outside the sandbox (the `--no-sandbox` debug escape hatch
-//!   per #934 §6 Phase 2 acceptance) and as the in-process baseline
-//!   that 2d's tool migration regressions get measured against.
-//! - `SandboxedFileSystem` (Phase 2c) — sends each call to a
-//!   `koda-fs-worker` over IPC; the worker enforces `SandboxPolicy`
-//!   in code on every request.
+//! - [`LocalFileSystem`] — direct `tokio::fs`, no policy enforcement. Reads
+//!   use it in Koda's process, and writes do on a machine with no sandbox.
+//! - [`SandboxedFileSystem`] — sends each call to a file-system worker over
+//!   IPC. `Write` and `Edit` go through one that runs inside the kernel
+//!   sandbox, which refuses what the policy doesn't allow.
 //!
-//! Both impls satisfy the same trait, so the migrated tools (Phase 2d)
-//! get dependency-injected with whichever one matches the current
-//! sandbox trust mode.
+//! Both impls satisfy the same trait, so the tools get whichever one the call
+//! needs.
 //!
 //! ## Why a trait at all?
 //!
@@ -27,9 +23,8 @@
 //! 2. **Testability.** Tools can be unit-tested against
 //!    [`LocalFileSystem`] backed by a `tempfile::TempDir` without
 //!    spawning a worker process.
-//! 3. **`--no-sandbox` debug mode.** When the user explicitly opts
-//!    out (single-trace debugging, mostly), we hand them
-//!    [`LocalFileSystem`] and the tools work unchanged.
+//! 3. **A machine with no sandbox.** The tools get [`LocalFileSystem`] and
+//!    work unchanged.
 //!
 //! ## Why not put this in `koda-core::tools`?
 //!

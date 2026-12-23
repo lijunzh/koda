@@ -12,24 +12,22 @@
 //!
 //! Koda ships with these built-in agents (see [`crate::config`] module):
 //!
-//! | Agent | Purpose | Write access |
+//! | Agent | Purpose | Trust |
 //! |---|---|---|
-//! | **default** | Main interactive agent with all tools | Yes |
-//! | **task** | General-purpose worker for delegated tasks | Yes |
-//! | **explore** | Read-only code search specialist | No |
-//! | **plan** | Architecture and planning specialist | No |
-//! | **verify** | Code review and verification | No |
+//! | **default** | The main agent, with all tools | the session's mode |
+//! | **task** | General-purpose worker for delegated tasks | auto |
+//! | **explore** | Read-only code search | plan |
 //!
 //! ## Custom agents
 //!
-//! Define agents as JSON files in `agents/` (project) or `~/.config/koda/agents/` (global):
+//! Define agents as JSON files in `.koda/agents/` (project) or `~/.config/koda/agents/` (global):
 //!
 //! ```json
 //! {
 //!   "name": "testgen",
 //!   "system_prompt": "You are a test generation specialist.",
 //!   "model": "gemini-2.5-flash",
-//!   "write_access": true,
+//!   "trust": "auto",
 //!   "allowed_tools": ["Read", "Write", "Edit", "Bash"]
 //! }
 //! ```

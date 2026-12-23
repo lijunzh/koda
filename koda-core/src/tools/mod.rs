@@ -15,22 +15,20 @@
 //! | **Grep** | `grep` | ReadOnly | Recursive text search (respects .gitignore) |
 //! | **Glob** | `glob_tool` | ReadOnly | Find files by glob pattern |
 //! | **WebFetch** | `web_fetch` | RemoteAction | Fetch URL content (HTML→text) |
-//! | **WebSearch** | `web_search` | RemoteAction | Web search via Brave or DuckDuckGo |
-//! | **InvokeAgent** | `agent` | LocalMutation | Delegate task to a sub-agent |
+//! | **WebSearch** | `web_search` | ReadOnly | Web search via the provider, Brave or DuckDuckGo |
+//! | **InvokeAgent** | `agent` | ReadOnly | Delegate task to a sub-agent |
 //! | **ListAgents** | `agent` | ReadOnly | List available sub-agents |
-//! | **SpawnAgent** | `spawn_agent` | LocalMutation | Codex-compatible peer-spawn (synonym for InvokeAgent) |
+//! | **SpawnAgent** | `spawn_agent` | ReadOnly | Codex-compatible peer-spawn (synonym for InvokeAgent) |
 //! | **TodoWrite** | `todo` | ReadOnly | Update session task list (no FS impact) |
 //! | **AskUser** | `ask_user` | ReadOnly | Ask the user a question |
 //! | **WrapUp** | `wrap_up` | ReadOnly | The next-step box at the end of a turn |
 //! | **ActivateSkill** | `skills` | ReadOnly | Load a skill's instructions |
 //! | **ListSkills** | `skills` | ReadOnly | List available skills |
 //!
-//! Pre-#1325 Phase 5b also exposed `ListBackgroundTasks` / `CancelTask` /
-//! `WaitTask` (the bg-task management trio), and later `SendMessage` /
-//! `WaitForMail`. All five are gone: sub-agents are synchronous (#1366).
-//! The underlying registries (`ChildAgentRegistry`, `BgRegistry`) are
-//! still used by the TUI overlay — only the LLM-facing tool wrappers
-//! went away.
+//! And, not in the table: `Monitor`, `TaskStop`, `WriteStdin`, `SendMessage`,
+//! `RecallContext`, `SearchSessions`, `ReadSession` and the goal tools. The whole
+//! list is [`crate::tools::ToolCatalog::all_builtin_tool_names`], which the
+//! manual's page on tools is tested against.
 //!
 //! ## Safety model
 //!

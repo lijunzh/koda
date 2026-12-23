@@ -15,7 +15,7 @@
 //!   ├─ database handle (SQLite)
 //!   ├─ session_id (UUID)
 //!   ├─ provider instance
-//!   ├─ trust mode (plan/safe/auto)
+//!   ├─ trust mode (plan/auto)
 //!   └─ cancellation token
 //! ```
 //!

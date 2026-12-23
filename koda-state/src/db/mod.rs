@@ -13,10 +13,10 @@
 //!
 //! - **Conversation history** — all messages, tool calls, and results
 //! - **Sessions** — session metadata, timestamps, model info
-//! - **File ownership** — which files Koda created (for auto-approve Delete)
-//! - **Progress entries** — survive compaction for persistent tracking
-//! - **KV store** — settings (last provider) and API keys (#693)
-//! - **Input history** — REPL command history (#693)
+//! - **Turn records and events** — what clients saw, for a resumed session
+//! - **Goals** — each session's goal
+//! - **KV store** — API keys, and settings of earlier versions (#693)
+//! - **Input history** — of earlier versions; the TUI keeps its own file now
 //!
 //! ## Module layout
 //!

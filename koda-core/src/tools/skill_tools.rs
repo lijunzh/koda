@@ -11,7 +11,7 @@
 //!
 //! ## ListSkills
 //!
-//! - No parameters — returns all available skills with descriptions
+//! - **`query`** (optional) — only the skills whose name, description or tags match
 //!
 //! See [`crate::skills`] for skill discovery, file format, and built-in skills.
 

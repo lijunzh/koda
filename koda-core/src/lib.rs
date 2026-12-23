@@ -9,7 +9,7 @@
 //! | Module | What it does |
 //! |---|---|
 //! | [`agent`] | Agent construction and built-in agent catalog |
-//! | [`tools`] | The built-in tools (files, shell, search, web, memory, agents) |
+//! | [`tools`] | The built-in tools (files, shell, search, web, sessions, agents) |
 //! | [`providers`] | `koda-providers`, re-exported: Anthropic, Gemini and OpenAI-compatible clients |
 //! | [`inference`] | Streaming inference loop with tool execution |
 //! | [`config`] | Configuration loading, agent discovery, settings |
@@ -41,7 +41,7 @@
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
-//! its own: a 0.7.x release may change it. The Koda crates pin each other
+//! its own: any release may change it. The Koda crates pin each other
 //! exactly, so every koda-cli builds against the crates it shipped with.
 
 // koda-core requires a Unix-like OS (macOS or Linux).

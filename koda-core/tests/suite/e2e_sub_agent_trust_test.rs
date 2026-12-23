@@ -10,7 +10,7 @@
 //!
 //! Run with:
 //!   cargo test -p koda-core \
-//!              --test e2e_sub_agent_trust_test
+//!              --test all e2e_sub_agent_trust_test
 
 use koda_core::{engine::EngineEvent, trust::TrustMode};
 use koda_test_utils::network::FakeLlmServer;

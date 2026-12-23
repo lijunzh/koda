@@ -6,7 +6,7 @@
 //! ## Parameters
 //!
 //! - **`command`** (required) — The shell command to execute
-//! - **`timeout`** (optional, default 60) — Timeout in seconds
+//! - **`timeout`** (optional, default 120, at most 600) — Timeout in seconds
 //! - **`background`** (optional, default false) — Run in background, return PID
 //!
 //! ## Background mode
@@ -28,11 +28,8 @@
 //!   stdout within a ~10,000-token budget, keeping the head and the tail with
 //!   the omitted lines marked in the middle (the full output is stored)
 //!
-//! ## Best practices (sent to the model)
-//!
-//! - Use Bash only for builds, tests, git, and commands without a dedicated tool
-//! - Never use Bash for file ops — use Read/Write/Edit/Grep/List instead
-//! - Suppress verbose output: pipe to `tail`, use `--quiet`, avoid `-v` flags
+//! What the model is told about it, searching with `grep` and `find` included, is
+//! in the tool's description below.
 
 use crate::engine::{EngineEvent, EngineSink};
 use crate::providers::ToolDefinition;

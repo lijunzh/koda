@@ -13,7 +13,7 @@
 //! | Mode | Sandbox | Asks first | Use case |
 //! |------|---------|------------|----------|
 //! | **Plan** | project read-only | nothing runs that could change it; edits refused | Planning with the user (`/plan`, Shift+Tab), read-only sub-agents, `koda exec --mode plan` |
-//! | **Auto** | project read+write | leaving the sandbox, dangerous commands, files outside the project | Coding (the default) |
+//! | **Auto** | project read+write | leaving the sandbox, dangerous commands, the notes vault | Coding (the default) |
 //!
 //! Plan runs every shell command in its read-only kernel sandbox
 //! ([`policy_for_agent`](crate::sandbox::policy_for_agent)), as Codex's
@@ -34,7 +34,7 @@
 //! | Other changes (edits, remote actions) | ❌ deny | ✅ auto |
 //! | Destructive | ❌ deny | ⚠️ confirm |
 //! | Leaving the sandbox | ❌ deny | ⚠️ confirm |
-//! | Outside project | ❌ deny | ⚠️ confirm |
+//! | Outside project | ❌ deny | ⚠️ confirm, but the file tools refuse the path first |
 //! | The notes vault (`notes_vault`) | ❌ deny | ⚠️ confirm; "this session" covers the vault |
 //!
 //! **Destructive confirms in Auto** (#1251): the sandbox can't undo an
@@ -50,10 +50,11 @@
 //! ## Always-on safety floors
 //!
 //! - **Outside-project floor** (#218): an Edit or Write outside
-//!   `project_root` asks in Auto and is refused in Plan. Temp dirs (`/tmp`,
-//!   `$TMPDIR`, `/var/folders/*/T`) and `~/.cache/koda` are exempt
-//!   (#560, #1236). A command's paths aren't checked: the kernel sandbox
-//!   decides what it can write, as in Codex.
+//!   `project_root` is refused in both modes. In Auto this module says to ask,
+//!   but the call is validated before anyone is, and `safe_resolve_path` refuses
+//!   the path. Temp dirs (`/tmp`, `$TMPDIR`, `/var/folders/*/T`) and
+//!   `~/.cache/koda` are exempt (#560, #1236). A command's paths aren't
+//!   checked: the kernel sandbox decides what it can write, as in Codex.
 //! - **The notes vault:** an Edit or Write there asks in Auto, and the tool
 //!   writes there only once approved. A "this session" answer is Codex's
 //!   `grant_root`: one key for the vault ([`crate::trust::notes_vault_key`]) covering
@@ -76,7 +77,7 @@
 //!
 //! The sandbox is the safety boundary, not the approval prompt. Auto trusts
 //! the agent for work the sandbox contains and asks for what it can't:
-//! leaving it, destructive commands, files outside the project. Plan is
+//! leaving it, destructive commands, the notes vault. Plan is
 //! enforced at the syscall level (a kernel read-only sandbox), strictly
 //! stronger than denylisting `Write`/`Edit`. Credential dirs are always
 //! blocked regardless of mode.

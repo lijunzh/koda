@@ -11,11 +11,7 @@
 //! 3. **`from_input`** — builds a [`DropdownState<SlashCommand>`] from the
 //!    current composer input. Returns `None` if no commands match.
 //! 4. **`build_menu_lines`** — renders a populated dropdown into the
-//!    `Line<'static>` strip drawn above the textarea.
-//! 5. **`next_match`** — pure cycling helper used by Tab-completion in
-//!    [`crate::completer::InputCompleter`]. Stateful filter + idx live
-//!    on the completer; this fn just answers "given filter `trimmed`,
-//!    what are the candidate completions?".
+//!    `Line<'static>` strip drawn in the menu area, under the input.
 //!
 //! ## History
 //!

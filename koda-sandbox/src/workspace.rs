@@ -1,17 +1,15 @@
 //! Workspace provisioning — separates the "where does the slot write?"
 //! decision from the "what can the slot do?" policy.
 //!
-//! Per #934 §4.6 the sandbox runtime is workspace-agnostic. Provider impls
-//! land across phases:
+//! Per #934 §4.6 the sandbox runtime is workspace-agnostic. The providers:
 //!
-//! | Impl                  | Phase | Backend                              |
-//! |-----------------------|-------|--------------------------------------|
-//! | [`CwdProvider`]       | 0     | Returns `project_root` as-is         |
-//! | [`GitWorktreeProvider`]| 2    | `git worktree add` per sub-agent     |
-//! | `OverlayfsProvider`   | 4     | Linux overlayfs inside bwrap         |
+//! | Impl                  | Backend                              |
+//! |-----------------------|--------------------------------------|
+//! | [`CwdProvider`]       | Returns `project_root` as-is         |
+//! | [`GitWorktreeProvider`]| `git worktree add` per sub-agent    |
 //!
-//! The pool selects which provider to use at slot acquisition time, based
-//! on agent persona + trust mode + git availability.
+//! The caller picks one: a sub-agent gets a worktree when its agent file asks
+//! for one (`isolation`), else the project.
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;

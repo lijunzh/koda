@@ -4,7 +4,7 @@
 //! action enum. Each match arm parses its own argument(s) and calls the
 //! appropriate handler directly.
 //!
-//! See [`crate`] module docs for the full command table.
+//! The table of commands is [`koda_client::protocol::slash_commands`].
 //!
 //! All output flows through the [`crate::scroll_buffer::ScrollBuffer`] render cache.
 

@@ -1,7 +1,8 @@
 //! Live registry of the sub-agents running inside the current turn.
 //!
-//! Sub-agents run synchronously (#1366): `InvokeAgent` blocks until the
-//! sub-agent returns and hands its answer back as the tool result. While
+//! This is for the sub-agents a turn waits for: `InvokeAgent` blocks until
+//! the sub-agent returns and hands its answer back as the tool result. One
+//! started with `run_in_background` is in [`crate::tools::bg_agents`]. While
 //! one runs, `sub_agent_dispatch` registers it here so clients can show
 //! what it is doing: the TUI's activity overlay reads
 //! [`crate::child_agent::ChildAgentRegistry::snapshot`], and every status
@@ -10,11 +11,10 @@
 //! [`crate::child_agent::ChildStatusEmitter`]. The entry is removed when
 //! the sub-agent returns ([`crate::child_agent::FgRegistrationGuard`]).
 //!
-//! The background-spawn path this registry was built for (a `tokio::spawn`
-//! per `InvokeAgent`, results drained and injected as user messages) was
-//! unreachable after #1366 and has been deleted; the `is_background` flag
-//! stays on snapshots and wire events, always `false`, so the wire format
-//! is unchanged.
+//! The background path this registry was first built for (a `tokio::spawn`
+//! per `InvokeAgent`) is gone since #1366, and background agents don't use
+//! it. The `is_background` flag stays on snapshots and wire events, always
+//! `false`, so the wire format is unchanged.
 //!
 //! ## Cancellation
 //!

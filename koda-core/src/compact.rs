@@ -5,23 +5,23 @@
 //!
 //! ## How it works
 //!
-//! 1. **Trigger**: user types `/compact`, or auto-compact fires at ~80% context usage
+//! 1. **Trigger**: user types `/compact`, or auto-compact fires at 85% context usage
 //! 2. **Summarization**: the session's model writes a summary, sent as the conversation itself with the summary instruction after it
 //! 3. **Replacement**: old messages are archived in the DB, replaced by the summary
 //! 4. **Result**: context usage drops, conversation continues with full history awareness
 //!
 //! ## Auto-compaction
 //!
-//! When context usage exceeds the threshold (configurable, default ~80%),
-//! compaction runs automatically before the next inference call. The user
-//! sees a brief "⚡ Compacting..." indicator.
+//! When context usage exceeds the threshold (85%, or the config file's
+//! `model_auto_compact_token_limit`), compaction runs automatically before
+//! the next inference call.
 //!
 //! ## What's preserved
 //!
-//! - Summary of all prior conversation and decisions
-//! - Progress tracking entries (survive compaction via DB metadata)
-//! - Memory facts (injected from `AGENTS.md`, not from conversation)
-//! - File ownership state (tracked in SQLite, not in messages)
+//! - The newest part of the conversation, as it is
+//! - The user's own messages from the older part, word for word
+//! - The model's summary of the rest
+//! - The instruction files, which open the first message again
 //!
 //! Pure logic, zero UI dependencies. Returns structured results
 //! for the caller (TUI or headless) to render however it likes.

@@ -3,7 +3,8 @@
 //!
 //! **Path policy** (see `docs/src/sandbox.md` for full rationale):
 //! - Read / List use `resolve_path_unrestricted` — any path on the filesystem.
-//! - Write / Edit use `safe_resolve_path` — restricted to project root.
+//! - Write / Edit use `safe_resolve_path` — the project root, the temporary
+//!   folders and, once approved, the notes vault.
 //!
 //! ## Tools
 //!
@@ -18,9 +19,9 @@
 //!
 //! All file paths resolve relative to the project root for relative inputs, or
 //! as-is for absolute inputs.  Read / List accept any reachable path;
-//! Write / Edit are restricted to the project root (see sandbox.md), and
-//! write through the `fs` they are given, which the registry routes into
-//! the kernel sandbox (`super::write_sandbox`).
+//! Write / Edit only the folders above, and write through the `fs` they are
+//! given, which the registry routes into the kernel sandbox
+//! (`super::write_sandbox`).
 
 use sha2::{Digest, Sha256};
 

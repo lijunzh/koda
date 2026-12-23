@@ -2,7 +2,7 @@
 //! [`koda_test_utils::network::FakeLlmServer`].
 //!
 //! These tests complement the in-module unit tests at the bottom of
-//! `koda-core/src/providers/openai_compat.rs`, which cover request
+//! `koda-providers/src/openai_compat.rs`, which cover request
 //! construction and response deserialization against static strings.
 //! The tests here exercise the *actual* `reqwest::Client` round-trip:
 //! URL routing, bearer-auth header injection, status-code error paths,

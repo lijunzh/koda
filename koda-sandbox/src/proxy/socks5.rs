@@ -27,7 +27,7 @@
 //! Identical to [`super::server`]: every `CONNECT` target host is
 //! checked against a [`super::Filter`]. Reject → `0x02 Connection not
 //! allowed by ruleset`. Allow → connect upstream, send `0x00 succeeded`,
-//! splice with [`tokio::io::copy_bidirectional`].
+//! splice with [`super::relay::relay_with_timeouts`].
 //!
 //! ## Why hand-rolled?
 //!
