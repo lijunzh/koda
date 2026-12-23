@@ -1106,7 +1106,7 @@ impl EventProjector {
         )));
     }
 
-    // A notice about a call: its sub-agent's, or a skill's scope.
+    // A notice about a call, from its sub-agent.
     fn info(&mut self, out: &mut Vec<Outgoing>, parent: Option<String>, message: String) {
         if let Some(item_id) = parent {
             let message = message.trim().to_string();

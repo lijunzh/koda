@@ -24,8 +24,8 @@ review this diff with $my-checklist
 ## Writing one
 
 Put a `SKILL.md` in a folder of its own, in `.koda/skills/` for a project or
-`~/.config/koda/skills/` for yourself. The folder may be a link to one kept elsewhere. Restart
-Koda to pick it up. A project's skill wins over yours of the same name, and yours over a
+`~/.config/koda/skills/` for yourself. The folder may be a link to one kept elsewhere. New
+sessions pick it up. A project's skill wins over yours of the same name, and yours over a
 built-in one.
 
 ```markdown
@@ -49,6 +49,7 @@ When reviewing code, always check:
 | `user_invocable` | `false`: only the model can load it |
 | `argument_hint` | What to type after its name |
 
-Any other field is ignored. That goes for `allowed-tools` too, which a skill written for
-Claude Code may have: it neither blocks a tool nor lets one run without asking. What asks
+Each field goes on one line, without quotes. `user-invocable` and `argument-hint`, with a
+hyphen, work too. Any other field is ignored, `allowed-tools` included, which a skill written
+for Claude Code may have: it neither blocks a tool nor lets one run without asking. What asks
 is up to the [trust mode](./approval.md), as without a skill.

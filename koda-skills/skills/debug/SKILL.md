@@ -14,6 +14,9 @@ if they didn't describe one, look for anything wrong in the steps below.
 Work through them, run each check, and report what you found. A check that
 passes is still worth reporting.
 
+Diagnose only: don't change a file or a setting until the user has agreed to
+the fix.
+
 Below, `<config>` is `$XDG_CONFIG_HOME/koda`, which is `~/.config/koda` unless
 that variable is set.
 

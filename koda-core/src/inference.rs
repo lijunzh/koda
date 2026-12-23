@@ -2161,11 +2161,9 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     let system_prompt_full = format!("{base_system_prompt}{git_line}");
     let system_message = ChatMessage::text("system", &system_prompt_full);
 
-    // Every step offers the turn's tools, a skill's scope or not: the tool
-    // list leads the request, so a shorter one while a skill is active
-    // would lose the prompt cache for the whole conversation, twice. Codex's
-    // skills name no tools and Claude Code's `allowed-tools` leaves its list
-    // alone. The scope is enforced where a call is dispatched (`run_tools`).
+    // Every step offers the turn's tools: the list leads the request, so one
+    // that changed during a turn would lose the prompt cache for the whole
+    // conversation.
     let tool_defs = tool_defs.to_vec();
 
     let system_hash = short_hash(&system_prompt_full);
