@@ -223,8 +223,8 @@ these fields yet; a client sets them with `config/batchWrite` at
 }
 ```
 
-`enabled_tools` is an allowlist; `disabled_tools` is a denylist. If both are
-set, `enabled_tools` wins.
+`enabled_tools` is an allowlist; `disabled_tools` is a denylist. A tool in
+both is not offered, as in Codex.
 
 ## Large tool lists
 
