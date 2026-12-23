@@ -2,9 +2,9 @@
 
 Koda exposes these tools to the model. In **Auto** trust mode, edits and
 commands inside the project sandbox run without asking; destructive
-commands, leaving the sandbox and files outside the project ask first. In
-**Plan**, edits are refused and commands run in a read-only sandbox. See
-[Trust modes](./approval.md) for the canonical matrix.
+commands and leaving the sandbox ask first. In **Plan**, edits are refused and
+commands run in a read-only sandbox. See [Trust modes](./approval.md) for the
+canonical matrix.
 
 **Search goes through the shell, as in Claude Code.** The model searches
 with `grep` and `find` in `Bash`, which run the ugrep and bfs built into

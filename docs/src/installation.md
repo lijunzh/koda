@@ -11,7 +11,7 @@ brew tap lijunzh/koda
 brew install koda
 ```
 
-**Cargo** (any Mac or Linux with Rust 1.100.0 or newer; this is the way to
+**Cargo** (any Mac or Linux with the current stable Rust; this is the way to
 install on an Intel Mac, which has no prebuilt binary):
 
 ```bash
