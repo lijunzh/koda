@@ -255,7 +255,7 @@ pub(crate) fn refuse_unoffered(
             SUB_AGENT_CANT_DELEGATE.to_string()
         }
         "AskUser" if in_sub_agent => SUB_AGENT_CANT_ASK.to_string(),
-        _ => tools.not_offered_message(name),
+        _ => tools.not_offered_message(name, offered),
     })
 }
 
@@ -1421,8 +1421,8 @@ mod tests {
             ("ReadMcpResource", none_here),
             ("InvokeAgent", none_here),
             ("AskUser", none_here),
-            // Replaced by search through the shell.
-            ("Grep", "Unknown tool: Grep"),
+            // Replaced by search through the shell, which this agent lacks.
+            ("Grep", none_here),
             ("Frobnicate", "Unknown tool: Frobnicate"),
         ];
         assert_eq!(refused("Read"), None);
@@ -1430,6 +1430,9 @@ mod tests {
             let told = refused(name).unwrap_or_else(|| panic!("{name} went on"));
             assert!(told.contains(why), "{name}: {told}");
         }
+        let with_bash = tools.get_definitions(&["Bash".to_string()], &[]);
+        let told = refuse_unoffered("Grep", &with_bash, &tools).unwrap();
+        assert!(told.contains("through `Bash` instead"), "{told}");
 
         tools.set_asking_agent(crate::approval_flow::AskingAgent {
             name: "reader".into(),

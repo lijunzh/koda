@@ -1282,7 +1282,7 @@ fn render_goal(notification: &ServerNotification) {
         ServerNotification::SessionGoalHeld(held) => notice((
             Tone::Warn,
             format!(
-                "Goal on hold: {} turns in a row called no tool, so Koda stopped.",
+                "Goal on hold: {} turns in a row ran no tool, so Koda stopped.",
                 held.turns
             ),
         )),

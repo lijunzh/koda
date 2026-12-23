@@ -2016,6 +2016,10 @@ async fn the_evaluator_judges_the_goal_of_an_agent_without_update_goal() {
     );
     let calls = chat_calls(&server).await;
     assert_eq!(calls.len(), 3, "{}", run.stdout);
+    // Told what the check wants, and not to call the tool it doesn't have.
+    let told = "You do not mark this goal complete.";
+    assert!(calls[0].contains(told), "{}", calls[0]);
+    assert!(!calls[0].contains("UpdateGoal"), "{}", calls[0]);
     let refused = "No such tool available: UpdateGoal";
     assert!(calls[1].contains(refused), "{}", calls[1]);
 }
@@ -2035,6 +2039,25 @@ async fn a_goal_that_only_answers_is_held_and_the_run_ends() {
         Some("active")
     );
     assert_eq!(chat_calls(&server).await.len(), 8);
+}
+
+/// A call that is refused ran no tool: a goal whose turns make no other is
+/// put on hold like one whose turns only answer. The model keeps calling
+/// `UpdateGoal`, which the evaluator's goals don't offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_whose_calls_are_all_refused_is_held() {
+    let not_yet = || text(r#"{"ok": false, "reason": "No.", "impossible": false}"#);
+    let done = || tool_call("done", "UpdateGoal", json!({"status": "complete"}));
+    let turn = || [done(), text("All done."), not_yet()];
+    // More turns than the hold allows, for a run that doesn't stop.
+    let script = (0..12).flat_map(|_| turn()).collect();
+    let server = stub(script, no_other_calls).await;
+    let evaluator = ["-c", "goal_judge=evaluator"];
+    let run = run_prompt(&server, "/goal Keep the docs current", &evaluator).await;
+    assert!(run.output.status.success(), "{}", run.stdout);
+    assert_eq!(run.of("turn/completed").len(), 8, "{}", run.stdout);
+    assert_eq!(run.one("session/goal/held")["params"]["turns"], 8);
+    assert_eq!(chat_calls(&server).await.len(), 8 * 3);
 }
 
 /// `max_goal_token_budget` gives a goal set without a budget the maximum,

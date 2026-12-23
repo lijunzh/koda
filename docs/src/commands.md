@@ -178,7 +178,8 @@ each tagged P0 to P3, and a verdict.
 
 A reviewer of its own does the work, without your conversation: it reads the
 diff and the code in Plan mode, so its commands can't change anything and it
-asks you nothing, and it has no web or sub-agent tools. Its steps fold under
+asks you nothing, and it has no web or sub-agent tools; the tool lists of the
+[agent](./agents.md#agent-fields) your session runs don't apply to it. Its steps fold under
 the review's banner (`Ctrl+O` shows them), then Koda lists the findings. Your
 session's history keeps them, so your next message can say "fix the P1". It
 runs on `review_model` when [`config.toml`](./configuration.md) sets one, else
@@ -225,8 +226,9 @@ A goal stops when:
 - a turn fails, three of Koda's turns in a row do nothing, or three goal
   turns in a row have only failed commands, so a stuck goal doesn't loop.
 
-**It goes on hold** after eight of Koda's goal turns in a row that call no
-tool, as Claude Code stops a goal loop that only answers: the goal stays
+**It goes on hold** after eight of Koda's goal turns in a row that run no
+tool, as Claude Code stops a goal loop that only answers. A call that is
+refused ran none, nor did a question nobody answered. The goal stays
 active, a warning says so, and Koda goes on with it after your next message or
 `/goal resume`. The hold lasts while the session is open: resumed later, the
 session goes on with the goal.

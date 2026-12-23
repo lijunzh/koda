@@ -134,7 +134,7 @@ export function goalVerdictText(verdict: GoalVerdict): string {
 
 /** What `session/goal/held` says, in the TUI's words. */
 export function goalHeldText(turns: number): string {
-  return `Goal on hold: ${turns} turns in a row called no tool. It goes on after your next message, or /goal resume.`;
+  return `Goal on hold: ${turns} turns in a row ran no tool. It goes on after your next message, or /goal resume.`;
 }
 
 /** A running command's output kept for the window, at most. */
