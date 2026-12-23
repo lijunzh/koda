@@ -15,7 +15,9 @@
 //! A command that leaves the group on purpose (`setsid`, `set -m`) isn't
 //! reached, except in a terminal: a command there leads a session of its
 //! own ([`crate::pty::attach`]), and [`kill_session`] kills every group in
-//! it. Only `setsid` leaves that.
+//! it. Only `setsid` leaves that. Under bwrap nothing gets away: its
+//! process 1 is in the group, and the kernel ends the whole PID namespace
+//! with it.
 //!
 //! ## A group outlives its leader
 //!
@@ -106,13 +108,16 @@ pub fn interrupt_group(_leader: u32) -> bool {
 /// adopts orphans has to reap it. In a container that is process 1, which
 /// often reaps nothing, Koda itself when the container runs only Koda: the
 /// signal reaches the zombie for good, and every command seemed to run on.
+/// A group is dead only when two looks in a row find nothing alive in it: one
+/// can miss a process whose parent forked it and died meanwhile, and a server
+/// taken for dead would be left running.
 #[cfg(unix)]
 pub fn group_alive(leader: u32) -> bool {
     // SAFETY: signal 0 only checks that the group exists and may be signalled.
     let signalled = unsafe { libc::killpg(leader as libc::pid_t, 0) == 0 };
     #[cfg(target_os = "linux")]
     return signalled
-        && living().is_none_or(|all| all.iter().any(|p| p.group == leader as libc::pid_t));
+        && !(only_dead_in(leader as libc::pid_t) && only_dead_in(leader as libc::pid_t));
     #[cfg(not(target_os = "linux"))]
     signalled
 }
@@ -350,44 +355,65 @@ pub fn session_alive(_leader: u32) -> bool {
 /// its group.
 #[cfg(target_os = "linux")]
 fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
-    let all = living().unwrap_or_default().into_iter();
-    all.filter(|p| p.session == leader)
+    let all = processes().into_iter();
+    all.filter(|p| p.session == leader && !p.dead)
         .map(|p| (p.pid, p.group))
         .collect()
 }
 
-/// A process that hasn't died.
+/// Whether `/proc` shows processes in `group` and every one of them has died.
 #[cfg(target_os = "linux")]
-struct Living {
+fn only_dead_in(group: libc::pid_t) -> bool {
+    let all = processes().into_iter();
+    let mut members = all.filter(|p| p.group == group).peekable();
+    members.peek().is_some() && members.all(|p| p.dead)
+}
+
+/// A process as `/proc` shows it.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+struct Process {
     pid: libc::pid_t,
     group: libc::pid_t,
     session: u32,
+    /// It died and isn't reaped yet.
+    dead: bool,
 }
 
-/// Every process that hasn't died: from `/proc`, where one that died and
-/// isn't reaped yet shows as `Z`. `None` when `/proc` can't be read.
 #[cfg(target_os = "linux")]
-fn living() -> Option<Vec<Living>> {
-    let entries = std::fs::read_dir("/proc").ok()?;
-    let all = entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid: libc::pid_t = entry.file_name().to_str()?.parse().ok()?;
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            // `pid (comm) state ppid pgrp session ...`: comm may hold spaces
-            // and parentheses, so read what follows its last `)`.
-            let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
-            let state = fields.next()?;
-            let group: libc::pid_t = fields.nth(1)?.parse().ok()?;
-            let session: u32 = fields.next()?.parse().ok()?;
-            (state != "Z" && state != "X").then_some(Living {
-                pid,
-                group,
-                session,
-            })
+impl Process {
+    /// From the text of `/proc/<pid>/stat`:
+    /// `pid (comm) state ppid pgrp session ... num_threads ...`.
+    fn parse(stat: &[u8]) -> Option<Self> {
+        // comm is any bytes, spaces and parentheses too: read what follows
+        // its last `)`.
+        let stat = String::from_utf8_lossy(stat);
+        let (before, after) = stat.rsplit_once(')')?;
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let threads: u32 = fields.get(17)?.parse().ok()?;
+        Some(Self {
+            pid: before.split_whitespace().next()?.parse().ok()?,
+            group: fields.get(2)?.parse().ok()?,
+            session: fields.get(3)?.parse().ok()?,
+            // A process whose main thread has ended is a `Z` too, and runs on
+            // in its other threads.
+            dead: matches!(fields[0], "Z" | "X") && threads <= 1,
         })
-        .collect();
-    Some(all)
+    }
+}
+
+/// Every process `/proc` lists; none when it can't be read. Not a snapshot:
+/// a process forked while this reads can be missing.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<Process> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().as_encoded_bytes()[0].is_ascii_digit())
+        .filter_map(|entry| Process::parse(&std::fs::read(entry.path().join("stat")).ok()?))
+        .collect()
 }
 
 /// The processes of the session `leader` leads that haven't died, each with
@@ -492,6 +518,56 @@ mod tests {
         assert_eq!(found, 0, "the zombie should still be there");
         assert!(!group_alive(group));
         child.wait().unwrap();
+    }
+
+    /// A shell that leaves a job and exits while the group is looked at: the
+    /// look may miss the job and find only the dead shell. The group is alive
+    /// all along. With one look instead of two, 70 rounds in 100 failed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_is_alive_while_its_leader_leaves_a_job() {
+        for round in 0..30 {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "sleep 0.01; sleep 600 & exit"])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let group = child.id();
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(30);
+            let mut alive = true;
+            while alive && std::time::Instant::now() < end {
+                alive = group_alive(group);
+            }
+            kill_group(group);
+            child.wait().unwrap();
+            assert!(alive, "taken for dead in round {round}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_read_from_its_stat() {
+        let rest = "1 7 7 0 -1 4194560 1 0 0 0 0 0 0 0 20 0";
+        for (name, state, threads, dead) in [
+            (&b"sleep"[..], "S", 1, false),
+            (b"sleep", "Z", 1, true),
+            // Its main thread ended, and another runs on.
+            (b"server", "Z", 3, false),
+            (b"a) Z 9 (b", "R", 1, false),
+            (b"\xff\xfe", "S", 1, false),
+        ] {
+            let mut stat = b"42 (".to_vec();
+            stat.extend_from_slice(name);
+            stat.extend_from_slice(format!(") {state} {rest} {threads} 0 5\n").as_bytes());
+            let read = Process {
+                pid: 42,
+                group: 7,
+                session: 7,
+                dead,
+            };
+            let text = String::from_utf8_lossy(&stat);
+            assert_eq!(Process::parse(&stat), Some(read), "{text}");
+        }
     }
 
     /// Killed while the shell is forking its jobs, the group leaves none
