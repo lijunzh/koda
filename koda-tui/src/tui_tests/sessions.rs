@@ -1878,9 +1878,11 @@ async fn vim_mode_default_starts_each_session_in_vim() {
         driver.submit_and_finish("pick a colour", "All done.").await;
 
         // The side conversation's box starts afresh; `/vim` there leaves
-        // the main session's on, in Insert mode.
-        driver.submit("/side which colour was it").await;
-        driver.wait_for_screen("Side answer.").await;
+        // the main session's on, in Insert mode. A command is refused until
+        // the turn has ended, a moment after its answer shows.
+        driver
+            .submit_and_finish("/side which colour was it", "Side answer.")
+            .await;
         driver.wait_for_screen("VIM:Insert").await;
         driver.submit("/vim").await;
         driver.wait_for_screen_without("VIM:").await;
@@ -1891,8 +1893,9 @@ async fn vim_mode_default_starts_each_session_in_vim() {
         // With the main session's off, a side conversation still starts on.
         driver.submit("/vim").await;
         driver.wait_for_screen_without("VIM:").await;
-        driver.submit("/side and the shade").await;
-        driver.wait_for_screen("Second side answer.").await;
+        driver
+            .submit_and_finish("/side and the shade", "Second side answer.")
+            .await;
         driver.wait_for_screen("VIM:Insert").await;
         driver.key(ctrl('c'));
         driver.wait_for_screen_without("VIM:").await;

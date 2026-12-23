@@ -18,7 +18,6 @@
 - [Interactive TUI](./tui.md)
 - [File & image attachments](./attachments.md)
 - [Slash commands](./commands.md)
-- [Keybindings](./keybindings.md)
 - [Trust modes](./approval.md)
 - [Sandbox](./sandbox.md)
 

@@ -25,10 +25,9 @@ Getting started:
 
 Using Koda:
 
-- https://lijunzh.github.io/koda/tui.html — the terminal interface
+- https://lijunzh.github.io/koda/tui.html — the terminal interface and its keys
 - https://lijunzh.github.io/koda/attachments.html — file and image attachments (`@file`)
 - https://lijunzh.github.io/koda/commands.html — slash commands
-- https://lijunzh.github.io/koda/keybindings.html — keybindings
 - https://lijunzh.github.io/koda/approval.html — trust modes and approvals
 - https://lijunzh.github.io/koda/sandbox.html — the sandbox and the network proxy
 

@@ -12,8 +12,9 @@
 # isn't in the list; nor is any other file under docs/src that isn't .md.
 # Some of the manual's pages are read by tests too, and count: SUMMARY.md
 # (koda-docs lists every page), cli-reference.md (it names every flag),
-# serve.md and headless.md (they name only the protocol's own methods), and
-# agents.md and mcp.md (they name every setting).
+# serve.md and headless.md (they name only the protocol's own methods),
+# agents.md and mcp.md (they name every setting), and tui.md, commands.md and
+# tools.md (they list every key, command and tool).
 set -euo pipefail
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
@@ -28,7 +29,7 @@ if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
   exit 1
 fi
 changed=$(git diff --name-only 'HEAD^1' HEAD)
-tested='^docs/src/(SUMMARY|cli-reference|serve|headless|agents|mcp)\.md$'
+tested='^docs/src/(SUMMARY|cli-reference|serve|headless|agents|mcp|tui|commands|tools)\.md$'
 rust=$(printf '%s\n' "$changed" | grep -vE '^(apps/desktop/.*|docs/src/[^/]+\.md|CHANGELOG\.md|README\.md)$' || true)
 rust+=$(printf '%s\n' "$changed" | grep -E "$tested" || true)
 if [ -n "$changed" ] && [ -z "$rust" ]; then

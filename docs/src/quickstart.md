@@ -117,4 +117,4 @@ See [Headless mode](./headless.md).
 - [How Koda works](./how-koda-works.md): the loop, tools, approval and context
 - [Trust modes](./approval.md) and the [sandbox](./sandbox.md): what Koda may
   do without asking
-- [Slash commands](./commands.md) and [keybindings](./keybindings.md)
+- [Slash commands](./commands.md) and [keys](./tui.md#keys)

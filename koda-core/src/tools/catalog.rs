@@ -1078,4 +1078,28 @@ mod tests {
         let catalog = ToolCatalog::new();
         assert!(catalog.mcp_manager().is_none());
     }
+
+    /// The manual's table of tools has every built-in tool, and no other.
+    #[test]
+    fn the_manual_lists_every_tool() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/tools.md");
+        // A published crate has no manual beside it.
+        let Ok(page) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let on_page: std::collections::BTreeSet<String> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `")?.split(" |").next())
+            .flat_map(|cell| cell.split('`').step_by(2).map(str::to_string))
+            .filter(|name| !name.is_empty())
+            .collect();
+        // The three for MCP resources join when a server is connected.
+        let resources = koda_mcp::resource_tools::definitions();
+        let known: std::collections::BTreeSet<String> = ToolCatalog::new()
+            .all_builtin_tool_names()
+            .into_iter()
+            .chain(resources.into_iter().map(|tool| tool.name))
+            .collect();
+        assert_eq!(on_page, known, "docs/src/tools.md and the built-in tools");
+    }
 }

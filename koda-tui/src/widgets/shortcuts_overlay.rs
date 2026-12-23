@@ -394,4 +394,23 @@ mod tests {
             }
         }
     }
+
+    /// The manual's table of keys has every key this card has.
+    #[test]
+    fn the_manual_lists_every_shortcut() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/tui.md");
+        // A published crate has no manual beside it.
+        let Ok(page) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let table = page.split("## Keys").nth(1).expect("the keys section");
+        let table = table.split("\n#").next().unwrap().to_lowercase();
+        for item in SHORTCUTS {
+            assert!(
+                table.contains(&format!("`{}`", item.key)),
+                "docs/src/tui.md doesn't list {:?}",
+                item.key
+            );
+        }
+    }
 }
