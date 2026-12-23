@@ -29,12 +29,12 @@ needs its own provider goes in your own folder.
 |-------|----------|-------------|
 | `name` | ✓ | Identifier used with `--agent <name>` and `InvokeAgent` |
 | `system_prompt` | ✓ | The agent's persona and instructions |
-| `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
+| `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless its `allowed_tools` names them or it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
 | `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
 | `model` | | Model alias or ID (defaults to current saved model) |
 | `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
 | `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included). An agent with `Bash` searches with `grep` and `find` through it; to let one search without `Bash`, name `Grep`, `Glob` or `List`, which it then has, as in Claude Code ([Searching through the shell](./tools.md#searching-through-the-shell)). |
-| `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
+| `disallowed_tools` | | Tools the agent doesn't get, even if `allowed_tools` names them |
 | `max_iterations` | | Step limit: the agent stops there, and as a sub-agent its answer comes back marked partial (default: the main agent's, 200). See [Sub-agent budget](#sub-agent-budget). |
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
 | ~~`write_access`~~ | | **Deprecated** — use `trust` instead. Pre-existing JSONs still work; a warning is logged at load. See [Migration from `write_access`](#migration-from-write_access). |
@@ -42,8 +42,9 @@ needs its own provider goes in your own folder.
 `allowed_tools` and `disallowed_tools` decide which tools the agent's model
 is offered, and they hold if it calls another one anyway: the call is refused
 with a result that says the tool isn't available, as in Claude Code. If an
-agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
-an agent with no `trust` that lists `Write` or `Edit` there has it.
+agent sets both, `disallowed_tools` is applied first, also as in Claude Code: a
+tool in both is removed. An agent with no `trust` that names `Write` or `Edit`
+in `allowed_tools` has it, unless its own `disallowed_tools` names it too.
 
 An allowlist leaves out Koda's own tools too, unless you name them, and the
 agent can't use what it isn't offered. Without:
@@ -135,7 +136,8 @@ The legacy `write_access: bool` field is deprecated. The mapping:
 
 Pre-existing JSONs without `trust` still work via a back-compat
 default-deny: `write_access: false` (or absent) injects
-`Write`/`Edit` into `disallowed_tools` at load. Adding `trust`
+`Write`/`Edit` into `disallowed_tools` at load, except one that
+`allowed_tools` names. Adding `trust`
 explicitly **skips** the legacy default-deny so an explicit
 `trust: "auto"` declaration works cleanly without surprise denials.
 
