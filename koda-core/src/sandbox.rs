@@ -1899,6 +1899,39 @@ print(\"connected\")'"
         );
     }
 
+    /// A command can't signal a process outside its sandbox, such as the
+    /// user's dev server (`pkill -f vite`). On Linux a Plan command could:
+    /// its sandbox shared Koda's PID namespace.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_cannot_signal_a_process_outside() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [crate::trust::TrustMode::Plan, crate::trust::TrustMode::Auto] {
+            let mut outside = Command::new("sleep")
+                .arg("600")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let pid = outside.id().unwrap();
+            let policy = policy_for_agent(mode, dir.path());
+            let script = format!("kill {pid} && echo signalled");
+            let cmd = build(&script, dir.path(), &mode, &policy, None, None);
+            let out = cmd.unwrap().output().await.unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.stdout.is_empty(), "{mode:?} signalled it: {out:?}");
+            // bwrap's namespace has no such process; seatbelt denies it.
+            assert!(
+                stderr.contains("No such process") || stderr.contains("not permitted"),
+                "{mode:?}: {stderr}"
+            );
+            assert!(outside.try_wait().unwrap().is_none(), "{mode:?}: it died");
+        }
+    }
+
     // ── Phase 5 PR-5 of #934: trust-derived deny-rule traversal depth ──
 
     #[test]

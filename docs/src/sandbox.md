@@ -208,6 +208,18 @@ beyond that.
 
 The three are closed under `$XDG_CONFIG_HOME/koda` too, when that is set.
 
+### Other processes
+
+A command can't signal a process outside its sandbox: `kill` and `pkill`
+don't reach your dev server, in Plan or in Auto. Koda itself stops the
+background processes its commands started.
+
+On Linux each command has a PID namespace of its own, as in Codex. `ps` and
+`pgrep` there list only the command's own processes, and a PID it prints
+means nothing outside it. In a container that masks `/proc`, as Docker does
+by default, they list the container's processes, which the command still
+can't signal.
+
 ### Sockets and system services (macOS)
 
 On macOS a command can't connect to a Unix socket, through the session's

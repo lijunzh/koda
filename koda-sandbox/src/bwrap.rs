@@ -8,7 +8,8 @@
 //!
 //! Same conceptual three-layer overlay as the seatbelt backend:
 //!
-//!   1. Base view (`base_cmd`)             — `--ro-bind /` then writable carve-outs
+//!   1. Base view (`base_cmd`)             — `--ro-bind /` then writable carve-outs,
+//!      in user and PID namespaces of its own
 //!   2. Hardcoded full-deny tmpfs overlays — koda secrets
 //!   3. Policy overlay (`policy_overlay_args`) — caller-supplied rules
 //!
@@ -21,10 +22,9 @@
 //! [`build_command`] hands off to [`build_command_with_proxy`] which
 //! adds:
 //!
-//!   - `--unshare-net --unshare-user --unshare-pid` — fresh net/user/pid
-//!     namespaces. The fresh netns has no routes to anywhere except
-//!     its own (initially-down) loopback. **This is the kernel
-//!     enforcement**: direct TCP from the sandbox to anywhere
+//!   - `--unshare-net` — a fresh net namespace. It has no routes to
+//!     anywhere except its own (initially-down) loopback. **This is the
+//!     kernel enforcement**: direct TCP from the sandbox to anywhere
 //!     fails at `connect()` with ENETUNREACH.
 //!   - `--bind <uds> <uds>` — make the host UDS bridge socket
 //!     reachable inside the sandbox.
@@ -160,11 +160,11 @@ pub fn build_command_with_proxy(
 
     // Network isolation. The fresh netns has no routes anywhere
     // except its own (initially-down) loopback — that's the kernel
-    // enforcement. `--unshare-user` is required for `--unshare-net`
-    // when bwrap runs unprivileged. `--unshare-pid` keeps the bridge
-    // child from leaking PIDs into the host PID space (and gives stage
-    // 2's PR_SET_PDEATHSIG a clean parent to track).
-    cmd.args(["--unshare-net", "--unshare-user", "--unshare-pid"]);
+    // enforcement. It needs `base_cmd`'s `--unshare-user` when bwrap runs
+    // unprivileged, and its `--unshare-pid` keeps the bridge child from
+    // leaking PIDs into the host PID space (and gives stage 2's
+    // PR_SET_PDEATHSIG a clean parent to track).
+    cmd.arg("--unshare-net");
 
     // Bind-mount the UDS bridge socket so stage 2 can connect() to
     // it. The base `--bind /tmp /tmp` already covers our default UDS
@@ -498,6 +498,44 @@ pub fn is_available() -> bool {
     })
 }
 
+/// Whether a sandbox here can have a `/proc` of its own. Cached.
+///
+/// The kernel refuses a new one in a container whose `/proc` is masked, as
+/// Docker's is, and bwrap then runs nothing. Codex tries it first and leaves
+/// `--proc` off there (`preflight_proc_mount_support`): the command sees the
+/// container's `/proc`, read-only, and still has its own PID namespace, so
+/// it can signal none of the processes listed. Any other failure of the try
+/// leaves `--proc` on.
+fn can_mount_proc() -> bool {
+    use std::sync::OnceLock;
+    static CAN_MOUNT: OnceLock<bool> = OnceLock::new();
+    *CAN_MOUNT.get_or_init(|| {
+        !std::process::Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--unshare-user", "--unshare-pid"])
+            .args(["--proc", "/proc", "--", "true"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| is_proc_mount_failure(&String::from_utf8_lossy(&o.stderr)))
+    })
+}
+
+/// Whether `stderr` is bwrap saying it couldn't mount `/proc`. Any other
+/// failure isn't about `/proc`, and shows when the command runs. bwrap
+/// before 0.12 names the path under `/newroot`.
+fn is_proc_mount_failure(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.split_once("Can't mount proc on ")
+            .and_then(|(_, rest)| rest.split_once(": "))
+            .is_some_and(|(path, why)| {
+                matches!(path, "/proc" | "/newroot/proc")
+                    && matches!(
+                        why,
+                        "Invalid argument" | "Operation not permitted" | "Permission denied"
+                    )
+            })
+    })
+}
+
 /// `$TMPDIR` when it names a directory of its own: absolute, existing, and
 /// not `$HOME` or a folder holding it (`TMPDIR=/` mustn't make everything
 /// writable).
@@ -583,7 +621,15 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     for pin in server_folder_pins(&writable, &home) {
         cmd.arg("--bind").arg(&pin).arg(&pin);
     }
-    cmd.args(["--dev", "/dev"]).args(["--proc", "/proc"]);
+    // A PID namespace of its own, whatever the network, as in Codex: without
+    // one the command can signal any process of the user's. The user
+    // namespace, which bwrap makes unasked only when it isn't root, keeps it
+    // from reading their environment where the host's `/proc` has to stay.
+    cmd.args(["--unshare-user", "--unshare-pid"]);
+    cmd.args(["--dev", "/dev"]);
+    if can_mount_proc() {
+        cmd.args(["--proc", "/proc"]);
+    }
 
     // Deny writes to protected project subdirs (.koda/agents, .koda/skills),
     // bound read-only by `apply_koda_protection` (CC parity #844).
@@ -720,6 +766,96 @@ mod tests {
                 .any(|a| a.starts_with("/tmp/.git") || a.starts_with("/tmp/.koda")),
             "{args:?}"
         );
+    }
+
+    /// Where `/proc` is masked, as Docker masks a container's, the kernel
+    /// refuses a sandbox a `/proc` of its own, and bwrap then runs nothing.
+    /// A command still runs there, in a PID namespace of its own.
+    ///
+    /// The test runs itself again inside a sandbox with such a `/proc`.
+    #[test]
+    fn a_command_runs_where_proc_is_masked() {
+        const INSIDE: &str = "KODA_TEST_MASKED_PROC";
+        let own = std::fs::read_link("/proc/self/ns/pid").unwrap();
+        if std::env::var_os(INSIDE).is_some() {
+            assert!(!can_mount_proc(), "this /proc isn't masked");
+            let dir = tempfile::tempdir().unwrap();
+            let script = "readlink /proc/self/ns/pid";
+            let mut cmd =
+                build_command(script, dir.path(), &SandboxPolicy::strict_default()).unwrap();
+            let out = cmd.as_std_mut().output().unwrap();
+            let namespace = String::from_utf8_lossy(&out.stdout);
+            assert!(namespace.starts_with("pid:["), "{out:?}");
+            assert_ne!(namespace.trim_end(), own.to_string_lossy());
+            println!("ran inside");
+            return;
+        }
+        if !is_available() {
+            crate::skip_test(format_args!("bwrap not available; skipping"));
+            return;
+        }
+        // The machine's folders without `/dev`, `/proc` and `/sys`: another
+        // whole `/proc` anywhere in the sandbox would allow a new one, as
+        // LXC's under `/dev/.lxc` does.
+        let mut outer = std::process::Command::new("bwrap");
+        for entry in std::fs::read_dir("/").unwrap().flatten() {
+            let path = entry.path();
+            if matches!(path.to_str(), Some("/dev" | "/proc" | "/sys")) {
+                continue;
+            }
+            match std::fs::read_link(&path) {
+                Ok(target) => outer.arg("--symlink").arg(target).arg(&path),
+                Err(_) => outer.arg("--bind-try").arg(&path).arg(&path),
+            };
+        }
+        let out = outer
+            .args(["--dev", "/dev", "--unshare-user", "--unshare-pid"])
+            .args(["--proc", "/proc", "--ro-bind", "/proc/sys", "/proc/sys"])
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bwrap::tests::a_command_runs_where_proc_is_masked",
+            ])
+            .arg("--nocapture")
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("ran inside"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_refused_proc_mount_leaves_the_proc_mount_out() {
+        for (stderr, refused) in [
+            (
+                "bwrap: Can't mount proc on /newroot/proc: Operation not permitted\n",
+                true,
+            ),
+            (
+                "bwrap: Can't mount proc on /proc: Operation not permitted\n",
+                true,
+            ),
+            (
+                "warning\nbwrap: Can't mount proc on /proc: Permission denied\n",
+                true,
+            ),
+            (
+                "bwrap: Can't mount proc on /proc: No such file or directory\n",
+                false,
+            ),
+            (
+                "bwrap: Can't mount devpts on /newroot/dev/pts: Permission denied\n",
+                false,
+            ),
+            ("bwrap: setting up uid map: Permission denied\n", false),
+            ("", false),
+        ] {
+            assert_eq!(is_proc_mount_failure(stderr), refused, "{stderr}");
+        }
     }
 
     #[test]
