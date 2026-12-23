@@ -320,6 +320,11 @@ pub(crate) fn home_path(home: &str, rel: &str) -> String {
 /// pluggable via `network_rules` so the same baseline serves both the
 /// open-network mode (legacy) and the proxied mode (Phase 3a).
 ///
+/// A command may signal what runs in its own sandbox, as in Codex's
+/// `seatbelt_base_policy.sbpl`: `server & …; kill $!` and `timeout` need it.
+/// Each `sandbox-exec` run is a sandbox of its own, so that reaches neither
+/// the user's processes nor another command's.
+///
 /// Use [`network_open_rules`] for the legacy behavior or
 /// [`network_proxied_rules`] for deny-by-default + single-port hole.
 pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str) -> String {
@@ -338,6 +343,7 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
          {network_rules}\
          (allow process-exec*)\n\
          (allow process-fork)\n\
+         (allow signal (target same-sandbox))\n\
          (allow sysctl-read)\n\
          (allow ipc-posix*)\n\
          {MACH_BASE_RULES}\
@@ -1434,7 +1440,7 @@ mod tests {
 
         // Both must end the same way (process-exec onward is identical).
         let tail = format!(
-            "(allow process-exec*)\n(allow process-fork)\n(allow sysctl-read)\n(allow ipc-posix*)\n{MACH_BASE_RULES}{MACH_DENY_XPC_RULE}"
+            "(allow process-exec*)\n(allow process-fork)\n(allow signal (target same-sandbox))\n(allow sysctl-read)\n(allow ipc-posix*)\n{MACH_BASE_RULES}{MACH_DENY_XPC_RULE}"
         );
         assert!(open.ends_with(&tail), "open profile tail mismatch:\n{open}");
         assert!(

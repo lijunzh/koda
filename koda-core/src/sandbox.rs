@@ -1895,6 +1895,16 @@ print(\"connected\")'"
         );
     }
 
+    /// The sandboxes a command may get: Plan's offline one, Auto's behind the
+    /// proxy, and Auto's when the proxy didn't start. Nothing listens on the
+    /// port, which on Linux makes the second the same as the third.
+    #[cfg(unix)]
+    const EVERY_SANDBOX: [(crate::trust::TrustMode, Option<u16>); 3] = [
+        (crate::trust::TrustMode::Plan, None),
+        (crate::trust::TrustMode::Auto, Some(9)),
+        (crate::trust::TrustMode::Auto, None),
+    ];
+
     /// A command can't signal a process outside its sandbox, such as the
     /// user's dev server (`pkill -f vite`). On Linux a Plan command could:
     /// its sandbox shared Koda's PID namespace.
@@ -1906,7 +1916,7 @@ print(\"connected\")'"
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        for mode in [crate::trust::TrustMode::Plan, crate::trust::TrustMode::Auto] {
+        for (mode, proxy) in EVERY_SANDBOX {
             let mut outside = Command::new("sleep")
                 .arg("600")
                 .kill_on_drop(true)
@@ -1915,16 +1925,43 @@ print(\"connected\")'"
             let pid = outside.id().unwrap();
             let policy = policy_for_agent(mode, dir.path());
             let script = format!("kill {pid} && echo signalled");
-            let cmd = build(&script, dir.path(), &mode, &policy, None, None);
+            let cmd = build(&script, dir.path(), &mode, &policy, proxy, None);
             let out = cmd.unwrap().output().await.unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.stdout.is_empty(), "{mode:?} signalled it: {out:?}");
+            let sandbox = format!("{mode:?}, proxy {proxy:?}");
+            assert!(out.stdout.is_empty(), "{sandbox} signalled it: {out:?}");
             // bwrap's namespace has no such process; seatbelt denies it.
             assert!(
                 stderr.contains("No such process") || stderr.contains("not permitted"),
-                "{mode:?}: {stderr}"
+                "{sandbox}: {stderr}"
             );
-            assert!(outside.try_wait().unwrap().is_none(), "{mode:?}: it died");
+            assert!(outside.try_wait().unwrap().is_none(), "{sandbox}: it died");
+        }
+    }
+
+    /// A command can stop what it started itself: a server it ran with `&`,
+    /// or what `timeout` runs. On macOS it couldn't, and a `wait` after the
+    /// refused `kill` held the command until Koda's own time limit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_can_signal_its_own_processes() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (mode, proxy) in EVERY_SANDBOX {
+            let policy = policy_for_agent(mode, dir.path());
+            // `wait` gives 128 + 15 for a process that SIGTERM ended. A refused
+            // `kill` skips it, and leaves the `sleep` for a minute at most.
+            let script = "sleep 60 >/dev/null 2>&1 & kill $! && wait $!; echo \"status $?\"";
+            let cmd = build(script, dir.path(), &mode, &policy, proxy, None);
+            let out = cmd.unwrap().output().await.unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "status 143\n",
+                "{mode:?}, proxy {proxy:?}: {out:?}"
+            );
         }
     }
 
