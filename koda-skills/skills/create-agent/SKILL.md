@@ -3,7 +3,6 @@ name: create-agent
 description: Scaffold a new sub-agent JSON file (.koda/agents/<name>.json) with the correct schema, tool scoping, and trust mode.
 tags: [agent, subagent, scaffold, create, meta]
 when_to_use: Use when the user asks to create a new sub-agent, custom agent, specialist, or worker — anything that should be invokable via InvokeAgent.
-allowed_tools: [Read, Write, Glob, List, AskUser]
 ---
 
 # Create Agent

@@ -4,7 +4,6 @@ description: Diagnose Koda itself: the provider and model it uses, API errors, t
 tags: [debug, diagnostics, troubleshooting, config]
 when_to_use: Use when Koda is misbehaving: the wrong provider or model, API errors, tools not working, unexpected behaviour. Not for debugging the user's own code.
 argument_hint: [issue description, e.g. "API calls are failing with 401"]
-allowed_tools: [Read, Grep, Glob, List, Bash]
 user_invocable: true
 ---
 

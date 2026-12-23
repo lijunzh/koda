@@ -33,7 +33,6 @@ built-in one.
 name: my-checklist
 description: Our checklist for reviewing a pull request.
 when_to_use: Use when the user asks to review a pull request or a diff.
-allowed_tools: [Read, Grep, Glob]
 ---
 
 When reviewing code, always check:
@@ -47,14 +46,9 @@ When reviewing code, always check:
 | `description` | What it is for, in a line; the model chooses by it |
 | `when_to_use` | When the model should load it |
 | `tags` | Words the model can search for it by |
-| `allowed_tools` | The only tools the model may use while the skill is active. Empty: all |
 | `user_invocable` | `false`: only the model can load it |
 | `argument_hint` | What to type after its name |
 
-### What `allowed_tools` does
-
-While the skill is active, any other tool is refused, except those for skills, sub-agents and
-questions to you. That ends with the turn. It doesn't apply to a skill you load with `$`.
-
-A skill that lists `Grep`, `Glob` or `List` but not `Bash` can still search: `Bash` is let
-through, read-only and without network. List `Bash` for a skill that runs commands.
+Any other field is ignored. That goes for `allowed-tools` too, which a skill written for
+Claude Code may have: it neither blocks a tool nor lets one run without asking. What asks
+is up to the [trust mode](./approval.md), as without a skill.

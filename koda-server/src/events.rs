@@ -10,8 +10,8 @@
 //! Not on the protocol: spinners, the status bar and the footer are
 //! presentation; the session's own `Info` lines (tools run in parallel,
 //! steering text injected) say what the items already show. A sub-agent's
-//! own turn events are folded into its parent's tool call, and its notices,
-//! like a skill's change of tool scope, are that call's progress.
+//! own turn events are folded into its parent's tool call, and its notices are
+//! that call's progress.
 
 use std::collections::HashMap;
 use std::sync::Arc;
