@@ -260,8 +260,16 @@ impl ProviderType {
         })
     }
 
+    /// What to say of a name that is no provider's ([`Self::from_name`]):
+    /// every id there is.
+    pub fn unknown_name(name: &str) -> String {
+        let ids = Self::OFFERED.map(|p| p.to_string());
+        format!("unknown provider {name:?}; Koda offers {}", ids.join(", "))
+    }
+
     /// Detect provider type from a base URL or explicit name. A name that
-    /// is no provider's ([`Self::from_name`]) reads as OpenAI.
+    /// is no provider's reads as OpenAI, so check one a person wrote with
+    /// [`Self::from_name`] first.
     pub fn from_url_or_name(url: &str, name: Option<&str>) -> Self {
         if let Some(n) = name {
             return Self::from_name(n).unwrap_or(Self::OpenAI);

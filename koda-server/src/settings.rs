@@ -48,13 +48,7 @@ pub(crate) fn provider(id: &str) -> Result<ProviderType, ErrorObject> {
         Some(ptype) => Err(invalid(format!(
             "unknown provider {id:?}; did you mean \"{ptype}\"?"
         ))),
-        None => {
-            let ids = ProviderType::OFFERED.map(|p| p.to_string());
-            Err(invalid(format!(
-                "unknown provider {id:?}; Koda offers {}",
-                ids.join(", ")
-            )))
-        }
+        None => Err(invalid(ProviderType::unknown_name(id))),
     }
 }
 

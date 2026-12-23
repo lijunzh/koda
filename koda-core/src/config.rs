@@ -395,11 +395,17 @@ impl KodaConfig {
                 anyhow::bail!("Agent '{agent_name}' not found (checked disk and built-ins)");
             };
 
-        let default_url = agent
-            .base_url
-            .clone()
-            .unwrap_or_else(|| "http://localhost:1234/v1".to_string());
-        let provider_type = ProviderType::from_url_or_name(&default_url, agent.provider.as_deref());
+        // An unknown name is an error: whatever it fell back to would get the
+        // prompt and the code meant for the provider that was misspelled.
+        let provider_type = match agent.provider.as_deref() {
+            Some(name) => ProviderType::from_name(name).ok_or_else(|| {
+                anyhow::anyhow!("Agent '{agent_name}': {}", ProviderType::unknown_name(name))
+            })?,
+            None => {
+                let url = agent.base_url.as_deref();
+                ProviderType::from_url_or_name(url.unwrap_or("http://localhost:1234/v1"), None)
+            }
+        };
 
         // A local server's address comes from the agent, else the config
         // file's `[model_providers.<id>] base_url`, which the host applies.
@@ -1487,6 +1493,40 @@ mod tests {
             );
         }
         crate::runtime_env::remove("XDG_CONFIG_HOME");
+    }
+
+    /// A name that is no provider's, a misspelled one say, stops the agent, as
+    /// a session and as a sub-agent; it ran on OpenAI. Another name for a
+    /// provider works, as with `--provider`.
+    #[test]
+    fn an_agent_file_with_an_unknown_provider_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let mut parent = KodaConfig::default_for_testing(ProviderType::Gemini);
+        parent.koda_home = Some(home.clone());
+        for (name, provider) in [
+            ("antropic", None),
+            ("", None),
+            ("claude", Some(ProviderType::Anthropic)),
+            ("lm-studio", Some(ProviderType::LMStudio)),
+        ] {
+            let field = format!(r#", "provider": "{name}""#);
+            write_agent(&home.join("agents"), "mine", &field);
+            for read in [
+                KodaConfig::load_in(tmp.path(), Some(&home), "mine"),
+                KodaConfig::for_sub_agent(&parent, tmp.path(), "mine"),
+            ] {
+                assert_eq!(
+                    read.as_ref().ok().map(|c| c.provider_type),
+                    provider,
+                    "{name:?}"
+                );
+                if let Err(refused) = read {
+                    let why = format!("unknown provider {name:?}; Koda offers lm-studio,");
+                    assert!(refused.to_string().contains(&why), "{refused}");
+                }
+            }
+        }
     }
 
     // ── Default-deny write access ─────────────────────────────
