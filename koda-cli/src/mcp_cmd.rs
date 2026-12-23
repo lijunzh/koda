@@ -312,14 +312,19 @@ fn json_entry(name: &str, value: &McpServerConfigValue) -> Result<Value> {
 }
 
 /// Environment variable names with their values hidden, as Codex shows them:
-/// those set in `env`, then those `env_vars` names.
+/// those set in `env`, then those `env_vars` names. An `env_vars` entry may
+/// be `KEY=value`, written by mistake, whose value is hidden too. `--json`
+/// gives the config as it is, `env`'s values included, as Codex's does.
 fn env_display(env: &BTreeMap<String, String>, env_vars: &[McpServerEnvVar]) -> String {
     if env.is_empty() && env_vars.is_empty() {
         "-".to_string()
     } else {
         env.keys()
             .map(String::as_str)
-            .chain(env_vars.iter().map(McpServerEnvVar::name))
+            .chain(env_vars.iter().map(|var| {
+                let entry = var.name();
+                entry.split_once('=').map_or(entry, |(name, _)| name)
+            }))
             .map(|key| format!("{key}=*****"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -503,6 +508,15 @@ mod tests {
         assert_eq!(
             env_display(&env, &["PASSED".into()]),
             "TOKEN=*****, PASSED=*****"
+        );
+        // Someone may have written `KEY=value` where only a name belongs.
+        let table = McpServerEnvVar::Table {
+            name: "B=secret".to_string(),
+            source: None,
+        };
+        assert_eq!(
+            env_display(&BTreeMap::new(), &["A=sec=ret".into(), table]),
+            "A=*****, B=*****"
         );
         assert_eq!(env_display(&BTreeMap::new(), &[]), "-");
     }
