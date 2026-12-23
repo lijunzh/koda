@@ -337,6 +337,7 @@ async fn legacy_stdio_server_2024_11_05() {
             command: "sh".into(),
             args: vec!["-c".into(), LEGACY_STDIO_SERVER.into()],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 10,
@@ -364,6 +365,113 @@ async fn legacy_stdio_server_2024_11_05() {
     client.disconnect().await;
 }
 
+/// A stdio server doesn't get Koda's environment, where an exported API key
+/// may be: only the few variables every server gets, those its config names,
+/// and those it sets.
+///
+/// They must be in the environment of the process that starts the server,
+/// and a test may not change its own, so this runs [`environment_case`] in a
+/// process that has them. Only what is set here is written down, since the
+/// rest is the machine's own. The server's command is found on that `PATH`
+/// alone. A name with nothing to pass on is logged, without a value written
+/// after it by mistake.
+#[cfg(unix)]
+#[test]
+fn a_server_gets_no_variable_its_config_doesnt_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("case-sh")).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let case = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "compat_tests::environment_case"])
+        .args(["--ignored", "--nocapture"])
+        .current_dir(dir.path())
+        .env("CASE_SEEN", &seen)
+        .env("CASE_API_KEY", "sk-exported")
+        .env("CASE_NAMED", "koda's")
+        .env("CASE_BOTH", "koda's")
+        .env("HOME", dir.path())
+        .env("PATH", &path)
+        .env("TZ", "Asia/Tokyo")
+        .env("SSL_CERT_FILE", "ca.pem")
+        .env("npm_config_cafile", "/koda/npm.pem")
+        .env("PIP_CERT", "")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&case.stderr);
+    assert!(case.status.success(), "{said}");
+    let seen = std::fs::read_to_string(&seen).expect("the server ran");
+    let mut seen: Vec<&str> = seen.lines().collect();
+    seen.sort_unstable();
+
+    // From where the case ran, not where the server may.
+    let ca = dir.path().canonicalize().unwrap().join("ca.pem");
+    assert_eq!(
+        seen,
+        [
+            "CASE_BOTH=the config's",
+            "CASE_NAMED=koda's",
+            "CASE_SET=the config's",
+            &format!("HOME={}", dir.path().display()),
+            "NPM_CONFIG_CAFILE=/config/npm.pem",
+            &format!("PATH={path}"),
+            &format!("SSL_CERT_FILE={}", ca.display()),
+            "TZ=Asia/Tokyo",
+        ]
+    );
+
+    let log = String::from_utf8_lossy(&case.stdout);
+    let missing: Vec<&str> = log.lines().filter(|l| l.contains("env_vars")).collect();
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing[0].contains("CASE_NOT_SET"), "{missing:?}");
+    assert!(missing[1].contains("CASE_WITH_VALUE"), "{missing:?}");
+    assert!(!log.contains("sk-in-config"), "{missing:?}");
+}
+
+/// Run by the test above: a server that writes the test's variables, as it
+/// has them, to the file `CASE_SEEN` names.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by another test"]
+async fn environment_case() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stdout)
+        .with_ansi(false)
+        .try_init();
+    let seen = std::env::var("CASE_SEEN").unwrap();
+    let script = format!(
+        "env | grep -iE '^(CASE_|(HOME|PATH|TZ|SSL_CERT_FILE|NPM_CONFIG_CAFILE|PIP_CERT)=)' \
+         > '{seen}'\n\
+         {LEGACY_STDIO_SERVER}"
+    );
+    let mut config = http_config(String::new());
+    config.startup_timeout_sec = 30;
+    config.transport = McpTransport::Stdio {
+        command: "case-sh".into(),
+        args: vec!["-c".into(), script],
+        env: HashMap::from([
+            ("CASE_BOTH".into(), "the config's".into()),
+            ("CASE_SET".into(), "the config's".into()),
+            ("NPM_CONFIG_CAFILE".into(), "/config/npm.pem".into()),
+        ]),
+        env_vars: vec![
+            "CASE_NAMED".into(),
+            "CASE_BOTH".into(),
+            "CASE_SET".into(),
+            "CASE_NOT_SET".into(),
+            "CASE_WITH_VALUE=sk-in-config".into(),
+        ],
+        cwd: Some("/".into()),
+    };
+    let mut client = McpClient::new("env".into(), config);
+    client.connect().await.expect("stdio server should connect");
+    client.disconnect().await;
+}
+
 /// A stdio server keeps no pipe of another command's: that one's reader sees
 /// its end while the server runs. On macOS a server started at the same
 /// moment as a session's `git` could keep git's, and opening the session
@@ -383,6 +491,7 @@ async fn a_server_keeps_no_other_commands_pipe_open() {
             command: "sh".into(),
             args: vec!["-c".into(), LEGACY_STDIO_SERVER.into()],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 30,
@@ -426,6 +535,7 @@ async fn a_server_finishes_stopping_before_shutdown_returns() {
             command: "sh".into(),
             args: vec!["-c".into(), script],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 10,
@@ -466,6 +576,7 @@ async fn a_server_that_wont_stop_is_killed_before_shutdown_returns() {
             command: "sh".into(),
             args: vec!["-c".into(), script],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 10,
@@ -515,6 +626,7 @@ async fn mcp_results_reach_the_model_marked_as_external_content() {
             command: "sh".into(),
             args: vec!["-c".into(), LEGACY_STDIO_SERVER.into()],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 10,
@@ -569,6 +681,7 @@ done
         command: "sh".into(),
         args: vec!["-c".into(), script],
         env: HashMap::new(),
+        env_vars: Vec::new(),
         cwd: None,
     };
     let mut client = McpClient::new(name.into(), config);

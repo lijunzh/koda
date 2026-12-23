@@ -254,6 +254,7 @@ fn the_server_key_order_matches_the_struct() {
         command: Some("c".into()),
         args: vec!["a".into()],
         env: BTreeMap::from([("K".into(), "v".into())]),
+        env_vars: vec!["N".into()],
         cwd: Some("d".into()),
         url: Some("u".into()),
         bearer_token_env_var: Some("T".into()),
