@@ -961,9 +961,13 @@ impl ToolRegistry {
     /// What the model reads for a call to a tool its request didn't offer: in
     /// Claude Code's words for a tool this agent doesn't have, any name shaped
     /// like an MCP server's tool included, and as [`Self::execute`] answers
-    /// for a name nothing here has, which can say what to call instead.
-    pub(crate) fn not_offered_message(&self, name: &str) -> String {
-        let replaced = self.shell_search() && crate::shell_search::replaces(name);
+    /// for a name nothing here has, which can say what to call instead: a
+    /// search tool that the shell replaces points at `Bash`, for an agent
+    /// `offered` it.
+    pub(crate) fn not_offered_message(&self, name: &str, offered: &[ToolDefinition]) -> String {
+        let replaced = self.shell_search()
+            && crate::shell_search::replaces(name)
+            && crate::tool_dispatch::is_offered("Bash", offered);
         let exists = (self.has_tool(name) && !replaced)
             || crate::mcp::resource_tools::is_resource_tool(name)
             || crate::mcp::is_mcp_tool_name(name);

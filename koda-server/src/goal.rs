@@ -155,7 +155,8 @@ pub(crate) async fn set(
 pub(crate) struct TurnActivity {
     /// The model wrote text, thought aloud, or called a tool.
     pub active: bool,
-    /// The model called a tool.
+    /// The model called a tool, and it ran: not a call that was refused, for
+    /// a tool the model wasn't offered or by a mode or a person.
     pub tool_called: bool,
     /// A tool call succeeded.
     pub tool_succeeded: bool,
@@ -183,12 +184,19 @@ impl TurnActivity {
             {
                 self.active = true;
             }
-            EngineEvent::ToolCallStart { .. } => {
+            EngineEvent::ToolCallStart { .. } => self.active = true,
+            EngineEvent::ToolCallResult {
+                name,
+                outcome,
+                duration_ms,
+                ..
+            } => {
                 self.active = true;
-                self.tool_called = true;
-            }
-            EngineEvent::ToolCallResult { name, outcome, .. } => {
-                self.active = true;
+                // Only a call that ran has a duration, but an answered
+                // question, which has none, did what it was for.
+                if duration_ms.is_some() || *outcome == ToolOutcome::Success {
+                    self.tool_called = true;
+                }
                 match outcome {
                     ToolOutcome::Success => self.tool_succeeded = true,
                     ToolOutcome::Error if name == "Bash" => self.command_failed = true,
@@ -227,7 +235,7 @@ pub(crate) struct Strikes {
     empty: u8,
     /// Goal turns in a row with failed commands and no tool that worked.
     failed_commands: u8,
-    /// Koda's goal turns in a row that called no tool.
+    /// Koda's goal turns in a row that ran no tool.
     no_tools: u8,
 }
 
