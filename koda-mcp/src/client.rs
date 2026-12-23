@@ -387,6 +387,14 @@ impl McpClient {
                 ref env_vars,
                 ref cwd,
             } => {
+                for name in env_vars {
+                    if !env.contains_key(name) && std::env::var_os(name).is_none() {
+                        tracing::warn!(
+                            server = %self.name,
+                            "{name}, which `env_vars` names, isn't set in Koda's environment"
+                        );
+                    }
+                }
                 let env = server_env(env, env_vars)?;
                 self.connect_stdio(command, args, env, cwd.as_deref()).await
             }
@@ -838,8 +846,9 @@ const DEFAULT_ENV_VARS: &[&str] = &[
 ];
 
 /// The variables that name a file of extra certificate authorities, as
-/// Codex's `CUSTOM_CA_ENV_KEYS`: behind a proxy that has its own, a server
-/// without them can't make an HTTPS connection.
+/// Codex's `CUSTOM_CA_ENV_KEYS` without `CODEX_CA_CERTIFICATE`, its own:
+/// behind a proxy that has its own authority, a server without them can't
+/// make an HTTPS connection.
 const CA_ENV_VARS: &[&str] = &[
     "SSL_CERT_FILE",
     "REQUESTS_CA_BUNDLE",

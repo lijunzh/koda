@@ -16,7 +16,7 @@ use koda_core::mcp::manager::{McpStartupStatus, McpStatusFn, SharedMcpManager};
 use koda_protocol::ServerNotification;
 use koda_protocol::mcp::{
     ListMcpServerStatusParams, ListMcpServerStatusResponse, McpResource, McpServerConfigValue,
-    McpServerConnectionStatus, McpServerStartupState, McpServerStatus,
+    McpServerConnectionStatus, McpServerEnvVar, McpServerStartupState, McpServerStatus,
     McpServerStatusUpdatedNotification, McpTool, SERVERS_KEY,
 };
 use koda_protocol::rpc::{ErrorObject, codes};
@@ -95,11 +95,25 @@ fn to_core(name: &str, value: McpServerConfigValue) -> Result<McpServerConfig, E
                     "`bearer_token_env_var` and `http_headers` are for a server with a `url`",
                 );
             }
+            let mut names = Vec::new();
+            for var in env_vars {
+                if let McpServerEnvVar::Table {
+                    source: Some(source),
+                    ..
+                } = &var
+                    && source != "local"
+                {
+                    return refuse(&format!(
+                        "`env_vars` takes a variable from \"local\" only, not {source:?}"
+                    ));
+                }
+                names.push(var.name().to_string());
+            }
             McpTransport::Stdio {
                 command,
                 args,
                 env: env.into_iter().collect(),
-                env_vars,
+                env_vars: names,
                 cwd,
             }
         }
@@ -182,7 +196,7 @@ pub(crate) fn to_value(config: &McpServerConfig) -> McpServerConfigValue {
             value.command = Some(command.clone());
             value.args = args.clone();
             value.env = env.clone().into_iter().collect();
-            value.env_vars = env_vars.clone();
+            value.env_vars = env_vars.iter().map(|name| name.as_str().into()).collect();
             value.cwd = cwd.clone();
         }
         McpTransport::Http {
@@ -375,7 +389,8 @@ mod tests {
         let edit = check_edit(
             "notes",
             json!({"command": "notes-mcp", "args": ["--quiet"], "env": {"A": "1"},
-                   "env_vars": ["NOTES_TOKEN"], "required": true}),
+                   "env_vars": ["NOTES_TOKEN", {"name": "B"}, {"name": "C", "source": "local"}],
+                   "required": true}),
         )
         .unwrap();
         let config = edit.unwrap();
@@ -384,7 +399,10 @@ mod tests {
         let value = to_value(&config);
         assert_eq!(value.command.as_deref(), Some("notes-mcp"));
         assert_eq!(value.args, ["--quiet"]);
-        assert_eq!(value.env_vars, ["NOTES_TOKEN"]);
+        assert_eq!(
+            value.env_vars,
+            ["NOTES_TOKEN".into(), "B".into(), "C".into()]
+        );
         assert_eq!(value.startup_timeout_sec, None, "a default is left out");
 
         let http = check_edit(
@@ -448,7 +466,13 @@ mod tests {
             command: Some("c".into()),
             args: vec!["a".into()],
             env: [("K".to_string(), "v".to_string())].into(),
-            env_vars: vec!["N".into()],
+            env_vars: vec![
+                "N".into(),
+                McpServerEnvVar::Table {
+                    name: "T".into(),
+                    source: Some("local".into()),
+                },
+            ],
             cwd: Some("d".into()),
             url: Some("u".into()),
             bearer_token_env_var: Some("T".into()),
@@ -483,6 +507,10 @@ mod tests {
             ("ok", json!({"command": "x", "bearer_token_env_var": "T"})),
             ("ok", json!({"url": "https://x", "args": ["y"]})),
             ("ok", json!({"url": "https://x", "env_vars": ["Y"]})),
+            (
+                "ok",
+                json!({"command": "x", "env_vars": [{"name": "Y", "source": "remote"}]}),
+            ),
             ("ok", json!({"command": "x", "bearer_token": "secret"})),
             ("ok", json!("x")),
         ] {

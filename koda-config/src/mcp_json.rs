@@ -22,7 +22,7 @@ struct Entry {
     #[serde(default)]
     env: BTreeMap<String, String>,
     #[serde(default, alias = "env_vars")]
-    env_vars: Vec<String>,
+    env_vars: Vec<koda_protocol::mcp::McpServerEnvVar>,
     cwd: Option<String>,
     url: Option<String>,
     #[serde(default)]
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(fs.command.as_deref(), Some("npx"));
         assert_eq!(fs.args, ["-y", "fs"]);
         assert_eq!(fs.env["A"], "1");
-        assert_eq!(fs.env_vars, ["B"]);
+        assert_eq!(fs.env_vars, ["B".into()]);
         let web = &got["web"];
         assert_eq!(web.url.as_deref(), Some("http://localhost:9/mcp"));
         assert_eq!(web.http_headers["X-Key"], "v");

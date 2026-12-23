@@ -32,7 +32,7 @@ pub struct McpServerConfigValue {
     /// Codex's `env_vars`. Every server gets a few, such as `HOME` and
     /// `PATH`; the rest of the host's environment stays out of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env_vars: Vec<String>,
+    pub env_vars: Vec<McpServerEnvVar>,
     /// The directory it starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -74,6 +74,40 @@ pub struct McpServerConfigValue {
     /// scopes the server advertises.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+}
+
+/// One variable in `env_vars`, in either of Codex's forms: its name, or a
+/// table that also says whose environment it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum McpServerEnvVar {
+    /// Its name.
+    Name(String),
+    /// Its name and source.
+    Table {
+        /// Its name.
+        name: String,
+        /// `local`, the host's own environment, which is also the default.
+        /// Codex's `remote`, for a server it runs on another machine, is
+        /// refused: Koda runs none there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+}
+
+impl McpServerEnvVar {
+    /// The variable's name.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::Table { name, .. } => name,
+        }
+    }
+}
+
+impl From<&str> for McpServerEnvVar {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_string())
+    }
 }
 
 /// `mcpServerStatus/list`.

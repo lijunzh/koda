@@ -372,12 +372,19 @@ async fn legacy_stdio_server_2024_11_05() {
 /// They must be in the environment of the process that starts the server,
 /// and a test may not change its own, so this runs [`environment_case`] in a
 /// process that has them. Only what is set here is written down, since the
-/// rest is the machine's own.
+/// rest is the machine's own. The server's command is found on that `PATH`
+/// alone.
 #[cfg(unix)]
 #[test]
 fn a_server_gets_no_variable_its_config_doesnt_name() {
     let dir = tempfile::tempdir().unwrap();
     let seen = dir.path().join("seen");
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("case-sh")).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
     let case = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "compat_tests::environment_case"])
         .args(["--ignored", "--nocapture"])
@@ -386,9 +393,12 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
         .env("CASE_API_KEY", "sk-exported")
         .env("CASE_NAMED", "koda's")
         .env("CASE_BOTH", "koda's")
+        .env("HOME", dir.path())
+        .env("PATH", &path)
         .env("TZ", "Asia/Tokyo")
         .env("SSL_CERT_FILE", "ca.pem")
         .env("npm_config_cafile", "/koda/npm.pem")
+        .env("PIP_CERT", "")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&case.stderr);
@@ -404,7 +414,9 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
         [
             "CASE_BOTH=the config's",
             "CASE_NAMED=koda's",
+            &format!("HOME={}", dir.path().display()),
             "NPM_CONFIG_CAFILE=/config/npm.pem",
+            &format!("PATH={path}"),
             &format!("SSL_CERT_FILE={}", ca.display()),
             "TZ=Asia/Tokyo",
         ]
@@ -419,12 +431,14 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
 async fn environment_case() {
     let seen = std::env::var("CASE_SEEN").unwrap();
     let script = format!(
-        "env | grep -iE '^(CASE_|TZ=|SSL_CERT_FILE=|NPM_CONFIG_CAFILE=)' > '{seen}'\n\
+        "env | grep -iE '^(CASE_|(HOME|PATH|TZ|SSL_CERT_FILE|NPM_CONFIG_CAFILE|PIP_CERT)=)' \
+         > '{seen}'\n\
          {LEGACY_STDIO_SERVER}"
     );
     let mut config = http_config(String::new());
+    config.startup_timeout_sec = 30;
     config.transport = McpTransport::Stdio {
-        command: "sh".into(),
+        command: "case-sh".into(),
         args: vec!["-c".into(), script],
         env: HashMap::from([
             ("CASE_BOTH".into(), "the config's".into()),

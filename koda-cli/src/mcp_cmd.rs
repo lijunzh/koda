@@ -16,7 +16,7 @@ use koda_client::protocol::config::{
     ConfigBatchWriteParams, ConfigEdit, ConfigReadParams, MergeStrategy,
 };
 use koda_client::protocol::initialize::ClientInfo;
-use koda_client::protocol::mcp::McpServerConfigValue;
+use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar};
 use koda_client::protocol::methods;
 use koda_client::{InProcessClient, StartArgs};
 use serde_json::Value;
@@ -313,12 +313,13 @@ fn json_entry(name: &str, value: &McpServerConfigValue) -> Result<Value> {
 
 /// Environment variable names with their values hidden, as Codex shows them:
 /// those set in `env`, then those `env_vars` names.
-fn env_display(env: &BTreeMap<String, String>, env_vars: &[String]) -> String {
+fn env_display(env: &BTreeMap<String, String>, env_vars: &[McpServerEnvVar]) -> String {
     if env.is_empty() && env_vars.is_empty() {
         "-".to_string()
     } else {
         env.keys()
-            .chain(env_vars)
+            .map(String::as_str)
+            .chain(env_vars.iter().map(McpServerEnvVar::name))
             .map(|key| format!("{key}=*****"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -500,7 +501,7 @@ mod tests {
         let env = BTreeMap::from([("TOKEN".to_string(), "secret".to_string())]);
         assert_eq!(env_display(&env, &[]), "TOKEN=*****");
         assert_eq!(
-            env_display(&env, &["PASSED".to_string()]),
+            env_display(&env, &["PASSED".into()]),
             "TOKEN=*****, PASSED=*****"
         );
         assert_eq!(env_display(&BTreeMap::new(), &[]), "-");

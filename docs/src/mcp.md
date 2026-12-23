@@ -57,9 +57,10 @@ and is not allowed.
 
 A stdio server doesn't inherit Koda's environment. As in Codex, it gets
 `HOME`, `PATH`, `SHELL`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`
-and `TZ`, the variables that name extra certificate authorities
-(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the like), and what its config
-gives it:
+and `TZ`; the variables that name a file of extra certificate authorities
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+`NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `PIP_CERT`,
+`BUNDLE_SSL_CA_CERT` and `NPM_CONFIG_CAFILE`); and what its config gives it:
 
 ```toml
 [mcp_servers.github]
@@ -69,10 +70,16 @@ env_vars = ["GITHUB_TOKEN"]      # passed on from Koda's environment
 ```
 
 `env_vars` keeps a secret out of the file. Name there anything else the server
-reads from your shell, such as `HTTPS_PROXY`. The value is the one Koda's
-server has, which is [that of whatever started
-it](./background-server.md#things-to-know); a variable not set there is left
-out.
+reads from your shell: a token, `HTTPS_PROXY`, `SSH_AUTH_SOCK`,
+`XDG_CONFIG_HOME`, or `DISPLAY` for one that opens a window on Linux. Codex's
+table form, `{ name = "GITHUB_TOKEN" }`, works too, but not its
+`source = "remote"`.
+
+The value is the one in the environment of Koda's server, which is [that of
+whatever started it](./background-server.md#things-to-know): one that launchd
+or the desktop app started has almost nothing from your shell. A variable not
+set there is left out, with a warning in Koda's log. A key saved with `/key`
+isn't in the environment, so it isn't passed on. Set these with `env`.
 
 ### Bearer tokens
 
@@ -421,6 +428,6 @@ and run yourself.
 |---------|-----|
 | Server shows **failed** on `/mcp` | Check the command/URL (`koda mcp get <name>`), then `/mcp reconnect` |
 | Tools not appearing after `koda mcp add` | An open session takes it on `/mcp reconnect`; a server slower than `startup_timeout_sec` fails — `/mcp reconnect` retries it |
-| A stdio server misses a token or setting from your shell | Name the variable in its [`env_vars`](#a-servers-environment) |
+| A stdio server misses a token or setting from your shell | Name the variable in its [`env_vars`](#a-servers-environment), or set it with `env` if Koda's server doesn't have it either (launchd or the desktop app started it) |
 | `__` in server name rejected | Use `-` instead: `my-server` not `my__server` |
 | HTTP server SSRF error | Private/loopback URLs are blocked — use a public or VPN-accessible URL |

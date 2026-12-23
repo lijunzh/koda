@@ -745,7 +745,7 @@ pub struct McpServerToml {
     pub env: BTreeMap<String, String>,
     /// Variables of Koda's own environment it gets too, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env_vars: Vec<String>,
+    pub env_vars: Vec<koda_protocol::mcp::McpServerEnvVar>,
     /// The directory it starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
