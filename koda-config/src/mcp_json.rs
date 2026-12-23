@@ -136,6 +136,10 @@ impl Entry {
             return Err(format!("MCP server '{name}': `url` is empty"));
         }
         let stdio = command.is_some();
+        for var in self.env_vars.iter().filter(|_| stdio) {
+            var.validate_source()
+                .map_err(|e| format!("MCP server '{name}': {e}"))?;
+        }
         Ok(McpServerToml {
             command,
             args: if stdio { self.args } else { Vec::new() },
@@ -263,6 +267,11 @@ mod tests {
                 "needs `command`",
             ),
             (r#"{"mcpServers": {"s": {"command": " "}}}"#, "empty"),
+            (
+                r#"{"mcpServers": {"s": {"command": "x",
+                    "envVars": [{"name": "A", "source": "remote"}]}}}"#,
+                "not \"remote\"",
+            ),
         ] {
             let err = mcp_config_overrides(arg).unwrap_err();
             assert!(err.starts_with("--mcp-config"), "{arg}: {err}");

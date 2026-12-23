@@ -102,6 +102,20 @@ impl McpServerEnvVar {
             Self::Name(name) | Self::Table { name, .. } => name,
         }
     }
+
+    /// Why Koda can't pass the variable on, if its source isn't the host's
+    /// own environment.
+    pub fn validate_source(&self) -> Result<(), String> {
+        match self {
+            Self::Table {
+                source: Some(source),
+                ..
+            } if source != "local" => Err(format!(
+                "`env_vars` takes a variable from \"local\" only, not {source:?}"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl From<&str> for McpServerEnvVar {

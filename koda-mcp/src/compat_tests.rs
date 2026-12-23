@@ -373,7 +373,8 @@ async fn legacy_stdio_server_2024_11_05() {
 /// and a test may not change its own, so this runs [`environment_case`] in a
 /// process that has them. Only what is set here is written down, since the
 /// rest is the machine's own. The server's command is found on that `PATH`
-/// alone.
+/// alone. A name with nothing to pass on is logged, without a value written
+/// after it by mistake.
 #[cfg(unix)]
 #[test]
 fn a_server_gets_no_variable_its_config_doesnt_name() {
@@ -414,6 +415,7 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
         [
             "CASE_BOTH=the config's",
             "CASE_NAMED=koda's",
+            "CASE_SET=the config's",
             &format!("HOME={}", dir.path().display()),
             "NPM_CONFIG_CAFILE=/config/npm.pem",
             &format!("PATH={path}"),
@@ -421,6 +423,13 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
             "TZ=Asia/Tokyo",
         ]
     );
+
+    let log = String::from_utf8_lossy(&case.stdout);
+    let missing: Vec<&str> = log.lines().filter(|l| l.contains("env_vars")).collect();
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing[0].contains("CASE_NOT_SET"), "{missing:?}");
+    assert!(missing[1].contains("CASE_WITH_VALUE"), "{missing:?}");
+    assert!(!log.contains("sk-in-config"), "{missing:?}");
 }
 
 /// Run by the test above: a server that writes the test's variables, as it
@@ -429,6 +438,10 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run by another test"]
 async fn environment_case() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stdout)
+        .with_ansi(false)
+        .try_init();
     let seen = std::env::var("CASE_SEEN").unwrap();
     let script = format!(
         "env | grep -iE '^(CASE_|(HOME|PATH|TZ|SSL_CERT_FILE|NPM_CONFIG_CAFILE|PIP_CERT)=)' \
@@ -442,12 +455,15 @@ async fn environment_case() {
         args: vec!["-c".into(), script],
         env: HashMap::from([
             ("CASE_BOTH".into(), "the config's".into()),
+            ("CASE_SET".into(), "the config's".into()),
             ("NPM_CONFIG_CAFILE".into(), "/config/npm.pem".into()),
         ]),
         env_vars: vec![
             "CASE_NAMED".into(),
             "CASE_BOTH".into(),
+            "CASE_SET".into(),
             "CASE_NOT_SET".into(),
+            "CASE_WITH_VALUE=sk-in-config".into(),
         ],
         cwd: Some("/".into()),
     };

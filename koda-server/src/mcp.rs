@@ -16,7 +16,7 @@ use koda_core::mcp::manager::{McpStartupStatus, McpStatusFn, SharedMcpManager};
 use koda_protocol::ServerNotification;
 use koda_protocol::mcp::{
     ListMcpServerStatusParams, ListMcpServerStatusResponse, McpResource, McpServerConfigValue,
-    McpServerConnectionStatus, McpServerEnvVar, McpServerStartupState, McpServerStatus,
+    McpServerConnectionStatus, McpServerStartupState, McpServerStatus,
     McpServerStatusUpdatedNotification, McpTool, SERVERS_KEY,
 };
 use koda_protocol::rpc::{ErrorObject, codes};
@@ -97,15 +97,8 @@ fn to_core(name: &str, value: McpServerConfigValue) -> Result<McpServerConfig, E
             }
             let mut names = Vec::new();
             for var in env_vars {
-                if let McpServerEnvVar::Table {
-                    source: Some(source),
-                    ..
-                } = &var
-                    && source != "local"
-                {
-                    return refuse(&format!(
-                        "`env_vars` takes a variable from \"local\" only, not {source:?}"
-                    ));
+                if let Err(why) = var.validate_source() {
+                    return refuse(&why);
                 }
                 names.push(var.name().to_string());
             }
@@ -382,6 +375,7 @@ pub(crate) fn status_fn(session_id: &str, events: &mpsc::UnboundedSender<Outgoin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koda_protocol::mcp::McpServerEnvVar;
     use serde_json::json;
 
     #[test]
@@ -507,16 +501,16 @@ mod tests {
             ("ok", json!({"command": "x", "bearer_token_env_var": "T"})),
             ("ok", json!({"url": "https://x", "args": ["y"]})),
             ("ok", json!({"url": "https://x", "env_vars": ["Y"]})),
-            (
-                "ok",
-                json!({"command": "x", "env_vars": [{"name": "Y", "source": "remote"}]}),
-            ),
             ("ok", json!({"command": "x", "bearer_token": "secret"})),
             ("ok", json!("x")),
         ] {
             assert!(check_edit(name, value.clone()).is_err(), "{name} {value}");
         }
         assert!(check_edit("ok", Value::Null).unwrap().is_none());
+
+        let remote = json!({"command": "x", "env_vars": [{"name": "Y", "source": "remote"}]});
+        let why = check_edit("ok", remote).unwrap_err().message;
+        assert!(why.contains("\"local\" only, not \"remote\""), "{why}");
     }
 
     #[test]

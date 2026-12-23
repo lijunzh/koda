@@ -389,9 +389,13 @@ impl McpClient {
             } => {
                 for name in env_vars {
                     if !env.contains_key(name) && std::env::var_os(name).is_none() {
+                        // Someone may have written `KEY=value` here: the
+                        // value stays out of the log.
+                        let name = name.split('=').next().unwrap_or_default();
                         tracing::warn!(
                             server = %self.name,
-                            "{name}, which `env_vars` names, isn't set in Koda's environment"
+                            "`env_vars` passes nothing on for {name}: \
+                             it takes the name of a variable set in Koda's environment"
                         );
                     }
                 }
