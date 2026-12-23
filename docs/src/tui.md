@@ -195,8 +195,9 @@ model reads it the same way.
 
 ## Approval prompt
 
-In Auto, Koda asks before a destructive command, a command that asks to
-leave the sandbox, and a file outside the project. The menu area shows the
+In Auto, Koda asks before a destructive command and a command that asks to
+leave the sandbox ([what asks](./approval.md#what-asks-in-auto) has the full
+list). The menu area shows the
 tool name, the action detail, and hotkeys:
 
 ```

@@ -6,6 +6,29 @@ Auto a command that stays inside it runs without asking, and one that needs
 more asks to leave it. The [trust mode](./approval.md) picks the sandbox:
 Auto's can write the project, Plan's keeps it read-only and has no network.
 
+## What it protects against
+
+The sandbox assumes that the model can be wrong, or can follow instructions
+hidden in a file or a web page. It trusts you and the operating system's
+kernel. It stops a command that tries to:
+
+- **write** outside the project and the temporary folders, or change git's
+  settings, Koda's settings, or an agent's or skill's file;
+- **reach** a host you haven't allowed, or a service on your machine or your
+  network that Koda didn't start;
+- **read** the API keys and sign-ins Koda keeps;
+- **get more through a sub-agent,** whose sandbox is never wider than its
+  session's.
+
+It doesn't protect against:
+
+- **reading.** A command can read your files, credentials included, and send
+  what it read to a host you allowed ([Accepted risk](#accepted-risk));
+- **what you approve** to run outside it;
+- **MCP servers,** which run as ordinary programs
+  ([MCP servers](./mcp.md#security-note));
+- **a flaw in Seatbelt or bubblewrap** itself.
+
 ## File tool read policy
 
 Koda's **Read, List, Grep, and Glob** tools are intentionally unrestricted —

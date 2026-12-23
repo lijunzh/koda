@@ -181,7 +181,8 @@ What `s` covers is what the prompt showed:
 - **On a machine with no sandbox:** the exact command, or the file for Edit and
   Write.
 
-Destructive actions and anything else outside the project ask every time.
+Destructive actions, and edits of Koda's settings, `.git`, `.koda/agents` or
+`.koda/skills`, ask every time.
 The allow lives in memory for this session only, as in Codex. Koda never writes
 it to a config file, so a new session or a restart asks again.
 
@@ -194,8 +195,7 @@ asking you about something you may have written down, and, when it has an
 `AGENTS.md`, to read that before writing there. Reading it needs nothing:
 Koda's tools read anywhere.
 
-Writing there asks first, as an edit outside the project does, but the
-prompt offers "this session":
+Writing there asks first, and the prompt offers "this session":
 
 - **`y`** writes that one file. The next edit in the vault asks again, and a
   command still can't write there.
