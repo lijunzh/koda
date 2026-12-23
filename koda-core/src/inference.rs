@@ -954,12 +954,15 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 ///
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
 /// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
-/// call let through now runs in, read again for each call.
+/// call let through now runs in, read again for each call. `offered` is the
+/// request's tools: a call to any other waits for [`run_tools`] to refuse it.
+#[allow(clippy::too_many_arguments)]
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
     tools: &ToolRegistry,
+    offered: &[ToolDefinition],
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
@@ -989,7 +992,7 @@ async fn collect_stream(
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
                 collector
-                    .on_tool_call_ready(sink, tools, &mode, project_root, tc)
+                    .on_tool_call_ready(sink, tools, offered, &mode, project_root, tc)
                     .await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
@@ -1130,12 +1133,13 @@ impl StreamCollector {
     }
 
     /// A single tool call finished streaming (Anthropic content_block_stop).
-    /// If it's read-only and auto-approved, execute it now while
+    /// If it's offered, read-only and auto-approved, execute it now while
     /// subsequent tool calls are still being streamed.
     async fn on_tool_call_ready(
         &mut self,
         sink: &dyn EngineSink,
         tools: &ToolRegistry,
+        offered: &[ToolDefinition],
         mode: &impl Fn() -> TrustMode,
         project_root: &Path,
         tc: ToolCall,
@@ -1156,6 +1160,7 @@ impl StreamCollector {
         // for the normal dispatch.
         if is_read_only
             && is_auto_approved
+            && crate::tool_dispatch::is_offered(&tc.function_name, offered)
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
         {
             // Execute eagerly — read-only tools are fast (10–50ms),
@@ -2347,6 +2352,7 @@ async fn read_reply(
         sink,
         cancel,
         tools,
+        &request.tool_defs,
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
@@ -2914,7 +2920,7 @@ async fn judge_and_conform(
     // work: that starts a turn, judged when it ends.
     if config.goals
         && !tools.bg_registry.is_awaited()
-        && config.goal_judge == koda_config::GoalJudge::Evaluator
+        && config.judge_of_goals() == koda_config::GoalJudge::Evaluator
         && mode != crate::trust::TrustMode::Plan
         && usage.stop_reason != "max_tokens"
         && !is_failed_stop(&usage.stop_reason)
@@ -3065,8 +3071,9 @@ async fn compact_after_turn(
 }
 
 /// The reply's tool calls run: those run while it streamed are recorded,
-/// those the skill scope blocks are refused, the rest run in parallel or in
-/// order; then the skill scope and the loop guard are updated.
+/// those to a tool that wasn't offered or that the skill scope blocks are
+/// refused, the rest run in parallel or in order; then the skill scope and the
+/// loop guard are updated.
 async fn run_tools(
     env: &LoopEnv<'_>,
     st: &mut LoopState,
@@ -3076,7 +3083,12 @@ async fn run_tools(
     tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
     reply: &Reply,
 ) -> Result<Step> {
-    let LoopEnv { tools, sink, .. } = *env;
+    let LoopEnv {
+        tools,
+        tool_defs,
+        sink,
+        ..
+    } = *env;
     let tool_calls = &reply.tool_calls;
     let eager_results = &reply.eager_results;
     st.made_tool_calls = true;
@@ -3090,11 +3102,11 @@ async fn run_tools(
         .cloned()
         .collect();
 
-    // Skill scope enforcement: reject tool calls blocked by the active scope.
-    // Blocked tools get an error result recorded without execution.
+    // Refuse calls to tools the request didn't offer, and calls blocked by the
+    // active skill scope. Each gets an error result recorded without execution.
     let remaining_tools = refuse_blocked_tools(
-        sink,
         turn_ctx,
+        tool_defs,
         &st.skill_scope,
         remaining_tools,
         tool_ctx.caller_spawner,
@@ -3110,7 +3122,13 @@ async fn run_tools(
     )
     .await?;
 
-    update_skill_scope(sink, tools, &mut st.skill_scope, tool_calls);
+    // A refused call activated nothing.
+    let offered: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|tc| crate::tool_dispatch::is_offered(&tc.function_name, tool_defs))
+        .cloned()
+        .collect();
+    update_skill_scope(sink, tools, &mut st.skill_scope, &offered);
 
     // Loop detection: consecutive identical tool calls → feedback or stop.
     // Modeled after Gemini CLI: first detection injects a nudge message,
@@ -3218,70 +3236,70 @@ async fn run_batch(
     Ok(())
 }
 
-/// The calls the active skill scope allows; the others get an error result
-/// recorded without running, and so does a command let through only to read
-/// that Plan refuses, which would otherwise be told the session is in Plan,
-/// or that stops a background process, which Koda does itself, outside the
-/// sandbox.
+/// The calls that may go on; one to a tool the request didn't offer, or that
+/// the active skill scope blocks, gets an error result recorded without
+/// running. So does a command the scope lets through only to read that Plan
+/// refuses, which would otherwise be told the session is in Plan, or that
+/// stops a background process, which Koda does itself, outside the sandbox.
 async fn refuse_blocked_tools(
-    sink: &dyn EngineSink,
     turn_ctx: &crate::turn_context::TurnContext<'_>,
+    offered: &[ToolDefinition],
     skill_scope: &SkillToolScope,
     remaining_tools: Vec<ToolCall>,
     caller_spawner: Option<u32>,
 ) -> Result<Vec<ToolCall>> {
-    let remaining_tools = if skill_scope.is_active() {
-        let mut allowed = Vec::with_capacity(remaining_tools.len());
-        for tc in remaining_tools {
-            let parsed_args: serde_json::Value =
-                serde_json::from_str(&tc.arguments).unwrap_or_default();
-            let refusal = skill_scope.check_tool_call(&tc.function_name).or_else(|| {
+    let mut allowed = Vec::with_capacity(remaining_tools.len());
+    for tc in remaining_tools {
+        let name = &tc.function_name;
+        let parsed_args: serde_json::Value =
+            serde_json::from_str(&tc.arguments).unwrap_or_default();
+        // A skill's scope only narrows what the agent has: it can let `Bash`
+        // through to search, but not for an agent that isn't offered it.
+        let refusal = crate::tool_dispatch::refuse_unoffered(name, offered, turn_ctx.tools)
+            .or_else(|| skill_scope.check_tool_call(name))
+            .or_else(|| {
                 // A call with no command to judge is left to the validation
                 // every call gets, which takes `cmd` too.
                 let has_command = ["command", "cmd"]
                     .iter()
                     .any(|key| parsed_args[key].is_string());
-                let refused = skill_scope.runs_read_only(&tc.function_name)
+                let refused = skill_scope.runs_read_only(name)
                     && has_command
                     && (crate::tools::shell::stops_own_background(
                         &parsed_args,
                         &turn_ctx.tools.bg_registry,
                         caller_spawner,
                     ) || crate::trust::check_tool(
-                        &tc.function_name,
+                        name,
                         &parsed_args,
                         TrustMode::Plan,
                         Some(turn_ctx.project_root),
                     ) == crate::trust::ToolApproval::Blocked);
                 refused.then(|| crate::skill_scope::READ_ONLY_BASH_REFUSAL.to_string())
             });
-            if let Some(err_msg) = refusal {
-                sink.emit(EngineEvent::ToolCallStart {
-                    id: tc.id.clone(),
-                    name: tc.function_name.clone(),
-                    args: parsed_args,
-                    is_sub_agent: false,
-                    preview: None,
-                });
-                crate::tool_dispatch::record_tool_result(
-                    &tc,
-                    &err_msg,
-                    false,
-                    None,
-                    &[],
-                    crate::tool_dispatch::Ran::default(),
-                    turn_ctx,
-                )
-                .await?;
-            } else {
-                allowed.push(tc);
-            }
-        }
-        allowed
-    } else {
-        remaining_tools
-    };
-    Ok(remaining_tools)
+        let Some(err_msg) = refusal else {
+            allowed.push(tc);
+            continue;
+        };
+        turn_ctx.sink.emit(EngineEvent::ToolCallStart {
+            id: tc.id.clone(),
+            name: tc.function_name.clone(),
+            args: parsed_args,
+            is_sub_agent: false,
+            preview: None,
+        });
+        crate::tool_dispatch::record_tool_result(
+            &tc,
+            &err_msg,
+            false,
+            None,
+            &[],
+            crate::tool_dispatch::Ran::default(),
+            turn_ctx,
+        )
+        .await?;
+    }
+    Ok(allowed)
 }
 
 // Update skill scope: if any ActivateSkill call was made, check whether
@@ -3512,6 +3530,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3644,6 +3663,7 @@ mod tests {
             &sink,
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3685,6 +3705,7 @@ mod tests {
                 &sink,
                 &cancel,
                 &tools,
+                &tools.get_definitions(&[], &[]),
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
@@ -3692,6 +3713,45 @@ mod tests {
             .await;
             assert_eq!(result.tool_calls.len(), 1, "{name} is recorded");
             assert!(result.eager_results.is_empty(), "{name} ran early");
+        }
+    }
+
+    /// A call to a tool the request didn't offer never runs early: it is left
+    /// for [`run_tools`] to refuse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collect_stream_leaves_a_tool_that_was_not_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("hello.txt"), "file content").unwrap();
+        let tools = test_tools(tmp.path());
+        for (allowed, runs) in [("Read", true), ("Glob", false)] {
+            let tc = ToolCall {
+                id: "tc_read".into(),
+                function_name: "Read".into(),
+                arguments: r#"{"file_path":"hello.txt"}"#.into(),
+                thought_signature: None,
+            };
+            let (tx, mut rx) = mpsc::channel(32);
+            tx.send(StreamChunk::ToolCallReady(tc)).await.unwrap();
+            tx.send(StreamChunk::Done(TokenUsage::default()))
+                .await
+                .unwrap();
+            let result = collect_stream(
+                &mut rx,
+                &TestSink::new(),
+                &CancellationToken::new(),
+                &tools,
+                &tools.get_definitions(&[allowed.to_string()], &[]),
+                || TrustMode::Auto,
+                tmp.path(),
+                true,
+            )
+            .await;
+            assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
+            assert_eq!(
+                result.eager_results.len(),
+                usize::from(runs),
+                "offered {allowed}"
+            );
         }
     }
 
@@ -3773,6 +3833,7 @@ mod tests {
             sink.as_ref(),
             &cancel,
             &tools,
+            &tools.get_definitions(&[], &[]),
             || TrustMode::Auto,
             tmp.path(),
             true,

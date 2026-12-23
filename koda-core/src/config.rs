@@ -274,7 +274,8 @@ pub struct KodaConfig {
     /// [`Self::searches_through_shell`].
     pub shell_search: bool,
     /// Who decides a goal is achieved (`goal_judge`): the working model, as
-    /// in Codex, unless set to Claude Code's evaluator.
+    /// in Codex, unless set to Claude Code's evaluator. Who does for this
+    /// agent is [`Self::judge_of_goals`].
     pub goal_judge: koda_config::GoalJudge,
     /// How long a goal waits on running background work before Koda
     /// checks in on it (`goal_checkin_minutes`, 30 by default, as Claude
@@ -551,6 +552,22 @@ impl KodaConfig {
     /// ([`crate::shell_search::names_tools_without_bash`]).
     pub fn searches_through_shell(&self) -> bool {
         self.shell_search && !crate::shell_search::names_tools_without_bash(&self.allowed_tools)
+    }
+
+    /// Who decides this agent's goal is achieved: as `goal_judge` says, but
+    /// always the evaluator for an agent whose tool lists leave out
+    /// `UpdateGoal`. Its model has no way to say the goal is done, and the
+    /// goal's turns would go on for good.
+    pub fn judge_of_goals(&self) -> koda_config::GoalJudge {
+        if crate::tools::catalog::lists_have(
+            "UpdateGoal",
+            &self.allowed_tools,
+            &self.disallowed_tools,
+        ) {
+            self.goal_judge
+        } else {
+            koda_config::GoalJudge::Evaluator
+        }
     }
 
     /// A named sub-agent's config: its parent's, as the session runs it now,
