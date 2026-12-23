@@ -16,7 +16,7 @@ use koda_client::protocol::config::{
     ConfigBatchWriteParams, ConfigEdit, ConfigReadParams, MergeStrategy,
 };
 use koda_client::protocol::initialize::ClientInfo;
-use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar};
+use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar, variable_name};
 use koda_client::protocol::methods;
 use koda_client::{InProcessClient, StartArgs};
 use serde_json::Value;
@@ -312,14 +312,16 @@ fn json_entry(name: &str, value: &McpServerConfigValue) -> Result<Value> {
 }
 
 /// Environment variable names with their values hidden, as Codex shows them:
-/// those set in `env`, then those `env_vars` names.
+/// those set in `env`, then those `env_vars` names. An `env_vars` entry may
+/// be `KEY=value`, written by mistake, whose value is hidden too. `--json`
+/// gives the config as it is, `env`'s values included, as Codex's does.
 fn env_display(env: &BTreeMap<String, String>, env_vars: &[McpServerEnvVar]) -> String {
     if env.is_empty() && env_vars.is_empty() {
         "-".to_string()
     } else {
         env.keys()
             .map(String::as_str)
-            .chain(env_vars.iter().map(McpServerEnvVar::name))
+            .chain(env_vars.iter().map(|var| variable_name(var.name())))
             .map(|key| format!("{key}=*****"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -361,8 +363,9 @@ async fn list(client: &InProcessClient, args: ListArgs) -> Result<()> {
                 url.clone(),
                 value
                     .bearer_token_env_var
-                    .clone()
-                    .unwrap_or_else(|| "-".to_string()),
+                    .as_deref()
+                    .map_or("-", variable_name)
+                    .to_string(),
                 auth.get(name).cloned().unwrap_or_else(|| "-".to_string()),
             ]),
             (None, None) => {}
@@ -459,7 +462,7 @@ async fn get(client: &InProcessClient, args: GetArgs) -> Result<()> {
         println!("  url: {url}");
         println!(
             "  bearer_token_env_var: {}",
-            dash(value.bearer_token_env_var.as_deref())
+            dash(value.bearer_token_env_var.as_deref().map(variable_name))
         );
         println!("  http_headers: {}", env_display(&value.http_headers, &[]));
         if let Some(scopes) = &value.scopes {
@@ -503,6 +506,15 @@ mod tests {
         assert_eq!(
             env_display(&env, &["PASSED".into()]),
             "TOKEN=*****, PASSED=*****"
+        );
+        // Someone may have written `KEY=value` where only a name belongs.
+        let table = McpServerEnvVar::Table {
+            name: "B=secret".to_string(),
+            source: None,
+        };
+        assert_eq!(
+            env_display(&BTreeMap::new(), &["A=sec=ret".into(), table]),
+            "A=*****, B=*****"
         );
         assert_eq!(env_display(&BTreeMap::new(), &[]), "-");
     }

@@ -389,9 +389,7 @@ impl McpClient {
             } => {
                 for name in env_vars {
                     if !env.contains_key(name) && named_var(name).is_none() {
-                        // Someone may have written `KEY=value` here: the
-                        // value stays out of the log.
-                        let name = name.split('=').next().unwrap_or_default();
+                        let name = name_only(name);
                         tracing::warn!(
                             server = %self.name,
                             "`env_vars` passes nothing on for {name}: \
@@ -910,15 +908,29 @@ fn named_var(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }
 
+/// What to show of an entry that should be a variable's name. Someone may
+/// have written `TOKEN=value` there: the value stays out of the log and
+/// `/mcp`.
+fn name_only(entry: &str) -> &str {
+    entry.split_once('=').map_or(entry, |(name, _)| name)
+}
+
 /// The bearer token from the environment variable `var` names, as Codex's
 /// `bearer_token_env_var`. A named variable that is unset or empty is an
 /// error, so the server fails with the reason instead of an unexplained 401.
+/// `TOKEN=value` names none, even where `TOKEN` is set, and has a message of
+/// its own, since "isn't set" would send the user to look at `TOKEN`.
 fn bearer_token(var: Option<&str>) -> Result<Option<String>> {
     let Some(var) = var else {
         return Ok(None);
     };
-    match std::env::var(var) {
-        Ok(token) if !token.is_empty() => Ok(Some(token)),
+    match named_var(var).and_then(|token| token.into_string().ok()) {
+        Some(token) if !token.is_empty() => Ok(Some(token)),
+        _ if var.contains('=') => anyhow::bail!(
+            "no bearer token for {}: `bearer_token_env_var` takes the variable's name alone, \
+             without a `=` after it",
+            name_only(var)
+        ),
         _ => anyhow::bail!("the environment variable {var} for the bearer token isn't set"),
     }
 }

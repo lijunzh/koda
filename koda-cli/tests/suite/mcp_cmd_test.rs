@@ -116,6 +116,37 @@ fn a_server_s_scopes_are_shown() {
     assert!(!String::from_utf8_lossy(&shown.stderr).contains("scopes"));
 }
 
+/// `TOKEN=value` where only a variable's name belongs: the value isn't shown,
+/// except in `--json`, which gives the config as it is.
+#[test]
+fn a_value_written_for_a_variable_s_name_is_hidden() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let dir = home.join(".config/koda");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[mcp_servers.mail]\nurl = \"https://mail.example/mcp\"\n\
+         bearer_token_env_var = \"MAIL_TOKEN=s3cret\"\n\
+         [mcp_servers.notes]\ncommand = \"notes-mcp\"\n\
+         env_vars = [\"NOTES_KEY=s3cret\"]\n",
+    )
+    .unwrap();
+    for (args, shown) in [
+        (&["list"][..], "https://mail.example/mcp  MAIL_TOKEN  "),
+        (&["list"], "NOTES_KEY=*****"),
+        (&["get", "mail"], "  bearer_token_env_var: MAIL_TOKEN\n"),
+        (&["get", "notes"], "  env: NOTES_KEY=*****\n"),
+    ] {
+        let out = stdout(&koda_mcp(home, args));
+        assert!(out.contains(shown), "{args:?}: {out}");
+        assert!(!out.contains("s3cret"), "{args:?}: {out}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout(&koda_mcp(home, &["get", "mail", "--json"]))).unwrap();
+    assert_eq!(json["bearer_token_env_var"], "MAIL_TOKEN=s3cret");
+}
+
 #[test]
 fn a_bad_server_is_refused() {
     let home = tempfile::tempdir().unwrap();

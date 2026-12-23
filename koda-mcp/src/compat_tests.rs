@@ -476,6 +476,65 @@ async fn environment_case() {
     client.disconnect().await;
 }
 
+/// `bearer_token_env_var = "TOKEN=value"`, a mistake for the name alone,
+/// fails the server whether or not `TOKEN` is set, and what Koda says of it,
+/// in `/mcp` and its log, leaves the value out.
+///
+/// As above, the variable must be in the environment of the process that
+/// connects, so this runs [`bearer_token_case`] in one that has it.
+#[test]
+fn a_bearer_token_variable_written_with_a_value_isnt_read_or_shown() {
+    let case = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "compat_tests::bearer_token_case"])
+        .args(["--ignored", "--nocapture"])
+        // As `CASE_WITH_VALUE` above: both platforms' `getenv` finds it by
+        // the name with the value after it.
+        .env("CASE_TOKEN", "sk-in-config==")
+        .env_remove("CASE_NOT_SET")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&case.stdout);
+    let said = String::from_utf8_lossy(&case.stderr);
+    assert!(case.status.success(), "{log}{said}");
+    for name in ["CASE_TOKEN", "CASE_NOT_SET"] {
+        assert!(
+            log.lines()
+                .any(|l| l.contains("MCP server connection failed") && l.contains(name)),
+            "{name}: {log}"
+        );
+    }
+    assert!(!log.contains("sk-in-config"), "{log}");
+}
+
+/// Run by the test above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by another test"]
+async fn bearer_token_case() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stdout)
+        .with_ansi(false)
+        .try_init();
+    for name in ["CASE_TOKEN", "CASE_NOT_SET"] {
+        // Nothing is sent: with a token, `connect` stops at the address.
+        let mut config = http_config("http://127.0.0.1:9/mcp".into());
+        let McpTransport::Http {
+            bearer_token_env_var,
+            ..
+        } = &mut config.transport
+        else {
+            unreachable!()
+        };
+        *bearer_token_env_var = Some(format!("{name}=sk-in-config"));
+        let mut client = McpClient::new(name.into(), config);
+        let err = client.connect().await.expect_err("it has no token");
+        let why = format!("{err:#}");
+        assert!(why.contains("bearer_token_env_var"), "{why}");
+        assert!(why.contains(name), "{why}");
+        assert!(!why.contains("sk-in-config"), "{why}");
+        assert_eq!(client.last_error(), Some(why.as_str()));
+    }
+}
+
 /// A stdio server keeps no pipe of another command's: that one's reader sees
 /// its end while the server runs. On macOS a server started at the same
 /// moment as a session's `git` could keep git's, and opening the session

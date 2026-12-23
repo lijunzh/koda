@@ -11,7 +11,7 @@ use koda_client::protocol::ServerNotification;
 use koda_client::protocol::config::{ConfigLayerSource, ConfigReadParams, ConfigReadResponse};
 use koda_client::protocol::mcp::{
     ListMcpServerStatusParams, McpResource, McpServerConfigValue, McpServerConnectionStatus,
-    McpServerStartupState, McpServerStatus,
+    McpServerStartupState, McpServerStatus, variable_name,
 };
 use koda_client::protocol::methods;
 
@@ -252,7 +252,7 @@ fn server_lines(
                 lines.push(format!("     url: {url}"));
             }
             if let Some(var) = &config.bearer_token_env_var {
-                lines.push(format!("     token: ${var}"));
+                lines.push(format!("     token: ${}", variable_name(var)));
             }
             if config.required {
                 lines.push("     required".to_string());
@@ -312,6 +312,34 @@ mod tests {
                 total: 1
             })
         );
+    }
+
+    /// `TOKEN=value`, written by mistake, shows without its value.
+    #[test]
+    fn verbose_names_the_token_s_variable_only() {
+        let server = McpServerStatus {
+            auth_status: None,
+            name: "mail".into(),
+            runtime_status: McpServerConnectionStatus::Failed,
+            tools: Default::default(),
+            tools_error: None,
+            resources: Vec::new(),
+        };
+        for written in ["MAIL_TOKEN", "MAIL_TOKEN=s3cret"] {
+            let config = McpServerConfigValue {
+                url: Some("https://mail.example/mcp".into()),
+                bearer_token_env_var: Some(written.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                server_lines(&server, Some(&config), true)[1..],
+                [
+                    "     url: https://mail.example/mcp",
+                    "     token: $MAIL_TOKEN"
+                ],
+                "{written}"
+            );
+        }
     }
 
     #[test]
