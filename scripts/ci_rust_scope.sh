@@ -10,6 +10,8 @@
 #
 # docs/src/protocol-schema.json is read by koda-protocol's tests, so it
 # isn't in the list; nor is any other file under docs/src that isn't .md.
+# Two of the manual's pages are read by tests too, and count: SUMMARY.md
+# (koda-docs lists every page) and cli-reference.md (it names every flag).
 set -euo pipefail
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
@@ -24,7 +26,9 @@ if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
   exit 1
 fi
 changed=$(git diff --name-only 'HEAD^1' HEAD)
+tested='^docs/src/(SUMMARY|cli-reference)\.md$'
 rust=$(printf '%s\n' "$changed" | grep -vE '^(apps/desktop/.*|docs/src/[^/]+\.md|CHANGELOG\.md|README\.md)$' || true)
+rust+=$(printf '%s\n' "$changed" | grep -E "$tested" || true)
 if [ -n "$changed" ] && [ -z "$rust" ]; then
   echo "::notice title=Rust skipped::Only the desktop app and Markdown changed; main and the nightly run test the workspace."
   echo "run=false" >> "$out"

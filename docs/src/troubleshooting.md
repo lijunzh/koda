@@ -1,101 +1,119 @@
 # Troubleshooting
 
-## Koda crashed — where do I find the diagnostic info?
+Below, `<config>` is `~/.config/koda`, or `$XDG_CONFIG_HOME/koda` when that
+variable is set.
 
-A crash is logged as an `ERROR` line from `koda_cli::panic`, with Koda's
-version, where it panicked, the message and the backtrace, in the log
-database with the session it happened in:
+## The log
+
+Koda files every line it logs under the session it belongs to, in
+`<config>/db/logs_1.db`. `koda-logs`, installed beside `koda`, reads it, oldest
+line first:
+
+```sh
+koda-logs --level warn --since 2h        # warnings and errors, last two hours
+koda-logs --session <id>                 # one session's lines
+koda-logs --session <id> --sessionless   # with startup and the TUI's
+koda-logs --search "model call" --follow # and new ones as they come
+```
+
+It prints the newest 200 matching lines; `--backfill N` changes that. `/status`
+shows a session's ID, and `koda exec --json` prints it. Koda keeps a session's
+newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in all.
+
+**For a complete record, also write a file:** set `log_dir` in `config.toml`,
+or for one run:
+
+```sh
+RUST_LOG=koda_core=debug koda -c log_dir=logs    # <config>/logs/koda.log
+```
+
+`RUST_LOG` sets the file's level, `info` for all of Koda without it. Setting it
+replaces that, so name each part you want, separated by commas.
+`koda_core=debug` has the system prompt, the tool definitions and what a
+compaction sent and got back; `koda_providers=trace` has every request body,
+exactly as sent.
+
+API keys are kept out of the log at every level. Your conversation isn't: at
+`debug` and `trace` it is there, with whatever you pasted into it.
+
+## What a run did
+
+Five lines tell the story of a turn. They hold numbers, not your text:
+
+```sh
+koda-logs --session <id> --backfill 1000 \
+  | grep -E ' (context assembled|model call|compaction|history edited|turn end)'
+```
+
+| Line | What it tells you |
+|---|---|
+| `context assembled` | How full the context window was before a call: `estimated_tokens`, `percent` |
+| `model call` | What one call cost and why it stopped: tokens, `elapsed_ms`, `stop_reason`. `model call failed` is a call that returned an error |
+| `compaction` | Older messages were replaced. `branch` says with what: `summary` is the normal case, `dropped`, `empty` and `cut_off` mean no summary could be had |
+| `history edited` | Stored messages were left out of the request; a warning when text was lost |
+| `turn end` | How the turn ended, in `outcome` |
+
+`outcome` is `complete` when the model gave its answer. Otherwise:
+
+| `outcome` | The turn stopped because |
+|---|---|
+| `iteration_cap` | it reached the step limit and wasn't extended |
+| `loop_guard` | the model kept repeating itself |
+| `max_tokens` | three replies in a row were cut off at the output limit |
+| `token_budget` | it spent its [`turn_token_budget`](./configuration.md#limiting-what-a-turn-spends) |
+| `declined` | Claude's safety checks declined the request ([below](#s-safety-checks-declined-this-request)) |
+| `cancelled`, `abandoned` | you or a signal stopped it; `abandoned` was still busy five seconds later |
+| `aborted`, `error` | a server error, a dropped connection or another failure |
+| `stopped` | it ended with no answer and none of the above |
+
+## Koda crashed
+
+A crash is logged before Koda exits, with the message, the place and the
+version:
 
 ```sh
 koda-logs --target koda_cli::panic --since 1d
 ```
 
-Koda stores it before exiting, so it's there even though a release build
-stops at once.
+For a backtrace, make it happen again with `RUST_BACKTRACE=1 koda --no-daemon`,
+which runs everything in one process.
 
-### Getting a useful backtrace
-
-By default the line says the backtrace is
-`(disabled; run with RUST_BACKTRACE=1 to capture it)`. To capture one, re-run
-koda with:
-
-```sh
-RUST_BACKTRACE=1 koda
-```
-
-Or for symbol resolution at every frame (slower startup, more verbose):
-
-```sh
-RUST_BACKTRACE=full koda
-```
-
-### What to share when reporting a crash
-
-When filing an issue at <https://github.com/lijunzh/koda/issues>, please
-include:
-
-1. The crash line from `koda-logs --target koda_cli::panic`, with
-   `RUST_BACKTRACE=1` if possible.
-2. The lines before it: `koda-logs --session <id> --sessionless --backfill 300`
-   (the session id is on the crash line).
-3. Your provider and model (e.g. `anthropic claude-sonnet-4-5`).
-
-## "…'s safety checks declined this request"
-
-The Claude API runs safety checks on some models. When one declines a request,
-the turn ends with its policy area (`cyber`, `frontier_llm` and others) and
-the API's explanation. The checks also catch ordinary work at times. Koda
-doesn't send the request to the same model again or switch to another by
-itself.
-
-The request stays in the conversation, so the next one may be declined too:
-
-- `/rewind` to before it, and rephrase.
-- `/model` to another model, or `/provider` to another provider.
-- Start a new session. With `koda exec`, do this instead of resuming.
-
-An automatic compaction sends the conversation to be summarized, so it can be
-declined as well. It fails without changing the history, and a later request may
-try it again. If the conversation is past the model's window by then, its
-oldest messages are dropped, as whenever a summary can't be had. A failed
-compaction counts toward the three in a row that turn automatic compaction
-off for the session. A goal's check after each turn can be declined too: Koda
-says so, and the goal goes on.
-
-Some areas are billed even when nothing comes back. See Anthropic's
-[Refusals and fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
-
-## Koda's terminal looks corrupted after a crash
-
-Koda installs a panic hook that **restores the terminal** (disables raw
-mode, leaves the alternate screen, drops mouse capture) before the
-panic message prints. If you ever see a corrupted terminal after a
-crash, that's a bug — please file an issue including the crash line
-above so we can fix the affected code path.
-
-A quick local recovery:
+Koda restores the terminal when it crashes. If yours is still garbled, that is
+a bug worth reporting; this puts it right:
 
 ```sh
 stty sane && tput cnorm && printf '\033[?1049l\033[?1000l\033[?1006l'
 ```
 
-## Where else does koda log?
+## "…'s safety checks declined this request"
 
-| Path | Contents |
-|------|----------|
-| `~/.config/koda/db/logs_1.db` | Every line, by session; read it with `koda-logs` |
-| `<log_dir>/koda.log` | Only when `config.toml` sets `log_dir`: every line at `RUST_LOG`'s level |
+The Claude API checks requests to some models. When it declines one, the turn
+ends with the policy area (`cyber`, for example) and the API's explanation.
+Ordinary work is caught at times too. Koda doesn't send the request again or
+switch models by itself.
 
-See [Debugging a run](./debugging.md#the-log). `RUST_LOG` sets the log file's
-level; the default is every Koda crate at `info`. Common debug recipes:
+The request stays in the conversation, so the next one may be declined as well:
 
-```sh
-# A log file at ~/.config/koda/logs/koda.log, with prompts and summaries
-RUST_LOG=koda_core=debug,koda_cli=info,koda_tui=info koda -c log_dir=logs
+- `/rewind` to before it, and rephrase;
+- `/model` or `/provider`, to go on with another model;
+- start a new session. With `koda exec`, do this instead of resuming.
 
-# A log file with warnings only
-RUST_LOG=warn koda -c log_dir=logs
-```
+A compaction or a goal's check can be declined too, and Koda says so. Some areas are billed even when nothing comes back; see
+Anthropic's [Refusals and
+fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
 
-To work out what a run did from its log, see
-[Debugging a run](./debugging.md).
+## Report a bug
+
+Open a [bug
+report](https://github.com/lijunzh/koda/issues/new?template=bug_report.md) with
+what you did, what you expected and:
+
+- **From the TUI:** the `.zip` that [`/feedback`](./commands.md#feedback) saves.
+  Say yes to including logs, if you can.
+- **From `koda exec`:** the last line of `koda exec --json` (`exec/summary`), and
+  the session's log: `koda-logs --session <id> --sessionless --backfill 1000`.
+- **For a crash:** the crash line, with a backtrace if it happens again.
+
+Both the report and the log can hold your prompts and the files Koda read, so
+look through them first. **Never attach `koda.db`:** it holds every session, and
+the API keys you saved with `/key`, in plain text.

@@ -4,6 +4,8 @@
 //! It handles spawning (stdio) or connecting (HTTP), initialization,
 //! tool discovery, and tool invocation.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::time::Duration;
 
 use crate::elicitation::KodaClientHandler;
@@ -382,8 +384,24 @@ impl McpClient {
                 ref command,
                 ref args,
                 ref env,
+                ref env_vars,
                 ref cwd,
-            } => self.connect_stdio(command, args, env, cwd.as_deref()).await,
+            } => {
+                for name in env_vars {
+                    if !env.contains_key(name) && named_var(name).is_none() {
+                        // Someone may have written `KEY=value` here: the
+                        // value stays out of the log.
+                        let name = name.split('=').next().unwrap_or_default();
+                        tracing::warn!(
+                            server = %self.name,
+                            "`env_vars` passes nothing on for {name}: \
+                             it takes the name of a variable set in Koda's environment"
+                        );
+                    }
+                }
+                let env = server_env(env, env_vars)?;
+                self.connect_stdio(command, args, env, cwd.as_deref()).await
+            }
             McpTransport::Http {
                 ref url,
                 ref bearer_token_env_var,
@@ -400,14 +418,11 @@ impl McpClient {
         &mut self,
         command: &str,
         args: &[String],
-        env: &std::collections::HashMap<String, String>,
+        env: HashMap<OsString, OsString>,
         cwd: Option<&str>,
     ) -> Result<()> {
         let mut cmd = Command::new(command);
-        cmd.args(args);
-        for (key, val) in env {
-            cmd.env(key, val);
-        }
+        cmd.args(args).env_clear().envs(env);
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
@@ -816,6 +831,82 @@ fn mcp_http_client() -> Result<reqwest::Client> {
         .redirect(policy)
         .build()
         .context("failed to build MCP HTTP client")
+}
+
+/// The variables of Koda's environment every stdio server gets, as Codex's
+/// `DEFAULT_ENV_VARS`: who and where the user is, and how to find programs.
+const DEFAULT_ENV_VARS: &[&str] = &[
+    "HOME",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "USER",
+    "__CF_USER_TEXT_ENCODING",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+];
+
+/// The variables that name a file of extra certificate authorities, as
+/// Codex's `CUSTOM_CA_ENV_KEYS` without `CODEX_CA_CERTIFICATE`, its own:
+/// behind a proxy that has its own authority, a server without them can't
+/// make an HTTPS connection.
+const CA_ENV_VARS: &[&str] = &[
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "CARGO_HTTP_CAINFO",
+    "PIP_CERT",
+    "BUNDLE_SSL_CA_CERT",
+    "npm_config_cafile",
+    "NPM_CONFIG_CAFILE",
+];
+
+/// The whole environment of a stdio server, as Codex builds it
+/// (`create_env_for_mcp_server`): the variables above and those `env_vars`
+/// names, where Koda has them, then those `env` sets. The rest of Koda's
+/// environment, exported API keys included, isn't the server's to read.
+fn server_env(
+    env: &HashMap<String, String>,
+    env_vars: &[String],
+) -> Result<HashMap<OsString, OsString>> {
+    let mut all: HashMap<OsString, OsString> = DEFAULT_ENV_VARS
+        .iter()
+        .copied()
+        .chain(env_vars.iter().map(String::as_str))
+        .filter_map(|name| Some((name.into(), named_var(name)?)))
+        .collect();
+    for name in CA_ENV_VARS {
+        if let Some(file) = std::env::var_os(name).filter(|file| !file.is_empty()) {
+            // The server may start in another folder.
+            let file = std::path::absolute(file).with_context(|| format!("${name}"))?;
+            all.insert(name.into(), file.into());
+        }
+    }
+    for (name, value) in env {
+        // npm reads its variable in either case, so one set here replaces
+        // the other spelling too.
+        if CA_ENV_VARS.iter().any(|ca| ca.eq_ignore_ascii_case(name)) {
+            all.retain(|key, _| !key.eq_ignore_ascii_case(name));
+        }
+        all.insert(name.into(), value.into());
+    }
+    Ok(all)
+}
+
+/// The variable `name` of Koda's environment. No variable has a `=` in its
+/// name, but `getenv` can find one for `TOKEN=value`, written by mistake:
+/// macOS's stops reading the name at the `=`, and finds `TOKEN`. The server
+/// would get a variable `TOKEN` whose value is garbled.
+fn named_var(name: &str) -> Option<OsString> {
+    if name.contains('=') {
+        return None;
+    }
+    std::env::var_os(name)
 }
 
 /// The bearer token from the environment variable `var` names, as Codex's

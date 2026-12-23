@@ -3,10 +3,8 @@
 Koda's settings live in [`config.toml`](./config-sample.md), not the
 environment, as Codex's do. The environment holds what belongs to you or your
 machine rather than to Koda: API keys, where Koda's folder is, your proxy,
-and logging. Koda 0.6's setting variables (`KODA_MODEL`, `KODA_MODE`, …) are
-ignored with a warning; [Upgrading to
-0.7](./upgrading-0.7.md#settings-live-in-configtoml-not-the-environment)
-lists what replaced each.
+and logging. A variable for a setting, such as `KODA_MODEL` in Koda 0.6, does
+nothing.
 
 ## API keys
 
@@ -65,8 +63,7 @@ environment; it has no `config.toml` key.
 | `RUST_LOG` | What Koda logs, by crate and level: `RUST_LOG=debug`, or `RUST_LOG=koda_providers=trace` to log each request body sent to the model |
 | `RUST_BACKTRACE=1` | A backtrace when Koda crashes |
 
-See [Debugging a run](./debugging.md) and
-[Troubleshooting](./troubleshooting.md).
+See [Troubleshooting](./troubleshooting.md).
 
 ## The terminal
 
@@ -85,3 +82,6 @@ set of your variables: identity and locale (`HOME`, `USER`, `SHELL`, `LANG`,
 secrets aren't among them, so a command such as `env` or `echo
 $ANTHROPIC_API_KEY` can't leak one into the conversation. See
 [Sandbox](./sandbox.md).
+
+MCP servers Koda starts don't inherit it either; a server's `env_vars` names
+what else it gets ([MCP servers](./mcp.md#a-servers-environment)).

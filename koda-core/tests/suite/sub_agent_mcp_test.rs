@@ -29,6 +29,7 @@ done
             command: "sh".into(),
             args: vec!["-c".into(), SERVER.into()],
             env: HashMap::new(),
+            env_vars: Vec::new(),
             cwd: None,
         },
         startup_timeout_sec: 10,

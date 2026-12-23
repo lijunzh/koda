@@ -30,6 +30,11 @@ pub enum McpTransport {
         /// Additional environment variables for the server process.
         #[serde(default)]
         env: HashMap<String, String>,
+        /// Variables of Koda's own environment the server gets too, by
+        /// name, as Codex's `env_vars`. Every server gets a few, such
+        /// as `HOME` and `PATH`, without being asked.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env_vars: Vec<String>,
         /// Working directory for the server process.
         #[serde(default)]
         cwd: Option<String>,
@@ -56,12 +61,14 @@ impl fmt::Debug for McpTransport {
                 command,
                 args,
                 env,
+                env_vars,
                 cwd,
             } => f
                 .debug_struct("Stdio")
                 .field("command", command)
                 .field("args", args)
                 .field("env", &env.keys().collect::<Vec<_>>())
+                .field("env_vars", env_vars)
                 .field("cwd", cwd)
                 .finish(),
             McpTransport::Http {
@@ -229,6 +236,7 @@ mod tests {
                 command: command.into(),
                 args: vec![],
                 env: HashMap::new(),
+                env_vars: Vec::new(),
                 cwd: None,
             },
             startup_timeout_sec: 30,
@@ -314,6 +322,7 @@ mod tests {
                 command: "npx".into(),
                 args: vec!["-y".into(), "playwright-mcp".into()],
                 env: HashMap::from([("FOO".into(), "bar".into())]),
+                env_vars: vec!["BAZ".into()],
                 cwd: Some("/tmp".into()),
             },
             startup_timeout_sec: 10,

@@ -16,7 +16,7 @@ use koda_client::protocol::config::{
     ConfigBatchWriteParams, ConfigEdit, ConfigReadParams, MergeStrategy,
 };
 use koda_client::protocol::initialize::ClientInfo;
-use koda_client::protocol::mcp::McpServerConfigValue;
+use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar};
 use koda_client::protocol::methods;
 use koda_client::{InProcessClient, StartArgs};
 use serde_json::Value;
@@ -311,12 +311,15 @@ fn json_entry(name: &str, value: &McpServerConfigValue) -> Result<Value> {
     Ok(Value::Object(entry))
 }
 
-/// Environment variable names with their values hidden, as Codex shows them.
-fn env_display<V>(env: &BTreeMap<String, V>) -> String {
-    if env.is_empty() {
+/// Environment variable names with their values hidden, as Codex shows them:
+/// those set in `env`, then those `env_vars` names.
+fn env_display(env: &BTreeMap<String, String>, env_vars: &[McpServerEnvVar]) -> String {
+    if env.is_empty() && env_vars.is_empty() {
         "-".to_string()
     } else {
         env.keys()
+            .map(String::as_str)
+            .chain(env_vars.iter().map(McpServerEnvVar::name))
             .map(|key| format!("{key}=*****"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -350,7 +353,7 @@ async fn list(client: &InProcessClient, args: ListArgs) -> Result<()> {
                 } else {
                     value.args.join(" ")
                 },
-                env_display(&value.env),
+                env_display(&value.env, &value.env_vars),
                 value.cwd.clone().unwrap_or_else(|| "-".to_string()),
             ]),
             (None, Some(url)) => http.push(vec![
@@ -450,7 +453,7 @@ async fn get(client: &InProcessClient, args: GetArgs) -> Result<()> {
             }
         );
         println!("  cwd: {}", dash(value.cwd.as_deref()));
-        println!("  env: {}", env_display(&value.env));
+        println!("  env: {}", env_display(&value.env, &value.env_vars));
     } else if let Some(url) = &value.url {
         println!("  transport: streamable_http");
         println!("  url: {url}");
@@ -458,7 +461,7 @@ async fn get(client: &InProcessClient, args: GetArgs) -> Result<()> {
             "  bearer_token_env_var: {}",
             dash(value.bearer_token_env_var.as_deref())
         );
-        println!("  http_headers: {}", env_display(&value.http_headers));
+        println!("  http_headers: {}", env_display(&value.http_headers, &[]));
         if let Some(scopes) = &value.scopes {
             println!("  scopes: {}", scopes.join(", "));
         }
@@ -496,7 +499,11 @@ mod tests {
     #[test]
     fn env_values_are_hidden() {
         let env = BTreeMap::from([("TOKEN".to_string(), "secret".to_string())]);
-        assert_eq!(env_display(&env), "TOKEN=*****");
-        assert_eq!(env_display(&BTreeMap::<String, String>::new()), "-");
+        assert_eq!(env_display(&env, &[]), "TOKEN=*****");
+        assert_eq!(
+            env_display(&env, &["PASSED".into()]),
+            "TOKEN=*****, PASSED=*****"
+        );
+        assert_eq!(env_display(&BTreeMap::new(), &[]), "-");
     }
 }

@@ -19,8 +19,6 @@ Getting started:
 - https://lijunzh.github.io/koda/installation.html — installing and updating
 - https://lijunzh.github.io/koda/quickstart.html — a first session
 - https://lijunzh.github.io/koda/how-koda-works.html — the parts and where Koda keeps its files
-- https://lijunzh.github.io/koda/upgrading-0.8.html — what changed in 0.8
-- https://lijunzh.github.io/koda/upgrading-0.7.html — what changed in 0.7
 - https://lijunzh.github.io/koda/cli-reference.html — every command-line flag
 - https://lijunzh.github.io/koda/headless.html — `koda exec`, headless and CI runs
 - https://lijunzh.github.io/koda/serve.html — Koda as a server
@@ -65,6 +63,4 @@ Reference:
 
 - https://lijunzh.github.io/koda/tools.html — every tool the model has
 - https://lijunzh.github.io/koda/privacy.html — privacy and local data
-- https://lijunzh.github.io/koda/troubleshooting.html — crashes and common problems
-- https://lijunzh.github.io/koda/debugging.html — what a run leaves behind and how to read it
-- https://lijunzh.github.io/koda/development.html — building and testing Koda
+- https://lijunzh.github.io/koda/troubleshooting.html — the log, what a run did, crashes, reporting a bug

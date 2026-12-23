@@ -28,6 +28,11 @@ pub struct McpServerConfigValue {
     /// Environment variables set for it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Variables of the host's own environment it gets too, by name, as
+    /// Codex's `env_vars`. Every server gets a few, such as `HOME` and
+    /// `PATH`; the rest of the host's environment stays out of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<McpServerEnvVar>,
     /// The directory it starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -69,6 +74,54 @@ pub struct McpServerConfigValue {
     /// scopes the server advertises.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+}
+
+/// One variable in `env_vars`, in either of Codex's forms: its name, or a
+/// table that also says whose environment it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum McpServerEnvVar {
+    /// Its name.
+    Name(String),
+    /// Its name and source.
+    Table {
+        /// Its name.
+        name: String,
+        /// `local`, the host's own environment, which is also the default.
+        /// Codex's `remote`, for a server it runs on another machine, is
+        /// refused: Koda runs none there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+}
+
+impl McpServerEnvVar {
+    /// The variable's name.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::Table { name, .. } => name,
+        }
+    }
+
+    /// Why Koda can't pass the variable on, if its source isn't the host's
+    /// own environment.
+    pub fn validate_source(&self) -> Result<(), String> {
+        match self {
+            Self::Table {
+                source: Some(source),
+                ..
+            } if source != "local" => Err(format!(
+                "`env_vars` takes a variable from \"local\" only, not {source:?}"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl From<&str> for McpServerEnvVar {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_string())
+    }
 }
 
 /// `mcpServerStatus/list`.

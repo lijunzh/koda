@@ -2956,6 +2956,13 @@
           "description": "Environment variables set for it.",
           "type": "object"
         },
+        "env_vars": {
+          "description": "Variables of the host's own environment it gets too, by name, as\nCodex's `env_vars`. Every server gets a few, such as `HOME` and\n`PATH`; the rest of the host's environment stays out of it.",
+          "items": {
+            "$ref": "#/$defs/McpServerEnvVar"
+          },
+          "type": "array"
+        },
         "http_headers": {
           "additionalProperties": {
             "type": "string"
@@ -3117,6 +3124,36 @@
         "action"
       ],
       "type": "object"
+    },
+    "McpServerEnvVar": {
+      "anyOf": [
+        {
+          "description": "Its name.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Its name and source.",
+          "properties": {
+            "name": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "source": {
+              "description": "`local`, the host's own environment, which is also the default.\nCodex's `remote`, for a server it runs on another machine, is\nrefused: Koda runs none there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One variable in `env_vars`, in either of Codex's forms: its name, or a\ntable that also says whose environment it is in."
     },
     "McpServerOauthLoginCompletedNotification": {
       "description": "`mcpServer/oauthLogin/completed`: a sign-in started with\n`mcpServer/oauth/login` finished.",

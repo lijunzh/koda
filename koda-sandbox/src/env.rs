@@ -207,7 +207,8 @@ fn parse_argv0(raw_command: &str) -> &str {
 }
 
 /// Scrub `cmd`'s env down to the allowlist. Call this on every
-/// sandbox-bound `Command` before spawning.
+/// sandbox-bound `Command` before spawning. `Read`'s PDF tools, which run
+/// outside the sandbox, go through it too.
 ///
 /// `raw_command` is the inner shell command (not the `sh -c` wrapper) —
 /// used to look up per-tool extras via [`tool_extras_for`]. Where it starts

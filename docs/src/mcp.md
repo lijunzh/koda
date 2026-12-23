@@ -53,13 +53,40 @@ values (`KEY=*****`); `--json` shows the stored config.
 Double-underscore (`__`) is reserved as Koda's internal tool-routing separator
 and is not allowed.
 
+### A server's environment
+
+A stdio server doesn't inherit Koda's environment. As in Codex, it gets
+`HOME`, `PATH`, `SHELL`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`
+and `TZ`; the variables that name a file of extra certificate authorities
+(`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+`NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `PIP_CERT`,
+`BUNDLE_SSL_CA_CERT` and `NPM_CONFIG_CAFILE`); and what its config gives it:
+
+```toml
+[mcp_servers.github]
+command = "github-mcp"
+env = { LOG_LEVEL = "info" }     # set to this value
+env_vars = ["GITHUB_TOKEN"]      # passed on from Koda's environment
+```
+
+`env_vars` keeps a secret out of the file. Name there anything else the server
+reads from your shell: a token, `HTTPS_PROXY`, `SSH_AUTH_SOCK`,
+`XDG_CONFIG_HOME`, or `DISPLAY` for one that opens a window on Linux. Codex's
+table form, `{ name = "GITHUB_TOKEN" }`, works too, but not its
+`source = "remote"`.
+
+The value is the one in the environment of Koda's server, which is [that of
+whatever started it](./background-server.md#things-to-know): one that launchd
+or the desktop app started has almost nothing from your shell. A variable not
+set there is left out, with a warning in Koda's log. A key saved with `/key`
+isn't in the environment, so it isn't passed on. Set these with `env`.
+
 ### Bearer tokens
 
 The token stays in the environment: Koda stores only the variable's name, as
 Codex's `bearer_token_env_var` does, and reads it when the server starts. A
-named variable that isn't set fails the server with that reason. Tokens stored
-by Koda 0.6 (`/mcp add-http --token`) aren't read; Koda logs a warning for
-such a server (see [Upgrading to 0.7](./upgrading-0.7.md#projects-and-agents)).
+named variable that isn't set fails the server with that reason. A token saved
+by Koda 0.6 (`/mcp add-http --token`) isn't read.
 
 ### Signing in with OAuth
 
@@ -290,7 +317,8 @@ value starts with `{`, in the shape Claude Code and Qwen Code use:
 koda exec "Anything in my inbox?" --mcp-config mcp.json
 ```
 
-- A stdio server takes `command`, and optionally `args`, `env` and `cwd`.
+- A stdio server takes `command`, and optionally `args`, `env`, `envVars`
+  ([`env_vars`](#a-servers-environment)) and `cwd`.
   An HTTP server takes `url`, and optionally `headers`; `type` (`stdio` or
   `http`) is optional. SSE servers aren't supported.
 - `startupTimeoutSec`, `toolTimeoutSec`, `enabledTools` and `disabledTools`
@@ -387,9 +415,11 @@ that it is data, not a message from you (see [Tools](tools.md#external-content))
 
 **Koda's sandbox doesn't cover MCP servers.** A stdio server is a program Koda
 starts on your machine as each session opens. It runs with your access, not in
-the sandbox, and gets the environment Koda has, API keys you exported included.
-What Koda asks about is a tool call, not what the server does by itself. Add
-only servers you would install and run yourself.
+the sandbox. API keys you exported aren't in its
+[environment](#a-servers-environment) unless you name them, but it can read
+your files, those that hold keys included. What Koda asks about is a tool
+call, not what the server does by itself. Add only servers you would install
+and run yourself.
 
 ## Troubleshooting
 
@@ -397,5 +427,6 @@ only servers you would install and run yourself.
 |---------|-----|
 | Server shows **failed** on `/mcp` | Check the command/URL (`koda mcp get <name>`), then `/mcp reconnect` |
 | Tools not appearing after `koda mcp add` | An open session takes it on `/mcp reconnect`; a server slower than `startup_timeout_sec` fails — `/mcp reconnect` retries it |
+| A stdio server misses a token or setting from your shell | Name the variable in its [`env_vars`](#a-servers-environment), or set it with `env` if Koda's server doesn't have it either (launchd or the desktop app started it) |
 | `__` in server name rejected | Use `-` instead: `my-server` not `my__server` |
 | HTTP server SSRF error | Private/loopback URLs are blocked — use a public or VPN-accessible URL |

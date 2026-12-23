@@ -161,7 +161,7 @@ first.
 **`koda-logs`** reads the log database the server writes to:
 `--follow` keeps printing new lines, `--level warn` shows only problems, and
 `--session <id> --sessionless` shows one session's lines with the server's
-own. See [Debugging a run](./debugging.md).
+own. See [The log](./troubleshooting.md#the-log).
 
 **There is no status command yet.** `pgrep` shows whether a server process
 runs; it also lists servers that tests or another `--listen` socket started,
