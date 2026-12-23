@@ -1202,4 +1202,37 @@ Do the review.
         skill.meta.path = Some("/p/.koda/skills/checklist/SKILL.md".into());
         assert!(mention_block(&skill).contains("<path>/p/.koda/skills/checklist/SKILL.md</path>"));
     }
+
+    /// The manual's page on skills has every built-in skill, and every field
+    /// of a `SKILL.md`.
+    #[test]
+    fn the_manual_lists_every_skill_and_field() {
+        let Some(page) = repo_file("docs/src/skills.md") else {
+            return;
+        };
+        let table = page
+            .split("## Built-in skills")
+            .nth(1)
+            .expect("the section");
+        let (built_in, rest) = table.split_once("\n## ").expect("a section after it");
+        for (file, _) in BUILTIN_FILES {
+            let name = file.split('/').next().unwrap();
+            assert!(built_in.contains(&format!("`{name}`")), "no skill {name}");
+        }
+        let source = include_str!("lib.rs");
+        let body = source.split("pub struct SkillMeta {").nth(1).unwrap();
+        for line in body.split("\n}").next().unwrap().lines() {
+            let Some((field, _)) = line
+                .trim()
+                .strip_prefix("pub ")
+                .and_then(|l| l.split_once(':'))
+            else {
+                continue;
+            };
+            // Koda fills these in; no `SKILL.md` has them.
+            if !["source", "path"].contains(&field) {
+                assert!(rest.contains(&format!("| `{field}` |")), "no field {field}");
+            }
+        }
+    }
 }

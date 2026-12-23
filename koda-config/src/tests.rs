@@ -731,3 +731,80 @@ fn shutdown_grace_secs_loads_from_the_file_and_from_c() {
         .unwrap();
     assert_eq!(over.config.shutdown_grace_secs, Some(5));
 }
+
+/// The manual's sample file, uncommented, is a valid config with no key
+/// Koda doesn't know, and has every setting the file can hold.
+#[test]
+fn the_manual_sample_has_every_setting() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/config-sample.md");
+    // A published crate has no manual beside it.
+    let Ok(page) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let sample = page.split("```toml\n").nth(1).expect("the sample");
+    let sample = sample.split("```").next().unwrap();
+    // A commented-out setting or table; every other comment is prose.
+    let is_setting = |line: &&str| {
+        let key = line.split(" = ").next().unwrap();
+        line.starts_with('[')
+            || line.contains(" = ") && (key.starts_with('"') || !key.contains([' ', ',']))
+    };
+    let settings: Vec<&str> = sample
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(is_setting)
+        .collect();
+    let (_dir, file) = file_with(&settings.join("\n"));
+    let loaded = file.load().expect("the sample is valid");
+    assert!(loaded.unknown_keys.is_empty(), "{:?}", loaded.unknown_keys);
+
+    // Every field of each table's struct, by its place in the file.
+    let source = include_str!("lib.rs");
+    for (table, name) in [
+        ("", "ConfigToml"),
+        ("[model_providers.", "ModelProviderToml"),
+        ("[mcp_servers.", "McpServerToml"),
+        ("[tui]", "TuiToml"),
+        ("[sandbox]", "SandboxToml"),
+        ("[sandbox.network.", "SandboxNetworkToml"),
+        ("[memories]", "MemoriesToml"),
+    ] {
+        let body = source
+            .split(&format!("pub struct {name} {{"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let body = body.split("\n}").next().unwrap();
+        let mut current = "";
+        let mut keys = std::collections::BTreeSet::new();
+        for line in &settings {
+            if line.starts_with('[') {
+                current = line;
+                // A table is itself a key of the one above it.
+                let inner = line.trim_matches(['[', ']']);
+                let above = if table.is_empty() {
+                    Some(inner)
+                } else {
+                    inner.strip_prefix(table.trim_matches(['[', ']']).trim_end_matches('.'))
+                };
+                if let Some(rest) = above {
+                    let rest = rest.trim_start_matches('.');
+                    keys.insert(rest.split('.').next().unwrap());
+                }
+            } else if table.is_empty() && current.is_empty()
+                || !table.is_empty() && current.starts_with(table)
+            {
+                keys.insert(line.split(" = ").next().unwrap());
+            }
+        }
+        let missing: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub ")?.split_once(':'))
+            .map(|(field, _)| field)
+            .filter(|field| !keys.contains(field))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "docs/src/config-sample.md doesn't have {missing:?} of {name}"
+        );
+    }
+}

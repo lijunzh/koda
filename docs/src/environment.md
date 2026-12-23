@@ -1,10 +1,8 @@
 # Environment variables
 
-Koda's settings live in [`config.toml`](./config-sample.md), not the
-environment, as Codex's do. The environment holds what belongs to you or your
-machine rather than to Koda: API keys, where Koda's folder is, your proxy,
-and logging. A variable for a setting, such as `KODA_MODEL` in Koda 0.6, does
-nothing.
+Koda's settings are in [`config.toml`](./config-sample.md). The environment holds API keys,
+your proxy, logging and where Koda's folder is. A variable for a setting, such as
+`KODA_MODEL`, does nothing.
 
 ## API keys
 
@@ -21,67 +19,31 @@ nothing.
 | OpenRouter | `OPENROUTER_API_KEY` |
 | Together AI | `TOGETHER_API_KEY` |
 | Fireworks AI | `FIREWORKS_API_KEY` |
-| LM Studio, Ollama, vLLM, llama.cpp | `KODA_API_KEY`, only for a server that requires one (vLLM started with `--api-key`, say) |
-| Brave Search, for `WebSearch` on models other than Claude | `BRAVE_API_KEY`. Without it `WebSearch` uses DuckDuckGo, which often answers with a bot check |
+| A local server that wants a key | `KODA_API_KEY` |
+| Brave Search, for [web search](./tools.md#web-search) | `BRAVE_API_KEY` |
 
-You don't need to set these: `/key` in the TUI saves a key in Koda's
-database, a model provider's or Brave Search's, and Koda loads it at
-startup. **A variable you set wins over a saved key** when Koda starts; a key
-you type into `/key` is used for the rest of that run. Keys never go in `config.toml`, and the commands Koda runs never
-see them (see [Commands Koda runs](#commands-koda-runs)).
+You don't need these: `/key` saves a key in Koda's database. A variable you set wins over a
+saved key when Koda starts.
 
-An MCP server's token stays in a variable too: its `bearer_token_env_var`
-names which one ([MCP servers](./mcp.md)).
-
-## Koda's folder
+## The rest
 
 | Variable | Effect |
 |---|---|
 | `XDG_CONFIG_HOME` | Koda's folder is `$XDG_CONFIG_HOME/koda`. Unset: `~/.config/koda` |
-| `HOME` | Your home folder, for `~/.config/koda` and for `~/` in paths |
+| `HTTPS_PROXY`, `HTTP_PROXY` | Koda reaches model providers through this proxy, except on your own machine |
+| `PROXY_USER`, `PROXY_PASS` | The proxy's user and password, if its address has none |
+| `KODA_ACCEPT_INVALID_CERTS=1` | Accept any certificate from a provider on `localhost`, such as a server with a self-signed one |
+| `RUST_LOG` | What Koda [logs](./troubleshooting.md#the-log), such as `debug` |
+| `RUST_BACKTRACE=1` | A backtrace if Koda crashes |
 
-Everything Koda keeps is in that folder: `config.toml`, the database with
-sessions, keys and logs, your `AGENTS.md`, notes, agents and skills. Pointing
-`XDG_CONFIG_HOME` at an empty folder gives a run with no saved settings,
-which is how Koda's own tests run.
+## What commands see
 
-## Network
+A command the model runs doesn't get your environment. It gets a fixed set: your user and
+locale, `PATH`, `TERM`, the temporary folder, your proxy, and for some tools their own, such as
+`CARGO_HOME` for `cargo` and the `GIT_*` identity for `git`. API keys and tokens aren't among
+them, so `env` can't bring one into the conversation.
 
-| Variable | Effect |
-|---|---|
-| `HTTPS_PROXY`, `HTTP_PROXY` (or lowercase) | Koda's requests to model providers go through this proxy |
-| `PROXY_USER`, `PROXY_PASS` | Basic authentication for that proxy, when its URL carries no credentials |
-| `KODA_ACCEPT_INVALID_CERTS=1` | Turn off certificate checks for a provider on `localhost` or `127.0.0.1` only, for a local server with a self-signed certificate. For any other address it is ignored, with a warning |
+**Keep a proxy's password in `PROXY_PASS`,** not in its address: in Plan, commands see the
+address as it is.
 
-`KODA_ACCEPT_INVALID_CERTS` is the one setting still read from the
-environment; it has no `config.toml` key.
-
-## Logging and debugging
-
-| Variable | Effect |
-|---|---|
-| `RUST_LOG` | What Koda logs, by crate and level: `RUST_LOG=debug`, or `RUST_LOG=koda_providers=trace` to log each request body sent to the model |
-| `RUST_BACKTRACE=1` | A backtrace when Koda crashes |
-
-See [Troubleshooting](./troubleshooting.md).
-
-## The terminal
-
-| Variable | Effect |
-|---|---|
-| `SSH_CONNECTION` | Koda is running over SSH: copying goes to your local terminal with an escape sequence (OSC 52) rather than the remote machine's clipboard, and `Ctrl+V` can't paste an image |
-| `TMUX` | Inside tmux, copying also goes into tmux's paste buffer, which passes it on to your terminal (tmux 3.2 or later) |
-
-## Commands Koda runs
-
-Commands run by the model don't inherit your environment. Each gets a fixed
-set of your variables: identity and locale (`HOME`, `USER`, `SHELL`, `LANG`,
-`LC_*`), `PATH`, `TERM`, the temporary folder, and for some tools their own
-(`CARGO_HOME` and `RUSTUP_HOME` for `cargo`, the `GIT_*` identity for `git`,
-`VIRTUAL_ENV` and `PYTHONPATH` for Python). API keys, tokens and other
-secrets aren't among them, so a command such as `env` or `echo
-$ANTHROPIC_API_KEY` can't leak one into the conversation. See
-[Sandbox](./sandbox.md).
-
-MCP servers Koda starts don't inherit it either; a server's `env_vars` names
-what else it gets ([MCP servers](./mcp.md#a-servers-environment)).
+[MCP servers](./mcp.md#a-servers-environment) don't get your environment either.

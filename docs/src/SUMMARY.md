@@ -37,7 +37,7 @@
 
 - [Providers & model aliases](./providers.md)
 - [Local models](./local-models.md)
-- [Configuration precedence](./configuration.md)
+- [Configuration](./configuration.md)
 - [Sample config.toml](./config-sample.md)
 - [Environment variables](./environment.md)
 - [Custom agents](./agents.md)

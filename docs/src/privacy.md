@@ -1,61 +1,43 @@
 # Privacy & data
 
-Koda has **zero telemetry**. No usage data, crash reports, or analytics
-are collected or transmitted anywhere.
+Koda has **no telemetry**. It collects no usage data, crash reports or analytics.
 
-## What stays local
+## What leaves your machine
 
-- Conversations are stored **only** on your machine: in your local SQLite
-  database, and in the log when you turn it up to debug level
-- API keys are stored locally in the same database (file mode 0600)
-- Your settings (model choice, provider endpoints, MCP servers) are in
-  `~/.config/koda/config.toml`, also readable by you only. It holds no API
-  keys
-- Koda sends data only to the provider you chose, and to the sites and MCP
-  servers its tools reach when the model calls `WebFetch`, `WebSearch` or an
-  MCP tool. A page `WebFetch` fetches goes to the provider too, for a
-  separate model call to read (Haiku on a Claude model)
-- The model can search and read your other sessions (`SearchSessions`,
-  `ReadSession`), so a session on a remote provider can send there what an
-  earlier session said, one that ran on a local model included
-- With the experimental `[memories] generate_memories` on (it is off by
-  default), Koda sends the text of your earlier sessions to the provider of
-  the session you are in, one request per session, to have each summarized,
-  and keeps the summaries in a database file of their own,
-  `db/memories_1.db` (see
-  [Memory from past sessions](./memory.md#memory-from-past-sessions)). What
-  looks like a key, a token or a password is taken out first, by its shape:
-  one with nothing to mark it isn't caught
-- Version checks query crates.io only (no Koda-specific server)
-- With an Anthropic key, the Claude aliases ask Anthropic's Models API for the
-  newest model ids
-- You can audit every byte sent to the model: `RUST_LOG=koda_providers=trace`
-  logs each request body (see [The log](./troubleshooting.md#the-log))
+- **To the provider you chose:** the conversation, with the files, command output and web
+  pages in it. With a local model, that stays on your machine.
+- **To sites and MCP servers,** when the model calls `WebFetch`, `WebSearch` or an MCP tool, or
+  a command reaches the network.
+- **To crates.io,** to see whether a newer Koda is out, and with an Anthropic key to
+  Anthropic, for its newest models. `koda --oss` downloads its model from Hugging Face.
 
-## Database location
+Two things you may not expect:
 
-```text
-~/.config/koda/db/koda.db
-```
+- **The model can read your other sessions** (`SearchSessions`, `ReadSession`). So a session on
+  a hosted provider can send there what was said in one on a local model.
+- **`[memories] generate_memories`,** off by default, sends the text of earlier sessions to the
+  provider of the current one ([Memory from past
+  sessions](./memory.md#memory-from-past-sessions)).
 
-The database is a standard SQLite file. You can inspect it with any
-SQLite browser or the `sqlite3` CLI.
+To see each request, log it: `RUST_LOG=koda_providers=trace`
+([The log](./troubleshooting.md#the-log)).
 
-## Deleting your data
+## What stays on your machine
+
+Everything Koda keeps is in `~/.config/koda` ([the files](./configuration.md#files)). Sessions
+and saved API keys are in one SQLite database, `db/koda.db`, which only you can read. Settings are
+in `config.toml`, without API keys.
+
+## Deleting it
+
+`/resume delete <id>` deletes one session. For the rest, close Koda and stop its server first:
 
 ```bash
-# Delete all sessions
-rm ~/.config/koda/db/koda.db
-
-# Delete the summaries of past sessions (there only with [memories] on).
-# With Koda stopped, and with SQLite's files beside it (-wal, -shm):
-rm ~/.config/koda/db/memories_1.db*
-
-# Delete what you typed (the TUI's ↑ / ↓ history)
-rm ~/.config/koda/history.jsonl
-
-# Or selectively from the TUI
-/resume delete <id>
+koda serve --stop
+rm ~/.config/koda/db/koda.db*       # every session, and the saved API keys
+rm ~/.config/koda/db/logs_1.db*     # the log
+rm ~/.config/koda/db/memories_1.db* # summaries of past sessions, if you turned them on
+rm ~/.config/koda/history.jsonl     # what you typed in the TUI
 ```
 
-There is no cloud backup. Deleted data is gone.
+There is no copy elsewhere, so this can't be undone.
