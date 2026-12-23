@@ -85,9 +85,8 @@ isn't in the environment, so it isn't passed on. Set these with `env`.
 
 The token stays in the environment: Koda stores only the variable's name, as
 Codex's `bearer_token_env_var` does, and reads it when the server starts. A
-named variable that isn't set fails the server with that reason. Tokens stored
-by Koda 0.6 (`/mcp add-http --token`) aren't read; Koda logs a warning for
-such a server (see [Upgrading to 0.7](./upgrading-0.7.md#projects-and-agents)).
+named variable that isn't set fails the server with that reason. A token saved
+by Koda 0.6 (`/mcp add-http --token`) isn't read.
 
 ### Signing in with OAuth
 

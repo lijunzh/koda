@@ -118,8 +118,7 @@ works with it.
 
 `koda` without `exec` opens the TUI, and `koda "prompt"` opens it with that
 prompt, as `codex "prompt"` does; `koda` with stdin piped stops with "stdin is
-not a terminal", as `codex` does. Coming from 0.6's `koda -p`, see [Upgrading
-to 0.7](./upgrading-0.7.md#running-koda).
+not a terminal", as `codex` does.
 
 ## Exit codes
 

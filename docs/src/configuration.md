@@ -15,9 +15,8 @@ When multiple sources specify the model, provider, or API key, the
 4. Built-in defaults  Claude Sonnet via Anthropic                 (lowest)
 ```
 
-Settings don't come from environment variables, as Codex's don't. One that
-an earlier version read is ignored; [Upgrading to 0.7](./upgrading-0.7.md#settings-live-in-configtoml-not-the-environment)
-lists each one's replacement.
+Settings don't come from environment variables. [Environment
+variables](./environment.md) lists the few things that do.
 
 API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, …) are
 never in the config file. Keys saved with `/key` are kept in Koda's database

@@ -625,7 +625,7 @@ const SERVER_REMOVED: &str = "`koda server` has been removed. Koda no longer spe
 so editors can't connect to it.
 Run `koda` in a terminal, `koda exec --json <prompt>` from a script, or
 `koda serve --stdio` to drive Koda from a program.
-See https://lijunzh.github.io/koda/upgrading-0.7.html#acp-is-gone";
+See https://lijunzh.github.io/koda/serve.html";
 
 pub(crate) async fn run() -> Result<()> {
     let mut cli = Cli::parse();

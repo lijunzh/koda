@@ -3,10 +3,8 @@
 Koda's settings live in [`config.toml`](./config-sample.md), not the
 environment, as Codex's do. The environment holds what belongs to you or your
 machine rather than to Koda: API keys, where Koda's folder is, your proxy,
-and logging. Koda 0.6's setting variables (`KODA_MODEL`, `KODA_MODE`, …) are
-ignored with a warning; [Upgrading to
-0.7](./upgrading-0.7.md#settings-live-in-configtoml-not-the-environment)
-lists what replaced each.
+and logging. A variable for a setting, such as `KODA_MODEL` in Koda 0.6, does
+nothing.
 
 ## API keys
 
