@@ -71,8 +71,8 @@ doesn't ask, in Plan as in Auto.
 
 `shell_search = false` in `config.toml` brings back `Grep`, `Glob` and
 `List` and runs `grep` and `find` as the system has them. Without it, an
-[agent](./agents.md#agent-fields) whose `allowed_tools` names any of the three
-and not `Bash` has the ones it names, as in Claude Code.
+[agent](./agents.md#agent-fields) that has no `Bash`, and whose `allowed_tools`
+names any of the three, has the ones it names, as in Claude Code.
 
 ### Background output
 

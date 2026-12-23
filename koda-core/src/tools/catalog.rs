@@ -407,14 +407,9 @@ impl ToolCatalog {
 
     /// Filtered view of all tool definitions (built-ins + MCP).
     ///
-    /// Filter semantics — preserved verbatim from the pre-#1265
-    /// `ToolRegistry::get_definitions` so the model's tool-listing
-    /// behavior is byte-identical:
-    ///
-    /// - `allowed` non-empty → only those tools (allowlist mode).
-    /// - `denied` non-empty → all tools except those (denylist mode).
+    /// - `denied` comes first: a tool it names is never offered.
+    /// - `allowed` non-empty → of the rest, only the tools it names.
     /// - Both empty → all tools.
-    /// - If both are specified, allowlist wins (deny ignored).
     ///
     /// MCP tools are appended after built-ins. Without an allowlist each
     /// group is sorted by name; with one, tools come in the allowlist's
@@ -435,20 +430,15 @@ impl ToolCatalog {
         allowed: &[String],
         denied: &[String],
     ) -> Vec<ToolDefinition> {
-        let defs: Vec<ToolDefinition> = if !allowed.is_empty() {
+        let mut defs: Vec<ToolDefinition> = if allowed.is_empty() {
+            self.definitions.values().cloned().collect()
+        } else {
             allowed
                 .iter()
                 .filter_map(|name| self.definitions.get(name).cloned())
                 .collect()
-        } else if !denied.is_empty() {
-            self.definitions
-                .values()
-                .filter(|d| !denied.contains(&d.name))
-                .cloned()
-                .collect()
-        } else {
-            self.definitions.values().cloned().collect()
         };
+        defs.retain(|d| lists_have(&d.name, allowed, denied));
         defs
     }
 
@@ -540,14 +530,12 @@ pub async fn mcp_request(
     }
 }
 
-/// Whether an agent's lists have the tool `name`: named in `allowed`, or, with
-/// no allowlist, not in `denied`.
+/// Whether an agent's lists have the tool `name`: not in `denied`, and named
+/// in `allowed` if there is an allowlist. A tool in both is removed, as in
+/// Claude Code, which applies `disallowedTools` first and resolves `tools`
+/// against what is left.
 pub(crate) fn lists_have(name: &str, allowed: &[String], denied: &[String]) -> bool {
-    if allowed.is_empty() {
-        !denied.iter().any(|d| d == name)
-    } else {
-        allowed.iter().any(|a| a == name)
-    }
+    !denied.iter().any(|d| d == name) && (allowed.is_empty() || allowed.iter().any(|a| a == name))
 }
 
 /// `mgr`'s tool definitions, sorted by name, with the same allow/deny
@@ -712,18 +700,26 @@ mod tests {
         assert!(names.contains("Read"), "Read should still be present");
     }
 
+    /// The deny list comes first, and the allowlist picks from what it leaves,
+    /// in its own order. One left with nothing gives no tools, not all of them.
     #[test]
-    fn get_definitions_allowlist_wins_over_denylist() {
-        // Verbatim behavior preservation — pre-#1265 the same precedence
-        // applied in `ToolRegistry::get_definitions`. Documenting it as
-        // a test means a future drift will fail loudly.
+    fn a_tool_in_both_lists_is_removed() {
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
+        let cases: [(&[&str], &[&str], &[&str]); 3] = [
+            (&["Read", "Write"], &["Write", "Edit"], &["Read"]),
+            (&["Write", "Read", "Bash"], &["Read"], &["Write", "Bash"]),
+            (&["Read"], &["Read"], &[]),
+        ];
         let catalog = ToolCatalog::new();
-        let defs = catalog.get_definitions(
-            &["Read".to_string()], // allowlist: just Read
-            &["Read".to_string()], // denylist: also says no Read
-        );
-        let names: Vec<_> = defs.iter().map(|d| d.name.clone()).collect();
-        assert_eq!(names, vec!["Read".to_string()], "allowlist must win");
+        for (allowed, denied, left) in cases {
+            let offered: Vec<String> = catalog
+                .get_definitions(&names(allowed), &names(denied))
+                .into_iter()
+                .map(|d| d.name)
+                .collect();
+            assert_eq!(offered, left, "allowed {allowed:?}, denied {denied:?}");
+        }
     }
 
     #[test]

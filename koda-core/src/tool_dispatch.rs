@@ -238,9 +238,8 @@ pub(crate) fn is_offered(name: &str, offered: &[crate::providers::ToolDefinition
 /// was never shown, so this is where they hold. Codex's thread allowlist also
 /// keeps a tool from being run and not only from being offered ("unsupported
 /// call"), and Claude Code answers "No such tool available" for any tool the
-/// agent doesn't have. A sub-agent is told what to do instead of the tools
-/// below. An allowlist can still offer it one of them: the call then goes on,
-/// and [`execute_one_tool`] or [`answer_ask_user`] refuses it.
+/// agent doesn't have. A sub-agent, which is never offered the tools below, is
+/// told what to do instead.
 pub(crate) fn refuse_unoffered(
     name: &str,
     offered: &[crate::providers::ToolDefinition],
@@ -519,7 +518,8 @@ pub(crate) async fn execute_one_tool(
     let mut exit_code = None;
     let tools = tx.turn.tools;
     // A sub-agent's loop: it can't start or message agents. Its tool list
-    // leaves these out; this answers a model that calls one anyway.
+    // leaves these out, so [`refuse_unoffered`] answers first; this is a
+    // second guard.
     let in_sub_agent = tools.asking_agent().is_some();
     let (result, success, full_output, images) = if in_sub_agent
         && matches!(
