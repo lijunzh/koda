@@ -166,12 +166,12 @@ project's instructions ask for delegation, as with any sub-agent.
   sub-agents, nor message background agents.
 - **What it may do:** the same as a blocking sub-agent: the session's rules,
   and what would need your approval [asks in the main
-  session](./approval.md#sub-agents-ask-in-the-main-session), naming the
+  session](./agents.md#what-a-sub-agent-may-do), naming the
   agent and its ID, even after the turn that started it has ended.
 - **Its mode:** it follows the session to a stricter mode, never a looser
   one: switched to Plan, the session's running agents work as in Plan from
   their next call; switched back, each returns to the mode it started with.
-  See [Sub-agent inheritance](./sandbox.md#sub-agent-inheritance).
+  See [Sub-agent inheritance](./agents.md#what-a-sub-agent-may-do).
 - **Where you see it:** the background overlay lists it, with its task and
   its mode (`Plan` or `Auto`), until it finishes, and says when it waits for
   your approval. Its own steps don't stream into the conversation.
@@ -349,10 +349,9 @@ prompts and the sandbox ([Approval](approval.md), [Sandbox](sandbox.md)).
 | Shell, inside the sandbox | `git status`, `cargo test`, `echo > file`, `gh issue create` | ✅ Auto (read-only sandbox) | ✅ Auto |
 | Shell, leaving the sandbox | `outside_sandbox: true` (`git commit`, `git push` over SSH) | ❌ Deny | ⏸ Prompt |
 | Destructive shell | `rm -rf`, `sudo`, `git push --force`, `git reset --hard` | ❌ Deny | ⏸ Prompt |
-| Outside-project write | Write/Edit of Koda's settings (elsewhere outside the project and temp directories: refused) | ❌ Deny | ⏸ Prompt |
 
 With no sandbox on the machine, Auto prompts for every shell command and
 edit, and Plan denies shell commands. Sub-agents follow the session's mode,
 and their prompts appear in the main session
-([Sub-agents ask in the main session](./approval.md#sub-agents-ask-in-the-main-session)).
+([Sub-agents ask in the main session](./agents.md#what-a-sub-agent-may-do)).
 See [Trust modes](./approval.md) for the canonical policy matrix.

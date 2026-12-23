@@ -105,7 +105,7 @@ Every key, in Codex's names where Codex has one:
 | `[tui] vim_mode_default` | `true` starts the input box with vim editing on, in Insert mode, as Codex's `tui.vim_mode_default`: as Koda starts, in each session it opens (`/new`, `/resume`, `/fork`, a side conversation, a sub-agent's session), after a reconnect and when the session is archived from elsewhere. Off when unset; [`/vim`](./commands.md#vim) switches it for the session's input box |
 | `log_dir` | Also write the log to `<log_dir>/koda.log`, at `RUST_LOG`'s level, as Codex's `log_dir` does; relative to `~/.config/koda/`. Unset, the log database is the only log (see [The log](./troubleshooting.md#the-log)) |
 | `[memories] generate_memories` | **Experimental.** `true` has Koda summarize your earlier sessions in the background, one model call each; nothing reads the summaries yet, and the setting may change or be removed (see [Memory from past sessions](./memory.md#memory-from-past-sessions)). Off by default |
-| `[sandbox] allow_local_binding` | `true` lets sandboxed commands on macOS use any local port (see [Sandbox](./sandbox.md#when-a-command-needs-to-leave-the-sandbox)) |
+| `[sandbox] allow_local_binding` | `true` lets sandboxed commands on macOS use any local port (see [Sandbox](./sandbox.md#servers-on-your-machine)) |
 | `[sandbox.network.domains]` | A host pattern to `"allow"` (reached without asking) or `"deny"` (refused without asking), as Codex's `network.domains`; deny wins (see [Sandbox](./sandbox.md#allowing-or-denying-hosts-in-your-config)) |
 
 **`-c key=value` overrides a key for one run,** as Codex's `-c` does, and is
