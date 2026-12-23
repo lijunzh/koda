@@ -51,9 +51,18 @@ session's mode, Auto unless you say otherwise. For a read-only one, add `--mode 
   isn't enough: `Bash` can still write the project. That combination is right for an
   agent that runs tests but shouldn't edit code.
 - **To let it search,** give it `Bash`, or `Grep`, `Glob` and `List`.
-- **`allowed_tools` leaves out Koda's own tools too.** Without `ActivateSkill` it has no
-  [skills](./skills.md), without `InvokeAgent` it can't start sub-agents, and without
-  `WriteStdin` it can't read a background command's output.
+- **`allowed_tools` leaves out Koda's own tools too,** and the agent can't use what it
+  isn't offered. Name the ones it needs:
+
+| Without | The agent can't |
+|---------|-----------------|
+| `ActivateSkill` | Load [skills](./skills.md) by itself. One you name with `$` still loads |
+| `ListSkills` | Search for a skill its prompt doesn't list |
+| `InvokeAgent` | Start sub-agents. No sub-agent can, with or without it |
+| `WriteStdin` | Read what a background command prints, or type into it |
+| `RecallContext` | Look up the part of a long result that was cut |
+| `UpdateGoal` | Mark a [goal](./commands.md#goal) done. A check after each turn decides instead |
+| `WrapUp` | Leave the next-step box |
 
 ## What a sub-agent may do
 

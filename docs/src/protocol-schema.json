@@ -4771,7 +4771,7 @@
       "type": "object"
     },
     "SessionGoalHeldNotification": {
-      "description": "`session/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that called no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
+      "description": "`session/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that ran no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
       "properties": {
         "sessionId": {
           "description": "The session.",
@@ -4782,7 +4782,7 @@
           "type": "string"
         },
         "turns": {
-          "description": "How many goal turns in a row called no tool.",
+          "description": "How many goal turns in a row ran no tool.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

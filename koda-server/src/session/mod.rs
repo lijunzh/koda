@@ -1961,7 +1961,7 @@ impl SessionTask {
             Err(e) => tracing::warn!("couldn't count the turn toward the goal: {e:#}"),
         }
         // Turns that only answer, as Claude Code stops a goal loop that
-        // makes no tool call: the goal stays, and waits for the user.
+        // runs no tool: the goal stays, and waits for the user.
         if let Some(turns) = self.strikes.take_stalled() {
             self.held = true;
             self.sink.notify(ServerNotification::SessionGoalHeld(
