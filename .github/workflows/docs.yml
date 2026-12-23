@@ -1,12 +1,22 @@
 name: Deploy Docs
 
+# The site is the manual of the latest release, the version people have
+# installed: a page on `main` can describe what they don't have yet. The
+# manual's own CI job (`Manual` in ci.yml) builds it on every pull request.
+#
+# It starts when the Release workflow has succeeded, not on the tag itself:
+# then the release is really out, and the run counts as `main`'s, the only
+# branch the `github-pages` environment takes a deployment from.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "README.md"            # the manual's first page shows its opening
-  workflow_dispatch:             # manual trigger for emergency redeploys
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "What to publish, for a correction that can't wait: a branch, tag or commit. Empty: the latest release."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -21,11 +31,23 @@ concurrency:
 jobs:
   build:
     name: Build mdBook
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Choose what to publish
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.ref }}
+        run: |
+          ref=${ASKED:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "The manual of $ref" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.choose.outputs.ref }}
           persist-credentials: false
 
       - name: Install mdbook

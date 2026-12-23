@@ -50,7 +50,8 @@ its checks catch people out:
   updates it.
 
 If users will notice the change, say so in `CHANGELOG.md` and in the manual
-(`docs/src/`).
+(`docs/src/`). The [site](https://lijunzh.github.io/koda/) shows the manual of the
+latest release, so your change appears there with the next one.
 
 ## Finding your way
 
