@@ -15,7 +15,7 @@
 //!
 //! 1. Add a variant to `ProviderType`.
 //! 2. Add the corresponding arm in `ProviderType::meta()`.
-//! 3. (Optional) Add a name alias in `from_url_or_name()` if the
+//! 3. (Optional) Add a name alias in `from_name()` if the
 //!    provider has common alternate spellings (e.g. `claude` →
 //!    `Anthropic`).
 //! 4. (Optional) Add a URL fingerprint in `from_url_or_name()` if
@@ -237,26 +237,34 @@ impl ProviderType {
         self.is_local() && is_local_endpoint(base_url.unwrap_or(self.default_base_url()))
     }
 
-    /// Detect provider type from a base URL or explicit name.
+    /// The provider `name` stands for, in any case: its id, or another
+    /// name for it (`claude`, `lmstudio`). `None` when it is no provider's.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name.to_lowercase().as_str() {
+            "openai" => Self::OpenAI,
+            "anthropic" | "claude" => Self::Anthropic,
+            "gemini" | "google" => Self::Gemini,
+            "groq" => Self::Groq,
+            "grok" | "xai" => Self::Grok,
+            "lmstudio" | "lm-studio" => Self::LMStudio,
+            "ollama" => Self::Ollama,
+            "deepseek" => Self::DeepSeek,
+            "mistral" => Self::Mistral,
+            "minimax" => Self::MiniMax,
+            "openrouter" => Self::OpenRouter,
+            "together" => Self::Together,
+            "fireworks" => Self::Fireworks,
+            "vllm" => Self::Vllm,
+            "llama-cpp" | "llamacpp" | "llama.cpp" => Self::LlamaCpp,
+            _ => return None,
+        })
+    }
+
+    /// Detect provider type from a base URL or explicit name. A name that
+    /// is no provider's ([`Self::from_name`]) reads as OpenAI.
     pub fn from_url_or_name(url: &str, name: Option<&str>) -> Self {
         if let Some(n) = name {
-            return match n.to_lowercase().as_str() {
-                "anthropic" | "claude" => Self::Anthropic,
-                "gemini" | "google" => Self::Gemini,
-                "groq" => Self::Groq,
-                "grok" | "xai" => Self::Grok,
-                "lmstudio" | "lm-studio" => Self::LMStudio,
-                "ollama" => Self::Ollama,
-                "deepseek" => Self::DeepSeek,
-                "mistral" => Self::Mistral,
-                "minimax" => Self::MiniMax,
-                "openrouter" => Self::OpenRouter,
-                "together" => Self::Together,
-                "fireworks" => Self::Fireworks,
-                "vllm" => Self::Vllm,
-                "llama-cpp" | "llamacpp" | "llama.cpp" => Self::LlamaCpp,
-                _ => Self::OpenAI,
-            };
+            return Self::from_name(n).unwrap_or(Self::OpenAI);
         }
         // Auto-detect from URL
         let url = url.to_lowercase();
@@ -315,7 +323,7 @@ impl ProviderType {
     ];
 
     /// The name a person reads, such as `LM Studio`. The id is
-    /// its `to_string()` (`lm-studio`), which [`Self::from_url_or_name`]
+    /// its `to_string()` (`lm-studio`), which [`Self::from_name`]
     /// reads back.
     pub fn display_name(&self) -> &'static str {
         match self {

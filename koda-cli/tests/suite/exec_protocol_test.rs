@@ -305,7 +305,6 @@ async fn a_failed_turn_says_why() {
         .args(["exec", "Fix the parser"])
         .args(["--provider", "lmstudio", "--model", "stub"])
         .args(["--base-url", &server.url()])
-        .args(["-c", "model_providers.lmstudio.request_max_retries=0"])
         .arg("--project-root")
         .arg(tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path())
@@ -318,11 +317,7 @@ async fn a_failed_turn_says_why() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("401"), "the reason is missing: {stderr}");
 
-    let mut json_run = command(&server, tmp.path());
-    json_run
-        .as_std_mut()
-        .args(["-c", "model_providers.lmstudio.request_max_retries=0"]);
-    let run = finish(json_run).await;
+    let run = finish(command(&server, tmp.path())).await;
     assert_eq!(run.summary()["turnStatus"], "failed");
     let error = run.summary()["error"].as_str().unwrap_or_default();
     assert!(error.contains("401"), "{error}");
@@ -1386,6 +1381,13 @@ async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
         stderr.contains("unknown configuration field `modle`"),
         "{stderr}"
     );
+    // So does a provider's setting under a name that isn't its id, which
+    // the host refuses.
+    let alias = "model_providers.lmstudio.request_max_retries=0";
+    let misnamed = finish(exec(&["-c", alias])).await;
+    assert!(!misnamed.output.status.success());
+    let stderr = String::from_utf8_lossy(&misnamed.output.stderr);
+    assert!(stderr.contains("did you mean \"lm-studio\"?"), "{stderr}");
 
     // Nothing from -c reached the file.
     let file = std::fs::read_to_string(tmp.path().join("koda/config.toml")).unwrap();
@@ -1911,12 +1913,7 @@ async fn a_failed_goal_turn_ends_the_run() {
             .set_body_json(json!({"error": {"message": "invalid api key", "type": "auth"}}))
     };
     let server = stub(vec![rejected(), rejected()], no_other_calls).await;
-    let run = run_prompt(
-        &server,
-        "/goal Keep the docs current",
-        &["-c", "model_providers.lmstudio.request_max_retries=0"],
-    )
-    .await;
+    let run = run_prompt(&server, "/goal Keep the docs current", &[]).await;
     assert_eq!(run.turn()["status"], "failed", "{}", run.stdout);
     assert_eq!(
         goal_statuses(&run).last().map(String::as_str),

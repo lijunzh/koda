@@ -28,7 +28,22 @@ use crate::session::internal;
 /// Read the file; an unreadable or invalid file is an error naming the
 /// line.
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, ErrorObject> {
-    file.load().map_err(|e| internal(e.to_string()))
+    load_checked(file).map_err(|e| internal(e.to_string()))
+}
+
+/// Read the file, and refuse a `-c` value for a provider Koda doesn't have,
+/// as [`ConfigFile::load`] refuses an unknown key there. The file's own are
+/// warned about instead ([`warnings`]). Checked here because `koda-config`
+/// doesn't know the providers.
+pub(crate) fn load_checked(file: &ConfigFile) -> Result<Loaded, ConfigError> {
+    let loaded = file.load()?;
+    let named = loaded.flag_value(PROVIDERS_KEY).and_then(|v| v.as_table());
+    for id in named.into_iter().flat_map(|table| table.keys()) {
+        crate::settings::provider(id).map_err(|e| {
+            ConfigError::Override(format!("-c {PROVIDERS_KEY}.{id}: {}", e.message))
+        })?;
+    }
+    Ok(loaded)
 }
 
 /// The file's settings in the protocol's shape.
@@ -584,7 +599,8 @@ fn string_or_null(key_path: &str, value: Value) -> Result<Value, String> {
 }
 
 /// What the client should hear about the file after `initialize`: keys
-/// Koda doesn't know, which it loaded past, and servers it can't start.
+/// Koda doesn't know, which it loaded past, tables for providers it doesn't
+/// have, and servers it can't start.
 pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningNotification> {
     let path = Some(file.path().display().to_string());
     let mut warnings: Vec<_> = loaded
@@ -599,6 +615,19 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
             path: path.clone(),
         })
         .collect();
+    for id in loaded.config.model_providers.keys() {
+        if let Err(e) = crate::settings::provider(id) {
+            warnings.push(ConfigWarningNotification {
+                summary: format!(
+                    "[{PROVIDERS_KEY}.{id}] in {} is ignored: {}",
+                    file.path().display(),
+                    e.message
+                ),
+                details: None,
+                path: path.clone(),
+            });
+        }
+    }
     // The file's own folder, which is the host's.
     if let Err(e) = notes_vault(loaded, file.path().parent()) {
         warnings.push(ConfigWarningNotification {
@@ -968,6 +997,72 @@ mod tests {
             summaries[1].starts_with("MCP server `both` won't start"),
             "{summaries:?}"
         );
+    }
+
+    /// A provider's settings count under its own id only, as in Codex. Any
+    /// other name, one that `--provider` or an agent takes included, is an
+    /// unknown key: `-c` refuses it, and the file's is warned about and left
+    /// out. Both say the id. It was dropped, and nothing said so.
+    #[tokio::test]
+    async fn a_provider_table_under_another_name_is_refused_or_warned_about() {
+        let (_dir, _db, file) = scratch().await;
+        for (name, says) in [
+            ("lmstudio", "did you mean \"lm-studio\"?"),
+            ("LM-Studio", "did you mean \"lm-studio\"?"),
+            ("llamacpp", "did you mean \"llama-cpp\"?"),
+            ("claude", "did you mean \"anthropic\"?"),
+            ("google", "did you mean \"gemini\"?"),
+            ("xai", "did you mean \"grok\"?"),
+            ("OpenAI", "did you mean \"openai\"?"),
+            // Nothing like it: every id is listed.
+            ("nope", "Koda offers lm-studio, ollama, llama-cpp, openai"),
+        ] {
+            let flag = format!("model_providers.{name}.request_max_retries=0");
+            let run = file
+                .clone()
+                .with_overrides(vec![koda_config::parse_override(&flag).unwrap()]);
+            let refused = load(&run).expect_err(&flag).message;
+            assert!(
+                refused.contains(&format!("-c model_providers.{name}: ")) && refused.contains(says),
+                "{refused}"
+            );
+
+            // With the right table there too, that one is in force.
+            std::fs::write(
+                file.path(),
+                format!(
+                    "[model_providers.{name}]\nrequest_max_retries = 0\n\n\
+                     [model_providers.lm-studio]\nrequest_max_retries = 7\n"
+                ),
+            )
+            .unwrap();
+            let loaded = load(&file).unwrap();
+            let summaries: Vec<String> = warnings(&file, &loaded)
+                .into_iter()
+                .map(|w| w.summary)
+                .collect();
+            assert_eq!(summaries.len(), 1, "{name}: {summaries:?}");
+            assert!(
+                summaries[0].starts_with(&format!("[model_providers.{name}] in "))
+                    && summaries[0].contains(says),
+                "{summaries:?}"
+            );
+            let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+            apply_settings(&mut config, &loaded);
+            assert_eq!(config.request_max_retries, 7, "{name}");
+            std::fs::remove_file(file.path()).unwrap();
+        }
+        for id in ProviderType::OFFERED {
+            let flag = format!("model_providers.{id}.request_max_retries=0");
+            let run = file
+                .clone()
+                .with_overrides(vec![koda_config::parse_override(&flag).unwrap()]);
+            let loaded = load(&run).unwrap();
+            assert_eq!(warnings(&run, &loaded), [], "{id}");
+            let mut config = KodaConfig::default_for_testing(id);
+            apply_settings(&mut config, &loaded);
+            assert_eq!(config.request_max_retries, 0, "{id}");
+        }
     }
 
     /// `developer_instructions` reaches the session's config, trimmed; an

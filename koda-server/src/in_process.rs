@@ -116,7 +116,7 @@ pub async fn launch(
     let db = Database::init(&args.home)
         .await
         .map_err(|e| RequestError::Database(format!("{e:#}")))?;
-    let loaded = args.config_file.load().map_err(RequestError::Config)?;
+    let loaded = config_file::load_checked(&args.config_file).map_err(RequestError::Config)?;
     let mut config = match config {
         Some(config) => config,
         None => config_file::host_config(&args.project_root, &args.home, &loaded)
@@ -249,7 +249,8 @@ impl std::error::Error for RequestError {
             Self::Closed { .. } => None,
             Self::Server { error, .. } => Some(error),
             Self::Encode { source, .. } | Self::Decode { source, .. } => Some(source),
-            Self::Config(error) => Some(error),
+            // Its message is this one's, so its cause is too.
+            Self::Config(error) => error.source(),
             Self::Database(_) | Self::Agent(_) | Self::Connect(_) => None,
         }
     }

@@ -144,7 +144,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # log_dir = "logs"
 
 # ── Providers ──────────────────────────────────────────────────────────
-# One table for each provider.
+# One table for each provider, under its exact id: lm-studio, not lmstudio.
 
 # [model_providers.llama-cpp]
 # Its address. Unset: the provider's usual one.
