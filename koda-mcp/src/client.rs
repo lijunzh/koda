@@ -388,7 +388,7 @@ impl McpClient {
                 ref cwd,
             } => {
                 for name in env_vars {
-                    if !env.contains_key(name) && std::env::var_os(name).is_none() {
+                    if !env.contains_key(name) && named_var(name).is_none() {
                         // Someone may have written `KEY=value` here: the
                         // value stays out of the log.
                         let name = name.split('=').next().unwrap_or_default();
@@ -878,7 +878,7 @@ fn server_env(
         .iter()
         .copied()
         .chain(env_vars.iter().map(String::as_str))
-        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
+        .filter_map(|name| Some((name.into(), named_var(name)?)))
         .collect();
     for name in CA_ENV_VARS {
         if let Some(file) = std::env::var_os(name).filter(|file| !file.is_empty()) {
@@ -896,6 +896,17 @@ fn server_env(
         all.insert(name.into(), value.into());
     }
     Ok(all)
+}
+
+/// The variable `name` of Koda's environment. No variable has a `=` in its
+/// name, but `getenv` can find one for `TOKEN=value`, written by mistake:
+/// macOS's stops reading the name at the `=`, and finds `TOKEN`. The server
+/// would get a variable `TOKEN` whose value is garbled.
+fn named_var(name: &str) -> Option<OsString> {
+    if name.contains('=') {
+        return None;
+    }
+    std::env::var_os(name)
 }
 
 /// The bearer token from the environment variable `var` names, as Codex's

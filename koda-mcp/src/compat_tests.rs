@@ -373,8 +373,8 @@ async fn legacy_stdio_server_2024_11_05() {
 /// and a test may not change its own, so this runs [`environment_case`] in a
 /// process that has them. Only what is set here is written down, since the
 /// rest is the machine's own. The server's command is found on that `PATH`
-/// alone. A name with nothing to pass on is logged, without a value written
-/// after it by mistake.
+/// alone. A name with nothing to pass on is logged, and so is one with a
+/// value written after it by mistake, without that value.
 #[cfg(unix)]
 #[test]
 fn a_server_gets_no_variable_its_config_doesnt_name() {
@@ -394,6 +394,10 @@ fn a_server_gets_no_variable_its_config_doesnt_name() {
         .env("CASE_API_KEY", "sk-exported")
         .env("CASE_NAMED", "koda's")
         .env("CASE_BOTH", "koda's")
+        // `env_vars` has it with a value after the name. macOS's `getenv`
+        // finds it by that, and Linux's does where the value goes on with
+        // a `=`, as this one does.
+        .env("CASE_WITH_VALUE", "sk-in-config==")
         .env("HOME", dir.path())
         .env("PATH", &path)
         .env("TZ", "Asia/Tokyo")
