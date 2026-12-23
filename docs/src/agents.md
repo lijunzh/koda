@@ -1,23 +1,27 @@
 # Custom agents
 
-Place JSON files in `.koda/agents/` (project-local) or
-`~/.config/koda/agents/` (global; `$XDG_CONFIG_HOME/koda/agents/` when that's
-set). A project's agent overrides a global one of the same name, which
-overrides a built-in one. A name is letters, digits, `-` and `_`; the file
-is `<name>.json`. Koda no longer reads `agents/` at the project root.
+An agent is a persona with its own instructions, tools and settings. The model hands
+work to one as a **sub-agent,** which has its own context and returns only its answer.
+You can also run a whole session as one, with `koda --agent <name>`. `/agents` lists
+them.
 
-A project's agent file can't choose the provider: Koda ignores its
-`provider` and `base_url`, and its `model` along with them, and runs the
-agent on the session's provider, with a warning in the log. They decide
-where your API key is sent, and a repository you cloned shouldn't decide
-that; Codex's project config can't set its provider either. An agent that
-needs its own provider goes in your own folder.
+| Built-in agent | What it is for |
+|-----------|------------------------------------------------------------|
+| `default` | The main agent |
+| `task` | A sub-agent that can change files |
+| `explore` | A sub-agent that only reads |
+
+## Writing one
+
+Put a JSON file in `.koda/agents/` for a project, or `~/.config/koda/agents/` for
+yourself. The file is `<name>.json`; a name is letters, digits, `-` and `_`. A
+project's agent wins over yours of the same name, and yours over a built-in one.
 
 ```json
 {
   "name": "testgen",
-  "system_prompt": "You are a test generation specialist. When asked to write tests, always use the project's existing test patterns.",
-  "model": "gemini-2.5-flash",
+  "description": "Writes tests in the project's own style",
+  "system_prompt": "You write tests. Match the project's existing patterns.",
   "trust": "auto",
   "allowed_tools": ["Read", "Write", "Edit", "Bash"]
 }
@@ -25,176 +29,54 @@ needs its own provider goes in your own folder.
 
 ## Agent fields
 
-| Field | Required | Description |
-|-------|----------|-------------|
-| `name` | ✓ | Identifier used with `--agent <name>` and `InvokeAgent` |
-| `system_prompt` | ✓ | The agent's persona and instructions |
-| `trust` | | `"auto"` (write-capable: edits and commands run in the sandbox) or `"plan"` (read-only). An agent that names none runs in Auto, without `Write` and `Edit` unless it has the legacy `write_access: true` (see [Migration](#migration-from-write_access)). The session's mode caps it: in a Plan session every agent is read-only. Any other value, `"safe"` included (removed in 0.8.0), loads as `"plan"` with a warning in the log. See [Trust modes](./approval.md). |
-| `isolation` | | `"worktree"` to work in a git worktree of its own and leave the work on a branch. It needs a git repository: without one, the agent doesn't start. By default it writes in the project, as the main agent does. See [Where sub-agents write](sandbox.md#where-sub-agents-write). |
-| `model` | | Model alias or ID (defaults to current saved model) |
-| `provider`, `base_url` | | The agent's own provider and its address, from your own agents folder only; a project's agent file can't set them (see above). Without them the agent uses the session's. |
-| `allowed_tools` | | Subset of tools the agent can call (defaults to all, the session's MCP tools included). An agent with `Bash` searches with `grep` and `find` through it; to let one search without `Bash`, name `Grep`, `Glob` or `List`, which it then has, as in Claude Code ([Searching through the shell](./tools.md#searching-through-the-shell)). |
-| `disallowed_tools` | | Tools to deny even if `allowed_tools` is empty |
-| `max_iterations` | | Step limit: the agent stops there, and as a sub-agent its answer comes back marked partial (default: the main agent's, 200). See [Sub-agent budget](#sub-agent-budget). |
-| `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
-| ~~`write_access`~~ | | **Deprecated** — use `trust` instead. Pre-existing JSONs still work; a warning is logged at load. See [Migration from `write_access`](#migration-from-write_access). |
+| Field | What it sets |
+|-------|-------------|
+| `name`, `system_prompt` | Required: the agent's name and its instructions |
+| `description` | What it is for, in a line; the model picks an agent by it |
+| `trust` | What it may do **as a sub-agent**: `"auto"`, or `"plan"` to only read. Without it the agent runs in Auto, and has `Write` or `Edit` only if `allowed_tools` names them. Any other value counts as `"plan"` |
+| `allowed_tools` | The only tools it has, MCP tools included. Empty: all of them |
+| `disallowed_tools` | Tools it doesn't have, even if `allowed_tools` names them |
+| `isolation` | `"worktree"`: work in a git worktree of its own and leave the result on a branch |
+| `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
+| `skip_memory` | `true`: leave out the project's and your [instructions](./memory.md) |
+| `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's |
+| `provider`, `base_url` | Its own provider. Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes |
 
-`allowed_tools` and `disallowed_tools` decide which tools the agent's model
-is offered, and they hold if it calls another one anyway: the call is refused
-with a result that says the tool isn't available, as in Claude Code. If an
-agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
-an agent with no `trust` that lists `Write` or `Edit` there has it.
+**`trust` doesn't apply to `koda --agent`.** A session you run as an agent has the
+session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
 
-An allowlist leaves out Koda's own tools too, unless you name them, and the
-agent can't use what it isn't offered. Without:
+### Choosing tools
 
-- **`Bash`,** it can't search either, unless `allowed_tools` names `Grep`,
-  `Glob` or `List`.
-- **`ActivateSkill`,** the model can't activate [skills](./skills.md), and its
-  prompt doesn't list them. One you name with `$` still loads. `ListSkills`
-  searches for one that isn't listed.
-- **`InvokeAgent`,** it can't start sub-agents (no sub-agent can).
-- **`WrapUp`,** there is no next-step box.
-- **`WriteStdin`,** it can't read what a background command prints or type into
-  it. In the main session it is still told how the command ended, with its last
-  lines.
-- **`RecallContext`,** it can't look up the part of a long result that was cut.
-- **`UpdateGoal`,** it can't mark a [goal](./commands.md#goal) done, so a check
-  after each turn decides, as with `goal_judge = "evaluator"`.
+- **To let an agent only read,** use `"trust": "plan"`. Leaving out `Write` and `Edit`
+  isn't enough: `Bash` can still write the project. That combination is right for an
+  agent that runs tests but shouldn't edit code.
+- **To let it search,** give it `Bash`, or `Grep`, `Glob` and `List`.
+- **`allowed_tools` leaves out Koda's own tools too,** and the agent can't use what it
+  isn't offered. Name the ones it needs:
 
-## Three example shapes
+| Without | The agent can't |
+|---------|-----------------|
+| `ActivateSkill` | Load [skills](./skills.md) by itself. One you name with `$` still loads |
+| `ListSkills` | Search for a skill its prompt doesn't list |
+| `InvokeAgent` | Start sub-agents. No sub-agent can, with or without it |
+| `WriteStdin` | Read what a background command prints, or type into it |
+| `RecallContext` | Look up the part of a long result that was cut |
+| `UpdateGoal` | Mark a [goal](./commands.md#goal) done. A check after each turn decides instead |
+| `WrapUp` | Leave the next-step box |
 
-The `trust` field is the primary mechanism. Most custom agents fall
-into one of three shapes:
+## What a sub-agent may do
 
-### Read-only investigator (Plan trust)
+- **The same rules hold as for the main agent.** What would [ask
+  you](./approval.md#what-asks-in-auto) asks in your session, naming the agent. `Esc`
+  there refuses that one call, and the agent goes on. A yes for the session covers
+  the main agent too, and the reverse.
+- **It never has more than its session.** In a Plan session every sub-agent only
+  reads, whatever its file says. If you switch to Plan while one runs in the
+  background, its next call is held to Plan; switching back restores its own mode.
+- **It can't start sub-agents of its own.**
+- **It works in the project,** beside the main agent, unless it has a worktree. A
+  worktree is a fresh checkout of `HEAD`, without your uncommitted changes. When the
+  agent is done, Koda commits what it left, removes the worktree and tells you the
+  branch.
 
-For agents that should only investigate, never modify state:
-
-```json
-{
-  "name": "auditor",
-  "system_prompt": "You audit code for security issues. Read, grep, and report — never modify files.",
-  "trust": "plan",
-  "skip_memory": true
-}
-```
-
-`trust: "plan"` makes the kernel sandbox enforce read-only at the
-syscall level — strictly stronger than denying `Write`/`Edit` in
-`disallowed_tools`, which leaves `Bash` able to write. (`disallowed_tools`
-is still the way to keep an agent from tools the mode doesn't gate, like
-`WebSearch`.)
-
-### Write-capable worker (Auto trust)
-
-The default shape for agents that need to make changes:
-
-```json
-{
-  "name": "testgen",
-  "system_prompt": "You write tests. Match the project's existing patterns.",
-  "trust": "auto",
-  "allowed_tools": ["Read", "Write", "Edit", "Bash"]
-}
-```
-
-Its calls go through the session's rules: its edits and commands run in the
-sandbox, and what would ask the main agent (a destructive command, leaving the
-sandbox) asks in the main session, naming the agent; see
-[Sub-agents ask in the main session](./approval.md#sub-agents-ask-in-the-main-session).
-
-### Read-only with execution escape valve (Auto trust + denied writes)
-
-For agents that need to run tests / inspect runtime state but should
-never modify code:
-
-```json
-{
-  "name": "tester",
-  "system_prompt": "You verify behavior by running tests. Never edit source.",
-  "trust": "auto",
-  "disallowed_tools": ["Write", "Edit"]
-}
-```
-
-This is **strictly different** from `trust: "plan"`: the agent can't
-call `Write` or `Edit`, but its `Bash` commands run in Auto's sandbox, which
-can write the project, so `cargo test` and `pytest` can write their build
-output. Plan runs `Bash` too, but with the project read-only.
-
-## Migration from `write_access`
-
-The legacy `write_access: bool` field is deprecated. The mapping:
-
-| Old shape                                      | New shape                                         |
-|-----------------------------------------------|---------------------------------------------------|
-| `{ "write_access": true }`                     | `{ "trust": "auto" }`                              |
-| `{ "write_access": false }`                    | `{ "trust": "plan" }`                              |
-| `{ "write_access": false, "disallowed_tools": [...] }` | `{ "trust": "plan", "disallowed_tools": [...] }`   |
-
-Pre-existing JSONs without `trust` still work via a back-compat
-default-deny: `write_access: false` (or absent) injects
-`Write`/`Edit` into `disallowed_tools` at load. Adding `trust`
-explicitly **skips** the legacy default-deny so an explicit
-`trust: "auto"` declaration works cleanly without surprise denials.
-
-A deprecation warning is logged at load when both `trust` and
-`write_access: true` appear in the same JSON.
-
-## Sub-agent budget
-
-A sub-agent, waited for or in the background, runs the same loop as the
-main agent, as a Codex sub-agent runs its main turn loop, and stops at the
-same limit: 200
-steps unless its agent file sets `max_iterations`, as Claude Code's
-`maxTurns` does:
-
-```json
-{
-  "name": "quick-look",
-  "trust": "plan",
-  "max_iterations": 10,
-  "...": "..."
-}
-```
-
-At the limit it stops; nobody is asked to extend it. Its answer so far
-comes back to the main agent marked partial:
-
-```text
-[partial: sub-agent 'quick-look' stopped at its limit of 10 steps before it finished]
-```
-
-Neither Claude Code nor Codex gives sub-agents a smaller default, so Koda
-doesn't either (it used 30 steps, with one extra "grace" step, until 0.8.8).
-
-## Using agents
-
-```text
-koda --agent testgen     ← run the session as a named agent
-/agents                  ← list the available agents
-```
-
-The main model dispatches to sub-agents via the `InvokeAgent` tool. Each
-sub-agent gets its own tools and session, and starts from the session's
-settings, as a Codex sub-agent starts from its parent's: the model and the
-window and output cap its server reported, the reasoning effort, and the
-config file's settings (the auto-compact limit, developer instructions, the
-notes vault, retries and the rest). Its agent file then sets its persona and
-whatever model settings it names (`model`, `max_tokens`, `temperature`,
-`thinking_budget`, `reasoning_effort`, `max_context_tokens`); an agent on
-another model asks that model's server for its window. Its tools include the
-session's MCP servers' tools, with each server's instructions in its system
-prompt, as Codex's and Claude Code's sub-agents have them; `allowed_tools`
-and `disallowed_tools` apply to them too. On a Claude model that searches for
-tools, it finds them on demand, as the main session does. Write-capable sub-agents
-write in the project unless they ask for a worktree: see [Where sub-agents write](./sandbox.md#where-sub-agents-write).
-
-## Built-in agents
-
-| Agent     | Trust  | Purpose                                                                                                                |
-|-----------|--------|------------------------------------------------------------------------------------------------------------------------|
-| `default` | auto   | General-purpose coding assistant — the master agent shape                                                              |
-| `task`    | auto   | Generic write-capable sub-agent for `InvokeAgent` dispatch                                                             |
-| `explore` | plan   | Read-only investigation sub-agent — code review, dependency tracing, audit trails                                      |
+Sub-agents can run [in the background](./tools.md#background-agents), up to 6 at once.

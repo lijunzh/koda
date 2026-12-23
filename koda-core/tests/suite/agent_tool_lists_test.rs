@@ -6,6 +6,7 @@
 use koda_core::engine::EngineEvent;
 use koda_core::providers::ToolCall;
 use koda_test_utils::network::FakeLlmServer;
+use koda_test_utils::openai;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 use serde_json::{Value, json};
 
@@ -61,9 +62,14 @@ fn refusal(name: &str) -> String {
 /// and run in the same reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_outside_the_agents_lists_is_refused() {
-    let lists: [(&[&str], &[&str]); 2] = [
+    let lists: [(&[&str], &[&str]); 3] = [
         (&["Glob", "TodoWrite"], &[]),
         (&[], &["Read", "Write", "Bash"]),
+        // In both lists: removed.
+        (
+            &["Read", "Write", "Bash", "Glob", "TodoWrite"],
+            &["Read", "Write", "Bash"],
+        ),
     ];
     for (route, reply) in ROUTES {
         for (allowed, denied) in lists {
@@ -112,6 +118,14 @@ async fn a_sub_agents_lists_hold() {
     let lists = [
         (json!({ "allowed_tools": ["Read"] }), false),
         (json!({ "disallowed_tools": ["Write", "Bash"] }), true),
+        // In both lists: removed, as is a tool no sub-agent gets.
+        (
+            json!({
+                "allowed_tools": ["Read", "Write", "Bash", "InvokeAgent"],
+                "disallowed_tools": ["Write", "Bash"]
+            }),
+            false,
+        ),
     ];
     for (lists, skills) in lists {
         let mut env = Env::new().await;
@@ -152,6 +166,17 @@ async fn a_sub_agents_lists_hold() {
         let last = requests.last().expect("the sub-agent asked its model");
         let prompt = last[0]["content"].as_str().unwrap();
         assert_eq!(prompt.contains("ActivateSkill"), skills, "{lists}");
+        let bodies = openai::chat_requests(&server).await;
+        let offered: Vec<&str> = bodies.last().unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert!(offered.contains(&"Read"), "{lists}: {offered:?}");
+        for name in ["Write", "Bash", "InvokeAgent"] {
+            assert!(!offered.contains(&name), "{lists}: {offered:?}");
+        }
         let told: Vec<&str> = last
             .iter()
             .filter(|message| message["role"] == "tool")
@@ -253,12 +278,14 @@ async fn a_skill_gives_no_bash_to_an_agent_without_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_mcp_tool_runs_only_if_the_lists_have_it() {
     const TOOL: &str = "docs__lookup";
-    let cases: [(&[&str], &[&str], bool); 5] = [
+    let cases: [(&[&str], &[&str], bool); 7] = [
         (&[], &[], true),
         (&[TOOL], &[], true),
         (&[], &["Write"], true),
         (&["Read"], &[], false),
         (&[], &[TOOL], false),
+        (&[TOOL], &["Write"], true),
+        (&[TOOL], &[TOOL], false),
     ];
     for (route, reply) in ROUTES {
         for (allowed, denied, runs) in cases {

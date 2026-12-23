@@ -1,5 +1,6 @@
 //! Source-level guards for regressions that a behaviour test can't cheaply
-//! reproduce: the TUI's redraw loop and how a sub-agent's trust is derived.
+//! reproduce: the TUI's redraw loop, how a sub-agent's trust is derived, and
+//! the manual's tables of settings.
 
 mod event_loop_structure {
     /// Regression test for the v0.1.11 frozen-input bug.
@@ -170,5 +171,47 @@ mod sub_agent_dispatch_uses_runtime_trust_not_stale_config {
              Every fork/named/bg path must derive child trust through \
              this helper."
         );
+    }
+}
+
+mod manual_settings_tables {
+    /// The fields of `pub struct {name}` in `source`, by their names.
+    fn fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+        let start = source
+            .find(&format!("pub struct {name} {{"))
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let body = &source[start..];
+        let body = &body[..body.find("\n}").expect("the struct ends")];
+        body.lines()
+            .filter_map(|line| line.trim().strip_prefix("pub ")?.split_once(':'))
+            .map(|(field, _)| field)
+            .collect()
+    }
+
+    /// The manual's tables of an agent file's fields and of an MCP server's
+    /// settings name every one the code reads.
+    #[test]
+    fn the_manual_names_every_agent_field_and_server_setting() {
+        let agents = include_str!("../../../koda-core/src/config.rs");
+        let config = include_str!("../../../koda-config/src/lib.rs");
+        for (page, source, name, unnamed) in [
+            // `write_access` is `trust`'s old form, read but not taught.
+            ("agents.md", agents, "AgentConfig", &["write_access"][..]),
+            ("mcp.md", config, "McpServerToml", &[]),
+        ] {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/").to_string() + page;
+            let text = std::fs::read_to_string(&path).expect(page);
+            let fields = fields(source, name);
+            assert!(fields.len() > 10, "{name}: {fields:?}");
+            let missing: Vec<_> = fields
+                .iter()
+                .filter(|field| !unnamed.contains(field))
+                .filter(|field| !text.contains(&format!("`{field}`")))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "docs/src/{page} doesn't name {missing:?}"
+            );
+        }
     }
 }

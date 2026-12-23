@@ -177,14 +177,14 @@ keep the project read-only, and most builds would fail.
 ## Anti-patterns to avoid
 
 - **Don't omit `trust`.** Without it, the loader falls back to legacy
-  default-deny which silently strips Write/Edit and causes
-  opaque "no such tool" failures. This is the #1 footgun. Always
-  declare `trust` explicitly.
+  default-deny which silently strips Write/Edit (unless `allowed_tools`
+  names them) and causes opaque "no such tool" failures. This is the #1
+  footgun. Always declare `trust` explicitly.
 - **Don't give a read-only agent `trust: "auto"`.** Use `plan` unless it
   must change files (or build: see the tester shape above); the session's
   mode caps it either way.
 - **Don't put both `allowed_tools` and `disallowed_tools`.** Pick one.
-  When `allowed_tools` is non-empty, `disallowed_tools` is redundant.
+  `disallowed_tools` is applied first, so a tool in both is removed.
 - **Don't set the agent's `model` to something the user hasn't
   configured.** If they're on Anthropic, `gemini-2.5-flash` won't work
   unless they've set up Gemini credentials too.
