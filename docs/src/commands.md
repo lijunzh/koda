@@ -80,7 +80,8 @@ Stopping a turn with `Esc` pauses it. Text you send meanwhile joins the running 
 
 **Give a big goal a budget.** A model that keeps working without marking the goal complete
 goes on. `max_goal_token_budget` in `config.toml` sets a limit for every goal. After eight
-turns in a row that use no tool, Koda puts the goal on hold until your next message.
+turns in a row that run no tool, because it called none or every call was refused, Koda puts
+the goal on hold until your next message.
 
 While a background command or agent runs, the goal waits for it, and Koda checks in after
 30 minutes (`goal_checkin_minutes`). In Plan, no turn starts by itself. `goals = false`
@@ -97,7 +98,8 @@ checked this way.
 ## `/review`
 
 A separate reviewer reads the changes in Plan, without your conversation, and lists the
-bugs they introduce, ranked P0 to P3. You can then say "fix the P1".
+bugs they introduce, ranked P0 to P3. You can then say "fix the P1". It asks you nothing
+and has no web access, whichever agent the session runs.
 
 | You type | It reviews |
 |----------|------------|
