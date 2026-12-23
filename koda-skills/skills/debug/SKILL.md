@@ -103,5 +103,4 @@ Read any agent or skill that bears on the issue. A request carries at most
    - `/feedback`, which writes a report to `<config>/feedback/`.
 
 The manual's [Troubleshooting](https://lijunzh.github.io/koda/troubleshooting.html)
-and [Debugging a run](https://lijunzh.github.io/koda/debugging.html) pages go
-further.
+page says what the main log lines mean and what to put in a bug report.

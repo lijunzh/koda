@@ -65,6 +65,4 @@ Reference:
 
 - https://lijunzh.github.io/koda/tools.html — every tool the model has
 - https://lijunzh.github.io/koda/privacy.html — privacy and local data
-- https://lijunzh.github.io/koda/troubleshooting.html — crashes and common problems
-- https://lijunzh.github.io/koda/debugging.html — what a run leaves behind and how to read it
-- https://lijunzh.github.io/koda/development.html — building and testing Koda
+- https://lijunzh.github.io/koda/troubleshooting.html — the log, what a run did, crashes, reporting a bug

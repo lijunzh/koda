@@ -104,7 +104,7 @@ Every key, in Codex's names where Codex has one:
 | `[tui] notification_condition` | `unfocused` (unset): only while the terminal isn't focused; or `always` |
 | `[tui] view_mode` | The view a session starts in, as Claude Code's `viewMode`: `default` (unset), `verbose` (every step in full) or `focus` (a finished turn as its prompt, one line and its answer); `/focus` saves it (see [TUI](./tui.md#what-a-turn-shows)) |
 | `[tui] vim_mode_default` | `true` starts the input box with vim editing on, in Insert mode, as Codex's `tui.vim_mode_default`: as Koda starts, in each session it opens (`/new`, `/resume`, `/fork`, a side conversation, a sub-agent's session), after a reconnect and when the session is archived from elsewhere. Off when unset; [`/vim`](./commands.md#vim) switches it for the session's input box |
-| `log_dir` | Also write the log to `<log_dir>/koda.log`, at `RUST_LOG`'s level, as Codex's `log_dir` does; relative to `~/.config/koda/`. Unset, the log database is the only log (see [Debugging a run](./debugging.md#the-log)) |
+| `log_dir` | Also write the log to `<log_dir>/koda.log`, at `RUST_LOG`'s level, as Codex's `log_dir` does; relative to `~/.config/koda/`. Unset, the log database is the only log (see [The log](./troubleshooting.md#the-log)) |
 | `[memories] generate_memories` | **Experimental.** `true` has Koda summarize your earlier sessions in the background, one model call each; nothing reads the summaries yet, and the setting may change or be removed (see [Memory from past sessions](./memory.md#memory-from-past-sessions)). Off by default |
 | `[sandbox] allow_local_binding` | `true` lets sandboxed commands on macOS use any local port (see [Sandbox](./sandbox.md#when-a-command-needs-to-leave-the-sandbox)) |
 | `[sandbox.network.domains]` | A host pattern to `"allow"` (reached without asking) or `"deny"` (refused without asking), as Codex's `network.domains`; deny wins (see [Sandbox](./sandbox.md#allowing-or-denying-hosts-in-your-config)) |
@@ -177,7 +177,7 @@ Everything lives in `~/.config/koda/`:
 |------|---------|
 | `config.toml` | Your settings: the model choice, provider endpoints, MCP servers (see [The config file](#the-config-file)) |
 | `db/koda.db` | SQLite — sessions, messages, API keys |
-| `db/logs_1.db` | SQLite — the log, by session, read with `koda-logs` (see [Debugging a run](./debugging.md#the-log)) |
+| `db/logs_1.db` | SQLite — the log, by session, read with `koda-logs` (see [The log](./troubleshooting.md#the-log)) |
 | `db/memories_1.db` | SQLite — summaries of your earlier sessions; there only once the experimental `[memories] generate_memories` is on and a session was due (see [Memory from past sessions](./memory.md#memory-from-past-sessions)) |
 | `history.jsonl` | What you typed in the TUI, for ↑ / ↓: the newest 500 entries, one JSON object per line, readable by you only |
 | `agents/` | Global custom agent JSON definitions |
