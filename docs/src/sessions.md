@@ -150,7 +150,7 @@ In the TUI, as in Codex's:
 Both commands use the [background server](./background-server.md), starting
 it if needed, so a session open in a window is closed there; `--no-daemon`
 runs them in their own process instead. Over the protocol they are `session/archive` and `session/unarchive`, Codex's
-`thread/archive` and `thread/unarchive` ([Archiving](./serve.md#archiving-a-session)).
+`thread/archive` and `thread/unarchive` ([Archiving](./serve.md)).
 
 ## Session title
 

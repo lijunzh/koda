@@ -18,7 +18,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// `command/exec`.
+/// `command/exec`: run a command outside any session, answered when it
+/// exits. It runs in Koda's sandbox for `cwd`, as an Auto session's commands
+/// do but with no network, unless `sandboxPolicy` says otherwise. It belongs
+/// to this connection, and stops when that closes. Only the shared server
+/// (`koda serve` on a socket) takes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandExecParams {
@@ -79,7 +83,7 @@ pub struct CommandExecTerminalSize {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandExecResponse {
-    /// Its exit code; -1 when a signal ended it.
+    /// Its exit code; -1 when a signal ended it, 124 when the time limit did.
     pub exit_code: i32,
     /// What it printed, unless that was streamed.
     pub stdout: String,

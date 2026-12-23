@@ -265,7 +265,10 @@ pub struct TurnStartResponse {
     pub turn: Turn,
 }
 
-/// `turn/interrupt`.
+/// `turn/interrupt`: stop a running turn. Named with a sub-agent's session,
+/// it stops that sub-agent alone. A goal stays active, but Koda starts no turn
+/// on it until the next `turn/start` turn has ended or `session/goal/set`
+/// says to go on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnInterruptParams {
@@ -279,7 +282,8 @@ pub struct TurnInterruptParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInterruptResponse {}
 
-/// `turn/steer`.
+/// `turn/steer`: say something to a running turn, which reads it at its next
+/// step. Named with a sub-agent's session, it goes to that sub-agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnSteerParams {

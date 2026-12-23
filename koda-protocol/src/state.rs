@@ -74,8 +74,9 @@ pub enum TrustMode {
     /// should only look.
     Plan = 0,
     /// Commands run without asking in a sandbox that can write the project;
-    /// a command that would leave it, a dangerous one, or a file outside the
-    /// project asks first.
+    /// a command that would leave it, or a dangerous one, asks first. Files
+    /// outside the project aren't edited, except in the user's notes vault
+    /// and Koda's own settings, which ask.
     #[default]
     Auto = 1,
 }

@@ -19,7 +19,7 @@
 # The one tool-call item, as the Agent Client Protocol has it, where Codex
 # has an item, a stream and an approval per kind of tool: Koda's tools
 # (Read, Edit, Grep, Glob, MCP, sub-agents) don't map onto Codex's
-# shell-only set (vault: Foundation Review, 2026-11-26).
+# shell-only set.
 "item/toolCall/outputDelta" = "Koda's one toolCall item: Codex's item/commandExecution/outputDelta"
 "item/toolCall/progress" = "Koda's one toolCall item: Codex's item/mcpToolCall/progress"
 "item/toolCall/requestApproval" = "Koda's one approval request: Codex's item/commandExecution/requestApproval and item/fileChange/requestApproval"
