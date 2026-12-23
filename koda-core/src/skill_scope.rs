@@ -30,8 +30,11 @@
 //! search. An agent with such a list has the tools back, which a skill can't:
 //! the tool list doesn't change for one. So `Bash` is let through, in Plan's
 //! read-only sandbox ([`SkillToolScope::runs_read_only`]): the skill searches,
-//! and changes nothing through a shell it didn't ask for. The sandbox
-//! decides, not the command's text, so any command that only reads runs.
+//! and can't change the project or reach the network through a shell it
+//! didn't ask for. What Plan refuses is refused, and so is a `kill` of a
+//! background process Koda started. The rest isn't limited to searches, because the
+//! sandbox and not the command's text decides what it can change; temporary
+//! files can be written, as in Plan.
 //!
 //! ## Meta-tools
 //!
@@ -79,10 +82,12 @@ const META_TOOLS: &[&str] = &[
 ];
 
 /// The refusal for a command a skill's read-only `Bash` can't run: one that
-/// is destructive or asks to leave the sandbox, or any with no sandbox here.
+/// is destructive, asks to leave the sandbox or stops a background process,
+/// or any with no sandbox here.
 pub const READ_ONLY_BASH_REFUSAL: &str = "The active skill doesn't list `Bash`, which here only \
      reads, in a read-only sandbox, to search with `grep`, `find` and `ls`. This command was not \
-     run: it is destructive, asks to leave the sandbox, or there is no sandbox to hold it. \
+     run: it is destructive, asks to leave the sandbox or stops a background process, or there \
+     is no sandbox to hold it. \
      Use ActivateSkill to switch to a different skill.";
 
 /// The tools a skill's `allowed` list comes to, as the model is told: where

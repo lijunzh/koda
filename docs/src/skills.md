@@ -99,9 +99,11 @@ When a skill with `allowed_tools` is activated:
 3. **A skill that lists `Grep`, `Glob` or `List` and not `Bash` can still
    search.** Koda's search [goes through `Bash`](./tools.md#searching-through-the-shell)
    unless `shell_search = false`, so `Bash` is let through while the skill is
-   active, in Plan's read-only sandbox: its commands can read the project and
-   change nothing, and have no network. List `Bash` for a skill that runs
-   commands.
+   active, in Plan's read-only sandbox: its commands can't change the project,
+   only write temporary files, and have no network. A destructive command,
+   one asking to leave the sandbox and a `kill` of a background process Koda
+   started are refused, and so is any command on a machine with no sandbox.
+   List `Bash` for a skill that runs commands.
 4. **Scope clears automatically** when the turn ends, or when a different
    skill without `allowed_tools` is activated.
 

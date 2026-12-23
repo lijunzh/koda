@@ -93,8 +93,8 @@ async fn test_activate_skill_injects_content() {
 
 /// With search through the shell on, a skill that lists `Glob` and `List`
 /// and not `Bash`, as the built-in `create-skill` does, searches through
-/// `Bash` in Plan's read-only sandbox: it finds things and changes nothing,
-/// in a session that may write. The tools it does list work as before, in
+/// `Bash` in Plan's read-only sandbox: it finds things and can't change the
+/// project or stop a background process, in a session that may. The tools it does list work as before, in
 /// the same batch too, and once the skill is over so does `Bash`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_skill_that_lists_search_tools_without_bash_searches_read_only() {
@@ -106,6 +106,22 @@ async fn a_skill_that_lists_search_tools_without_bash_searches_read_only() {
     env.config.shell_search = true;
     env.tools.set_shell_search(true);
     std::fs::write(env.root.join("a.rs"), "fn needle() {}\n").unwrap();
+    let server = env
+        .tools
+        .execute(
+            "Bash",
+            r#"{"command": "sleep 600", "background": true}"#,
+            None,
+            None,
+        )
+        .await;
+    let pid = server
+        .output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("PID:"))
+        .unwrap_or_else(|| panic!("{server:?}"))
+        .trim()
+        .to_string();
     env.insert_user_message("make a skill").await;
     let call = |id: &str, name: &str, args: serde_json::Value| ToolCall {
         id: id.into(),
@@ -140,6 +156,10 @@ async fn a_skill_that_lists_search_tools_without_bash_searches_read_only() {
                 "command": "touch outside.txt", "outside_sandbox": true, "reason": "test"
             }),
         )]),
+        MockResponse::ToolCalls(vec![bash("stop", &format!("kill {pid}"))]),
+        MockResponse::ToolCalls(vec![bash("check", &format!("kill -0 {pid}"))]),
+        MockResponse::ToolCalls(vec![call("no-command", "Bash", serde_json::json!({}))]),
+        MockResponse::ToolCalls(vec![call("cmd", "Bash", serde_json::json!({"cmd": "ls"}))]),
         MockResponse::ToolCalls(vec![activate("off", "simplify")]),
         MockResponse::ToolCalls(vec![bash("after", "touch after.txt")]),
         MockResponse::Text("Done.".into()),
@@ -166,9 +186,23 @@ async fn a_skill_that_lists_search_tools_without_bash_searches_read_only() {
     );
     assert!(env.root.join("written.txt").exists(), "{}", result("write"));
     assert!(!env.root.join("changed.txt").exists(), "Bash wrote");
+    let change = result("change");
+    assert!(change.contains("sandbox_violations"), "{change}");
     let outside = result("outside");
     assert!(outside.contains("only reads"), "{outside}");
     assert!(!env.root.join("outside.txt").exists());
+    let stop = result("stop");
+    assert!(stop.contains("only reads"), "{stop}");
+    // Checking on it stops nothing, and finds it still running.
+    let check = result("check");
+    assert!(check.contains("running"), "{check}");
+    let cmd = result("cmd");
+    assert!(
+        !cmd.contains("plan mode"),
+        "the session isn't in Plan: {cmd}"
+    );
+    let no_command = result("no-command");
+    assert!(no_command.contains("Validation error"), "{no_command}");
     assert!(env.root.join("after.txt").exists(), "{}", result("after"));
 }
 
