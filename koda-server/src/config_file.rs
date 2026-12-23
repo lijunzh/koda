@@ -28,22 +28,26 @@ use crate::session::internal;
 /// Read the file; an unreadable or invalid file is an error naming the
 /// line.
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, ErrorObject> {
-    load_checked(file).map_err(|e| internal(e.to_string()))
+    load_config(file).map_err(|e| internal(e.to_string()))
 }
 
-/// Read the file, and refuse a `-c` value for a provider Koda doesn't have,
-/// as [`ConfigFile::load`] refuses an unknown key there. The file's own are
-/// warned about instead ([`warnings`]). Checked here because `koda-config`
-/// doesn't know the providers.
-pub(crate) fn load_checked(file: &ConfigFile) -> Result<Loaded, ConfigError> {
-    let loaded = file.load()?;
-    let named = loaded.flag_value(PROVIDERS_KEY).and_then(|v| v.as_table());
+/// Read the config file, and refuse a `-c` value for a provider Koda
+/// doesn't have, as [`ConfigFile::load`] refuses an unknown key there; it
+/// can't tell, since `koda-config` doesn't know the providers. The file's
+/// own are a warning after `initialize`. `koda` reads its config with this
+/// before it starts anything, so a run refused for one leaves nothing
+/// behind.
+pub fn load_config(file: &ConfigFile) -> Result<Loaded, ConfigError> {
+    // Before the keys, so that `llama.cpp`, which a key path splits at the
+    // dot, gets the providers' ids rather than "unknown field".
+    let flags = file.flags()?;
+    let named = flags.get(PROVIDERS_KEY).and_then(|v| v.as_table());
     for id in named.into_iter().flat_map(|table| table.keys()) {
         crate::settings::provider(id).map_err(|e| {
             ConfigError::Override(format!("-c {PROVIDERS_KEY}.{id}: {}", e.message))
         })?;
     }
-    Ok(loaded)
+    file.load()
 }
 
 /// The file's settings in the protocol's shape.
@@ -1027,7 +1031,8 @@ mod tests {
                 "{refused}"
             );
 
-            // With the right table there too, that one is in force.
+            // In the file it is ignored, for the provider it means too. With
+            // the right table there as well, that one is in force.
             std::fs::write(
                 file.path(),
                 format!(
@@ -1047,11 +1052,37 @@ mod tests {
                     && summaries[0].contains(says),
                 "{summaries:?}"
             );
-            let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
-            apply_settings(&mut config, &loaded);
-            assert_eq!(config.request_max_retries, 7, "{name}");
+            for id in ProviderType::OFFERED {
+                let mut config = KodaConfig::default_for_testing(id);
+                let unset = config.request_max_retries;
+                apply_settings(&mut config, &loaded);
+                let own = if id == ProviderType::LMStudio {
+                    7
+                } else {
+                    unset
+                };
+                assert_eq!(config.request_max_retries, own, "{name}, on {id}");
+            }
             std::fs::remove_file(file.path()).unwrap();
         }
+        // A dot splits a key path, so in `-c` this names "llama", which gets
+        // the list. The file can quote it.
+        let run = file.clone().with_overrides(vec![
+            koda_config::parse_override("model_providers.llama.cpp.request_max_retries=0").unwrap(),
+        ]);
+        let refused = load(&run).unwrap_err().message;
+        assert!(
+            refused.contains("Koda offers lm-studio, ollama, llama-cpp"),
+            "{refused}"
+        );
+        std::fs::write(file.path(), "[model_providers.\"llama.cpp\"]\n").unwrap();
+        let quoted = warnings(&file, &load(&file).unwrap());
+        assert!(
+            quoted[0].summary.contains("did you mean \"llama-cpp\"?"),
+            "{quoted:?}"
+        );
+        std::fs::remove_file(file.path()).unwrap();
+
         for id in ProviderType::OFFERED {
             let flag = format!("model_providers.{id}.request_max_retries=0");
             let run = file

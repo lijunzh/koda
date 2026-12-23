@@ -621,6 +621,18 @@ mod tests {
         .unwrap();
         assert_eq!(config.base_url, "http://10.0.0.2:1234/v1");
 
+        // One under another name for the provider isn't its own.
+        let misnamed = BTreeMap::from([("lmstudio".into(), endpoints["lm-studio"].clone())]);
+        let mut config = host.clone();
+        apply_start(
+            &mut config,
+            &choice(Some("lm-studio"), None, Some("m")),
+            &misnamed,
+        )
+        .await
+        .unwrap();
+        assert_eq!(config.base_url, ProviderType::LMStudio.default_base_url());
+
         // Another provider with none configured gets its default.
         let mut config = host.clone();
         apply_start(

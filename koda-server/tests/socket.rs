@@ -1962,6 +1962,10 @@ async fn a_session_works_in_its_own_folder_with_its_own_config() {
             "/no/such/folder",
         ),
         (json!({"config": {"no_such_key": 1}}), "no_such_key"),
+        (
+            json!({"config": {"model_providers.lmstudio.request_max_retries": 0}}),
+            "lm-studio",
+        ),
         (json!({"config": {"mode": null}}), "mode"),
     ] {
         let refused = client.request("session/start", params.clone()).await;

@@ -42,7 +42,7 @@ pub use koda_protocol as protocol;
 pub use koda_server::in_process::{RequestError, RequestHandle};
 #[cfg(unix)]
 pub use koda_server::socket;
-pub use koda_server::{earlier_input_history, feedback, stdio, tool_summary};
+pub use koda_server::{earlier_input_history, feedback, load_config, stdio, tool_summary};
 
 /// Making sure the shared server is up at this client's version.
 pub mod ensure;
@@ -379,6 +379,23 @@ mod tests {
         };
         assert!(matches!(error, RequestError::Config(_)), "{error:?}");
         assert!(error.to_string().contains("line 2"), "{error}");
+    }
+
+    /// So does a `-c` value for a provider Koda doesn't have: every session
+    /// would be refused for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_misnamed_provider_in_the_runs_config_stops_the_start() {
+        let config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+        let (mut args, _dir) = args().await;
+        let value = "model_providers.lmstudio.request_max_retries=0";
+        args.config_file = args
+            .config_file
+            .with_overrides(vec![koda_config::parse_override(value).unwrap()]);
+        let Err(error) = InProcessClient::start_with_config(args, config).await else {
+            panic!("started on a provider Koda doesn't have");
+        };
+        assert!(matches!(error, RequestError::Config(_)), "{error:?}");
+        assert!(error.to_string().contains("\"lm-studio\""), "{error}");
     }
 
     /// A key Koda doesn't know is loaded past and reported right after

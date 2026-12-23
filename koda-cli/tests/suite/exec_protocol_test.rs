@@ -1338,8 +1338,7 @@ async fn a_run_without_flags_uses_the_saved_choice() {
 }
 
 /// `-c key=value` sits over config.toml for one run, as Codex's does: it
-/// beats the file, `--model` beats it, and an unknown key stops the run
-/// before anything starts.
+/// beats the file, and `--model` beats it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
     let server = stub(vec![], no_other_calls).await;
@@ -1374,24 +1373,35 @@ async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
     assert!(flagged.output.status.success(), "{}", flagged.stdout);
     assert_eq!(flagged.lines[0]["params"]["session"]["model"], "flag-model");
 
-    let unknown = finish(exec(&["-c", "modle=x"])).await;
-    assert!(!unknown.output.status.success());
-    let stderr = String::from_utf8_lossy(&unknown.output.stderr);
-    assert!(
-        stderr.contains("unknown configuration field `modle`"),
-        "{stderr}"
-    );
-    // So does a provider's setting under a name that isn't its id, which
-    // the host refuses.
-    let alias = "model_providers.lmstudio.request_max_retries=0";
-    let misnamed = finish(exec(&["-c", alias])).await;
-    assert!(!misnamed.output.status.success());
-    let stderr = String::from_utf8_lossy(&misnamed.output.stderr);
-    assert!(stderr.contains("did you mean \"lm-studio\"?"), "{stderr}");
-
     // Nothing from -c reached the file.
     let file = std::fs::read_to_string(tmp.path().join("koda/config.toml")).unwrap();
     assert!(!file.contains("c-model"), "{file}");
+}
+
+/// A `-c` value Koda can't use, an unknown key or a provider under a name
+/// that isn't its id, stops the run before it writes or starts anything:
+/// no worktree is left, no model server is started, and a first run is
+/// still one. The config folder is the first thing a run makes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_value_koda_cant_use_stops_the_run_before_anything_starts() {
+    // For a run that isn't stopped, so it never reaches a real model.
+    let server = stub(vec![], no_other_calls).await;
+    for (value, says) in [
+        ("modle=x", "unknown configuration field `modle`"),
+        (
+            "model_providers.lmstudio.request_max_retries=0",
+            "did you mean \"lm-studio\"?",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut refused = command(&server, tmp.path());
+        refused.args(["-c", value]);
+        let run = finish(refused).await;
+        assert!(!run.output.status.success(), "{value}");
+        let stderr = String::from_utf8_lossy(&run.output.stderr);
+        assert_eq!(stderr.matches(says).count(), 1, "{value}: {stderr}");
+        assert!(!tmp.path().join("koda").exists(), "{value} started a run");
+    }
 }
 
 /// A new session starts in the config file's `mode`, and `-c mode=` beats
