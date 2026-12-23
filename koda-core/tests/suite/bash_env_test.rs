@@ -2,6 +2,7 @@
 //! the author's identity for `git`, `VIRTUAL_ENV` for Python) and never
 //! Koda's keys, with search through the shell on, as it is in the `koda`
 //! binary: there the command runs behind Koda's `grep` and `find` functions.
+//! In the sandbox it gets no password of the user's proxy either.
 //!
 //! The variables must be in the environment of the process that starts the
 //! command, and a test may not change its own, so each test runs this binary
@@ -34,9 +35,15 @@ const WITHHELD: &[(&str, &str)] = &[
     ("GIT_ASKPASS", "/bash-env-test/askpass"),
     ("MAKEFLAGS", " -- SOME_KEY=bash-env-test-make"),
     ("MAKELEVEL", "bash-env-test-level"),
+    ("PROXY_USER", "bash-env-test-proxy-user"),
+    ("PROXY_PASS", "bash-env-test-proxy-pass"),
     ("GIT_DIR", "/bash-env-test/other/.git"),
     ("GIT_WORK_TREE", "/bash-env-test/other"),
 ];
+
+/// The variables holding the user's own proxy, set to [`USER_PROXY`].
+const PROXY_VARS: &[&str] = &["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
+const USER_PROXY: &str = "http://bash-env-user:bash-env-pw@proxy.invalid:3128";
 
 /// What `env` printed in a `Bash` command starting with `program`, called
 /// with `args` besides the command.
@@ -55,9 +62,10 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
         ])
         .env("CASE_PROGRAM", program)
         .env("CASE_ARGS", args.to_string())
-        .env("CASE_PROJECT", project.path())
-        // One of the developer's own passes through, as any proxy does.
-        .env_remove("HTTPS_PROXY");
+        .env("CASE_PROJECT", project.path());
+    for name in PROXY_VARS {
+        child.env(name, USER_PROXY);
+    }
     for (_, name, value) in TOOL_VARS {
         child.env(name, value);
     }
@@ -72,16 +80,23 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
 }
 
 /// Each program gets its own variables, not another's, and nothing withheld;
-/// in the sandbox it gets the session's proxy too.
+/// in the sandbox it gets the session's proxy too, and outside it the user's
+/// own, whole, or it couldn't go through one that wants a login.
 #[track_caller]
 fn assert_env(args: &serde_json::Value) {
     for program in ["cargo", "git", "python3", "make"] {
         let seen = env_of(program, args);
-        assert_eq!(
-            seen.contains("HTTPS_PROXY=http://127.0.0.1:"),
-            args["outside_sandbox"] != true,
-            "the proxy in `{program}` run with {args}:\n{seen}"
-        );
+        for name in PROXY_VARS {
+            let expected = if args["outside_sandbox"] == true {
+                format!("{name}={USER_PROXY}\n")
+            } else {
+                format!("{name}=http://127.0.0.1:")
+            };
+            assert!(
+                seen.contains(&expected),
+                "{name} in `{program}` run with {args}:\n{seen}"
+            );
+        }
         for (owner, name, value) in TOOL_VARS {
             assert_eq!(
                 seen.lines().any(|line| line == format!("{name}={value}")),

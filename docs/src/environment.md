@@ -43,7 +43,8 @@ locale, `PATH`, `TERM`, the temporary folder, your proxy, and for some tools the
 `CARGO_HOME` for `cargo` and the `GIT_*` identity for `git`. API keys and tokens aren't among
 them, so `env` can't bring one into the conversation.
 
-**Keep a proxy's password in `PROXY_PASS`,** not in its address: in Plan, commands see the
-address as it is.
+In the [sandbox](./sandbox.md), your proxy's address comes without the user and password in it.
+A command you let run outside the sandbox gets it whole, so it can go through a proxy that wants
+a login.
 
 [MCP servers](./mcp.md#a-servers-environment) don't get your environment either.

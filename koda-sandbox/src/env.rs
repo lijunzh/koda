@@ -17,8 +17,10 @@
 //!
 //! 1. [`Command::env_clear`] — drop the entire inherited env.
 //! 2. Re-add a fixed [`SAFE_BASE_VARS`] allowlist (locale, identity,
-//!    `PATH`, tmpdir, proxy — never tokens / keys / secrets).
-//! 3. Re-add a per-tool extras allowlist keyed on the *first token* of
+//!    `PATH`, tmpdir — never tokens / keys / secrets).
+//! 3. Re-add the proxy addresses ([`PROXY_ADDRESS_VARS`]) without the user
+//!    and password they may hold.
+//! 4. Re-add a per-tool extras allowlist keyed on the *first token* of
 //!    the user-supplied command (so `cargo build` gets `CARGO_HOME` /
 //!    `RUSTUP_HOME` but `ls -la` doesn't).
 //!
@@ -79,10 +81,8 @@ use tokio::process::Command;
 ///   these, many tools mojibake or refuse to run.
 /// - **Paths** (`PATH`, `TMPDIR`, `TMP`, `TEMP`, `PWD`): required
 ///   to find the tool itself + scratch space.
-/// - **Proxy** (`HTTP_PROXY` etc.): URL-with-no-creds form; if
-///   credentials are baked into the URL the user has bigger problems.
-///   Both upper- and lower-case variants because tools disagree on
-///   convention (curl: lower, Java: upper, Rust: both).
+/// - **Proxy** (`NO_PROXY`): a list of hosts. The proxies' addresses can
+///   hold a password, so they are in [`PROXY_ADDRESS_VARS`] instead.
 pub const SAFE_BASE_VARS: &[&str] = &[
     // ── Identity ──
     "HOME",
@@ -104,14 +104,21 @@ pub const SAFE_BASE_VARS: &[&str] = &[
     "TMP",
     "TEMP",
     "PWD",
-    // ── Network proxy (no creds in standard form) ──
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
+    // ── Network proxy ──
     "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
     "no_proxy",
 ];
+
+/// The variables that hold a proxy's address, passed on without the user and
+/// password in it, or not at all if they don't hold one. Both cases, because
+/// tools disagree on convention (curl: lower, Java: upper, Rust: both).
+///
+/// `http://user:password@host:3128` is the usual way to name a proxy that
+/// wants a password. A sandboxed command gets this value wherever Koda's
+/// egress proxy doesn't replace it, as in Plan, where `env` would print the
+/// password into the conversation and nothing can be reached with it. One
+/// that runs outside the sandbox gets it whole, from its caller.
+pub const PROXY_ADDRESS_VARS: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
 
 /// Per-tool env var allowlist, keyed on the resolved binary basename.
 ///
@@ -251,7 +258,61 @@ fn apply_allowlist(raw_command: &str, mut set: impl FnMut(&str, OsString)) {
             set(name, value);
         }
     }
+    for name in PROXY_ADDRESS_VARS {
+        if let Some(address) =
+            std::env::var_os(name).and_then(|value| proxy_address(&value.to_string_lossy()))
+        {
+            set(name, address.into());
+        }
+    }
     apply_tool_extras(raw_command, set);
+}
+
+/// `raw` as `[scheme://]host[:port]`, without the user and password in front
+/// of the host and without a path. `None` when what is left isn't that: a
+/// password in the wrong place (`http://host:3128:user:password`) would pass
+/// for part of the address.
+///
+/// Everything up to the last `@` goes, not only what a URL parser would call
+/// the user and password: one may have a bare `@`, `/` or `#` in it.
+fn proxy_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        // Set and empty: no proxy.
+        return Some(String::new());
+    }
+    let (scheme, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) if scheme.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            (Some(scheme), rest)
+        }
+        _ => (None, raw),
+    };
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match address.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        _ => (address, None),
+    };
+    if !is_proxy_host(host) || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+        return None;
+    }
+    Some(match scheme {
+        Some(scheme) => format!("{scheme}://{address}"),
+        None => address.to_string(),
+    })
+}
+
+/// Whether `host` is a host name or an IP address, an IPv6 one in brackets.
+pub(crate) fn is_proxy_host(host: &str) -> bool {
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(ip) => ip.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        }
+    }
 }
 
 /// The per-tool part of [`apply_allowlist`].
@@ -385,6 +446,45 @@ mod tests {
                     panic!("{argv0} extras contain KEY-shaped var: {var}");
                 }
             }
+        }
+    }
+
+    // ── proxy_address ────────────────────────────────────────────────
+
+    #[test]
+    fn a_proxy_address_loses_its_user_and_password() {
+        for (raw, expected) in [
+            ("http://user:pw@host:3128", Some("http://host:3128")),
+            ("https://user:pw@host:3128/", Some("https://host:3128")),
+            ("http://user@host:3128", Some("http://host:3128")),
+            ("http://user:pw@[::1]:3128", Some("http://[::1]:3128")),
+            ("http://user:pw@[::1]", Some("http://[::1]")),
+            // No scheme, as curl takes it.
+            ("user:pw@host:3128", Some("host:3128")),
+            // Passwords with characters that should have been escaped.
+            ("http://user:p@w@host:3128", Some("http://host:3128")),
+            ("http://user:p/w@host:3128", Some("http://host:3128")),
+            ("http://user:p#w@host:3128", Some("http://host:3128")),
+            ("user:p://w@host:3128", Some("host:3128")),
+            // Nothing to take out.
+            ("http://host:3128", Some("http://host:3128")),
+            (
+                "socks5h://my_host.example:1080",
+                Some("socks5h://my_host.example:1080"),
+            ),
+            ("http://host", Some("http://host")),
+            (" host:3128\n", Some("host:3128")),
+            ("", Some("")),
+            // A password in the wrong place: no address.
+            ("http://host:3128:user:pw", None),
+            ("http://user:pw%40host:3128", None),
+            ("http://pw%40host:3128", None),
+            ("http://user:pw", None),
+            ("user:p://w", None),
+            ("\"http://user:pw@host:3128\"", None),
+            ("http://user:pw host:3128", None),
+        ] {
+            assert_eq!(proxy_address(raw).as_deref(), expected, "{raw}");
         }
     }
 

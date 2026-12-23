@@ -126,9 +126,9 @@ The model asks, with its reason:
   [y] approve  [n] reject  [f] feedback  [esc] stop
 ```
 
-The command then runs as in your own shell, with no sandbox. Each one asks again, unless
-you answer `s` where the prompt offers it ([Allow for this
-session](./approval.md#allow-for-this-session)).
+The command then runs with no sandbox, but still sees only [a few of your environment
+variables](./environment.md#what-commands-see). Each one asks again, unless you answer `s`
+where the prompt offers it ([Allow for this session](./approval.md#allow-for-this-session)).
 
 ## Platforms
 
