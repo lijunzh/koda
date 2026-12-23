@@ -946,7 +946,8 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// and the tool is read-only + auto-approved, it executes immediately while
 /// subsequent tool call arguments are still being streamed. This overlaps
 /// tool execution with LLM generation time — the key latency optimization
-/// from Claude Code's `StreamingToolExecutor` pattern.
+/// from Claude Code's `StreamingToolExecutor` pattern. A call after a question
+/// for the user waits for the normal dispatch, and so for the answer.
 ///
 /// Handles thinking → response state transitions, cancellation via `CancellationToken`,
 /// and spinner lifecycle. Returns a `StreamResult` — the caller is responsible for
@@ -1155,10 +1156,20 @@ impl StreamCollector {
             crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
         );
 
+        // A call after a question waits for the answer, as it does in
+        // [`run_batch`]: a file the user is asked to change first would be
+        // read too soon. Names are made canonical only once the reply is
+        // whole.
+        let after_question = self
+            .tool_calls
+            .iter()
+            .any(|tc| crate::tool_normalize::normalize_tool_name(&tc.function_name) == "AskUser");
+
         // Tools the dispatcher handles itself (sub-agents, `SendMessage`,
         // `AskUser`) have only a stub in the registry, so they wait
         // for the normal dispatch.
-        if is_read_only
+        if !after_question
+            && is_read_only
             && is_auto_approved
             && crate::tool_dispatch::is_offered(&tc.function_name, offered)
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
@@ -3187,12 +3198,15 @@ async fn record_eager_results(
 
 /// Run `calls` in the turn's mode, in parallel or in order; but a command the
 /// skill scope lets through only to read runs in Plan's read-only sandbox,
-/// whatever that mode. The model's order holds between the two kinds. Each
-/// group runs in the mode it starts in: a background agent's session may have
-/// switched to a stricter one since the last
-/// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read
-/// it again, each as it starts. No group starts once the turn is stopped: its
-/// calls are answered as stopped.
+/// whatever that mode. The model's order holds between the two kinds. A
+/// question for the user is a group of its own: the calls before it finish
+/// first, and those after it wait for the answer, as Codex's
+/// `request_user_input` takes the reply's tool lock exclusively. Only
+/// [`execute_tools_sequential`] can ask it. Each group runs in the mode it
+/// starts in: a background agent's session may have switched to a stricter one
+/// since the last ([`crate::turn_context::TurnContext::now`]). Calls run one
+/// at a time read it again, each as it starts. No group starts once the turn
+/// is stopped: its calls are answered as stopped.
 async fn run_batch(
     calls: &[ToolCall],
     skill_scope: &SkillToolScope,
@@ -3201,8 +3215,9 @@ async fn run_batch(
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
     let reads_only = |tc: &ToolCall| skill_scope.runs_read_only(&tc.function_name);
+    let asks = |tc: &ToolCall| tc.function_name == "AskUser";
     let mut done = 0;
-    for group in calls.chunk_by(|a, b| reads_only(a) == reads_only(b)) {
+    for group in calls.chunk_by(|a, b| reads_only(a) == reads_only(b) && !asks(a) && !asks(b)) {
         if done > 0 && turn_ctx.cancel.is_cancelled() {
             return crate::tool_dispatch::record_stopped_calls(&calls[done..], turn_ctx).await;
         }
