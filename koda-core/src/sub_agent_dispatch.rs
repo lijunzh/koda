@@ -410,6 +410,11 @@ pub(crate) async fn prepare(
     let is_fork = matches!(persona, Persona::Fork);
     let (sub_config, max_turns, isolation) =
         resolve_config(persona, agent_name, parent_config, mode, project_root)?;
+    // Only as it starts, as in Claude Code: one that goes on has a conversation
+    // to answer from if its MCP server is gone, and a fork has its parent's.
+    if !is_fork && resume_session.is_none() {
+        refuse_without_tools(agent_name, &sub_config, mcp.as_ref()).await?;
+    }
 
     let sub_session = start_session(
         db,
@@ -873,19 +878,8 @@ impl ToolWiring<'_> {
     }
 }
 
-/// The tool definitions the sub-agent's model sees, the MCP tools found
-/// through tool search, and the MCP instructions and deferred-tools note for
-/// its system prompt.
-async fn tool_definitions(
-    tools: &ToolRegistry,
-    sub_config: &crate::config::KodaConfig,
-) -> (
-    Vec<crate::providers::ToolDefinition>,
-    Vec<String>,
-    String,
-    String,
-) {
-    let mut denied = sub_config.disallowed_tools.clone();
+/// The tools no sub-agent gets, whatever its lists say.
+fn withheld_tools() -> Vec<String> {
     // #1022 B7 (revised): sub-agents cannot spawn sub-agents.
     // Period. Originally only `is_fork` blocked `InvokeAgent`,
     // but that left a sharp edge: named sub-agents could call
@@ -910,17 +904,13 @@ async fn tool_definitions(
     // contains a defense-in-depth refusal in case a rogue or
     // scripted model emits `InvokeAgent` or `SpawnAgent`
     // regardless.
-    if !denied.contains(&"InvokeAgent".to_string()) {
-        denied.push("InvokeAgent".to_string());
-    }
+    let mut names = vec!["InvokeAgent"];
     // #1325 Phase 5a: SpawnAgent re-maps to InvokeAgent at dispatch
     // time, so it must be denied here too. Without this a sub-agent
     // could call SpawnAgent → tool_dispatch re-maps → execute_sub_agent
     // → unbounded mutual recursion, silently bypassing the flat-design
     // invariant above. Deny both names so the model never sees either.
-    if !denied.contains(&"SpawnAgent".to_string()) {
-        denied.push("SpawnAgent".to_string());
-    }
+    names.push("SpawnAgent");
     // #1022 B8: AskUser requires a live `cmd_rx` connected to the
     // user. Sub-agents have a detached channel (foreground sub-agents
     // get `&mut mpsc::channel(1).1` from the parent dispatch path,
@@ -930,33 +920,64 @@ async fn tool_definitions(
     // sub-agent gets `"AskUser is handled by the inference loop."`
     // back as a tool result — which the model then dutifully
     // hallucinates around.
-    if !denied.contains(&"AskUser".to_string()) {
-        denied.push("AskUser".to_string());
-    }
+    names.push("AskUser");
     // Background agents are the main agent's: a sub-agent has none
     // to message.
-    if !denied.contains(&"SendMessage".to_string()) {
-        denied.push("SendMessage".to_string());
-    }
+    names.push("SendMessage");
     // The next-step box is the turn's, drawn for the user: a
     // sub-agent's work ends in its report to the main agent.
-    if !denied.contains(&"WrapUp".to_string()) {
-        denied.push("WrapUp".to_string());
-    }
+    names.push("WrapUp");
     // A goal is the session's, kept by its main agent; a sub-agent
     // works on the task it was given.
-    for name in crate::goal::GOAL_TOOL_NAMES {
-        if !denied.iter().any(|d| d == name) {
-            denied.push(name.to_string());
-        }
-    }
+    names.extend(crate::goal::GOAL_TOOL_NAMES);
     // Other sessions are reached through the main agent, whose
     // registry the host gave the way to them; a sub-agent's has none.
-    for name in ["SearchSessions", "ReadSession"] {
-        if !denied.iter().any(|d| d == name) {
-            denied.push(name.to_string());
-        }
-    }
+    names.extend(["SearchSessions", "ReadSession"]);
+    names.into_iter().map(String::from).collect()
+}
+
+/// Refuses a sub-agent whose `allowed_tools` names no tool it can have, as
+/// Claude Code does: with no tools it could only make up an answer, and the
+/// parent would take it for the work.
+async fn refuse_without_tools(
+    agent_name: &str,
+    sub_config: &crate::config::KodaConfig,
+    mcp: Option<&std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+) -> Result<()> {
+    let withheld = withheld_tools();
+    let Some(wrong) = crate::tools::catalog::names_no_tool(mcp, sub_config, &withheld).await else {
+        return Ok(());
+    };
+    let groups: Vec<String> = [
+        ("unrecognized", wrong.unrecognized),
+        ("not available to sub-agents", wrong.withheld),
+        ("matched no tools in this session", wrong.absent),
+    ]
+    .into_iter()
+    .filter(|(_, entries)| !entries.is_empty())
+    .map(|(what, entries)| format!("{what} [{}]", entries.join(", ")))
+    .collect();
+    anyhow::bail!(
+        "Agent '{agent_name}' wasn't started: it would have no tools. Its allowed_tools \
+         resolved to nothing: {}. Fix allowed_tools in the agent's file, or use another agent.",
+        groups.join("; ")
+    )
+}
+
+/// The tool definitions the sub-agent's model sees, the MCP tools found
+/// through tool search, and the MCP instructions and deferred-tools note for
+/// its system prompt.
+async fn tool_definitions(
+    tools: &ToolRegistry,
+    sub_config: &crate::config::KodaConfig,
+) -> (
+    Vec<crate::providers::ToolDefinition>,
+    Vec<String>,
+    String,
+    String,
+) {
+    let mut denied = sub_config.disallowed_tools.clone();
+    denied.extend(withheld_tools());
     // Phase E of #996 wired `caller_spawner` through the
     // dispatch layer, so the bg-task tools (ListBackgroundTasks /
     // CancelTask / WaitTask) now correctly scope to the calling

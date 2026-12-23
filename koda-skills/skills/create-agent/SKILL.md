@@ -142,11 +142,19 @@ keep the project read-only, and most builds would fail.
   `WriteStdin` with `Bash` to read background commands, `ActivateSkill` for
   skills, `RecallContext` for the cut part of long results.
   With `Bash` the agent searches with `grep` and `find` through it; to let
-  one search without `Bash`, list `Grep`, `Glob` and `List`
+  one search without `Bash`, list `Grep`, `Glob` and `List`. A sub-agent
+  whose list gives it no tool (all names misspelled, or only `InvokeAgent`)
+  isn't started
 - `disallowed_tools` — denylist; behavioral floor for tools the trust
   matrix can't gate (`InvokeAgent`, `AskUser`, `TodoWrite` are
   classified as ReadOnly and need explicit denylisting if you want a
-  read-only agent that doesn't spawn sub-agents or ask questions)
+  read-only agent that doesn't spawn sub-agents or ask questions).
+  `InvokeAgent` takes `SpawnAgent` with it, and `Bash` takes `Monitor`
+
+An entry is a tool's exact name and stands for the whole tool: `Bash(git *)`
+is all of `Bash`, whichever list it is in. Write names without brackets. An
+MCP tool is `github__create_issue`; `github__*` is every tool of that server,
+and `mcp__*`, in `disallowed_tools` only, every server's.
 
 **Memory:**
 
