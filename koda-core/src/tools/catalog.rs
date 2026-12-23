@@ -654,7 +654,7 @@ pub(crate) async fn names_no_tool(
     }
     let mut wrong = NoTools::default();
     for entry in &config.allowed_tools {
-        let mut named: Vec<&String> = known.iter().filter(|n| entry_allows(entry, n)).collect();
+        let mut named: Vec<&String> = known.iter().filter(|n| entry_names(entry, n)).collect();
         let tool = without_specifier(entry);
         let group = if !named.is_empty() {
             named.retain(|name| lists_have(name, &[], &config.disallowed_tools));
@@ -985,7 +985,7 @@ mod tests {
             (
                 &["InvokeAgent", "Bsah(ls)", "InvokeAgent(explore)"],
                 &[],
-                Some([&["Bsah(ls)", "InvokeAgent(explore)"], &["InvokeAgent"], &[]]),
+                Some([&["Bsah(ls)"], &["InvokeAgent", "InvokeAgent(explore)"], &[]]),
             ),
             (
                 &[

@@ -152,9 +152,9 @@ keep the project read-only, and most builds would fail.
   `InvokeAgent` takes `SpawnAgent` with it, and `Bash` takes `Monitor`
 
 An entry is a tool's exact name and stands for the whole tool: `Bash(git *)`
-is all of `Bash`, whichever list it is in. Write names without brackets. An MCP tool is `github__create_issue`;
-`github__*` is every tool of that server, and `mcp__*`, in `disallowed_tools`
-only, every server's.
+is all of `Bash`, whichever list it is in. Write names without brackets. An
+MCP tool is `github__create_issue`; `github__*` is every tool of that server,
+and `mcp__*`, in `disallowed_tools` only, every server's.
 
 **Memory:**
 

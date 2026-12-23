@@ -72,8 +72,9 @@ An entry in either list is a tool's exact name, and it stands for the whole tool
   whether you allow it or deny it. Only `InvokeAgent(explore)` in `allowed_tools` gives
   nothing: Koda can't limit which agents a session starts.
 - **Denying `Bash` takes `Monitor` too,** which also runs commands. The agent then can't
-  search either, unless `allowed_tools` names `Grep`, `Glob` or `List`. Denying
-  `InvokeAgent` takes `SpawnAgent`, the same tool by another name, and the reverse.
+  search either, unless `allowed_tools` names `Grep`, `Glob` or `List`, or
+  `shell_search` is off. Denying `InvokeAgent` takes `SpawnAgent`, the same tool by
+  another name, and the reverse.
 - **An MCP server's tools go by the server's name.** `github__create_issue` is one tool
   and `github__*` all of them. `mcp__*` is every server's, in `disallowed_tools` only.
   Claude Code's names, such as `mcp__github`, work too. The three tools that read MCP
