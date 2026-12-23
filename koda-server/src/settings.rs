@@ -40,28 +40,22 @@ pub(crate) struct ModelChoice {
 }
 
 /// The provider `id` names, by its own id (`lm-studio`, as
-/// `modelProvider/list` gives them).
+/// `modelProvider/list` gives them). Another name for one is refused with
+/// its id, and any other with the list of ids.
 pub(crate) fn provider(id: &str) -> Result<ProviderType, ErrorObject> {
-    // The catalog reads names leniently and falls back for an unknown one;
-    // only a provider's own id comes back unchanged. (Builds with Koda's
-    // test support add `mock`.)
-    let ptype = ProviderType::from_url_or_name("", Some(id));
-    if ptype.to_string() == id {
-        Ok(ptype)
-    } else {
-        Err(unknown_provider(id))
+    match ProviderType::from_name(id) {
+        Some(ptype) if ptype.to_string() == id => Ok(ptype),
+        Some(ptype) => Err(invalid(format!(
+            "unknown provider {id:?}; did you mean \"{ptype}\"?"
+        ))),
+        None => {
+            let ids = ProviderType::OFFERED.map(|p| p.to_string());
+            Err(invalid(format!(
+                "unknown provider {id:?}; Koda offers {}",
+                ids.join(", ")
+            )))
+        }
     }
-}
-
-fn unknown_provider(name: &str) -> ErrorObject {
-    let ids: Vec<String> = ProviderType::OFFERED
-        .iter()
-        .map(|p| p.to_string())
-        .collect();
-    invalid(format!(
-        "unknown provider {name:?}; Koda offers {}",
-        ids.join(", ")
-    ))
 }
 
 /// Refuse an effort or thinking budget given for this run (`--effort` or
@@ -626,6 +620,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(config.base_url, "http://10.0.0.2:1234/v1");
+
+        // One under another name for the provider isn't its own.
+        let misnamed = BTreeMap::from([("lmstudio".into(), endpoints["lm-studio"].clone())]);
+        let mut config = host.clone();
+        apply_start(
+            &mut config,
+            &choice(Some("lm-studio"), None, Some("m")),
+            &misnamed,
+        )
+        .await
+        .unwrap();
+        assert_eq!(config.base_url, ProviderType::LMStudio.default_base_url());
 
         // Another provider with none configured gets its default.
         let mut config = host.clone();

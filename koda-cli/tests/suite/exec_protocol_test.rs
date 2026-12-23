@@ -305,7 +305,6 @@ async fn a_failed_turn_says_why() {
         .args(["exec", "Fix the parser"])
         .args(["--provider", "lmstudio", "--model", "stub"])
         .args(["--base-url", &server.url()])
-        .args(["-c", "model_providers.lmstudio.request_max_retries=0"])
         .arg("--project-root")
         .arg(tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path())
@@ -318,11 +317,7 @@ async fn a_failed_turn_says_why() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("401"), "the reason is missing: {stderr}");
 
-    let mut json_run = command(&server, tmp.path());
-    json_run
-        .as_std_mut()
-        .args(["-c", "model_providers.lmstudio.request_max_retries=0"]);
-    let run = finish(json_run).await;
+    let run = finish(command(&server, tmp.path())).await;
     assert_eq!(run.summary()["turnStatus"], "failed");
     let error = run.summary()["error"].as_str().unwrap_or_default();
     assert!(error.contains("401"), "{error}");
@@ -1343,8 +1338,7 @@ async fn a_run_without_flags_uses_the_saved_choice() {
 }
 
 /// `-c key=value` sits over config.toml for one run, as Codex's does: it
-/// beats the file, `--model` beats it, and an unknown key stops the run
-/// before anything starts.
+/// beats the file, and `--model` beats it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
     let server = stub(vec![], no_other_calls).await;
@@ -1379,17 +1373,35 @@ async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
     assert!(flagged.output.status.success(), "{}", flagged.stdout);
     assert_eq!(flagged.lines[0]["params"]["session"]["model"], "flag-model");
 
-    let unknown = finish(exec(&["-c", "modle=x"])).await;
-    assert!(!unknown.output.status.success());
-    let stderr = String::from_utf8_lossy(&unknown.output.stderr);
-    assert!(
-        stderr.contains("unknown configuration field `modle`"),
-        "{stderr}"
-    );
-
     // Nothing from -c reached the file.
     let file = std::fs::read_to_string(tmp.path().join("koda/config.toml")).unwrap();
     assert!(!file.contains("c-model"), "{file}");
+}
+
+/// A `-c` value Koda can't use, an unknown key or a provider under a name
+/// that isn't its id, stops the run before it writes or starts anything:
+/// no worktree is left, no model server is started, and a first run is
+/// still one. The config folder is the first thing a run makes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_value_koda_cant_use_stops_the_run_before_anything_starts() {
+    // For a run that isn't stopped, so it never reaches a real model.
+    let server = stub(vec![], no_other_calls).await;
+    for (value, says) in [
+        ("modle=x", "unknown configuration field `modle`"),
+        (
+            "model_providers.lmstudio.request_max_retries=0",
+            "did you mean \"lm-studio\"?",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut refused = command(&server, tmp.path());
+        refused.args(["-c", value]);
+        let run = finish(refused).await;
+        assert!(!run.output.status.success(), "{value}");
+        let stderr = String::from_utf8_lossy(&run.output.stderr);
+        assert_eq!(stderr.matches(says).count(), 1, "{value}: {stderr}");
+        assert!(!tmp.path().join("koda").exists(), "{value} started a run");
+    }
 }
 
 /// A new session starts in the config file's `mode`, and `-c mode=` beats
@@ -1911,12 +1923,7 @@ async fn a_failed_goal_turn_ends_the_run() {
             .set_body_json(json!({"error": {"message": "invalid api key", "type": "auth"}}))
     };
     let server = stub(vec![rejected(), rejected()], no_other_calls).await;
-    let run = run_prompt(
-        &server,
-        "/goal Keep the docs current",
-        &["-c", "model_providers.lmstudio.request_max_retries=0"],
-    )
-    .await;
+    let run = run_prompt(&server, "/goal Keep the docs current", &[]).await;
     assert_eq!(run.turn()["status"], "failed", "{}", run.stdout);
     assert_eq!(
         goal_statuses(&run).last().map(String::as_str),

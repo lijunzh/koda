@@ -63,7 +63,9 @@ use; add `--provider anthropic`, or use the alias.
 
 ## Timeouts and retries
 
-These are set per provider, under `[model_providers.<id>]`:
+These are set per provider, under `[model_providers.<id>]`. The id is the name in the
+`--provider` column above, spelled exactly so: `lm-studio`, not `lmstudio`. Koda warns about a
+table with any other name and ignores it. In `-c` it stops the run.
 
 | Setting | Default | What it does |
 |---|---|---|

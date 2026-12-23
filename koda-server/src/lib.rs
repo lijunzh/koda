@@ -51,6 +51,7 @@ pub mod tool_summary;
 
 use koda_state::db::Database;
 
+pub use config_file::load_config;
 pub use koda_config::ConfigFile;
 pub use koda_protocol as protocol;
 

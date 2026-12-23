@@ -36,7 +36,7 @@ fn the_file_loads_into_its_typed_form() {
 model = "claude-opus"
 model_provider = "anthropic"
 
-[model_providers.lmstudio]
+[model_providers.lm-studio]
 base_url = "http://192.168.1.20:1234/v1"
 
 [mcp_servers.notes]
@@ -51,7 +51,7 @@ required = true
     assert_eq!(loaded.config.model.as_deref(), Some("claude-opus"));
     assert_eq!(loaded.config.model_provider.as_deref(), Some("anthropic"));
     assert_eq!(
-        loaded.config.model_providers["lmstudio"]
+        loaded.config.model_providers["lm-studio"]
             .base_url
             .as_deref(),
         Some("http://192.168.1.20:1234/v1")
@@ -70,7 +70,7 @@ required = true
             "mcp_servers.notes.required",
             "model",
             "model_provider",
-            "model_providers.lmstudio.base_url",
+            "model_providers.lm-studio.base_url",
         ]
     );
 }
@@ -161,12 +161,12 @@ fn a_server_is_written_as_its_own_table() {
 #[test]
 fn null_removes_a_key_and_the_tables_it_leaves_empty() {
     let (_dir, file) = file_with(
-        "model = \"m\"\n\n[model_providers.lmstudio]\nbase_url = \"http://x\"\n\n[mcp_servers.a]\ncommand = \"a\"\n\n[mcp_servers.b]\ncommand = \"b\"\n",
+        "model = \"m\"\n\n[model_providers.lm-studio]\nbase_url = \"http://x\"\n\n[mcp_servers.a]\ncommand = \"a\"\n\n[mcp_servers.b]\ncommand = \"b\"\n",
     );
     file.edit(
         None,
         &[
-            edit("model_providers.lmstudio.base_url", JsonValue::Null),
+            edit("model_providers.lm-studio.base_url", JsonValue::Null),
             edit("mcp_servers.a", JsonValue::Null),
             edit("model_provider", JsonValue::Null),
         ],

@@ -116,7 +116,7 @@ pub async fn launch(
     let db = Database::init(&args.home)
         .await
         .map_err(|e| RequestError::Database(format!("{e:#}")))?;
-    let loaded = args.config_file.load().map_err(RequestError::Config)?;
+    let loaded = config_file::load_config(&args.config_file).map_err(RequestError::Config)?;
     let mut config = match config {
         Some(config) => config,
         None => config_file::host_config(&args.project_root, &args.home, &loaded)
@@ -243,14 +243,38 @@ impl fmt::Display for RequestError {
     }
 }
 
-impl std::error::Error for RequestError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Closed { .. } => None,
-            Self::Server { error, .. } => Some(error),
-            Self::Encode { source, .. } | Self::Decode { source, .. } => Some(source),
-            Self::Config(error) => Some(error),
-            Self::Database(_) | Self::Agent(_) | Self::Connect(_) => None,
+/// No `source`: each message holds its cause's already, and `koda` prints
+/// an error with every cause under it, so it would say one twice.
+impl std::error::Error for RequestError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koda_config::ConfigError;
+    use koda_protocol::rpc::codes;
+
+    /// `koda` prints an error with every cause under it, so no cause may
+    /// say again what the message above it said.
+    #[test]
+    fn an_error_is_told_once() {
+        let method = "session/start";
+        for error in [
+            RequestError::Server {
+                method,
+                error: ErrorObject::new(codes::INVALID_REQUEST, "unknown provider"),
+            },
+            RequestError::Decode {
+                method,
+                source: serde_json::from_str::<u8>("x").unwrap_err(),
+            },
+            RequestError::Config(ConfigError::Override("-c modle: unknown".into())),
+            RequestError::Config(ConfigError::Io {
+                path: "config.toml".into(),
+                error: std::io::Error::other("the disk is gone"),
+            }),
+        ] {
+            let message = error.to_string();
+            assert_eq!(format!("{:#}", anyhow::Error::from(error)), message);
         }
     }
 }

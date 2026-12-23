@@ -933,6 +933,16 @@ impl ConfigFile {
         self
     }
 
+    /// This run's `-c` values as one table, a later one over an earlier
+    /// one: what [`Loaded::flags`] holds, without reading the file.
+    pub fn flags(&self) -> Result<toml::Table, ConfigError> {
+        let mut flags = toml::Table::new();
+        for o in &self.overrides {
+            set_path(&mut flags, &o.key_path, o.value.clone()).map_err(ConfigError::Override)?;
+        }
+        Ok(flags)
+    }
+
     /// The file `config.toml` in `config_dir`.
     pub fn in_dir(config_dir: &Path) -> Self {
         Self::new(config_dir.join(FILE_NAME))
@@ -1021,12 +1031,8 @@ impl ConfigFile {
             unknown_keys.push(path.to_string());
         })
         .map_err(|e| self.parse_error(e.to_string()))?;
-        let mut flags = toml::Table::new();
+        let flags = self.flags()?;
         if !self.overrides.is_empty() {
-            for o in &self.overrides {
-                set_path(&mut flags, &o.key_path, o.value.clone())
-                    .map_err(ConfigError::Override)?;
-            }
             // The flags alone first, so a bad one is named as a flag.
             let mut unknown = Vec::new();
             serde_ignored::deserialize(toml::Value::Table(flags.clone()), |path| {

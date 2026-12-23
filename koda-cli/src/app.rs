@@ -660,11 +660,10 @@ pub(crate) async fn run() -> Result<()> {
     // first run and onboarding never opened.
     let first_run = onboarding::is_first_run();
 
-    // The config file, with this run's `-c` values and flags: a broken file
-    // or an unknown `-c` key stops the start here, before any terminal
-    // setup.
-    let user_config = koda_tui::user_config::file()?
-        .load()
+    // The config file, with this run's `-c` values and flags: a broken
+    // file, or a `-c` value for an unknown key or provider, stops the start
+    // here, before anything is written or started.
+    let user_config = koda_client::load_config(&koda_tui::user_config::file()?)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Logs go to the log database, and to `<log_dir>/koda.log` when the
