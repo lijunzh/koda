@@ -27,8 +27,8 @@
 //!   `cp`, `mv`, `bash` redirection, `ls` denials).
 //! - **Kind**: inferred from the surrounding verb when present. `touch`,
 //!   `mkdir`, `>` redirection → [`ViolationKind::FileWrite`]; `cat`, `ls`,
-//!   `cp src` → [`ViolationKind::FileRead`]; falls back to
-//!   [`ViolationKind::Other`].
+//!   `cp src` → [`ViolationKind::FileRead`]; `kill` →
+//!   [`ViolationKind::Signal`]; falls back to [`ViolationKind::Other`].
 //!
 //! Network and process-exec denials don't reliably show up in stderr —
 //! Phase 3 (proxy) and Phase 5 (syslog) cover those.
@@ -93,9 +93,9 @@ fn extract_path(line: &str) -> Option<String> {
 /// Infer the violation kind from verb context in the stderr line.
 ///
 /// `touch`, `mkdir`, `cp -> dest`, `>` redirection are write-flavored.
-/// `cat`, `ls`, `head`, `find` are read-flavored. Everything else falls
-/// back to [`ViolationKind::Other`] — better honest "I don't know" than
-/// confidently-wrong tagging.
+/// `cat`, `ls`, `head`, `find` are read-flavored, and `kill` sends a signal.
+/// Everything else falls back to [`ViolationKind::Other`] — better honest
+/// "I don't know" than confidently-wrong tagging.
 fn infer_kind_from_line(line: &str) -> ViolationKind {
     let lower = line.to_ascii_lowercase();
     if lower.contains("read-only file system") {
@@ -106,6 +106,16 @@ fn infer_kind_from_line(line: &str) -> ViolationKind {
     // the seatbelt profile refused an outbound connection.
     if lower.contains("connect to host") || lower.contains("connectx to") {
         return ViolationKind::NetworkOutbound;
+    }
+    // A signal, from the shell's own `kill` (`sh: line 1: kill: (42) -
+    // Operation not permitted`), which would pass for a redirection below, or
+    // from a program that sends one.
+    if lower.contains(" kill: (")
+        || ["kill:", "pkill:", "killall:"]
+            .iter()
+            .any(|program| lower.starts_with(program))
+    {
+        return ViolationKind::Signal;
     }
     let write_markers = [
         "touch",
@@ -149,6 +159,34 @@ mod tests {
         let v = parse_stderr(stderr, Some("git push"));
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|v| v.kind == ViolationKind::NetworkOutbound));
+    }
+
+    /// A refused signal names no file, and the shell's own `kill` reads like
+    /// a redirection it refused.
+    #[test]
+    fn a_refused_signal_is_a_signal_violation() {
+        for line in [
+            "sh: line 13: kill: (83366) - Operation not permitted",
+            "bash: line 1: kill: (1) - Operation not permitted",
+            "kill: 83366: Operation not permitted",
+            "killall: warning: kill -term 83366: Operation not permitted",
+            "pkill: killing pid 1 failed: Operation not permitted",
+        ] {
+            let v = parse_stderr(line, None);
+            assert_eq!(v.len(), 1, "{line}");
+            assert_eq!(v[0].render_line(), "deny signal", "{line}");
+        }
+        // A file by that name is still a file.
+        for line in [
+            "sh: line 1: /tmp/kill: Operation not permitted",
+            "touch: kill: Permission denied",
+        ] {
+            assert_eq!(
+                parse_stderr(line, None)[0].kind,
+                ViolationKind::FileWrite,
+                "{line}"
+            );
+        }
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub enum ViolationKind {
     NetworkOutbound,
     /// Process spawn that the policy doesn't permit.
     ProcessExec,
+    /// Signal (`kill`) to a process outside the sandbox.
+    Signal,
     /// Anything we can recognize as a sandbox denial but can't classify.
     Other,
 }
@@ -90,6 +92,7 @@ impl Violation {
             ViolationKind::FileWrite => "deny file-write*",
             ViolationKind::NetworkOutbound => "deny network-outbound",
             ViolationKind::ProcessExec => "deny process-exec*",
+            ViolationKind::Signal => "deny signal",
             ViolationKind::Other => "deny",
         };
         match &self.target {
