@@ -3,6 +3,7 @@
 mod anthropic_stream_failure_test;
 mod archive_test;
 mod cli_test;
+mod command_session_test;
 mod config_dir_test;
 mod context_count_test;
 mod exec_protocol_test;

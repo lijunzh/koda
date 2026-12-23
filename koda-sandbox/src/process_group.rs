@@ -3,21 +3,30 @@
 //! Killing the child a caller spawned isn't enough. Under `bwrap` that child
 //! is bwrap, whose own fork goes on running the command, and a shell's forked
 //! jobs outlive the shell on every platform. A process group reaches them all.
-//! bwrap stays in the group, since it's run without `--new-session`.
+//!
+//! ## A session of its own
+//!
+//! The command leads a session too, as in Codex (`detach_from_tty`), so it
+//! doesn't have the terminal Koda was started from. A program that asks for
+//! something on the terminal itself (`/dev/tty`) is told there is none; one
+//! that needs a terminal gets its own ([`crate::pty`]).
+//!
+//! Codex passes bwrap `--new-session` as well. Koda can't: bwrap's process 1
+//! would leave the group, and with it whatever a command left running, which
+//! Koda then would neither see nor stop. Codex has bwrap end that with the
+//! command (`--die-with-parent`).
 //!
 //! ## What a group of its own costs
 //!
 //! Signals sent to Koda's group no longer reach the command, so a terminal's
 //! Ctrl+C or hangup doesn't either. Whoever holds the [`ProcessGroup`] has to
-//! stop it. A background group also stops if it reads the terminal, so give
-//! the command a stdin that isn't one.
+//! stop it. Give the command a stdin that isn't Koda's terminal.
 //!
 //! A command that leaves the group on purpose (`setsid`, `set -m`) isn't
-//! reached, except in a terminal: a command there leads a session of its
-//! own ([`crate::pty::attach`]), and [`kill_session`] kills every group in
-//! it. Only `setsid` leaves that. Under bwrap nothing gets away: its
-//! process 1 is in the group, and the kernel ends the whole PID namespace
-//! with it.
+//! reached, except in a terminal, where [`kill_session`] kills every group in
+//! the command's session. Only `setsid` leaves that. Under bwrap nothing gets
+//! away: its process 1 is in the group, and the kernel ends the whole PID
+//! namespace with it.
 //!
 //! ## A group outlives its leader
 //!
@@ -28,12 +37,22 @@
 
 use tokio::process::{Child, Command};
 
-/// Start `cmd` as the leader of a new process group, with none of Koda's open
-/// files but its stdin, stdout and stderr ([`crate::descriptors`]).
+/// Start `cmd` as the leader of a new session, and so of a new process group,
+/// with none of Koda's open files but its stdin, stdout and stderr
+/// ([`crate::descriptors`]). A command that can't get one isn't started.
 #[cfg(unix)]
 pub fn isolate(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt as _;
-    cmd.as_std_mut().process_group(0);
+    // SAFETY: setsid is async-signal-safe, and the closure allocates nothing.
+    unsafe {
+        cmd.pre_exec(|| {
+            // Fails only for the leader of a group, which a process just
+            // forked isn't.
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     crate::descriptors::stdio_only(cmd);
 }
 
@@ -280,8 +299,8 @@ pub fn kill_group(_leader: u32) -> bool {
 /// SIGKILL every process in the session `leader` leads, every group in it,
 /// and say whether that settled it, as [`kill_group`] does for one group:
 /// `true` when nothing in the session runs any more, `false` (logged) when
-/// something still did after a second. For a command in a terminal
-/// ([`crate::pty::attach`] makes it the session's leader).
+/// something still did after a second. For a command in a terminal, which
+/// leads that terminal's session ([`crate::pty::attach`]).
 ///
 /// The leader's group isn't all a terminal's session holds. A shell with job
 /// control, as every interactive one is, gives each job a group of its own,
@@ -460,6 +479,21 @@ fn session_members(_leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt as _;
+
+    /// An isolated command leads its session, and the group it is stopped by.
+    #[tokio::test]
+    async fn an_isolated_command_leads_a_session_and_a_group() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("600").kill_on_drop(true);
+        isolate(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap();
+        // SAFETY: `getsid` takes a plain integer.
+        assert_eq!(unsafe { libc::getsid(pid as libc::pid_t) }, pid as i32);
+        assert_eq!(group_of(pid), Some(pid));
+        ProcessGroup::of(&child).kill();
+        assert!(!child.wait().await.unwrap().success());
+    }
 
     /// The PIDs of the processes whose command line matches `pattern`.
     fn running(pattern: &str) -> Vec<String> {

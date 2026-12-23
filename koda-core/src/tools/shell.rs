@@ -1804,8 +1804,11 @@ pub(crate) fn annotate_violations(
         for line in block.lines() {
             stderr_lines.push(line.to_string());
         }
+        let no_terminal = |v: &koda_sandbox::Violation| v.target.as_deref() == Some("/dev/tty");
         stderr_lines.push(
-            if approvable {
+            if violations.iter().all(no_terminal) {
+                NO_TERMINAL_HINT
+            } else if approvable {
                 OUTSIDE_SANDBOX_HINT
             } else {
                 NO_WAY_OUT_HINT
@@ -1844,6 +1847,12 @@ pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps .git read-only. R
 pub(crate) const OUTSIDE_SANDBOX_HINT: &str = "Koda's sandbox blocked this command. If the user \
      needs it, run it again with Bash, outside_sandbox=true and a reason; they'll be \
      asked to approve it.";
+
+/// Follows a refusal of `/dev/tty` alone, in place of
+/// [`OUTSIDE_SANDBOX_HINT`]: outside the sandbox a command has no terminal
+/// either.
+pub(crate) const NO_TERMINAL_HINT: &str = "A command has no terminal unless it is started with \
+     tty=true, which gives it one of its own.";
 
 /// [`OUTSIDE_SANDBOX_HINT`] where no one can approve: a headless run.
 pub(crate) const NO_WAY_OUT_HINT: &str = "Koda's sandbox blocked this command, and this run can't \
@@ -3371,6 +3380,21 @@ mod tests {
             stderr.last().map(String::as_str),
             Some(OUTSIDE_SANDBOX_HINT)
         );
+    }
+
+    /// Leaving the sandbox gives a command no terminal, so a refusal of
+    /// `/dev/tty` names what does, unless something else was refused too.
+    #[test]
+    fn a_refused_terminal_points_to_tty() {
+        let refused = "sh: line 1: /dev/tty: Operation not permitted".to_string();
+        let other = "touch: /etc/passwd: Operation not permitted".to_string();
+        for (mut stderr, hint) in [
+            (vec![refused.clone()], NO_TERMINAL_HINT),
+            (vec![refused, other], OUTSIDE_SANDBOX_HINT),
+        ] {
+            annotate_violations(1, "read x < /dev/tty", &mut stderr, true);
+            assert_eq!(stderr.last().map(String::as_str), Some(hint), "{stderr:?}");
+        }
     }
 
     #[test]

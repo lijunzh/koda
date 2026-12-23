@@ -7,11 +7,11 @@
 //! one. Koda keeps the near end: what it writes there is typed, and what it
 //! reads there is everything the command printed.
 //!
-//! The command leads a new session, with the terminal as its controlling
-//! terminal. That makes it the leader of its own process group too, as
-//! [`crate::process_group::isolate`] would, so the group is stopped the same
-//! way, and a typed Ctrl+C (`\x03`) reaches the whole group through the
-//! terminal, as it does in a real one.
+//! The command leads a new session, as under
+//! [`crate::process_group::isolate`], but with the terminal as its
+//! controlling terminal. It leads its own process group too, so the group is
+//! stopped the same way, and a typed Ctrl+C (`\x03`) reaches the whole group
+//! through the terminal, as it does in a real one.
 
 use std::os::fd::OwnedFd;
 use tokio::process::Command;
@@ -154,7 +154,8 @@ pub fn resize(_controller: &OwnedFd, _columns: u16, _rows: u16) -> std::io::Resu
 
 /// Give `cmd` the terminal as stdin, stdout and stderr, and make it the
 /// terminal's session leader. Use this instead of
-/// [`crate::process_group::isolate`]: a group leader can't start a session.
+/// [`crate::process_group::isolate`]: the leader of a session can't start
+/// another.
 /// As there, it gets no other open file of Koda's.
 #[cfg(unix)]
 pub fn attach(cmd: &mut Command, terminal: &OwnedFd) -> std::io::Result<()> {

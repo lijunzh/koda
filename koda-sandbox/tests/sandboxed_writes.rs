@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 use koda_sandbox::fs::{FileSystem, SandboxedFileSystem, is_refused};
+use koda_sandbox::worker_client::WorkerClient;
 use koda_sandbox::{PathPattern, SandboxPolicy};
 use std::path::Path;
 
@@ -54,6 +55,37 @@ async fn the_worker_writes_in_the_project() {
     // One worker, many writes.
     fs.write(&path, b"two\n").await.unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+}
+
+/// The worker has no part in the session Koda runs in, as a command has none,
+/// and letting go of the client ends all of it: under bwrap, bwrap's fork and
+/// the worker too, also when they can't see that their input has ended.
+#[tokio::test]
+async fn the_worker_leads_a_session_and_ends_with_its_client() {
+    use koda_sandbox::process_group::{group_alive, group_of};
+    if !ready() {
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let policy = project_policy(project.path());
+    let client = WorkerClient::spawn_sandboxed(project.path(), &policy)
+        .await
+        .unwrap();
+    let pid = client.id().unwrap();
+    let raw = libc::pid_t::try_from(pid).unwrap();
+    // SAFETY: `getsid` takes a plain integer.
+    assert_eq!(unsafe { libc::getsid(raw) }, raw);
+    assert_eq!(group_of(pid), Some(pid));
+
+    // Stopped, it can't end by itself.
+    // SAFETY: `killpg` takes plain integers.
+    assert_eq!(unsafe { libc::killpg(raw, libc::SIGSTOP) }, 0);
+    drop(client);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while group_alive(pid) {
+        assert!(std::time::Instant::now() < deadline, "it runs on");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// A project folder that became a link out of the sandbox, as a background

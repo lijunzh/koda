@@ -1965,6 +1965,33 @@ print(\"connected\")'"
         }
     }
 
+    /// A command has no terminal but its own: another can't be opened.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_cannot_open_another_terminal() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pty = koda_sandbox::pty::open().unwrap();
+        let device = koda_sandbox::pty::device_path(&pty.terminal).unwrap();
+        for mode in [crate::trust::TrustMode::Plan, crate::trust::TrustMode::Auto] {
+            let policy = policy_for_agent(mode, dir.path());
+            let script = format!(": < {} && echo opened", device.display());
+            let mut cmd = build(&script, dir.path(), &mode, &policy, None, None).unwrap();
+            koda_sandbox::process_group::isolate(&mut cmd);
+            let out = cmd.output().await.unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.stdout.is_empty(), "{mode:?} opened it: {out:?}");
+            // Linux's sandbox has no such device; seatbelt refuses it.
+            assert!(
+                stderr.contains("such file") || stderr.contains("not permitted"),
+                "{mode:?}: {stderr}"
+            );
+        }
+    }
+
     // ── Phase 5 PR-5 of #934: trust-derived deny-rule traversal depth ──
 
     #[test]

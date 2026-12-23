@@ -22,7 +22,7 @@
 //!   └─ read_message  (length-prefixed JSON)
 //!
 //! Drop(WorkerClient)
-//!   ├─ start_kill() child process
+//!   ├─ kill the child process, and in the sandbox the group it leads
 //!   └─ remove socket file
 //! ```
 //!
@@ -359,7 +359,7 @@ impl WorkerClient {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        crate::descriptors::stdio_only(&mut cmd);
+        crate::process_group::isolate(&mut cmd);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawn the file worker {}", program.display()))?;
@@ -394,6 +394,13 @@ impl WorkerClient {
             bail!("the file worker answered {pong:?} to a ping");
         }
         Ok(client)
+    }
+
+    /// The process started for this worker, while it isn't reaped. In the
+    /// sandbox it leads the worker's session and group, and on Linux it is
+    /// bwrap.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
     }
 
     /// Path of the Unix socket this client is connected to, `None` for a
@@ -438,6 +445,11 @@ impl WorkerClient {
 
 impl Drop for WorkerClient {
     fn drop(&mut self) {
+        // The whole group, for a worker in the sandbox: under bwrap the
+        // child is bwrap, and the worker runs in its fork.
+        if let Some(leader) = self.child.id() {
+            crate::process_group::kill_group(leader);
+        }
         // Best-effort kill — if it fails the OS will reap it anyway
         // when the child handle is dropped.
         let _ = self.child.start_kill();

@@ -332,6 +332,7 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
         "(version 1)\n\
          (deny default)\n\
          (allow file-read*)\n\
+         {NO_TERMINAL_RULE}\
          (allow file-write*\n\
            (subpath \"{root}\")\n\
            (subpath \"/private/tmp\")\n\
@@ -350,6 +351,13 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
          {MACH_DENY_XPC_RULE}"
     )
 }
+
+/// No terminal, the reads allowed before this included. A command started
+/// with one gets it after this ([`terminal_rules`]). Codex opens every
+/// terminal to every command; Koda opens only the command's own. Serial ports
+/// (`/dev/tty.usbserial-…`) aren't terminals and stay readable, and a
+/// terminal's owner and times do too, for `ps` and `w`.
+const NO_TERMINAL_RULE: &str = "(deny file-read-data (regex #\"^/dev/tty([p-w][0-9a-f]+)?$\"))\n";
 
 /// The Mach services every command may look up: Codex's base list
 /// (`seatbelt_base_policy.sbpl`), and its preferences list
@@ -831,13 +839,15 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
 /// The command's own terminal (`device`, a `/dev/ttys…` path) and
 /// `/dev/tty`, which is that terminal for a command that leads its session:
 /// reads, writes and ioctls (terminal settings, window size), as Codex's
-/// profile allows them for every terminal device.
+/// profile allows them for every terminal device. `file-read-data` is named
+/// since [`NO_TERMINAL_RULE`] names it: `file-read*` alone doesn't win over
+/// that.
 fn terminal_rules(device: &str) -> Result<String> {
     validate_seatbelt_path(device)?;
     Ok(format!(
         "; \u{2500}\u{2500} the command's own terminal \u{2500}\u{2500}\n\
-         (allow file-read* file-write* file-ioctl (literal \"{device}\"))\n\
-         (allow file-read* file-write* file-ioctl (literal \"/dev/tty\"))\n"
+         (allow file-read* file-read-data file-write* file-ioctl (literal \"{device}\"))\n\
+         (allow file-read* file-read-data file-write* file-ioctl (literal \"/dev/tty\"))\n"
     ))
 }
 
