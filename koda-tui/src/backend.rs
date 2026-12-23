@@ -5,8 +5,8 @@
 //!   starts `koda serve` in the background when nothing answers, as Codex's
 //!   TUI starts its daemon. A server the TUI starts stops once it has had no
 //!   client and no work for ten minutes.
-//! - **Only a server of its own version.** Koda runs one version (Lijun,
-//!   2026-11-26). An older server is replaced (`serve/stop` with
+//! - **Only a server of its own version.** Koda runs one version.
+//!   An older server is replaced (`serve/stop` with
 //!   `forUpdate`): at once when no turn is running in it, whatever clients
 //!   are connected, as Claude Code's supervisor restarts onto a new version;
 //!   otherwise the user chooses between waiting for those turns, as Codex's

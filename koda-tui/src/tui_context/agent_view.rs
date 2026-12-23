@@ -9,7 +9,7 @@
 //! waiting for the return. Unlike a side conversation, nothing is forked or
 //! deleted: the session is the sub-agent's, run by the session that
 //! started it. What is typed goes to the sub-agent (`turn/steer` to its
-//! session), as Lijun chose on 2026-12-04 after Claude Code; Esc while its
+//! session), as in Claude Code; Esc while its
 //! turn runs stops it, as Esc stops a turn; Ctrl+C on an empty prompt
 //! returns. Slash commands wait for the return: they act on the session
 //! the TUI works in, which here isn't one Koda runs a turn in.

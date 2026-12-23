@@ -21,11 +21,12 @@
 //! - `sub_agent_dispatch.rs` — `InvokeAgent` handling (needs provider access)
 //! - `approval_flow.rs` — interactive approval UI flow
 //!
-//! ## Design (DESIGN.md)
+//! ## Design
 //!
-//! - **Tool Dispatch: Match Statement (P2)**: Tools are dispatched via a
-//!   `match` in `ToolRegistry::execute()`, not a `HashMap<String, Box<dyn Tool>>`.
-//!   Rust's exhaustive matching catches missing handlers at compile time.
+//! - **A `Tool` trait behind a catalog**: each built-in tool is a type that
+//!   holds its definition, effect and execution, and `ToolRegistry::execute()`
+//!   looks it up by name. MCP tools and unknown names fall through to their own
+//!   handling. `InvokeAgent` is handled here, before the registry.
 
 use crate::approval_flow::{CommandInbox, handle_ask_user, request_approval};
 use crate::engine::event::ToolOutcome;
@@ -101,8 +102,7 @@ pub(crate) async fn record_tool_result(
     // prompt next turn. Removed alongside the system-prompt injection
     // it fed — the model owns its plan via `TodoWrite`, the
     // conversation history persists it, the engine surfaces
-    // transitions via `EngineEvent::TodoUpdate`. See
-    // `DESIGN.md § Progress Tracking`.
+    // transitions via `EngineEvent::TodoUpdate`.
     Ok(())
 }
 

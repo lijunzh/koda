@@ -78,22 +78,18 @@ fn test_all_tools_handled_by_approval() {
     }
 }
 
-// ── Sync tests: verify the 3 match statements stay in sync ──────────
+// ── Sync tests: what a tool declares, and how it is described ───────
 //
-// DESIGN.md: "Match Statement, Not Trait Registry (P2)"
+// A tool's type holds its definition, its effect and its execution, but two
+// things can still be wrong without a compile error:
+//   1. `Tool::classify` can return the wrong effect
+//   2. `describe_action()` matches on the tool's name, and its catch-all arm
+//      gives a new tool a generic description
 //
-// The trade-off of match dispatch is that 3 locations must stay in sync:
-//   1. classify_tool()   — tool name → ToolEffect
-//   2. describe_action() — tool name → human-readable description
-//   3. execute()         — tool name → handler
-//
-// These tests catch drift. If you add a tool, you'll get a compile error
-// in execute() (missing match arm triggers "Unknown tool" in the wiring
-// test above), but classify_tool and describe_action have catch-all arms
-// that silently do the wrong thing. These tests catch that.
+// These tests catch both.
 
-/// Every built-in tool must have an *explicit* entry in `classify_tool()`,
-/// not just fall through to the `_ => LocalMutation` default.
+/// Every built-in tool's effect is checked against the one written down here,
+/// so a wrong `Tool::classify` can't go unseen.
 ///
 /// We maintain the expected classification here. If you add a tool,
 /// add it to this map — the test will fail until you do.

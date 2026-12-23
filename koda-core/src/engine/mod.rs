@@ -20,7 +20,8 @@
 //!   ── EngineEvent::Done → Client  (turn complete)
 //! ```
 //!
-//! See `DESIGN.md` for the full architectural rationale.
+//! The engine is a library, not a process: it does no terminal IO and speaks
+//! to the outside only through these types, so any front end can drive it.
 
 /// Event and command enums — the engine's public protocol.
 pub mod event;

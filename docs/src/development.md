@@ -1,9 +1,7 @@
 # Development reference
 
-Reference for working on Koda itself. The maintainer's agent instructions hold
-what an agent needs on every turn and are kept outside this repository; this
-page holds what it needs only for a particular job: the full workspace tree, the release and new-capability
-checklists, and how CI, the security audit and coverage work.
+Reference for working on Koda itself: the full workspace tree, the release and
+new-capability checklists, and how CI, the security audit and coverage work.
 
 ## Workspace
 
@@ -176,7 +174,6 @@ koda/
 │       └── log_db/         # The log database: store, limits, and the tracing layer that fills it
 ├── koda-sandbox/           # Sandbox runtime: kernel-level FS, network and exec policies
 ├── koda-test-utils/        # Shared test helpers
-├── DESIGN.md               # Architecture decisions
 ```
 
 ## Core event loop
@@ -190,7 +187,7 @@ app-managed scrollback. All output flows through a single rendering path:
 capture is enabled for scroll wheel; text selection is handled by
 `mouse_select.rs` with automatic clipboard copy.
 
-**Viewport layout** (see DESIGN.md, Interaction):
+**Viewport layout:**
 
 ```
 [history panel]                ← ScrollBuffer: scrollable, mouse-selectable
@@ -201,11 +198,11 @@ model │ auto │ 58% context left │ 12s  ← status bar
 [menu_area]                    ← dropdown / approval / wizard (Min(0))
 ```
 
-All interactive UI renders in `menu_area`. The history panel fills the
+All interactive UI (dropdowns, approvals, wizards) renders in `menu_area`,
+never as a fullscreen form over the conversation. The history panel fills the
 remaining vertical space. Mouse scroll works during inference. Native clipboard
 (`arboard`) handles copy since alternate screen disables terminal-native mouse
-selection. DESIGN.md (Interaction section) has the interaction system design
-and competitive analysis.
+selection.
 
 While a turn runs, the TUI is a client of Koda's host, as Codex's TUI is of
 its app server: it draws the turn from the protocol's notifications (items,
@@ -603,7 +600,7 @@ npm start                 # build into out/ and open the app
   stored sessions only added to (an older shape still reads), no command or
   flag removed. A release that breaks one of those is the next minor.
 - The wire protocol isn't held to that. Koda's clients and server ship together
-  and run one version (Lijun, 2026-11-26), so a release may change the protocol;
+  and run one version, so a release may change the protocol;
   the Koda version is the protocol's, as Codex has no separate protocol
   number, and `koda exec --json` readers such as koda-evals pick their reader
   by it. Only what two versions need to update in
@@ -615,7 +612,7 @@ npm start                 # build into out/ and open the app
   `cargo publish --workspace`, in dependency order, and fails if any crate fails
   to publish.
 - Verify README quick-start examples still work.
-- Check that CHANGELOG entries match what's documented in README/DESIGN.md.
+- Check that CHANGELOG entries match what's documented in the README.
 
 ## Adding a first-party capability
 

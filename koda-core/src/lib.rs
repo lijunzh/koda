@@ -39,8 +39,6 @@
 //!                                    koda-providers · koda-sandbox · koda-state
 //! ```
 //!
-//! See `DESIGN.md` in the repository root for the full architectural rationale.
-//!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
 //! its own: a 0.7.x release may change it. The Koda crates pin each other

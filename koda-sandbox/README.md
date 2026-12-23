@@ -23,7 +23,7 @@ koda-cli's version, and its Rust API makes no semver promise of its own.
 4. [Per-platform enforcement](#per-platform-enforcement)
 5. [Defense in depth](#defense-in-depth)
 6. [Escape hatches](#escape-hatches)
-7. [Configuration philosophy](#configuration-philosophy)
+7. [Who can change the sandbox](#who-can-change-the-sandbox)
 8. [What's enforced today](#whats-enforced-today)
 9. [Security boundary tests](#security-boundary-tests)
 
@@ -54,8 +54,8 @@ exists to keep legitimate workflows working.
 | Out-of-scope | Why we don't enforce | Mitigated by |
 |---|---|---|
 | **Reading credential files** (`~/.ssh/id_rsa`, `~/.aws/credentials`) | CLI tools (`gh`, `aws`, `kubectl`, `ssh`) authenticate by reading their own config. Blocking reads breaks normal use. | The egress proxy prevents exfiltration *over the network*. Blocking reads without blocking egress is security theater (see [#855](https://github.com/lijunzh/koda/issues/855)). |
-| **Local filesystem readout of arbitrary `~/Documents`** | The agent operates on the user's project; tight read scoping would break grep across symlinked dotfiles, monorepos, pnpm stores. | Trust mode + user gate (Plan / Safe). Reads stay local until the egress proxy decides. |
-| **CPU spikes** | Wall-time + output caps catch most foot-guns; CPU rlimits add platform-specific gnarliness. | Wall-time ceiling (`MAX_TIMEOUT_SECS = 300s`) bounds blast radius; `limits.cpu_time_secs`, when a policy sets it, adds `RLIMIT_CPU`. |
+| **Local filesystem readout of arbitrary `~/Documents`** | The agent operates on the user's project; tight read scoping would break grep across symlinked dotfiles, monorepos, pnpm stores. | The egress proxy: what was read leaves the machine only to a host the user allowed. |
+| **CPU spikes** | Wall-time + output caps catch most foot-guns; CPU rlimits add platform-specific gnarliness. | Wall-time ceiling (`MAX_TIMEOUT_SECS = 600s`) bounds blast radius; `limits.cpu_time_secs`, when a policy sets it, adds `RLIMIT_CPU`. |
 | **Side-channel attacks** (timing, cache) | Out of scope for an LLM agent sandbox. Threat model is *anti-malice*, not *anti-research*. | n/a |
 | **Privileged-user attacks** | The user runs koda — they could just `rm -rf` themselves. The sandbox prevents the *LLM* from doing it, not the user. | Trust model: user is trusted, LLM is not. |
 | **Kernel bugs in Seatbelt / bwrap** | Trusting the kernel's own sandbox primitives is unavoidable. | Defense in depth via app-layer checks; report platform vulns upstream. |
@@ -72,15 +72,14 @@ exists to keep legitimate workflows working.
 
 ## Trust modes
 
-The user's chosen trust mode is the **only** runtime input that affects sandbox
-behavior. Every dial in `SandboxPolicy` is derived from it at compile time via
-`koda_core::sandbox::policy_for_agent`. See [Configuration philosophy](#configuration-philosophy).
+The trust mode sets the policy, in `koda_core::sandbox::policy_for_agent`. The
+user's config file can open more, by name; see [Who can change the
+sandbox](#who-can-change-the-sandbox).
 
 | Mode | Approval | Wall time | Deny-search depth | Use case |
 |---|---|---|---|---|
-| **Plan** | All mutations rejected | 120s | 3 (perf-tuned) | Read-only exploration, code review |
-| **Safe** | Each mutation user-approved | 120s | 5 (balanced) | A person approves every change; CI with nobody to approve gets refusals |
-| **Auto** (the default) | In-project mutations auto-approved; destructive and outside-project ones still ask | 120s | 10 (max paranoia) | Everyday work — *kernel sandbox required* |
+| **Plan** | Commands run read-only and offline; edits are refused | 120s | 3 (perf-tuned) | Read-only exploration, code review |
+| **Auto** (the default) | What the sandbox contains runs; destructive commands, leaving the sandbox and outside-project edits ask | 120s | 10 (max paranoia) | Everyday work |
 
 **Security argument for the depth scaling:** more permissive trust mode → less
 human gating → more paranoid sandbox checking. Auto mode runs without a user
@@ -146,7 +145,7 @@ koda-cli ──────────────→ koda-sandbox   (only to r
 |---|---|---|---|
 | **macOS** | `sandbox-exec(1)` (Seatbelt) | `seatbelt.rs` | FS read/write, network egress, process limits |
 | **Linux** | `bwrap(1)` (bubblewrap) | `bwrap.rs` + `stage2.rs` | FS via mount namespaces, network via netns + bridge |
-| **Other Unix** | None | n/a | Refuses to enter Auto mode (`failIfUnavailable`) |
+| **Other Unix** | None | n/a | Auto asks before every command and edit; Plan refuses commands |
 | **Windows** | None today | n/a | Out of scope for current threat model |
 
 ### macOS Seatbelt details
@@ -170,12 +169,12 @@ koda-cli ──────────────→ koda-sandbox   (only to r
 - Network namespace + virtual bridge gives kernel-enforced egress: even
   binaries that ignore `HTTPS_PROXY` env vars cannot escape via direct TCP.
 
-### Auto mode is fail-closed
+### Without a kernel sandbox
 
-When the user picks Auto, koda **refuses to start** if the kernel sandbox
-isn't available on the platform (Codex's `failIfUnavailable` pattern).
-Rationale: Auto means "no human in the loop" — running without kernel
-enforcement under those conditions would be reckless.
+Nothing contains a command then, so none runs unasked: Auto asks before every
+command and every edit, Plan refuses commands, and a headless run, with nobody
+to ask, refuses both. When the sandbox is there but can't be set up for one
+command, that command is refused rather than run without it.
 
 ---
 
@@ -204,8 +203,8 @@ Each has a security cost; using one is a deliberate choice to accept it.
 
 When the sandbox blocks a command the user needs, such as `git push` over SSH,
 the model can ask to run that one command outside it, with a reason. A person
-approves each such request, in Auto too; sub-agents and headless runs are
-refused.
+approves each such request, in Auto too, and a sub-agent's shows in the main
+session. Plan and headless runs refuse it.
 
 > **Cost:** that command runs with the user's full access.
 
@@ -216,20 +215,27 @@ servers Koda started. Codex keeps the same switch in its permission profiles.
 
 > **Cost:** a command can talk to every local service, not only Koda's.
 
-### No sandbox where the platform has none (Plan and Safe only)
+### `[sandbox.network.domains]` (config.toml)
 
-Plan and Safe start *without* a kernel sandbox if the platform doesn't
-support one (`failIfUnavailable = false` for them). Auto refuses to start.
+No host is reachable out of the box: the first connection to one asks. A host
+set to `"allow"` here is reached without asking, and one set to `"deny"` is
+refused; "always" at the question saves the host here.
 
-> **Cost:** Plan and Safe then rely on app-layer path defense and the
-> approval gate alone.
+> **Cost:** an allowed host can receive whatever a command can read.
+
+### No sandbox where the platform has none
+
+Koda still runs, asking first (see [Without a kernel
+sandbox](#without-a-kernel-sandbox)).
+
+> **Cost:** an approved command runs with the user's full access, held only by
+> app-layer path defense and the approval gate.
 
 ### Policy fields set by Koda, not by users
 
 `fs.allow_git_config`, `net.weaker_macos_isolation` and `net.mitm` (a
 corporate CA for the egress proxy) are `SandboxPolicy` fields. They are off
-by default and have no config key; see [Configuration
-philosophy](#configuration-philosophy).
+by default and have no config key.
 
 - `fs.allow_git_config` permits writes to git config, which stays denied
   because `git config core.fsmonitor` can register a hook that runs code on
@@ -241,38 +247,32 @@ philosophy](#configuration-philosophy).
 
 ---
 
-## Configuration philosophy
+## Who can change the sandbox
 
-> **Koda is config-free at runtime.**
+The sandbox is strict by default, and the trust mode sets its policy
+(`koda_core::sandbox::policy_for_agent`). Only the user's own
+`~/.config/koda/config.toml` can open more, one named permission at a time:
 
-Every behavioral dial in `SandboxPolicy` is derived at compile time from the
-trust mode (Plan / Safe / Auto) via `koda_core::sandbox::policy_for_agent`.
-There is no CLI override and no env-var dial. The one user setting is
-`[sandbox] allow_local_binding` in `config.toml`, above.
+- `[sandbox] allow_local_binding` and `[sandbox.network.domains]`, above;
+- `notes_vault`: one folder of notes that commands may write, once the user
+  allows it for the session.
 
-**Why.** Config knobs are foot-guns:
+A project's files can't open anything, so cloning a repository never loosens
+the sandbox.
 
-- They turn into compatibility liabilities the moment they ship.
-- They force users to make security decisions they're not equipped to make.
-- They drift from documented defaults, breaking the threat model silently.
+A new setting should follow the same rules: off by default, in the user's file
+only, a permission with a name rather than a raw policy field, and documented
+with what it costs.
 
-If a behavioral change is justified, it goes into `policy_for_agent` (a
-compile-time table keyed off trust mode), not into a config file.
+### A policy is never read from a file
 
-### One legitimate exception: IPC
-
-`SandboxPolicy` keeps its `serde::Deserialize` impl because the
-crash-isolated `koda-fs-worker` process needs to receive the policy across
-the process boundary (via `KODA_FS_WORKER_POLICY` env var as JSON). This is
-**IPC, not config** — the host built the policy in-memory via
-`policy_for_agent`; the JSON is just the wire format.
-
-To prevent this IPC channel from morphing into a config loader by accretion,
-the test
-`sandbox_policy_deserialize_only_used_in_fs_worker_binary` walks the
-workspace and **fails the build** if any file other than the worker binary
-deserializes a `SandboxPolicy`. A future contributor adding a config loader
-gets a red CI build with a teaching moment baked in.
+`SandboxPolicy` implements `serde::Deserialize` for one reason: the
+crash-isolated `koda-fs-worker` process receives the policy the host built, as
+JSON in the `KODA_FS_WORKER_POLICY` environment variable. The test
+`sandbox_policy_deserialize_only_used_in_fs_worker_binary` walks the workspace
+and fails if any other file deserializes one, so a whole policy can't be
+loaded from a config file or a project. A setting is applied to the policy in
+code instead, where it can be checked.
 
 ---
 
@@ -311,7 +311,7 @@ point.
 
 | Claim | Test |
 |---|---|
-| Auto mode refuses to run without kernel sandbox | `koda-core::sandbox::tests::build_errors_in_auto_mode_when_sandbox_unavailable` |
+| A command is never built for the sandbox when there is none | `koda-core::sandbox::tests::build_errors_in_auto_mode_when_sandbox_unavailable` |
 | Sub-agent can never widen parent's policy | `koda-sandbox::policy::tests::compose_drops_child_allow_writes_so_child_cannot_widen` |
 | Trust mode is strictly monotonic with paranoia | `koda-core::sandbox::tests::policy_for_agent_depth_is_strictly_monotone_with_permissiveness` |
 | Wall-time ceiling clamps even policy-supplied values | `koda-core::tools::shell::tests::timeout_max_ceiling_clamps_policy_too` |

@@ -1,5 +1,5 @@
-// The Files pane, as Claude Code's desktop app has one (Lijun's
-// screenshots, 2026-11-29): the session's folder as a tree at the right,
+// The Files pane, as Claude Code's desktop app has one (as of
+// 2026-11-29): the session's folder as a tree at the right,
 // with "Filter, or ? to search" over it, and the file picked open beside
 // it ("Open files appear here" until one is). Its "⋯" has Claude's Go to
 // file or search (Cmd+P), Show file tree (Shift+Cmd+Y), Collapse all

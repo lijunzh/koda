@@ -72,8 +72,8 @@ async fn make_real_session(env: &Env) -> KodaSession {
 // ── Hermetic E2E (always runs) ────────────────────────────────────────
 
 /// `KodaSession::new` must spawn the built-in proxy unconditionally.
-/// Matches the post-pivot "always-on, no opt-in" contract: koda is
-/// config-free, so the user never has to enable anything.
+/// Matches the post-pivot "always-on, no opt-in" contract: the user never
+/// has to enable anything.
 #[tokio::test]
 async fn session_new_auto_spawns_proxy() {
     let env = Env::builder()

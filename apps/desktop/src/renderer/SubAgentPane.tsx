@@ -2,7 +2,7 @@
 // pane ("Click any entry to see its output in the subagent pane or stop
 // it"): a sub-agent's own session, its turns drawn by the conversation's
 // view and followed live, with Stop while it runs and a box whose text goes
-// to the agent (Lijun, 2026-12-04: what you type in an open sub-agent goes
+// to the agent (what you type in an open sub-agent goes
 // to it, as Claude Code's). The text reaches it at its next step, as
 // `SendMessage` reaches a background agent: `turn/steer` to its session.
 import { useEffect, useState } from 'react';

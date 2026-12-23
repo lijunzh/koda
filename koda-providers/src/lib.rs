@@ -33,11 +33,11 @@
 //! All OpenAI-compatible providers share the same module with different
 //! base URLs. Use `--base-url` to point at any compatible endpoint.
 //!
-//! ## Design (DESIGN.md)
+//! ## Design
 //!
-//! - **Any model, any provider (P1)**: No vendor lock-in.
+//! - **Any model, any provider**: No vendor lock-in.
 //!   The tool serves the person, not the platform.
-//! - **Context Window Auto-Detection (P1, P3)**: Capabilities are queried
+//! - **Context Window Auto-Detection**: Capabilities are queried
 //!   from the provider API at startup. Hardcoded lookup is the fallback,
 //!   not the primary source.
 

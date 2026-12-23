@@ -47,8 +47,10 @@ The easiest contribution is
 [Debugging a run](docs/src/debugging.md) shows how to triage a run from its logs,
 what to put in the report, and how to reproduce a bug without an API key.
 
-Issues are for bug reports and feature requests. Koda's design discussion
-happens in the maintainer's own notes, not in the issue tracker.
+Issues are for bug reports and feature requests. If you'd like to take Koda
+somewhere new, open a
+[feature request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
+before you build it, so it can be talked through first.
 
 ## License
 

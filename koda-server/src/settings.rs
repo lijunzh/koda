@@ -5,7 +5,7 @@
 //! A session's provider is fixed, as a Codex thread's is: switching
 //! provider means a new session. A model is an id or an alias; an alias
 //! such as `claude-opus` follows its line, so the choice is kept as made
-//! and resolved again on resume (latest model first, `DESIGN.md`).
+//! and resolved again on resume: the latest model comes first.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

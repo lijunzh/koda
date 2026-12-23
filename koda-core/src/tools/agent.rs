@@ -571,7 +571,8 @@ mod tests {
 
     #[test]
     fn test_invoke_agent_description_warns_about_no_nested_invocation() {
-        // Sub-agents cannot spawn other sub-agents (DESIGN.md invariant).
+        // Sub-agents cannot spawn other sub-agents: fan-out scales
+        // delegation, not depth.
         // The model needs to know this so it doesn't try a workaround that
         // hits the empty-tool refusal at runtime.
         let defs = definitions();

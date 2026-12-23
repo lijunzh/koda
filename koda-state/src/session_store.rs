@@ -7,13 +7,11 @@
 //!
 //! The default implementation is [`crate::db::Database`], over SQLite.
 //!
-//! ## Design (DESIGN.md)
+//! ## Design
 //!
-//! - **Database Backend: SQLite + Store Traits (P3)**: This trait
-//!   exists because P3 says the storage backend will change. But there's
-//!   only one real implementation because P1 says we don't need a second
-//!   one yet. When P1 and P3 conflict: P1 wins on timing, P3 wins on
-//!   architecture.
+//! - **SQLite behind a store trait**: the trait exists so that the storage
+//!   backend can change. There is only one real implementation because a
+//!   second isn't needed yet.
 
 use anyhow::Result;
 use std::path::Path;

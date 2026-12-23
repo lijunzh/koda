@@ -24,8 +24,8 @@
 //!    metadata gets pinned by regression test.
 //!
 //! That's the entire surface — no separate registration, no
-//! plugin system, no factory. Per `DESIGN.md § P1: Personal`,
-//! a `match` arm is the canonical extension point.
+//! plugin system, no factory. What Koda supports is compiled in, so a
+//! `match` arm is the extension point.
 
 use serde::Deserialize;
 

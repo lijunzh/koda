@@ -1,5 +1,5 @@
 // The side panel, beside the conversation, as Claude Code's desktop app has
-// it (from Lijun's screenshots, 2026-11-29): the panes a session has open,
+// it (as of 2026-11-29): the panes a session has open,
 // as tabs, the one in front outlined and each closed from a button that
 // shows on hover; a "+" that lists every pane with its shortcut, Claude's
 // separator before the side chat; and at the right, what the pane in front

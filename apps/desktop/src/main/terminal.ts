@@ -13,7 +13,7 @@
 // A shell runs in Koda's sandbox for the session's folder (writes there and
 // in the temporary folders; no network), as Codex's `command/exec` runs in
 // the user's sandbox. One outside the sandbox, as the user, needs the user
-// to confirm it in a system dialog each time (Lijun, 2026-11-29).
+// to confirm it in a system dialog each time.
 import { folderFor, type FolderDeps } from './folders';
 
 export interface TerminalDeps extends FolderDeps {

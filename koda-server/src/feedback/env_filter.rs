@@ -26,10 +26,8 @@
 //! > we didn't anticipate leaks by default under denylist, stays redacted
 //! > under allowlist.
 //!
-//! > No `KODA_DEBUG_BUNDLE_INCLUDE_ENV` runtime opt-in. We own the solution
-//! > and can change source when needed. Minimal runtime config = less
-//! > surface area, less to document, less to test, no foot-guns from users
-//! > opting into leaking their own credentials.
+//! There is no runtime opt-in to include more: a report is meant to be sent
+//! to someone, so widening it takes a reviewed change to the allowlist.
 
 use std::collections::BTreeMap;
 

@@ -39,14 +39,13 @@
 //! ## Why no terminal-support probe
 //!
 //! The OSC 8 spec requires non-supporting terminals to silently swallow
-//! the sequence. They never display as garbage. A capability probe would
-//! be classic "scaffold around weakness" (see `DESIGN.md` P3) \u2014 we don't
-//! need it.
+//! the sequence. They never display as garbage, so a capability probe would
+//! guard against a problem that isn't there.
 //!
 //! ## Why no env-var kill switch
 //!
-//! See `DESIGN.md` P1: runtime flags that alter behavior within a
-//! scenario are not allowed. If hyperlinks ever break a terminal in
+//! What Koda does is compiled in: a runtime flag may pick a scenario, not
+//! alter behavior within one. If hyperlinks ever break a terminal in
 //! practice, the fix is to detect *that terminal* (compile-time list)
 //! or remove the modifier from [`crate::theme::PATH`], not to ship a
 //! knob.

@@ -11,7 +11,7 @@
 //
 // A saved browser is an Electron `persist:` partition: cookies, local
 // storage and sign-ins survive a restart, and so does Chromium's cache, as
-// in Claude (decided by Lijun, 2026-12-01: "We should follow Claude here").
+// in Claude.
 // Changing the setting deletes what the earlier one saved, and "Clear
 // browsing data" deletes the page's own.
 import { createHash } from 'node:crypto';

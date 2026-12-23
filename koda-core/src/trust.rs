@@ -6,8 +6,7 @@
 //! needs more asks to leave it (`outside_sandbox`, Codex's escalation).
 //!
 //! See [`docs/src/approval.md`](https://lijunzh.github.io/koda/approval.html)
-//! for the user-facing model, and `DESIGN.md §Security Model` for the
-//! architectural framing.
+//! for the user-facing model.
 //!
 //! ## Trust modes
 //!
@@ -104,7 +103,7 @@ pub use koda_protocol::item::PLAN_BLOCKED_MESSAGE;
 
 /// The single, authoritative way to compute a child agent's trust mode.
 ///
-/// **Per DESIGN.md § "Trust never widens"**: this helper is the *only*
+/// **Trust never widens**: this helper is the *only*
 /// way fork, named, and bg sub-agent dispatch paths derive child
 /// trust. Three call sites converging on one function ensures the
 /// invariant cannot drift between paths.

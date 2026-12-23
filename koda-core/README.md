@@ -30,7 +30,6 @@ files and skills in `koda-memory` and `koda-skills`.
 
 - [User manual](https://lijunzh.github.io/koda/)
 - [API docs](https://docs.rs/koda-core)
-- [Design](https://github.com/lijunzh/koda/blob/main/DESIGN.md)
 
 ## License
 

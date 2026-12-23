@@ -149,12 +149,11 @@ fn parse_args() -> Result<Args> {
 ///
 /// # Architectural note: sole authorized SandboxPolicy deserialization site
 ///
-/// Koda is **config-free at runtime** — every behavioral dial is
-/// derived from the trust mode at compile time via
-/// `koda_core::sandbox::policy_for_agent`. There is no JSON config file,
-/// no CLI override, no env-var dial.
+/// A whole policy is never read from a config file: the host builds it
+/// with `koda_core::sandbox::policy_for_agent` and applies the user's
+/// settings in code.
 ///
-/// This function is the **single legitimate exception**: it deserializes
+/// This function is the **single place that deserializes one**: it reads
 /// `SandboxPolicy` purely to receive an in-memory policy across a
 /// process boundary (the host crashes the worker and respawns to keep
 /// the sandbox crash-isolated, so the policy must travel as bytes).

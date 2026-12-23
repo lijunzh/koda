@@ -1,7 +1,7 @@
 name: CodeQL
 
 # Replaces GitHub's CodeQL "default setup", which ran on every pull request
-# as well (Lijun, 2026-11-15). Each PR run took about nine minutes on two
+# as well (until 2026-11-15). Each PR run took about nine minutes on two
 # runners and gated nothing: CodeQL isn't a required check, and Rust's memory
 # safety leaves it the injection and data-flow queries, which a scan of each
 # merge catches one merge later. Codex runs no CodeQL on its pull requests.

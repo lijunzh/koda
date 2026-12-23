@@ -98,8 +98,7 @@ data](https://lijunzh.github.io/koda/privacy.html).
 - [**Upgrading to 0.7**](https://lijunzh.github.io/koda/upgrading-0.7.html):
   what changed and what was removed.
 - [**Changelog**](https://github.com/lijunzh/koda/blob/main/CHANGELOG.md)
-- [**Design**](https://github.com/lijunzh/koda/blob/main/DESIGN.md) and
-  [**contributing**](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md),
+- [**Contributing**](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md),
   for working on Koda.
 
 ## Crates

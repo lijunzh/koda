@@ -1,5 +1,5 @@
-// The Background tasks pane, laid out as Claude Code's (from Lijun's
-// screenshots, 2026-11-29): the session's background work in groups,
+// The Background tasks pane, laid out as Claude Code's (as of
+// 2026-11-29): the session's background work in groups,
 // "Running" and "Finished" with their counts, one row a task with how long
 // it ran at the right ("Failed" in red for one that failed); a row opens to
 // show the whole command, its folder and how it ended, with Stop while it
