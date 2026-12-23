@@ -298,7 +298,7 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
         crate::trust::TrustMode::Plan | crate::trust::TrustMode::Auto => 120,
     });
     // Phase 5 PR-5 of #934: deny-rule traversal depth, derived from
-    // trust mode (NOT a runtime config knob — koda is config-free).
+    // trust mode, with no setting of its own.
     //
     // The security argument: the more permissive the trust mode, the
     // less human gating exists, so the more paranoid the sandbox

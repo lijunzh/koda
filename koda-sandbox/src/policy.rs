@@ -219,12 +219,13 @@ pub enum TrustPreference {
 /// Top-level sandbox policy. One per slot; sub-agent slots inherit and
 /// `restrict()` from the parent (Phase 5 — `EffectiveSandboxPermissions::compose`).
 ///
-/// # Deserialization is IPC-only — NOT for runtime config
+/// # Deserialization is IPC-only — a policy is never read from a file
 ///
-/// Koda is **config-free at runtime**: every behavioral dial is derived
-/// at compile-time from the trust mode (Plan/Safe/Auto) via
-/// `koda_core::sandbox::policy_for_agent`. There is no JSON config file,
-/// no CLI override, no env-var dial that the user can twiddle.
+/// The trust mode sets the policy, via
+/// `koda_core::sandbox::policy_for_agent`, and the settings that open more
+/// (`[sandbox]` in the user's own config file) are applied to it in code,
+/// one named permission at a time. A whole policy never comes from a
+/// config file or a project.
 ///
 /// `Deserialize` is implemented **solely** because [`crate::worker::run_unix_socket_with_policy`]
 /// is a separate crash-isolated process and the policy must cross that
@@ -236,7 +237,7 @@ pub enum TrustPreference {
 /// in this module's tests) scans the workspace for any other call site
 /// and fails the build if one appears. If you have a legitimate reason
 /// to add another, update the allowlist in that test and explain why
-/// the new site doesn't violate the "no runtime config" principle.
+/// the new site doesn't let a file set a policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SandboxPolicy {
@@ -783,11 +784,11 @@ mod tests {
         );
     }
 
-    // ── Architectural guard: SandboxPolicy is config-free at runtime ──
+    // ── Architectural guard: a SandboxPolicy is never read from a file ──
 
-    /// Koda's design rule: **no runtime config**. Every behavioral dial
-    /// is derived from trust mode at compile-time via
-    /// `koda_core::sandbox::policy_for_agent`. The single legitimate
+    /// The trust mode sets the policy, via
+    /// `koda_core::sandbox::policy_for_agent`, and a user's settings are
+    /// applied to it in code, by name. The single legitimate
     /// `SandboxPolicy` deserialization site is `koda-fs-worker`'s boot
     /// path — it's IPC across a process boundary, not config.
     ///
@@ -796,8 +797,8 @@ mod tests {
     /// a legitimate reason to add one (e.g. a new IPC boundary), update
     /// the `ALLOWED` allowlist with the file path and a comment
     /// explaining why the new site is IPC-only and not user-facing
-    /// config. If your motivation is "users want to override", **stop**
-    /// and add a trust mode or extend `policy_for_agent` instead.
+    /// config. If your motivation is "users want to override", add a named
+    /// setting to the user's config file and apply it in code instead.
     #[test]
     fn sandbox_policy_deserialize_only_used_in_fs_worker_binary() {
         const ALLOWED: &[&str] = &[
@@ -851,12 +852,12 @@ mod tests {
         assert!(
             violations.is_empty(),
             "\n\nUnauthorized SandboxPolicy deserialization site(s) detected:\n{}\n\n\
-             koda is config-free at runtime. Trust mode → policy_for_agent is the\n\
-             only path. The single allowed deserialization site is the koda-fs-worker\n\
+             A whole policy is never read from a file: policy_for_agent sets it, and\n\
+             the user's settings are applied in code. The single allowed deserialization site is the koda-fs-worker\n\
              binary (IPC across a process boundary). If you have a legitimate IPC\n\
              reason to add another, update the ALLOWED allowlist in this test with\n\
              a comment explaining why. If your motivation is \"users want to override\",\n\
-             extend `policy_for_agent` or add a trust mode instead.\n",
+             add a named setting to the user's config file and apply it in code.\n",
             violations.join("\n")
         );
     }
