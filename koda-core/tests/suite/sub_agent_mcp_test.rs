@@ -161,7 +161,13 @@ async fn a_claude_model_that_searches_finds_the_mcp_tools_on_demand() {
         "{}",
         request.deferred_note
     );
-    assert!(request.tool_defs.iter().any(|d| d.name == "docs__lookup"));
+    // Deferred, not left out: a call is checked against the request's tools.
+    for name in &request.deferred_tools {
+        assert!(
+            request.tool_defs.iter().any(|d| &d.name == name),
+            "{name} isn't in the request"
+        );
+    }
     assert!(
         request
             .instructions

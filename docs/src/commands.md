@@ -274,6 +274,9 @@ shows as a `Goal check:` line:
 - **not met yet:** the next turn starts with the check's reason as guidance;
 - **impossible:** the goal is blocked; `/goal resume` tries again.
 
+It decides for any [agent](./agents.md#agent-fields) whose tool lists leave out
+`UpdateGoal`, whatever `goal_judge` says: its model can't mark the goal done.
+
 The check can't run commands or open files; it judges only what the
 conversation shows, so the model is told to leave the proof (test output, a
 clean build) in the conversation. The model has no `UpdateGoal` tool then, and

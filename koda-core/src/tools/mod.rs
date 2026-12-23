@@ -958,6 +958,24 @@ impl ToolRegistry {
         unknown_tool_result(name)
     }
 
+    /// What the model reads for a call to a tool its request didn't offer: in
+    /// Claude Code's words for a tool this agent doesn't have, any name shaped
+    /// like an MCP server's tool included, and as [`Self::execute`] answers
+    /// for a name nothing here has, which can say what to call instead.
+    pub(crate) fn not_offered_message(&self, name: &str) -> String {
+        let replaced = self.shell_search() && crate::shell_search::replaces(name);
+        let exists = (self.has_tool(name) && !replaced)
+            || crate::mcp::resource_tools::is_resource_tool(name)
+            || crate::mcp::is_mcp_tool_name(name);
+        if !exists {
+            return unknown_tool_result(name).output;
+        }
+        format!(
+            "Error: No such tool available: {name}. {name} is not among the tools available \
+             here. Continue with the tools you have."
+        )
+    }
+
     /// Run `name` through the trait-dispatch fast path, or `None` when it
     /// isn't a catalog tool.
     async fn execute_catalog_tool(

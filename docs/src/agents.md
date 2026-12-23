@@ -39,6 +39,24 @@ needs its own provider goes in your own folder.
 | `skip_memory` | | Skip injecting project/global memory into the prompt (saves tokens for read-only agents) |
 | ~~`write_access`~~ | | **Deprecated** — use `trust` instead. Pre-existing JSONs still work; a warning is logged at load. See [Migration from `write_access`](#migration-from-write_access). |
 
+`allowed_tools` and `disallowed_tools` decide which tools the agent's model
+is offered, and they hold if it calls another one anyway: the call is refused
+with a result that says the tool isn't available, as in Claude Code. If an
+agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
+an agent with no `trust` that lists `Write` or `Edit` there has it.
+
+An allowlist leaves out Koda's own tools too, unless you name them. Without:
+
+- **`ActivateSkill`,** the model can't activate [skills](./skills.md), and its
+  prompt doesn't list them. One you name with `$` still loads.
+- **`InvokeAgent`,** it can't start sub-agents (no sub-agent can).
+- **`WrapUp`,** there is no next-step box.
+- **`WriteStdin`,** it can't read what a background command prints or type into
+  it. In the main session it is still told how the command ended, with its last
+  lines.
+- **`UpdateGoal`,** it can't mark a [goal](./commands.md#goal) done, so a check
+  after each turn decides, as with `goal_judge = "evaluator"`.
+
 ## Three example shapes
 
 The `trust` field is the primary mechanism. Most custom agents fall
@@ -58,9 +76,10 @@ For agents that should only investigate, never modify state:
 ```
 
 `trust: "plan"` makes the kernel sandbox enforce read-only at the
-syscall level — strictly stronger than soft-denying `Write`/`Edit`
-in `disallowed_tools`. (Soft-denying still works as a behavioral floor
-for tools the matrix can't gate, like `InvokeAgent` or `AskUser`.)
+syscall level — strictly stronger than denying `Write`/`Edit` in
+`disallowed_tools`, which leaves `Bash` able to write. (`disallowed_tools`
+is still the way to keep an agent from tools the mode doesn't gate, like
+`WebSearch`.)
 
 ### Write-capable worker (Auto trust)
 

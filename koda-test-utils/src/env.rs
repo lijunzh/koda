@@ -168,9 +168,11 @@ impl Env {
         EnvBuilder::default()
     }
 
-    /// Get tool definitions (no disabled/allowed filters).
+    /// The tools a turn offers the model, under the config's allow and deny
+    /// lists as an agent's are (both empty by default: every tool).
     pub fn tool_defs(&self) -> Vec<koda_core::providers::ToolDefinition> {
-        self.tools.get_definitions(&[], &[])
+        self.tools
+            .get_definitions(&self.config.allowed_tools, &self.config.disallowed_tools)
     }
 
     /// Insert a user message into the test session.

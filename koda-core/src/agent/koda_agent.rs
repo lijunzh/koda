@@ -110,6 +110,7 @@ fn system_prompt_for(
     env: &crate::prompt::EnvironmentInfo<'_>,
     interactive: bool,
     skills: &crate::skills::SkillRegistry,
+    offered: &[ToolDefinition],
 ) -> String {
     let mut prompt = crate::prompt::build_system_prompt(
         &config.system_prompt,
@@ -117,6 +118,7 @@ fn system_prompt_for(
         interactive,
         interactive,
         skills,
+        offered,
     );
     if config.searches_through_shell() {
         prompt = crate::shell_search::adapt_prompt(&prompt);
@@ -182,7 +184,8 @@ impl KodaAgent {
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
         };
-        let system_prompt = system_prompt_for(config, &env, interactive, &tools.skill_registry);
+        let system_prompt =
+            system_prompt_for(config, &env, interactive, &tools.skill_registry, &tool_defs);
 
         Ok(Self {
             project_root,
@@ -212,8 +215,13 @@ impl KodaAgent {
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
         };
-        self.system_prompt =
-            system_prompt_for(config, &env, self.interactive, &self.tools.skill_registry);
+        self.system_prompt = system_prompt_for(
+            config,
+            &env,
+            self.interactive,
+            &self.tools.skill_registry,
+            &self.tool_defs,
+        );
         self.prompt_model = config.model.clone();
     }
 
@@ -264,7 +272,7 @@ impl KodaAgent {
         }
         if !config.goals {
             defs.retain(|d| !crate::goal::GOAL_TOOL_NAMES.contains(&d.name.as_str()));
-        } else if config.goal_judge == koda_config::GoalJudge::Evaluator {
+        } else if config.judge_of_goals() == koda_config::GoalJudge::Evaluator {
             // The evaluator decides when the goal is done, so the working
             // model can't mark it, as in Claude Code. The user pauses it.
             defs.retain(|d| d.name != "UpdateGoal");
@@ -287,6 +295,37 @@ mod tests {
             prompt_model: model.to_string(),
             semantic_memory: Default::default(),
             interactive: false,
+        }
+    }
+
+    /// The prompt tells the model to end a turn with `WrapUp`, to delegate
+    /// with `InvokeAgent` and to call `ActivateSkill` for a listed skill, each
+    /// only for an agent whose lists have the tool.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_prompt_asks_only_for_tools_the_agent_has() {
+        const ASKED: [&str; 3] = ["WrapUp", "InvokeAgent", "ActivateSkill"];
+        let dir = tempfile::tempdir().unwrap();
+        for (allowed, denied, has) in [
+            (vec![], vec![], ASKED.to_vec()),
+            (vec!["Read"], vec![], vec![]),
+            (vec!["Read", "WrapUp"], vec![], vec!["WrapUp"]),
+            (vec![], vec!["ActivateSkill"], vec!["WrapUp", "InvokeAgent"]),
+        ] {
+            let mut config = KodaConfig::default_for_testing(crate::config::ProviderType::LMStudio);
+            config.allowed_tools = allowed.iter().map(|name| name.to_string()).collect();
+            config.disallowed_tools = denied.iter().map(|name| name.to_string()).collect();
+            let mut agent = KodaAgent::new(&config, dir.path().into(), true)
+                .await
+                .unwrap();
+            let built = agent.system_prompt.clone();
+            agent.rebuild_system_prompt(&config);
+            for prompt in [&built, &agent.system_prompt] {
+                let named: Vec<_> = ASKED
+                    .into_iter()
+                    .filter(|name| prompt.contains(&format!("`{name}`")))
+                    .collect();
+                assert_eq!(named, has, "allowed {allowed:?}, disallowed {denied:?}");
+            }
         }
     }
 

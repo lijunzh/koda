@@ -489,6 +489,7 @@ pub(crate) async fn prepare(
         // but its requests to leave the sandbox ask in the main session
         sink.can_ask(),
         &tools.skill_registry,
+        &tool_defs,
     );
     system_prompt.push_str(&mcp_instructions);
     system_prompt.push_str(&deferred_note);

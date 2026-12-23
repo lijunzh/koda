@@ -7,6 +7,7 @@
 
 mod agent_memory_cache_test;
 mod agent_session_approval_test;
+mod agent_tool_lists_test;
 mod bash_env_test;
 mod builtin_agent_configs_test;
 mod builtin_proxy_e2e_test;
@@ -40,6 +41,7 @@ mod mid_turn_test;
 mod notes_vault_test;
 mod perf_test;
 mod persisting_sink_test;
+mod questions_test;
 mod session_allow_test;
 mod session_test;
 mod snapshot_test;

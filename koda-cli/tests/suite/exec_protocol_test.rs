@@ -1964,6 +1964,62 @@ async fn a_goal_with_the_evaluator_runs_until_it_is_met() {
     );
 }
 
+/// An agent whose tool lists leave out `UpdateGoal` can't mark its goal
+/// complete, so the evaluator decides. Its model calls the tool anyway: that
+/// is refused, and the goal must still end.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_evaluator_judges_the_goal_of_an_agent_without_update_goal() {
+    // Not `stub`'s script: it takes a request without `InvokeAgent`, which
+    // this agent isn't offered either, for a sub-agent's.
+    let script = Mutex::new(VecDeque::from([
+        tool_call("done", "UpdateGoal", json!({"status": "complete"})),
+        text("All tests pass."),
+        text(r#"{"ok": true, "reason": "The tests pass."}"#),
+    ]));
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |_| {
+            let next = script.lock().unwrap().pop_front();
+            next.unwrap_or_else(|| text("Done."))
+        })
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join(".koda/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let agent = json!({
+        "name": "testgen",
+        "system_prompt": "Test.",
+        "trust": "auto",
+        "allowed_tools": ["Read", "Write", "Edit", "Bash"],
+    });
+    std::fs::write(agents.join("testgen.json"), agent.to_string()).unwrap();
+    let mut command = tokio::process::Command::new(koda_bin());
+    command
+        .args(["exec", "/goal Get the tests passing", "--json"])
+        .args(["--agent", "testgen"])
+        .args(["--provider", "lmstudio", "--model", "stub"])
+        .args(["--base-url", &server.url()])
+        .arg("--project-root")
+        .arg(tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path())
+        .kill_on_drop(true);
+
+    let run = finish(command).await;
+
+    assert!(run.output.status.success(), "{}", run.stdout);
+    assert_eq!(run.of("turn/completed").len(), 1, "{}", run.stdout);
+    let judged = run.one("session/goal/judged");
+    assert_eq!(judged["params"]["verdict"], "met", "{}", run.stdout);
+    assert_eq!(
+        goal_statuses(&run).last().map(String::as_str),
+        Some("complete")
+    );
+    let calls = chat_calls(&server).await;
+    assert_eq!(calls.len(), 3, "{}", run.stdout);
+    let refused = "No such tool available: UpdateGoal";
+    assert!(calls[1].contains(refused), "{}", calls[1]);
+}
+
 /// A goal whose turns only answer, with no tool call, is put on hold after
 /// eight of them, as Claude Code stops such a loop; nobody is there to send
 /// the next message, so the run ends with the goal still set.
