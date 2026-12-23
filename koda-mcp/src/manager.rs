@@ -914,6 +914,7 @@ mod tests {
                 command: "false".into(),
                 args: vec![],
                 env: HashMap::new(),
+                env_vars: Vec::new(),
                 cwd: None,
             },
             startup_timeout_sec: 1,

@@ -21,6 +21,8 @@ struct Entry {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default, alias = "env_vars")]
+    env_vars: Vec<String>,
     cwd: Option<String>,
     url: Option<String>,
     #[serde(default)]
@@ -138,6 +140,7 @@ impl Entry {
             command,
             args: if stdio { self.args } else { Vec::new() },
             env: if stdio { self.env } else { BTreeMap::new() },
+            env_vars: if stdio { self.env_vars } else { Vec::new() },
             cwd: if stdio { self.cwd } else { None },
             url,
             bearer_token_env_var: None,
@@ -173,7 +176,8 @@ mod tests {
     fn claude_codes_shape_becomes_servers() {
         let got = servers(
             r#"{"mcpServers": {
-                "fs": {"command": "npx", "args": ["-y", "fs"], "env": {"A": "1"}},
+                "fs": {"command": "npx", "args": ["-y", "fs"], "env": {"A": "1"},
+                       "envVars": ["B"]},
                 "web": {"type": "http", "url": "http://localhost:9/mcp",
                         "headers": {"X-Key": "v"}, "toolTimeoutSec": 5},
                 "bare": {"url": "https://other.example.com/mcp"}
@@ -183,6 +187,7 @@ mod tests {
         assert_eq!(fs.command.as_deref(), Some("npx"));
         assert_eq!(fs.args, ["-y", "fs"]);
         assert_eq!(fs.env["A"], "1");
+        assert_eq!(fs.env_vars, ["B"]);
         let web = &got["web"];
         assert_eq!(web.url.as_deref(), Some("http://localhost:9/mcp"));
         assert_eq!(web.http_headers["X-Key"], "v");

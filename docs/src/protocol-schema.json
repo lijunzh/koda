@@ -2956,6 +2956,13 @@
           "description": "Environment variables set for it.",
           "type": "object"
         },
+        "env_vars": {
+          "description": "Variables of the host's own environment it gets too, by name, as\nCodex's `env_vars`. Every server gets a few, such as `HOME` and\n`PATH`; the rest of the host's environment stays out of it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "http_headers": {
           "additionalProperties": {
             "type": "string"

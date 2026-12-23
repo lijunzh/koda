@@ -28,6 +28,11 @@ pub struct McpServerConfigValue {
     /// Environment variables set for it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Variables of the host's own environment it gets too, by name, as
+    /// Codex's `env_vars`. Every server gets a few, such as `HOME` and
+    /// `PATH`; the rest of the host's environment stays out of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<String>,
     /// The directory it starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,

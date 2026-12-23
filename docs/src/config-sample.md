@@ -212,6 +212,8 @@ unknown key in `-c` stops the run instead.
 # command = "npx"
 # args = ["-y", "@playwright/mcp"]
 # env = { DEBUG = "0" }                       # variables set for it
+# env_vars = ["GITHUB_TOKEN"]                 # passed on from Koda's environment;
+#                                             # unset: only HOME, PATH and a few more
 # cwd = "/path/to/folder"                     # unset: where Koda was started
 # enabled_tools = ["navigate", "click", "screenshot"]   # only these, or:
 # disabled_tools = ["close"]                  # all but these (enabled_tools wins)

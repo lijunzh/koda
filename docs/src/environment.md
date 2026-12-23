@@ -85,3 +85,6 @@ set of your variables: identity and locale (`HOME`, `USER`, `SHELL`, `LANG`,
 secrets aren't among them, so a command such as `env` or `echo
 $ANTHROPIC_API_KEY` can't leak one into the conversation. See
 [Sandbox](./sandbox.md).
+
+MCP servers Koda starts don't inherit it either; a server's `env_vars` names
+what else it gets ([MCP servers](./mcp.md#a-servers-environment)).

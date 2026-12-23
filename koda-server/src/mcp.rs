@@ -73,6 +73,7 @@ fn to_core(name: &str, value: McpServerConfigValue) -> Result<McpServerConfig, E
         command,
         args,
         env,
+        env_vars,
         cwd,
         url,
         bearer_token_env_var,
@@ -98,12 +99,15 @@ fn to_core(name: &str, value: McpServerConfigValue) -> Result<McpServerConfig, E
                 command,
                 args,
                 env: env.into_iter().collect(),
+                env_vars,
                 cwd,
             }
         }
         (None, Some(url)) => {
-            if !args.is_empty() || !env.is_empty() || cwd.is_some() {
-                return refuse("`args`, `env` and `cwd` are for a server with a `command`");
+            if !args.is_empty() || !env.is_empty() || !env_vars.is_empty() || cwd.is_some() {
+                return refuse(
+                    "`args`, `env`, `env_vars` and `cwd` are for a server with a `command`",
+                );
             }
             McpTransport::Http {
                 url,
@@ -172,11 +176,13 @@ pub(crate) fn to_value(config: &McpServerConfig) -> McpServerConfigValue {
             command,
             args,
             env,
+            env_vars,
             cwd,
         } => {
             value.command = Some(command.clone());
             value.args = args.clone();
             value.env = env.clone().into_iter().collect();
+            value.env_vars = env_vars.clone();
             value.cwd = cwd.clone();
         }
         McpTransport::Http {
@@ -368,7 +374,8 @@ mod tests {
     fn a_server_round_trips_through_the_config_shape() {
         let edit = check_edit(
             "notes",
-            json!({"command": "notes-mcp", "args": ["--quiet"], "env": {"A": "1"}, "required": true}),
+            json!({"command": "notes-mcp", "args": ["--quiet"], "env": {"A": "1"},
+                   "env_vars": ["NOTES_TOKEN"], "required": true}),
         )
         .unwrap();
         let config = edit.unwrap();
@@ -377,6 +384,7 @@ mod tests {
         let value = to_value(&config);
         assert_eq!(value.command.as_deref(), Some("notes-mcp"));
         assert_eq!(value.args, ["--quiet"]);
+        assert_eq!(value.env_vars, ["NOTES_TOKEN"]);
         assert_eq!(value.startup_timeout_sec, None, "a default is left out");
 
         let http = check_edit(
@@ -440,6 +448,7 @@ mod tests {
             command: Some("c".into()),
             args: vec!["a".into()],
             env: [("K".to_string(), "v".to_string())].into(),
+            env_vars: vec!["N".into()],
             cwd: Some("d".into()),
             url: Some("u".into()),
             bearer_token_env_var: Some("T".into()),
@@ -473,6 +482,7 @@ mod tests {
             ("ok", json!({"command": "x", "url": "https://x"})),
             ("ok", json!({"command": "x", "bearer_token_env_var": "T"})),
             ("ok", json!({"url": "https://x", "args": ["y"]})),
+            ("ok", json!({"url": "https://x", "env_vars": ["Y"]})),
             ("ok", json!({"command": "x", "bearer_token": "secret"})),
             ("ok", json!("x")),
         ] {

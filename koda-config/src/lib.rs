@@ -743,6 +743,9 @@ pub struct McpServerToml {
     /// Environment variables set for it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Variables of Koda's own environment it gets too, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<String>,
     /// The directory it starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -1204,10 +1207,11 @@ fn remove(table: &mut dyn TableLike, parents: &[&str], last: &str) {
 pub(crate) const SERVERS_KEY: &str = "mcp_servers";
 
 /// [`McpServerToml`]'s fields in declaration order.
-const SERVER_KEY_ORDER: [&str; 15] = [
+const SERVER_KEY_ORDER: [&str; 16] = [
     "command",
     "args",
     "env",
+    "env_vars",
     "cwd",
     "url",
     "bearer_token_env_var",

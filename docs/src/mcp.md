@@ -53,6 +53,27 @@ values (`KEY=*****`); `--json` shows the stored config.
 Double-underscore (`__`) is reserved as Koda's internal tool-routing separator
 and is not allowed.
 
+### A server's environment
+
+A stdio server doesn't inherit Koda's environment. As in Codex, it gets
+`HOME`, `PATH`, `SHELL`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`
+and `TZ`, the variables that name extra certificate authorities
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and the like), and what its config
+gives it:
+
+```toml
+[mcp_servers.github]
+command = "github-mcp"
+env = { LOG_LEVEL = "info" }     # set to this value
+env_vars = ["GITHUB_TOKEN"]      # passed on from Koda's environment
+```
+
+`env_vars` keeps a secret out of the file. Name there anything else the server
+reads from your shell, such as `HTTPS_PROXY`. The value is the one Koda's
+server has, which is [that of whatever started
+it](./background-server.md#things-to-know); a variable not set there is left
+out.
+
 ### Bearer tokens
 
 The token stays in the environment: Koda stores only the variable's name, as
@@ -290,7 +311,8 @@ value starts with `{`, in the shape Claude Code and Qwen Code use:
 koda exec "Anything in my inbox?" --mcp-config mcp.json
 ```
 
-- A stdio server takes `command`, and optionally `args`, `env` and `cwd`.
+- A stdio server takes `command`, and optionally `args`, `env`, `envVars`
+  ([`env_vars`](#a-servers-environment)) and `cwd`.
   An HTTP server takes `url`, and optionally `headers`; `type` (`stdio` or
   `http`) is optional. SSE servers aren't supported.
 - `startupTimeoutSec`, `toolTimeoutSec`, `enabledTools` and `disabledTools`
@@ -385,9 +407,13 @@ Tool results get the same treatment: what an MCP tool returns, error text
 included, reaches the model between external-content markers with a note
 that it is data, not a message from you (see [Tools](tools.md#external-content)).
 
-If you connect to MCP servers you don't fully trust, prefer the `stdio`
-transport (which still flows through the OS sandbox for tool calls) and
-read their tools' descriptions in `/mcp` before granting `Auto` mode.
+**Koda's sandbox doesn't cover MCP servers.** A stdio server is a program Koda
+starts on your machine as each session opens. It runs with your access, not in
+the sandbox. API keys you exported aren't in its
+[environment](#a-servers-environment) unless you name them, but it can read
+your files, those that hold keys included. What Koda asks about is a tool
+call, not what the server does by itself. Add only servers you would install
+and run yourself.
 
 ## Troubleshooting
 
@@ -395,5 +421,6 @@ read their tools' descriptions in `/mcp` before granting `Auto` mode.
 |---------|-----|
 | Server shows **failed** on `/mcp` | Check the command/URL (`koda mcp get <name>`), then `/mcp reconnect` |
 | Tools not appearing after `koda mcp add` | An open session takes it on `/mcp reconnect`; a server slower than `startup_timeout_sec` fails — `/mcp reconnect` retries it |
+| A stdio server misses a token or setting from your shell | Name the variable in its [`env_vars`](#a-servers-environment) |
 | `__` in server name rejected | Use `-` instead: `my-server` not `my__server` |
 | HTTP server SSRF error | Private/loopback URLs are blocked — use a public or VPN-accessible URL |
