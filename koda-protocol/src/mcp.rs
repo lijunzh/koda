@@ -118,6 +118,13 @@ impl McpServerEnvVar {
     }
 }
 
+/// What to show of an entry that should be a variable's name, in `env_vars`
+/// or `bearer_token_env_var`. Someone may have written `TOKEN=value` there:
+/// the value isn't shown.
+pub fn variable_name(entry: &str) -> &str {
+    entry.split_once('=').map_or(entry, |(name, _)| name)
+}
+
 impl From<&str> for McpServerEnvVar {
     fn from(name: &str) -> Self {
         Self::Name(name.to_string())

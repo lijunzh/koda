@@ -16,7 +16,7 @@ use koda_client::protocol::config::{
     ConfigBatchWriteParams, ConfigEdit, ConfigReadParams, MergeStrategy,
 };
 use koda_client::protocol::initialize::ClientInfo;
-use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar};
+use koda_client::protocol::mcp::{McpServerConfigValue, McpServerEnvVar, variable_name};
 use koda_client::protocol::methods;
 use koda_client::{InProcessClient, StartArgs};
 use serde_json::Value;
@@ -321,10 +321,7 @@ fn env_display(env: &BTreeMap<String, String>, env_vars: &[McpServerEnvVar]) -> 
     } else {
         env.keys()
             .map(String::as_str)
-            .chain(env_vars.iter().map(|var| {
-                let entry = var.name();
-                entry.split_once('=').map_or(entry, |(name, _)| name)
-            }))
+            .chain(env_vars.iter().map(|var| variable_name(var.name())))
             .map(|key| format!("{key}=*****"))
             .collect::<Vec<_>>()
             .join(", ")
@@ -366,8 +363,9 @@ async fn list(client: &InProcessClient, args: ListArgs) -> Result<()> {
                 url.clone(),
                 value
                     .bearer_token_env_var
-                    .clone()
-                    .unwrap_or_else(|| "-".to_string()),
+                    .as_deref()
+                    .map_or("-", variable_name)
+                    .to_string(),
                 auth.get(name).cloned().unwrap_or_else(|| "-".to_string()),
             ]),
             (None, None) => {}
@@ -464,7 +462,7 @@ async fn get(client: &InProcessClient, args: GetArgs) -> Result<()> {
         println!("  url: {url}");
         println!(
             "  bearer_token_env_var: {}",
-            dash(value.bearer_token_env_var.as_deref())
+            dash(value.bearer_token_env_var.as_deref().map(variable_name))
         );
         println!("  http_headers: {}", env_display(&value.http_headers, &[]));
         if let Some(scopes) = &value.scopes {
