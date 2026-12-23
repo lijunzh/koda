@@ -43,6 +43,18 @@ done
     }
 }
 
+/// [`stdio_server`] with no tools.
+fn server_without_tools() -> McpServerConfig {
+    let mut config = stdio_server();
+    let McpTransport::Stdio { args, .. } = &mut config.transport else {
+        unreachable!("it runs over stdio");
+    };
+    let tool = r#"{"name":"lookup","description":"Look something up.","inputSchema":{"type":"object","properties":{}}}"#;
+    assert!(args[1].contains(tool));
+    args[1] = args[1].replace(tool, "");
+    config
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_is_offered_the_sessions_mcp_tools() {
@@ -185,4 +197,95 @@ async fn a_claude_model_that_searches_finds_the_mcp_tools_on_demand() {
             .instructions
             .contains("## docs\nLook things up politely.\n")
     );
+}
+
+/// The prompt tells an agent about the servers whose tools its lists leave
+/// it, and no others: their instructions, and for a model that searches,
+/// which servers' tools it can search for. Codex's instructions are part of
+/// the server's tools, so they go with them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_an_agent_has_no_tool_of_isnt_in_its_prompt() {
+    let mut env = Env::builder().build().await;
+    let mut manager = McpManager::new();
+    // `notes` has instructions and no tools, only resources to read.
+    for (name, server) in [
+        ("docs", stdio_server()),
+        ("mail", stdio_server()),
+        ("notes", server_without_tools()),
+    ] {
+        manager
+            .add_server(name.into(), server)
+            .await
+            .expect("the server connects");
+    }
+    let mcp = Arc::new(RwLock::new(manager));
+    type Names = &'static [&'static str];
+    const NO_MCP: Names = &[
+        "mcp__*",
+        "ListMcpResources",
+        "ListMcpResourceTemplates",
+        "ReadMcpResource",
+    ];
+    const DOCS_ONLY: Names = &[
+        "mcp__mail",
+        "ListMcpResources",
+        "ListMcpResourceTemplates",
+        "ReadMcpResource",
+    ];
+    // The lists, the servers told of, and whether the resource tools are.
+    let cases: [(Names, Names, Names, bool); 8] = [
+        (&[], &[], &["docs", "mail"], true),
+        (&[], &["mail__lookup"], &["docs"], true),
+        (&[], &["mcp__*"], &[], true),
+        (&[], NO_MCP, &[], false),
+        (&[], DOCS_ONLY, &["docs"], false),
+        (&["Read"], &[], &[], false),
+        (&["Read", "docs__*"], &[], &["docs"], false),
+        (&["docs__lookup", "ReadMcpResource"], &[], &["docs"], true),
+    ];
+    for (provider, model, searches) in [
+        (
+            koda_core::config::ProviderType::Anthropic,
+            "claude-sonnet-5-5",
+            true,
+        ),
+        (koda_core::config::ProviderType::LMStudio, "qwen", false),
+    ] {
+        env.config.provider_type = provider;
+        env.config.model = model.into();
+        for (allowed, denied, servers, resources) in cases {
+            let case = format!("{model}, allowed {allowed:?}, denied {denied:?}");
+            let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect();
+            env.config.allowed_tools = names(allowed);
+            let denied: Vec<String> = names(denied);
+            let request =
+                koda_core::tools::catalog::mcp_request(Some(&mcp), &env.config, &denied).await;
+
+            let note = &request.deferred_note;
+            for server in ["docs", "mail"] {
+                let told = servers.contains(&server);
+                let heading = format!("## {server}\n");
+                assert_eq!(request.instructions.contains(&heading), told, "{case}");
+                assert_eq!(note.contains(server), told && searches, "{case}: {note}");
+            }
+            let of_notes = request.instructions.contains("## notes\n");
+            assert_eq!(of_notes, resources, "{case}");
+            assert!(!note.contains("notes"), "{case}: {note}");
+            assert_eq!(
+                request.instructions.is_empty(),
+                servers.is_empty() && !resources,
+                "{case}"
+            );
+            let of_resources = note.contains("list and read MCP resources");
+            assert_eq!(of_resources, resources && searches, "{case}: {note}");
+            assert_eq!(note.is_empty(), request.deferred_tools.is_empty(), "{case}");
+            for name in &request.deferred_tools {
+                assert!(
+                    request.tool_defs.iter().any(|d| &d.name == name),
+                    "{case}: {name} is to be searched for and not offered"
+                );
+            }
+        }
+    }
 }

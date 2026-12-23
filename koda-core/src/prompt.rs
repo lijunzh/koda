@@ -383,16 +383,21 @@ fn cap_memory(memory: &str) -> String {
 ///
 /// The tools that list and read MCP resources are found the same way, so
 /// the note is there whenever a server is configured: with `servers` empty
-/// (none connected yet) it names only those.
-pub fn render_deferred_tools_section(servers: &[String]) -> String {
+/// (none connected yet) it names only those. `resources` is false for an
+/// agent whose tool lists leave those tools out.
+pub fn render_deferred_tools_section(servers: &[String], resources: bool) -> String {
     let search = crate::providers::anthropic::TOOL_SEARCH_NAME;
     let whose = if servers.is_empty() {
         "The tools that list and read MCP resources aren't listed up front".to_string()
     } else {
         format!(
-            "The tools of these MCP servers aren't listed up front: {}. Neither are the tools \
-             that list and read MCP resources",
-            servers.join(", ")
+            "The tools of these MCP servers aren't listed up front: {}{}",
+            servers.join(", "),
+            if resources {
+                ". Neither are the tools that list and read MCP resources"
+            } else {
+                ""
+            }
         )
     };
     format!(
@@ -500,13 +505,13 @@ mod tests {
 
     #[test]
     fn the_deferred_section_names_the_search_exactly() {
-        let section = render_deferred_tools_section(&["mail".into()]);
+        let section = render_deferred_tools_section(&["mail".into()], true);
         assert!(section.contains("mail."));
         assert!(section.contains("`tool_search_tool_bm25`"));
         assert!(section.contains("exactly that name"));
         assert!(section.contains("list and read MCP resources"), "{section}");
         // With no server connected yet, the resource tools alone are named.
-        let alone = render_deferred_tools_section(&[]);
+        let alone = render_deferred_tools_section(&[], true);
         assert!(alone.contains("list and read MCP resources"), "{alone}");
         assert!(!alone.contains("these MCP servers"), "{alone}");
         assert!(alone.contains("`tool_search_tool_bm25`"));

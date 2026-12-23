@@ -5,6 +5,7 @@
 
 use koda_core::engine::EngineEvent;
 use koda_core::providers::ToolCall;
+use koda_state::db::SessionStore;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::openai;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
@@ -47,6 +48,29 @@ fn result_of<'a>(events: &'a [EngineEvent], name: &str) -> &'a str {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no result for {name}: {events:?}"))
+}
+
+/// What the main agent was told each time a background agent ended, once none
+/// runs: at a turn's next step, or at the one taken here.
+async fn background_reports(env: &Env) -> String {
+    let agents = env.tools.bg_registry.agents();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while agents.running() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the agent never ended"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let provider = MockProvider::new(vec![MockResponse::Text("Noted.".into())]);
+    env.run_inference(&provider).await;
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    history
+        .into_iter()
+        .filter_map(|message| message.content)
+        .filter(|content| content.contains("<agent_notification"))
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn refusal(name: &str) -> String {
@@ -197,6 +221,175 @@ async fn a_sub_agents_lists_hold() {
     }
 }
 
+/// A sub-agent whose `allowed_tools` names nothing it can have isn't started,
+/// waited for or in the background, and the main agent is told which entries
+/// were wrong, as in Claude Code ("would be spawned with zero tools"). Its
+/// own deny list may leave it none, also as there: that is what the file says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_whose_list_names_no_tool_isnt_started() {
+    let _lock = ENV_MUTEX.lock().await;
+    // With what the answer says of the entries; `None` where the agent runs.
+    let cases: [(Value, Option<&str>); 3] = [
+        (
+            json!({ "allowed_tools": ["Grpe", "github__*", "SpawnAgent", "AskUser"] }),
+            Some(
+                "resolved to nothing: unrecognized [Grpe]; not available to sub-agents \
+                 [SpawnAgent, AskUser]; matched no tools in this session [github__*]. Fix",
+            ),
+        ),
+        (json!({ "allowed_tools": ["Grpe", "Read"] }), None),
+        (
+            json!({ "allowed_tools": ["Read"], "disallowed_tools": ["Read"] }),
+            None,
+        ),
+    ];
+    for in_background in [false, true] {
+        for (lists, refused) in &cases {
+            let case = format!("{lists}, in the background: {in_background}");
+            let mut env = Env::new().await;
+            let server = FakeLlmServer::spawn().await;
+            env.config.base_url = server.url();
+            let mut agent = json!({
+                "name": "reader",
+                "system_prompt": "You read.",
+                "trust": "auto",
+                "model": "stub"
+            });
+            let fields = agent.as_object_mut().unwrap();
+            fields.extend(lists.as_object().unwrap().clone());
+            let agents = env.root.join(".koda/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(agents.join("reader.json"), agent.to_string()).unwrap();
+            server
+                .mount_script_json(&json!([{ "text": "I had a look." }]).to_string())
+                .await;
+            env.insert_user_message("have the reader look").await;
+            let provider = MockProvider::new(vec![
+                MockResponse::tool_call(
+                    "InvokeAgent",
+                    json!({
+                        "agent_name": "reader",
+                        "prompt": "look",
+                        "run_in_background": in_background
+                    }),
+                ),
+                MockResponse::Text("Done.".into()),
+            ]);
+
+            let events = env.run_inference(&provider).await;
+
+            let told = if in_background {
+                background_reports(&env).await
+            } else {
+                result_of(&events, "InvokeAgent").to_string()
+            };
+            let asked = !openai::chat_requests(&server).await.is_empty();
+            assert_eq!(asked, refused.is_none(), "{case}: {told}");
+            match refused {
+                Some(why) => {
+                    assert!(
+                        told.contains("Agent 'reader' wasn't started"),
+                        "{case}: {told}"
+                    );
+                    assert!(told.contains(why), "{case}: {told}");
+                }
+                None => assert!(told.contains("I had a look."), "{case}: {told}"),
+            }
+        }
+    }
+}
+
+/// A fork takes its parent's lists and conversation, and has work to do with
+/// them when the tools it can't have are all they name. Claude Code's forks
+/// skip its filters.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_starts_whatever_the_lists_leave_it() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
+    env.config.allowed_tools = names(&["InvokeAgent", "AskUser"]);
+    server
+        .mount_script_json(&json!([{ "text": "I know this much." }]).to_string())
+        .await;
+    env.insert_user_message("ask yourself").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            json!({ "agent_name": "fork", "prompt": "what do we know?" }),
+        ),
+        MockResponse::Text("Done.".into()),
+    ]);
+
+    let events = env.run_inference(&provider).await;
+
+    let told = result_of(&events, "InvokeAgent");
+    assert!(told.contains("I know this much."), "{told}");
+}
+
+/// A finished agent sent a message goes on with its conversation when the MCP
+/// server it had its tools from is gone: Claude Code refuses only to start
+/// one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_goes_on_after_its_mcp_server_went_away() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
+    let agents = env.root.join(".koda/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let agent = json!({
+        "name": "looker",
+        "system_prompt": "You look things up.",
+        "trust": "auto",
+        "model": "stub",
+        "allowed_tools": ["docs__*"]
+    });
+    std::fs::write(agents.join("looker.json"), agent.to_string()).unwrap();
+    server
+        .mount_script_json(
+            &json!([{ "text": "Found it." }, { "text": "It was blue." }]).to_string(),
+        )
+        .await;
+    let mut manager = koda_core::mcp::McpManager::new();
+    manager
+        .add_server("docs".into(), lookup_server())
+        .await
+        .expect("the server connects");
+    let mcp = std::sync::Arc::new(tokio::sync::RwLock::new(manager));
+    env.tools.set_mcp_manager(mcp.clone());
+    env.insert_user_message("look it up").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "InvokeAgent",
+            json!({ "agent_name": "looker", "prompt": "look", "run_in_background": true }),
+        ),
+        MockResponse::Text("Done.".into()),
+    ]);
+    let events = env.run_inference(&provider).await;
+    let id = result_of(&events, "InvokeAgent")
+        .split_whitespace()
+        .find(|word| koda_core::tools::bg_agents::BgAgents::is_agent_id(word))
+        .expect("the agent's id")
+        .to_string();
+    let reports = background_reports(&env).await;
+    assert!(reports.contains("Found it."), "{reports}");
+
+    mcp.write().await.remove_server("docs").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::tool_call(
+            "SendMessage",
+            json!({ "to": id, "message": "what was it?" }),
+        ),
+        MockResponse::Text("Done.".into()),
+    ]);
+    env.run_inference(&provider).await;
+
+    let reports = background_reports(&env).await;
+    assert!(reports.contains("It was blue."), "{reports}");
+}
+
 /// A skill the agent couldn't activate restricts nothing: the call was
 /// refused, so the agent keeps the tools it has. `code-review`, built in,
 /// doesn't list `TodoWrite`.
@@ -278,7 +471,9 @@ async fn a_skill_gives_no_bash_to_an_agent_without_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_mcp_tool_runs_only_if_the_lists_have_it() {
     const TOOL: &str = "docs__lookup";
-    let cases: [(&[&str], &[&str], bool); 7] = [
+    let cases: [(&[&str], &[&str], bool); 9] = [
+        (&["Read", "mcp__docs"], &[], true),
+        (&[], &["mcp__*"], false),
         (&[], &[], true),
         (&[TOOL], &[], true),
         (&[], &["Write"], true),
