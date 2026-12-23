@@ -1782,6 +1782,10 @@ print(\"connected\")'";
         use crate::trust::TrustMode;
         let main = tempfile::tempdir().unwrap();
         let worktree = tempfile::tempdir().unwrap();
+        // A worktree comes from a repository, whose `.git` bwrap binds.
+        for folder in [&main, &worktree] {
+            std::fs::create_dir(folder.path().join(".git")).unwrap();
+        }
         let parent = policy_for_agent(TrustMode::Auto, main.path());
         for (mode, writes) in [(TrustMode::Plan, false), (TrustMode::Auto, true)] {
             let policy = compose_child_policy(&parent, mode, worktree.path());
@@ -1793,6 +1797,9 @@ print(\"connected\")'";
                 .await
                 .unwrap();
             assert_eq!(file.exists(), writes, "{mode:?}: {out:?}");
+            // Refused to `touch`, not a sandbox that didn't start.
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(error.contains("touch:"), !writes, "{mode:?}: {out:?}");
         }
     }
 
