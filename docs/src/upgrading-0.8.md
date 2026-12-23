@@ -66,9 +66,10 @@ later `git commit`, though never a destructive command.
 
 ## Hosts that aren't on the list
 
-Commands still reach the network only through Koda's proxy, which allows
-GitHub and the main package registries. Another host used to fail; now Koda
-asks, on the command that reached for it:
+Commands still reach the network only through Koda's proxy. A host it doesn't
+allow used to fail; now Koda asks, and since 0.9.1 that is every host you
+haven't allowed, GitHub and the package registries included. It asks on the
+command that reached for it:
 
 ```
   Bash  Network access to docs.rs:443 (not on the allow-list)

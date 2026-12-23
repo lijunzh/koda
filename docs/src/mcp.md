@@ -385,9 +385,11 @@ Tool results get the same treatment: what an MCP tool returns, error text
 included, reaches the model between external-content markers with a note
 that it is data, not a message from you (see [Tools](tools.md#external-content)).
 
-If you connect to MCP servers you don't fully trust, prefer the `stdio`
-transport (which still flows through the OS sandbox for tool calls) and
-read their tools' descriptions in `/mcp` before granting `Auto` mode.
+**Koda's sandbox doesn't cover MCP servers.** A stdio server is a program Koda
+starts on your machine as each session opens. It runs with your access, not in
+the sandbox, and gets the environment Koda has, API keys you exported included.
+What Koda asks about is a tool call, not what the server does by itself. Add
+only servers you would install and run yourself.
 
 ## Troubleshooting
 
