@@ -403,7 +403,7 @@ impl KodaConfig {
             })?,
             None => {
                 let url = agent.base_url.as_deref();
-                ProviderType::from_url_or_name(url.unwrap_or("http://localhost:1234/v1"), None)
+                ProviderType::from_url(url.unwrap_or("http://localhost:1234/v1"))
             }
         };
 
@@ -710,51 +710,11 @@ impl KodaConfig {
         disallowed
     }
 
-    /// Apply CLI/env overrides on top of the loaded config.
-    ///
-    /// `--base-url` alone re-detects the provider from the URL. `--provider`
-    /// alone also moves `base_url` to that provider's default endpoint, unless
-    /// the loaded URL already belongs to that provider, so a custom endpoint
-    /// for the same provider is kept. Both together are taken as given.
-    pub fn with_overrides(
-        mut self,
-        base_url: Option<String>,
-        model: Option<String>,
-        provider: Option<String>,
-    ) -> Self {
-        match (base_url, provider) {
-            (Some(url), Some(p)) => {
-                self.base_url = url;
-                self.provider_type = ProviderType::from_url_or_name(&self.base_url, Some(&p));
-            }
-            (Some(url), None) => {
-                self.base_url = url;
-                self.provider_type = ProviderType::from_url_or_name(&self.base_url, None);
-            }
-            (None, Some(p)) => {
-                let provider_type = ProviderType::from_url_or_name("", Some(&p));
-                if ProviderType::from_url_or_name(&self.base_url, None) != provider_type {
-                    self.base_url = provider_type.default_base_url().to_string();
-                }
-                self.provider_type = provider_type;
-            }
-            (None, None) => {}
-        }
-        if let Some(m) = model {
-            self.model = m.clone();
-            self.model_settings.model = m.clone();
-            // Recalculate context window and tier for the new model
-            self.recalculate_model_derived();
-        }
-        self
-    }
-
     /// Pin the context window, as `model_context_window` (and
     /// `--max-context-tokens`) does.
     ///
-    /// `None` leaves whatever the agent config set. Call after
-    /// [`Self::with_overrides`]; the pin also survives later model switches
-    /// and keeps the provider probe from replacing it.
+    /// `None` leaves whatever the agent config set. The pin survives later
+    /// model switches and keeps the provider probe from replacing it.
     pub fn with_context_override(mut self, tokens: Option<usize>) -> Self {
         if let Some(ctx) = tokens {
             self.context_override = Some(ctx);
@@ -1129,7 +1089,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_anthropic() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.anthropic.com/v1", None),
+            ProviderType::from_url("https://api.anthropic.com/v1"),
             ProviderType::Anthropic
         );
     }
@@ -1137,44 +1097,16 @@ mod tests {
     #[test]
     fn test_provider_from_url_localhost_defaults_to_lmstudio() {
         assert_eq!(
-            ProviderType::from_url_or_name("http://localhost:1234/v1", None),
+            ProviderType::from_url("http://localhost:1234/v1"),
             ProviderType::LMStudio
-        );
-    }
-
-    #[test]
-    fn test_provider_from_explicit_name_overrides_url() {
-        assert_eq!(
-            ProviderType::from_url_or_name("https://my-proxy.corp.com/v1", Some("anthropic")),
-            ProviderType::Anthropic
         );
     }
 
     #[test]
     fn test_unknown_url_defaults_to_openai() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://random.example.com/v1", None),
+            ProviderType::from_url("https://random.example.com/v1"),
             ProviderType::OpenAI
-        );
-    }
-
-    #[test]
-    fn test_provider_name_aliases() {
-        assert_eq!(
-            ProviderType::from_url_or_name("", Some("claude")),
-            ProviderType::Anthropic
-        );
-        assert_eq!(
-            ProviderType::from_url_or_name("", Some("google")),
-            ProviderType::Gemini
-        );
-        assert_eq!(
-            ProviderType::from_url_or_name("", Some("xai")),
-            ProviderType::Grok
-        );
-        assert_eq!(
-            ProviderType::from_url_or_name("", Some("lm-studio")),
-            ProviderType::LMStudio
         );
     }
 
@@ -1496,8 +1428,8 @@ mod tests {
     }
 
     /// A name that is no provider's, a misspelled one say, stops the agent, as
-    /// a session and as a sub-agent; it ran on OpenAI. Another name for a
-    /// provider works, as with `--provider`.
+    /// a session and as a sub-agent; it ran on OpenAI. The other names Koda
+    /// knows for a provider work.
     #[test]
     fn an_agent_file_with_an_unknown_provider_is_refused() {
         let tmp = TempDir::new().unwrap();
@@ -1837,84 +1769,6 @@ mod tests {
         );
     }
 
-    // ── Override logic ────────────────────────────────────────
-
-    #[test]
-    fn test_with_overrides_model() {
-        let config = KodaConfig::default_for_testing(ProviderType::OpenAI).with_overrides(
-            None,
-            Some("gpt-4-turbo".into()),
-            None,
-        );
-        assert_eq!(config.model, "gpt-4-turbo");
-    }
-
-    #[test]
-    fn test_with_overrides_base_url_re_detects_provider() {
-        let config = KodaConfig::default_for_testing(ProviderType::OpenAI).with_overrides(
-            Some("https://api.anthropic.com".into()),
-            None,
-            None,
-        );
-        assert_eq!(config.provider_type, ProviderType::Anthropic);
-    }
-
-    #[test]
-    fn test_with_overrides_explicit_provider_wins() {
-        let config = KodaConfig::default_for_testing(ProviderType::OpenAI).with_overrides(
-            Some("https://my-proxy.com".into()),
-            None,
-            Some("anthropic".into()),
-        );
-        assert_eq!(config.provider_type, ProviderType::Anthropic);
-        assert_eq!(config.base_url, "https://my-proxy.com");
-    }
-
-    /// `--provider` alone must move `base_url` to that provider's default.
-    /// `default_for_testing(LMStudio)` is what `load` yields on a fresh config
-    /// directory. Before the fix `--provider anthropic` kept the LM Studio URL,
-    /// so every Anthropic request went to `localhost:1234` and failed.
-    #[test]
-    fn test_with_overrides_provider_alone_uses_provider_default_url() {
-        let config = KodaConfig::default_for_testing(ProviderType::LMStudio);
-        assert_eq!(config.base_url, "http://localhost:1234/v1");
-
-        let config = config.with_overrides(None, None, Some("anthropic".into()));
-        assert_eq!(config.provider_type, ProviderType::Anthropic);
-        assert_eq!(config.base_url, "https://api.anthropic.com");
-    }
-
-    /// A loaded URL that belongs to a different cloud provider is replaced too.
-    #[test]
-    fn test_with_overrides_provider_alone_replaces_other_providers_url() {
-        let config = KodaConfig::default_for_testing(ProviderType::OpenAI).with_overrides(
-            None,
-            None,
-            Some("gemini".into()),
-        );
-        assert_eq!(config.provider_type, ProviderType::Gemini);
-        assert_eq!(config.base_url, "https://generativelanguage.googleapis.com");
-    }
-
-    /// A custom endpoint for the *same* provider survives `--provider`.
-    #[test]
-    fn test_with_overrides_provider_alone_keeps_custom_url_for_same_provider() {
-        let mut config = KodaConfig::default_for_testing(ProviderType::Ollama);
-        config.base_url = "http://127.0.0.1:11434/v1".to_string();
-
-        let config = config.with_overrides(None, None, Some("ollama".into()));
-        assert_eq!(config.provider_type, ProviderType::Ollama);
-        assert_eq!(config.base_url, "http://127.0.0.1:11434/v1");
-    }
-
-    #[test]
-    fn test_with_overrides_no_changes() {
-        let config =
-            KodaConfig::default_for_testing(ProviderType::Gemini).with_overrides(None, None, None);
-        assert_eq!(config.provider_type, ProviderType::Gemini);
-        assert_eq!(config.model, "gemini-flash-latest");
-    }
-
     // ── recalculate_model_derived ──────────────────────────────
 
     #[test]
@@ -1941,18 +1795,6 @@ mod tests {
         config.model_settings.model = config.model.clone();
         config.recalculate_model_derived();
         assert_eq!(config.max_iterations, 7);
-        let config = config.with_overrides(None, Some("flint".into()), None);
-        assert_eq!(config.max_iterations, 7);
-    }
-
-    #[test]
-    fn test_with_overrides_model_recalculates() {
-        let config = KodaConfig::default_for_testing(ProviderType::LMStudio);
-        assert_eq!(config.max_context_tokens, 4_096);
-
-        let config = config.with_overrides(None, Some("gpt-4o".into()), Some("openai".into()));
-        assert_eq!(config.model, "gpt-4o");
-        assert_eq!(config.max_context_tokens, 128_000);
     }
 
     // ── context window override ────────────────────────────────
@@ -2022,8 +1864,6 @@ mod tests {
         config.model = "gpt-4o".to_string();
         config.model_settings.model = config.model.clone();
         config.recalculate_model_derived();
-        assert_eq!(config.max_context_tokens, 65_536);
-        let config = config.with_overrides(None, Some("flint".into()), None);
         assert_eq!(config.max_context_tokens, 65_536);
     }
 
@@ -2166,7 +2006,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_ollama() {
         assert_eq!(
-            ProviderType::from_url_or_name("http://localhost:11434/api", None),
+            ProviderType::from_url("http://localhost:11434/api"),
             ProviderType::Ollama
         );
     }
@@ -2174,7 +2014,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_vllm() {
         assert_eq!(
-            ProviderType::from_url_or_name("http://localhost:8000/v1", None),
+            ProviderType::from_url("http://localhost:8000/v1"),
             ProviderType::Vllm
         );
     }
@@ -2209,15 +2049,11 @@ mod tests {
     #[test]
     fn test_provider_from_url_llama_cpp() {
         for url in ["http://localhost:8080/v1", "http://127.0.0.1:8080/v1"] {
-            assert_eq!(
-                ProviderType::from_url_or_name(url, None),
-                ProviderType::LlamaCpp,
-                "{url}"
-            );
+            assert_eq!(ProviderType::from_url(url), ProviderType::LlamaCpp, "{url}");
         }
         // Other localhost ports keep the LM Studio default.
         assert_eq!(
-            ProviderType::from_url_or_name("http://127.0.0.1:8085/v1", None),
+            ProviderType::from_url("http://127.0.0.1:8085/v1"),
             ProviderType::LMStudio
         );
     }
@@ -2225,10 +2061,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_gemini() {
         assert_eq!(
-            ProviderType::from_url_or_name(
-                "https://generativelanguage.googleapis.com/v1beta",
-                None
-            ),
+            ProviderType::from_url("https://generativelanguage.googleapis.com/v1beta"),
             ProviderType::Gemini
         );
     }
@@ -2236,7 +2069,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_groq() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.groq.com/openai/v1", None),
+            ProviderType::from_url("https://api.groq.com/openai/v1"),
             ProviderType::Groq
         );
     }
@@ -2244,7 +2077,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_grok() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.x.ai/v1", None),
+            ProviderType::from_url("https://api.x.ai/v1"),
             ProviderType::Grok
         );
     }
@@ -2252,7 +2085,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_deepseek() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.deepseek.com/v1", None),
+            ProviderType::from_url("https://api.deepseek.com/v1"),
             ProviderType::DeepSeek
         );
     }
@@ -2260,7 +2093,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_mistral() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.mistral.ai/v1", None),
+            ProviderType::from_url("https://api.mistral.ai/v1"),
             ProviderType::Mistral
         );
     }
@@ -2268,7 +2101,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_openrouter() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://openrouter.ai/api/v1", None),
+            ProviderType::from_url("https://openrouter.ai/api/v1"),
             ProviderType::OpenRouter
         );
     }
@@ -2276,7 +2109,7 @@ mod tests {
     #[test]
     fn test_provider_from_url_together() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.together.xyz/v1", None),
+            ProviderType::from_url("https://api.together.xyz/v1"),
             ProviderType::Together
         );
     }
@@ -2284,16 +2117,20 @@ mod tests {
     #[test]
     fn test_provider_from_url_fireworks() {
         assert_eq!(
-            ProviderType::from_url_or_name("https://api.fireworks.ai/inference/v1", None),
+            ProviderType::from_url("https://api.fireworks.ai/inference/v1"),
             ProviderType::Fireworks
         );
     }
 
-    // ── Name alias coverage (remaining aliases) ─────────────────────────
+    // ── Provider names ──────────────────────────────────────────────────
 
     #[test]
-    fn test_provider_name_aliases_extended() {
+    fn test_provider_name_aliases() {
         let cases = [
+            ("claude", ProviderType::Anthropic),
+            ("google", ProviderType::Gemini),
+            ("xai", ProviderType::Grok),
+            ("lm-studio", ProviderType::LMStudio),
             ("ollama", ProviderType::Ollama),
             ("deepseek", ProviderType::DeepSeek),
             ("mistral", ProviderType::Mistral),
@@ -2309,11 +2146,7 @@ mod tests {
             ("groq", ProviderType::Groq),
         ];
         for (name, expected) in cases {
-            assert_eq!(
-                ProviderType::from_url_or_name("", Some(name)),
-                expected,
-                "alias '{name}' failed"
-            );
+            assert_eq!(ProviderType::from_name(name), Some(expected), "{name}");
         }
     }
 
@@ -2405,136 +2238,6 @@ mod tests {
         .unwrap();
         let raw = KodaConfig::load_agent_json(tmp.path(), "myscout").unwrap();
         assert_eq!(raw.model.as_deref(), Some("claude-haiku-5-5"));
-    }
-
-    // ── sub-agent model inheritance ───────────────────────────────────────
-
-    /// Simulate the dispatch logic: a parent on Gemini with a specific model
-    /// should be fully inherited by a sub-agent that sets neither provider nor model.
-    #[test]
-    fn test_sub_agent_inherits_parent_provider_and_model() {
-        let tmp = tempfile::TempDir::new().unwrap();
-
-        // Parent is on Gemini with a specific model
-        let parent = KodaConfig::default_for_testing(ProviderType::Gemini).with_overrides(
-            None,
-            Some("gemini-2.0-flash".to_string()),
-            None,
-        );
-
-        // Load explore and apply the inheritance logic from sub_agent_dispatch
-        let raw = KodaConfig::load_agent_json(tmp.path(), "explore").unwrap();
-        let mut cfg = KodaConfig::load(tmp.path(), "explore").unwrap();
-
-        // Mirrors sub_agent_dispatch: inherit everything when agent sets no provider
-        let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
-        if !agent_has_own_provider {
-            let model_override = raw.model.is_none().then(|| parent.model.clone());
-            cfg = cfg.with_overrides(
-                Some(parent.base_url.clone()),
-                model_override,
-                Some(parent.provider_type.to_string()),
-            );
-        }
-
-        assert_eq!(
-            cfg.provider_type,
-            ProviderType::Gemini,
-            "provider must be inherited"
-        );
-        assert_eq!(
-            cfg.model, "gemini-2.0-flash",
-            "model must be inherited from parent"
-        );
-    }
-
-    /// A sub-agent with its own provider must keep its routing even when the
-    /// parent uses a different provider — the JSON opt-in wins. Only the
-    /// user's own agent files can name one.
-    #[test]
-    fn test_sub_agent_own_provider_is_not_overridden() {
-        // Nextest runs each test in its own process, so moving the config
-        // directory here reaches no other test.
-        let tmp = tempfile::TempDir::new().unwrap();
-        let xdg = tmp.path().join("xdg");
-        crate::runtime_env::set("XDG_CONFIG_HOME", xdg.display().to_string());
-        let agents_dir = xdg.join("koda/agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        // Agent explicitly sets its own provider (e.g. a mock / local specialist)
-        std::fs::write(
-            agents_dir.join("local-scout.json"),
-            r#"{"name":"local-scout","system_prompt":"s","provider":"lmstudio","base_url":"http://localhost:1234/v1"}"#,
-        )
-        .unwrap();
-
-        let parent = KodaConfig::default_for_testing(ProviderType::Gemini).with_overrides(
-            None,
-            Some("gemini-2.0-flash".to_string()),
-            None,
-        );
-
-        let raw = KodaConfig::load_agent_json(tmp.path(), "local-scout").unwrap();
-        let mut cfg = KodaConfig::load(tmp.path(), "local-scout").unwrap();
-
-        let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
-        if !agent_has_own_provider {
-            let model_override = raw.model.is_none().then(|| parent.model.clone());
-            cfg = cfg.with_overrides(
-                Some(parent.base_url.clone()),
-                model_override,
-                Some(parent.provider_type.to_string()),
-            );
-        }
-
-        // Agent's own provider must be preserved
-        assert_eq!(cfg.provider_type, ProviderType::LMStudio);
-        assert_ne!(
-            cfg.provider_type,
-            ProviderType::Gemini,
-            "parent provider must not bleed into agent with explicit provider"
-        );
-        crate::runtime_env::remove("XDG_CONFIG_HOME");
-    }
-
-    /// A sub-agent that explicitly sets its own model must keep it even when
-    /// the parent has a different model — the JSON preference wins.
-    #[test]
-    fn test_sub_agent_explicit_model_is_not_overridden() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let agents_dir = tmp.path().join(".koda/agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        // Agent sets model preference but no explicit provider
-        std::fs::write(
-            agents_dir.join("specialist.json"),
-            r#"{"name":"specialist","system_prompt":"s","model":"gemini-2.5-flash"}"#,
-        )
-        .unwrap();
-
-        let parent = KodaConfig::default_for_testing(ProviderType::Gemini).with_overrides(
-            None,
-            Some("gemini-2.0-flash-lite".to_string()),
-            None,
-        );
-
-        let raw = KodaConfig::load_agent_json(tmp.path(), "specialist").unwrap();
-        let mut cfg = KodaConfig::load(tmp.path(), "specialist").unwrap();
-
-        let agent_has_own_provider = raw.provider.is_some() || raw.base_url.is_some();
-        if !agent_has_own_provider {
-            let model_override = raw.model.is_none().then(|| parent.model.clone());
-            cfg = cfg.with_overrides(
-                Some(parent.base_url.clone()),
-                model_override,
-                Some(parent.provider_type.to_string()),
-            );
-        }
-
-        // Provider inherited, but agent's own model is kept
-        assert_eq!(cfg.provider_type, ProviderType::Gemini);
-        assert_eq!(
-            cfg.model, "gemini-2.5-flash",
-            "agent's explicit model must not be overridden by parent"
-        );
     }
 
     // ── #1246: agent JSON `trust` field ─────────────────────────────────────────
