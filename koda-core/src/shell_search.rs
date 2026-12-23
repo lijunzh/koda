@@ -22,7 +22,9 @@
 //!
 //! It's on only where the programs are: in the `koda` binary, which records
 //! itself at start ([`koda_search::exe`]). `shell_search = false` in the
-//! config file brings the tools back, as Claude Code's launch option does.
+//! config file brings the tools back, as Claude Code's launch option does,
+//! and an agent whose tool list names them without `Bash` has them
+//! ([`names_tools_without_bash`](crate::shell_search::names_tools_without_bash)).
 
 use std::path::Path;
 
@@ -32,6 +34,25 @@ pub const REPLACED_TOOLS: [&str; 3] = ["Grep", "Glob", "List"];
 /// Whether `name` is one of [`REPLACED_TOOLS`].
 pub fn replaces(name: &str) -> bool {
     REPLACED_TOOLS.contains(&name)
+}
+
+/// Whether an agent's `allowed_tools` names one of [`REPLACED_TOOLS`] and not
+/// `Bash`: it has no shell to search with, so the tools it names stay, as
+/// Claude Code (2.1.346) gives an agent the `Grep` and `Glob` its `tools`
+/// name unless they name `Bash` too.
+pub fn names_tools_without_bash(allowed: &[String]) -> bool {
+    allowed.iter().any(|name| replaces(name)) && !allowed.iter().any(|name| name == "Bash")
+}
+
+/// What to use instead of the replaced tool `name`, as Claude Code answers a
+/// call to one; `None` for any other name.
+pub fn instead_of(name: &str) -> Option<&'static str> {
+    match name {
+        "Grep" => Some("search file contents with `grep` through `Bash` instead"),
+        "Glob" => Some("find files with `find` through `Bash` instead"),
+        "List" => Some("list a directory with `ls` through `Bash` instead"),
+        _ => None,
+    }
 }
 
 /// Whether this process can run ugrep and bfs, so search can go through
@@ -220,6 +241,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_list_keeps_the_tools_it_names_only_without_bash() {
+        let cases: [(&[&str], bool); 7] = [
+            (&[], false),
+            (&["Read"], false),
+            (&["Bash"], false),
+            (&["Grep"], true),
+            (&["Read", "Glob"], true),
+            (&["Read", "List"], true),
+            (&["Read", "Grep", "Glob", "List", "Bash"], false),
+        ];
+        for (list, keeps) in cases {
+            let allowed: Vec<String> = list.iter().map(|name| name.to_string()).collect();
+            assert_eq!(names_tools_without_bash(&allowed), keeps, "{list:?}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_replaced_tools_are_unknown() {
         let dir = tempfile::tempdir().unwrap();
@@ -229,6 +267,7 @@ mod tests {
             let call = registry.execute(name, "{}", None, None).await;
             assert!(!call.success, "{name}: {call:?}");
             assert!(call.output.contains("Unknown tool"), "{name}: {call:?}");
+            assert!(call.output.contains("through `Bash`"), "{name}: {call:?}");
         }
         registry.set_shell_search(false);
         let list = registry.execute("List", "{}", None, None).await;

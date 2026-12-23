@@ -560,6 +560,15 @@ pub fn compose_child_policy(
     // Local ports are the session's setting, not the agent's: a sub-agent
     // has its parent's, as it has the parent's config.
     child.net.allow_local_binding = parent.net.allow_local_binding;
+    // `compose` keeps what the parent may write. In Plan that is read-only
+    // too: for an agent in a worktree of its own it is the user's checkout,
+    // which `policy_for_agent`, given the worktree, doesn't deny.
+    if sub_trust == crate::trust::TrustMode::Plan {
+        child
+            .fs
+            .deny_write_within_allow
+            .extend(parent.fs.allow_write.iter().cloned());
+    }
     SandboxPolicy::compose(parent, &child)
 }
 /// execution on, e.g., Linux without `bwrap` installed — surprising
@@ -1759,6 +1768,39 @@ print(\"connected\")'";
         let out = run(crate::trust::TrustMode::Auto, "safe.txt").await;
         assert!(out.status.success(), "touch failed under Safe: {out:?}");
         assert!(dir.path().join("safe.txt").exists());
+    }
+
+    /// A sub-agent in a worktree of its own keeps its parent's writable
+    /// project, so in Plan that is read-only too, not only the worktree.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_in_a_worktree_blocks_a_write_to_the_parents_project() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        use crate::trust::TrustMode;
+        let main = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        // A worktree comes from a repository, whose `.git` bwrap binds.
+        for folder in [&main, &worktree] {
+            std::fs::create_dir(folder.path().join(".git")).unwrap();
+        }
+        let parent = policy_for_agent(TrustMode::Auto, main.path());
+        for (mode, writes) in [(TrustMode::Plan, false), (TrustMode::Auto, true)] {
+            let policy = compose_child_policy(&parent, mode, worktree.path());
+            let file = main.path().join(format!("{mode:?}.txt"));
+            let command = format!("touch '{}'", file.display());
+            let out = build(&command, worktree.path(), &mode, &policy, None, None)
+                .unwrap()
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(file.exists(), writes, "{mode:?}: {out:?}");
+            // Refused to `touch`, not a sandbox that didn't start.
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(error.contains("touch:"), !writes, "{mode:?}: {out:?}");
+        }
     }
 
     /// A command writes only the project, `/tmp` and `$TMPDIR`, Codex's

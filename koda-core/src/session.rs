@@ -339,7 +339,9 @@ impl KodaSession {
         // What a turn sets before its tools run, which the run takes from
         // the session's tools ([`Self::run_turn_as`]).
         self.agent.tools.set_notes_vault(config.notes_vault.clone());
-        self.agent.tools.set_shell_search(config.shell_search);
+        self.agent
+            .tools
+            .set_shell_search(config.searches_through_shell());
         // The run takes what a tool call would lend it; it starts no turn
         // and says nothing through the turn's sink.
         let sink = crate::engine::sink::NullSink;
@@ -801,7 +803,9 @@ impl KodaSession {
         self.agent
             .tools
             .set_takes_pdfs(takes.contains(&koda_config::InputModality::Pdf));
-        self.agent.tools.set_shell_search(config.shell_search);
+        self.agent
+            .tools
+            .set_shell_search(config.searches_through_shell());
         self.agent.tools.set_notes_vault(config.notes_vault.clone());
         let started = std::time::Instant::now();
         let meter = crate::engine::sink::TurnMeter::with_budget(sink, config.turn_token_budget);

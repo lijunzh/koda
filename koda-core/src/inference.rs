@@ -3076,22 +3076,7 @@ async fn run_tools(
     tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
     reply: &Reply,
 ) -> Result<Step> {
-    let LoopEnv {
-        project_root,
-        tools,
-        sink,
-        ..
-    } = *env;
-    // The batch runs in the mode it starts in: a background agent's
-    // session may have switched to a stricter one since its last batch.
-    // Calls run one at a time read it again, each as it starts
-    // ([`crate::tool_dispatch::execute_tools_sequential`]).
-    let batch_turn = turn_ctx.now();
-    let mode = batch_turn.mode;
-    let tool_ctx = crate::turn_context::ToolExecutionContext {
-        turn: &batch_turn,
-        ..tool_ctx
-    };
+    let LoopEnv { tools, sink, .. } = *env;
     let tool_calls = &reply.tool_calls;
     let eager_results = &reply.eager_results;
     st.made_tool_calls = true;
@@ -3107,24 +3092,23 @@ async fn run_tools(
 
     // Skill scope enforcement: reject tool calls blocked by the active scope.
     // Blocked tools get an error result recorded without execution.
-    let remaining_tools =
-        refuse_blocked_tools(sink, turn_ctx, &st.skill_scope, remaining_tools).await?;
+    let remaining_tools = refuse_blocked_tools(
+        sink,
+        turn_ctx,
+        &st.skill_scope,
+        remaining_tools,
+        tool_ctx.caller_spawner,
+    )
+    .await?;
 
-    // Execute remaining tool calls — parallelize when possible.
-    if remaining_tools.len() > 1
-        && can_parallelize(
-            &remaining_tools,
-            mode,
-            project_root,
-            tools.notes_vault().as_deref(),
-        )
-    {
-        execute_tools_parallel(&remaining_tools, tool_ctx).await?;
-    } else if remaining_tools.len() > 1 && !has_file_conflict(&remaining_tools) {
-        execute_tools_split_batch(&remaining_tools, tool_ctx, cmd_rx).await?;
-    } else if !remaining_tools.is_empty() {
-        execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
-    }
+    run_batch(
+        &remaining_tools,
+        &st.skill_scope,
+        turn_ctx,
+        tool_ctx,
+        cmd_rx,
+    )
+    .await?;
 
     update_skill_scope(sink, tools, &mut st.skill_scope, tool_calls);
 
@@ -3183,20 +3167,95 @@ async fn record_eager_results(
     Ok(eager_ids)
 }
 
+/// Run `calls` in the turn's mode, in parallel or in order; but a command the
+/// skill scope lets through only to read runs in Plan's read-only sandbox,
+/// whatever that mode. The model's order holds between the two kinds. Each
+/// group runs in the mode it starts in: a background agent's session may have
+/// switched to a stricter one since the last
+/// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read
+/// it again, each as it starts. No group starts once the turn is stopped: its
+/// calls are answered as stopped.
+async fn run_batch(
+    calls: &[ToolCall],
+    skill_scope: &SkillToolScope,
+    turn_ctx: &crate::turn_context::TurnContext<'_>,
+    tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<()> {
+    let reads_only = |tc: &ToolCall| skill_scope.runs_read_only(&tc.function_name);
+    let mut done = 0;
+    for group in calls.chunk_by(|a, b| reads_only(a) == reads_only(b)) {
+        if done > 0 && turn_ctx.cancel.is_cancelled() {
+            return crate::tool_dispatch::record_stopped_calls(&calls[done..], turn_ctx).await;
+        }
+        done += group.len();
+        let mut turn = turn_ctx.now();
+        if reads_only(&group[0]) {
+            // Nothing is stricter, so it follows no other mode.
+            turn.mode = TrustMode::Plan;
+            turn.follows = None;
+        }
+        let tool_ctx = crate::turn_context::ToolExecutionContext {
+            turn: &turn,
+            ..tool_ctx
+        };
+        // Execute the calls — parallelize when possible.
+        if group.len() > 1
+            && can_parallelize(
+                group,
+                turn.mode,
+                turn.project_root,
+                turn.tools.notes_vault().as_deref(),
+            )
+        {
+            execute_tools_parallel(group, tool_ctx).await?;
+        } else if group.len() > 1 && !has_file_conflict(group) {
+            execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;
+        } else {
+            execute_tools_sequential(group, tool_ctx, cmd_rx).await?;
+        }
+    }
+    Ok(())
+}
+
 /// The calls the active skill scope allows; the others get an error result
-/// recorded without running.
+/// recorded without running, and so does a command let through only to read
+/// that Plan refuses, which would otherwise be told the session is in Plan,
+/// or that stops a background process, which Koda does itself, outside the
+/// sandbox.
 async fn refuse_blocked_tools(
     sink: &dyn EngineSink,
     turn_ctx: &crate::turn_context::TurnContext<'_>,
     skill_scope: &SkillToolScope,
     remaining_tools: Vec<ToolCall>,
+    caller_spawner: Option<u32>,
 ) -> Result<Vec<ToolCall>> {
     let remaining_tools = if skill_scope.is_active() {
         let mut allowed = Vec::with_capacity(remaining_tools.len());
         for tc in remaining_tools {
-            if let Some(err_msg) = skill_scope.check_tool_call(&tc.function_name) {
-                let parsed_args: serde_json::Value =
-                    serde_json::from_str(&tc.arguments).unwrap_or_default();
+            let parsed_args: serde_json::Value =
+                serde_json::from_str(&tc.arguments).unwrap_or_default();
+            let refusal = skill_scope.check_tool_call(&tc.function_name).or_else(|| {
+                // A call with no command to judge is left to the validation
+                // every call gets, which takes `cmd` too.
+                let has_command = ["command", "cmd"]
+                    .iter()
+                    .any(|key| parsed_args[key].is_string());
+                let refused = skill_scope.runs_read_only(&tc.function_name)
+                    && has_command
+                    && (crate::tools::shell::stops_own_background(
+                        &parsed_args,
+                        &turn_ctx.tools.bg_registry,
+                        caller_spawner,
+                    ) || crate::trust::check_tool(
+                        &tc.function_name,
+                        &parsed_args,
+                        TrustMode::Plan,
+                        Some(turn_ctx.project_root),
+                    ) == crate::trust::ToolApproval::Blocked);
+                refused.then(|| crate::skill_scope::READ_ONLY_BASH_REFUSAL.to_string())
+            });
+            if let Some(err_msg) = refusal {
                 sink.emit(EngineEvent::ToolCallStart {
                     id: tc.id.clone(),
                     name: tc.function_name.clone(),
@@ -3241,7 +3300,7 @@ fn update_skill_scope(
         })
         .collect();
     let was_active = skill_scope.is_active();
-    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry);
+    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry, tools.shell_search());
     // Say so on the `ActivateSkill` call that changed the scope, as
     // its progress.
     let skill_call = tool_calls
@@ -3883,5 +3942,163 @@ mod tests {
         );
         assert!(!scope.is_active());
         assert!(notices(&sink).is_empty());
+    }
+
+    // ── A batch under a skill that only reads through Bash ──
+
+    /// A sink that acts on each event as it comes, in place of a person.
+    struct OnEvent<F>(F);
+    impl<F: Fn(&EngineEvent) + Send + Sync> EngineSink for OnEvent<F> {
+        fn emit(&self, event: EngineEvent) {
+            (self.0)(&event);
+        }
+    }
+
+    /// Run `[Bash command, Write a.txt, Write b.txt]` under a skill that lists
+    /// `Write` and `Grep`, and `on_event` with each event; gives the results
+    /// as the model reads them, and the project.
+    async fn run_mixed_batch(
+        command: &str,
+        cancel: CancellationToken,
+        follows: Option<&crate::trust::FollowedMode>,
+        on_event: impl Fn(&EngineEvent) + Send + Sync,
+    ) -> (Vec<String>, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let config = KodaConfig::default_for_testing(crate::config::ProviderType::LMStudio);
+        let db = Database::open(&home.path().join("koda.db")).await.unwrap();
+        let session = db.create_session("koda", &root).await.unwrap();
+        let mut tools = tools_with_skills(&root);
+        tools.set_shell_search(true);
+        let mut skill = tools.skill_registry.get("scoped").unwrap().clone();
+        skill.meta.allowed_tools = vec!["Write".into(), "Grep".into()];
+        tools.skill_registry.insert(skill);
+        let mut scope = SkillToolScope::new();
+        update_skill_scope(
+            &TestSink::new(),
+            &tools,
+            &mut scope,
+            &[activate("t0", "scoped")],
+        );
+
+        let sink = OnEvent(on_event);
+        let cache = crate::sub_agent_cache::SubAgentCache::new();
+        let bg_agents = std::sync::Arc::new(crate::child_agent::ChildAgentRegistry::new());
+        let allows = crate::trust::SessionAllows::default();
+        let mut turn = crate::turn_context::TurnContext::new(
+            &root,
+            &config,
+            &db,
+            &session,
+            &sink,
+            cancel,
+            &cache,
+            &bg_agents,
+            TrustMode::Auto,
+            &tools,
+            &allows,
+        );
+        turn.follows = follows;
+        let call = |id: &str, name: &str, args: serde_json::Value| ToolCall {
+            id: id.into(),
+            function_name: name.into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        let write = |id: &str, file: &str| {
+            call(
+                id,
+                "Write",
+                serde_json::json!({"file_path": file, "content": "x"}),
+            )
+        };
+        let calls = [
+            call("bash", "Bash", serde_json::json!({"command": command})),
+            write("a", "a.txt"),
+            write("b", "b.txt"),
+        ];
+        // The reply that made the calls, which their results are read with.
+        let made = serde_json::to_string(&calls).unwrap();
+        let reply = db
+            .insert_message(&session, &Role::Assistant, None, Some(&made), None, None)
+            .await
+            .unwrap();
+        db.mark_message_complete(reply).await.unwrap();
+        let (_tx, mut commands) = mpsc::channel(1);
+        let mut steers = Vec::new();
+        run_batch(
+            &calls,
+            &scope,
+            &turn,
+            crate::turn_context::ToolExecutionContext::new(&turn, None),
+            &mut CommandInbox::new(&mut commands, &mut steers),
+        )
+        .await
+        .unwrap();
+        let results = db.load_all_messages(&session).await.unwrap();
+        let results = results
+            .into_iter()
+            .filter(|message| message.role == Role::Tool)
+            .map(|message| message.content.unwrap_or_default())
+            .collect();
+        (results, project)
+    }
+
+    /// The user stops the turn while the command runs: the edits after it,
+    /// a group of their own, don't start, and each call is answered once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_during_a_read_only_command_starts_no_edit_after_it() {
+        if !crate::sandbox::is_available() {
+            koda_sandbox::skip_test("no kernel sandbox to hold the command");
+            return;
+        }
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let (results, project) = run_mixed_batch("sleep 600", cancel, None, move |event| {
+            if matches!(event, EngineEvent::ToolCallStart { id, .. } if id == "bash") {
+                stop.cancel();
+            }
+        })
+        .await;
+        for file in ["a.txt", "b.txt"] {
+            assert!(!project.path().join(file).exists(), "{file} was written");
+        }
+        assert_eq!(results.len(), 3, "one result a call: {results:?}");
+        for result in results {
+            assert!(result.contains("stopped the turn"), "{result}");
+        }
+    }
+
+    /// A background agent's session switches to Plan while the command runs:
+    /// the edits after it are judged in Plan, as each call is in the mode it
+    /// starts in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_switch_to_plan_during_a_read_only_command_refuses_the_edits_after_it() {
+        if !crate::sandbox::is_available() {
+            koda_sandbox::skip_test("no kernel sandbox to hold the command");
+            return;
+        }
+        let session = crate::trust::new_shared_trust(TrustMode::Auto);
+        let follows = crate::trust::FollowedMode::new(TrustMode::Auto, Some(session.clone()));
+        let (results, project) = run_mixed_batch(
+            "echo read",
+            CancellationToken::new(),
+            Some(&follows),
+            move |event| {
+                if matches!(event, EngineEvent::ToolCallResult { id, .. } if id == "bash") {
+                    crate::trust::set_trust(&session, TrustMode::Plan);
+                }
+            },
+        )
+        .await;
+        for file in ["a.txt", "b.txt"] {
+            assert!(!project.path().join(file).exists(), "{file} was written");
+        }
+        assert_eq!(results.len(), 3, "one result a call: {results:?}");
+        assert!(results[0].contains("read"), "{results:?}");
+        for result in &results[1..] {
+            assert_eq!(result, crate::trust::PLAN_BLOCKED_MESSAGE);
+        }
     }
 }

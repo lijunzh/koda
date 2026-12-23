@@ -1260,6 +1260,8 @@ fn unknown_tool_result(name: &str) -> ToolResult {
             "Unknown tool: {name}. To find MCP tools, call `{}`, spelled exactly so.",
             crate::providers::anthropic::TOOL_SEARCH_NAME
         )
+    } else if let Some(instead) = crate::shell_search::instead_of(name) {
+        format!("Unknown tool: {name}. It isn't available in this session: {instead}.")
     } else {
         format!("Unknown tool: {name}")
     };

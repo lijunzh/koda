@@ -30,7 +30,7 @@
 //!   "system_prompt": "You are a test generation specialist.",
 //!   "model": "gemini-2.5-flash",
 //!   "write_access": true,
-//!   "allowed_tools": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+//!   "allowed_tools": ["Read", "Write", "Edit", "Bash"]
 //! }
 //! ```
 //!
@@ -118,7 +118,7 @@ fn system_prompt_for(
         interactive,
         skills,
     );
-    if config.shell_search {
+    if config.searches_through_shell() {
         prompt = crate::shell_search::adapt_prompt(&prompt);
     }
     if let Some(text) = &config.developer_instructions {
@@ -259,7 +259,7 @@ impl KodaAgent {
         mcp: Vec<ToolDefinition>,
     ) -> Vec<ToolDefinition> {
         let mut defs = self.tool_defs.clone();
-        if config.shell_search {
+        if config.searches_through_shell() {
             crate::shell_search::adapt_tool_defs(&mut defs);
         }
         if !config.goals {
