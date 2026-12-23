@@ -3134,7 +3134,13 @@ async fn run_tools(
         execute_tools_sequential(&remaining_tools, tool_ctx, cmd_rx).await?;
     }
 
-    update_skill_scope(sink, tools, &mut st.skill_scope, tool_calls);
+    // A refused call activated nothing.
+    let offered: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|tc| crate::tool_dispatch::is_offered(&tc.function_name, tool_defs))
+        .cloned()
+        .collect();
+    update_skill_scope(sink, tools, &mut st.skill_scope, &offered);
 
     // Loop detection: consecutive identical tool calls → feedback or stop.
     // Modeled after Gemini CLI: first detection injects a nudge message,

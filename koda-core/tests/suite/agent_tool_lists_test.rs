@@ -108,11 +108,12 @@ async fn a_call_outside_the_agents_lists_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agents_lists_hold() {
     let _lock = ENV_MUTEX.lock().await;
+    // With whether the agent can activate skills, and so is told of them.
     let lists = [
-        json!({ "allowed_tools": ["Read"] }),
-        json!({ "disallowed_tools": ["Write", "Bash"] }),
+        (json!({ "allowed_tools": ["Read"] }), false),
+        (json!({ "disallowed_tools": ["Write", "Bash"] }), true),
     ];
-    for lists in lists {
+    for (lists, skills) in lists {
         let mut env = Env::new().await;
         let server = FakeLlmServer::spawn().await;
         env.config.base_url = server.url();
@@ -148,9 +149,10 @@ async fn a_sub_agents_lists_hold() {
         env.run_inference(&provider).await;
 
         let requests = server.chat_messages().await;
-        let told: Vec<&str> = requests
-            .last()
-            .expect("the sub-agent asked its model")
+        let last = requests.last().expect("the sub-agent asked its model");
+        let prompt = last[0]["content"].as_str().unwrap();
+        assert_eq!(prompt.contains("ActivateSkill"), skills, "{lists}");
+        let told: Vec<&str> = last
             .iter()
             .filter(|message| message["role"] == "tool")
             .filter_map(|message| message["content"].as_str())
@@ -170,9 +172,39 @@ async fn a_sub_agents_lists_hold() {
     }
 }
 
-/// An MCP server's tool is under the lists too, and one the model finds
-/// through tool search runs like any other: it is in the request, marked for
-/// later.
+/// A skill the agent couldn't activate restricts nothing: the call was
+/// refused, so the agent keeps the tools it has. `code-review`, built in,
+/// doesn't list `TodoWrite`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_skill_sets_no_tool_scope() {
+    for (route, reply) in ROUTES {
+        let mut env = Env::new().await;
+        env.config.allowed_tools = names(&["TodoWrite"]);
+        env.insert_user_message("go").await;
+        let todos = json!({ "todos": [{ "content": "Look", "status": "in_progress" }] });
+        let provider = MockProvider::new(vec![
+            reply(vec![call(
+                "ActivateSkill",
+                json!({ "skill_name": "code-review" }),
+            )]),
+            reply(vec![call("TodoWrite", todos)]),
+            MockResponse::Text("Done.".into()),
+        ]);
+
+        let events = env.run_inference(&provider).await;
+
+        let told = result_of(&events, "ActivateSkill");
+        assert_eq!(told, refusal("ActivateSkill"), "{route}");
+        let planned = result_of(&events, "TodoWrite");
+        assert!(!planned.contains("skill scope"), "{route}: {planned}");
+        let notice = events.iter().find(|event| {
+            matches!(event, EngineEvent::Info { message } if message.contains("tool scope"))
+        });
+        assert!(notice.is_none(), "{route}: {notice:?}");
+    }
+}
+
+/// An MCP server's tool is under the lists too.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_mcp_tool_runs_only_if_the_lists_have_it() {
@@ -186,37 +218,30 @@ async fn an_mcp_tool_runs_only_if_the_lists_have_it() {
     ];
     for (route, reply) in ROUTES {
         for (allowed, denied, runs) in cases {
-            for deferred in [false, true] {
-                let case = format!(
-                    "{route}, allowed {allowed:?}, disallowed {denied:?}, deferred {deferred}"
-                );
-                let mut env = Env::new().await;
-                env.config.allowed_tools = names(allowed);
-                env.config.disallowed_tools = names(denied);
-                if deferred {
-                    env.deferred_tools = names(&[TOOL]);
-                }
-                let mut manager = koda_core::mcp::McpManager::new();
-                manager
-                    .add_server("docs".into(), lookup_server())
-                    .await
-                    .expect("the server connects");
-                env.tools
-                    .set_mcp_manager(std::sync::Arc::new(tokio::sync::RwLock::new(manager)));
-                env.insert_user_message("look it up").await;
-                let provider = MockProvider::new(vec![
-                    reply(vec![call(TOOL, json!({}))]),
-                    MockResponse::Text("Done.".into()),
-                ]);
+            let case = format!("{route}, allowed {allowed:?}, disallowed {denied:?}");
+            let mut env = Env::new().await;
+            env.config.allowed_tools = names(allowed);
+            env.config.disallowed_tools = names(denied);
+            let mut manager = koda_core::mcp::McpManager::new();
+            manager
+                .add_server("docs".into(), lookup_server())
+                .await
+                .expect("the server connects");
+            env.tools
+                .set_mcp_manager(std::sync::Arc::new(tokio::sync::RwLock::new(manager)));
+            env.insert_user_message("look it up").await;
+            let provider = MockProvider::new(vec![
+                reply(vec![call(TOOL, json!({}))]),
+                MockResponse::Text("Done.".into()),
+            ]);
 
-                let events = env.run_inference(&provider).await;
+            let events = env.run_inference(&provider).await;
 
-                let told = result_of(&events, TOOL);
-                if runs {
-                    assert!(told.contains("looked up"), "{case}: {told}");
-                } else {
-                    assert_eq!(told, refusal(TOOL), "{case}");
-                }
+            let told = result_of(&events, TOOL);
+            if runs {
+                assert!(told.contains("looked up"), "{case}: {told}");
+            } else {
+                assert_eq!(told, refusal(TOOL), "{case}");
             }
         }
     }

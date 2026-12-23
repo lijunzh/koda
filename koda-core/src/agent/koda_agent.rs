@@ -103,13 +103,22 @@ const PLAN_MODE_INTERACTIVE_NOTE: &str = "## Read-only session (plan mode)\n\n\
      planning. A revised plan is a complete new `<proposed_plan>` block, and there is at \
      most one per answer.\n";
 
+/// The skills an agent's prompt lists: none for one that isn't offered
+/// `ActivateSkill`, whose prompt would order a call that is refused.
+pub(crate) fn listed_skills<'a>(
+    tools: &'a ToolRegistry,
+    tool_defs: &[ToolDefinition],
+) -> Option<&'a crate::skills::SkillRegistry> {
+    crate::tool_dispatch::is_offered("ActivateSkill", tool_defs).then_some(&tools.skill_registry)
+}
+
 /// The base system prompt. Plan's note is not in it: the mode can change
 /// between turns, and the system prompt must not ([`KodaAgent::plan_note`]).
 fn system_prompt_for(
     config: &KodaConfig,
     env: &crate::prompt::EnvironmentInfo<'_>,
     interactive: bool,
-    skills: &crate::skills::SkillRegistry,
+    skills: Option<&crate::skills::SkillRegistry>,
 ) -> String {
     let mut prompt = crate::prompt::build_system_prompt(
         &config.system_prompt,
@@ -182,7 +191,8 @@ impl KodaAgent {
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
         };
-        let system_prompt = system_prompt_for(config, &env, interactive, &tools.skill_registry);
+        let system_prompt =
+            system_prompt_for(config, &env, interactive, listed_skills(&tools, &tool_defs));
 
         Ok(Self {
             project_root,
@@ -212,8 +222,12 @@ impl KodaAgent {
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
         };
-        self.system_prompt =
-            system_prompt_for(config, &env, self.interactive, &self.tools.skill_registry);
+        self.system_prompt = system_prompt_for(
+            config,
+            &env,
+            self.interactive,
+            listed_skills(&self.tools, &self.tool_defs),
+        );
         self.prompt_model = config.model.clone();
     }
 
@@ -287,6 +301,38 @@ mod tests {
             prompt_model: model.to_string(),
             semantic_memory: Default::default(),
             interactive: false,
+        }
+    }
+
+    /// The prompt tells the model to call `ActivateSkill` for a listed skill,
+    /// so an agent whose lists leave that tool out isn't told of any.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_an_agent_that_can_activate_skills_is_told_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        for (allowed, denied, told) in [
+            (vec![], vec![], true),
+            (vec!["ActivateSkill"], vec![], true),
+            (vec!["Read"], vec![], false),
+            (vec![], vec!["ActivateSkill"], false),
+        ] {
+            let mut config = KodaConfig::default_for_testing(crate::config::ProviderType::LMStudio);
+            config.allowed_tools = allowed.iter().map(|name| name.to_string()).collect();
+            config.disallowed_tools = denied.iter().map(|name| name.to_string()).collect();
+            let mut agent = KodaAgent::new(&config, dir.path().into(), false)
+                .await
+                .unwrap();
+            let case = format!("allowed {allowed:?}, disallowed {denied:?}");
+            assert_eq!(
+                agent.system_prompt.contains("ActivateSkill"),
+                told,
+                "{case}"
+            );
+            agent.rebuild_system_prompt(&config);
+            assert_eq!(
+                agent.system_prompt.contains("ActivateSkill"),
+                told,
+                "{case}"
+            );
         }
     }
 

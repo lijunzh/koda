@@ -231,18 +231,27 @@ pub(crate) fn is_offered(name: &str, offered: &[crate::providers::ToolDefinition
 /// What the model reads for a call to a tool its request didn't offer, which
 /// isn't run; `None` for a call that may go on. An agent's `allowed_tools` and
 /// `disallowed_tools` decide what is offered, and a model can call a tool it
-/// was never shown, so this is where they hold. Both peers refuse such a call:
-/// Codex runs a call against the tools of its own request ("unsupported call"
-/// for any other), Claude Code answers "No such tool available".
+/// was never shown, so this is where they hold. Codex's thread allowlist also
+/// keeps a tool from being run and not only from being offered ("unsupported
+/// call"), and Claude Code answers "No such tool available" for any tool the
+/// agent doesn't have. A sub-agent, which never has the tools below, is told
+/// what to do instead.
 pub(crate) fn refuse_unoffered(
     name: &str,
     offered: &[crate::providers::ToolDefinition],
     tools: &tools::ToolRegistry,
 ) -> Option<String> {
-    // Refused in every sub-agent where they are handled, with what to do
-    // instead ([`SUB_AGENT_CANT_DELEGATE`], [`SUB_AGENT_CANT_ASK`]).
-    let refused_later = handled_by_dispatch(name) && tools.asking_agent().is_some();
-    (!is_offered(name, offered) && !refused_later).then(|| tools.not_offered_message(name))
+    if is_offered(name, offered) {
+        return None;
+    }
+    let in_sub_agent = tools.asking_agent().is_some();
+    Some(match name {
+        "InvokeAgent" | "SpawnAgent" | "SendMessage" if in_sub_agent => {
+            SUB_AGENT_CANT_DELEGATE.to_string()
+        }
+        "AskUser" if in_sub_agent => SUB_AGENT_CANT_ASK.to_string(),
+        _ => tools.not_offered_message(name),
+    })
 }
 
 /// Whether an `InvokeAgent` or `SpawnAgent` call asks to run in the
@@ -1389,8 +1398,8 @@ mod tests {
 
     /// A tool the request offered goes on; any other is refused, saying so
     /// for a tool that exists and as an unknown name for one that doesn't. A
-    /// sub-agent's `InvokeAgent` and the like go on, to be refused with what
-    /// to do instead.
+    /// sub-agent that calls `InvokeAgent` or the like is told what to do
+    /// instead.
     #[test]
     fn a_tool_that_was_not_offered_is_refused() {
         let tools = tools::ToolRegistry::new("/test/project".into(), 100_000);
@@ -1420,10 +1429,15 @@ mod tests {
             session_id: None,
             waiting: None,
         });
-        for name in ["InvokeAgent", "SpawnAgent", "SendMessage", "AskUser"] {
-            assert_eq!(refused(name), None, "{name}");
+        for (name, told) in [
+            ("InvokeAgent", SUB_AGENT_CANT_DELEGATE),
+            ("SpawnAgent", SUB_AGENT_CANT_DELEGATE),
+            ("SendMessage", SUB_AGENT_CANT_DELEGATE),
+            ("AskUser", SUB_AGENT_CANT_ASK),
+        ] {
+            assert_eq!(refused(name).as_deref(), Some(told), "{name}");
         }
-        assert!(refused("Write").is_some());
+        assert!(refused("Write").is_some_and(|told| told.contains(none_here)));
     }
 
     #[test]

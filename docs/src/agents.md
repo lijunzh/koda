@@ -41,7 +41,12 @@ needs its own provider goes in your own folder.
 
 `allowed_tools` and `disallowed_tools` decide which tools the agent's model
 is offered, and they hold if it calls another one anyway: the call is refused
-with a result that says the tool isn't available, as in Codex and Claude Code.
+with a result that says the tool isn't available, as in Claude Code. If an
+agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
+an agent with no `trust` that lists `Write` or `Edit` there has it. The model
+of an agent that isn't offered `ActivateSkill` can't activate
+[skills](./skills.md), and its prompt doesn't list them; one you name with `$`
+still loads.
 
 ## Three example shapes
 

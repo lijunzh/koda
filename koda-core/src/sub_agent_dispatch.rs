@@ -488,7 +488,7 @@ pub(crate) async fn prepare(
         false, // no person answers a sub-agent
         // but its requests to leave the sandbox ask in the main session
         sink.can_ask(),
-        &tools.skill_registry,
+        crate::agent::koda_agent::listed_skills(&tools, &tool_defs),
     );
     system_prompt.push_str(&mcp_instructions);
     system_prompt.push_str(&deferred_note);
