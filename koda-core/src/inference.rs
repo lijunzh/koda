@@ -956,7 +956,8 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
 /// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
 /// call let through now runs in, read again for each call. `offered` is the
-/// request's tools: a call to any other waits for [`run_tools`] to refuse it.
+/// request's tools, and `skill_scope` the active skill's: a call outside
+/// either waits for [`run_tools`] to refuse it.
 #[allow(clippy::too_many_arguments)]
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
@@ -964,6 +965,7 @@ async fn collect_stream(
     cancel: &CancellationToken,
     tools: &ToolRegistry,
     offered: &[ToolDefinition],
+    skill_scope: &SkillToolScope,
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
@@ -993,7 +995,7 @@ async fn collect_stream(
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
                 collector
-                    .on_tool_call_ready(sink, tools, offered, &mode, project_root, tc)
+                    .on_tool_call_ready(sink, tools, offered, skill_scope, &mode, project_root, tc)
                     .await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
@@ -1134,13 +1136,16 @@ impl StreamCollector {
     }
 
     /// A single tool call finished streaming (Anthropic content_block_stop).
-    /// If it's offered, read-only and auto-approved, execute it now while
-    /// subsequent tool calls are still being streamed.
+    /// If it's offered, in the active skill's scope, read-only and
+    /// auto-approved, execute it now while subsequent tool calls are still
+    /// being streamed.
+    #[allow(clippy::too_many_arguments)]
     async fn on_tool_call_ready(
         &mut self,
         sink: &dyn EngineSink,
         tools: &ToolRegistry,
         offered: &[ToolDefinition],
+        skill_scope: &SkillToolScope,
         mode: &impl Fn() -> TrustMode,
         project_root: &Path,
         tc: ToolCall,
@@ -1172,6 +1177,7 @@ impl StreamCollector {
             && is_read_only
             && is_auto_approved
             && crate::tool_dispatch::is_offered(&tc.function_name, offered)
+            && skill_scope.check_tool_call(&tc.function_name).is_none()
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
         {
             // Execute eagerly — read-only tools are fast (10–50ms),
@@ -2364,6 +2370,7 @@ async fn read_reply(
         cancel,
         tools,
         &request.tool_defs,
+        &st.skill_scope,
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
@@ -3546,6 +3553,7 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
+            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3679,6 +3687,7 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
+            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3721,6 +3730,7 @@ mod tests {
                 &cancel,
                 &tools,
                 &tools.get_definitions(&[], &[]),
+                &SkillToolScope::new(),
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
@@ -3731,14 +3741,35 @@ mod tests {
         }
     }
 
-    /// A call to a tool the request didn't offer never runs early: it is left
-    /// for [`run_tools`] to refuse.
+    /// A call to a tool the request didn't offer, or that the active skill
+    /// doesn't list, never runs early: it is left for [`run_tools`] to refuse.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn collect_stream_leaves_a_tool_that_was_not_offered() {
+    async fn collect_stream_leaves_a_call_that_will_be_refused() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("hello.txt"), "file content").unwrap();
-        let tools = test_tools(tmp.path());
-        for (allowed, runs) in [("Read", true), ("Glob", false)] {
+        let mut tools = tools_with_skills(tmp.path());
+        // (the tool offered, the tool the active skill lists, whether `Read`
+        // runs early)
+        let cases = [
+            ("Read", None, true),
+            ("Glob", None, false),
+            ("Read", Some("Read"), true),
+            ("Read", Some("Glob"), false),
+        ];
+        for (offered, listed, runs) in cases {
+            let case = format!("offered {offered}, the skill lists {listed:?}");
+            let mut scope = SkillToolScope::new();
+            if let Some(listed) = listed {
+                let mut skill = tools.skill_registry.get("scoped").unwrap().clone();
+                skill.meta.allowed_tools = vec![listed.into()];
+                tools.skill_registry.insert(skill);
+                update_skill_scope(
+                    &TestSink::new(),
+                    &tools,
+                    &mut scope,
+                    &[activate("t0", "scoped")],
+                );
+            }
             let tc = ToolCall {
                 id: "tc_read".into(),
                 function_name: "Read".into(),
@@ -3755,18 +3786,15 @@ mod tests {
                 &TestSink::new(),
                 &CancellationToken::new(),
                 &tools,
-                &tools.get_definitions(&[allowed.to_string()], &[]),
+                &tools.get_definitions(&[offered.to_string()], &[]),
+                &scope,
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
             )
             .await;
-            assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
-            assert_eq!(
-                result.eager_results.len(),
-                usize::from(runs),
-                "offered {allowed}"
-            );
+            assert_eq!(result.tool_calls.len(), 1, "{case}");
+            assert_eq!(result.eager_results.len(), usize::from(runs), "{case}");
         }
     }
 
@@ -3849,6 +3877,7 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
+            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,

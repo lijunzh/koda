@@ -206,6 +206,103 @@ async fn a_skill_that_lists_search_tools_without_bash_searches_read_only() {
     assert!(env.root.join("after.txt").exists(), "{}", result("after"));
 }
 
+/// A skill's `allowed_tools` hold however the provider hands over a reply's
+/// calls: all at once when it ends, or each as it is complete, when a
+/// read-only one runs before the reply ends (Anthropic's). `Read` and
+/// `TodoWrite` both count as read-only, though `TodoWrite` changes the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_outside_the_skills_tools_is_refused() {
+    type Reply = fn(Vec<ToolCall>) -> MockResponse;
+    let routes: [(&str, Reply); 2] = [
+        ("at the reply's end", MockResponse::ToolCalls),
+        ("as it streams", MockResponse::ToolCallsEager),
+    ];
+    let call = |id: &str, name: &str, args: serde_json::Value| ToolCall {
+        id: id.into(),
+        function_name: name.into(),
+        arguments: args.to_string(),
+        thought_signature: None,
+    };
+    for (route, reply) in routes {
+        let mut env = Env::new().await;
+        let skill = env.root.join(".koda/skills/finder");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: finder\ndescription: Finds.\nallowed_tools: [Glob]\n---\nFind it.\n",
+        )
+        .unwrap();
+        // Built again to find the skill.
+        env.tools = koda_core::tools::ToolRegistry::with_trust_in(
+            env.root.clone(),
+            env.config.max_context_tokens,
+            env.trust,
+            env.config.koda_home.clone(),
+        );
+        // With the session `TodoWrite` keeps its plan in.
+        env.tools
+            .set_session(Arc::new(env.db.clone()), env.session_id.clone());
+        std::fs::write(env.root.join("notes.txt"), "the notes").unwrap();
+        env.insert_user_message("find the notes").await;
+        let read = |id: &str| call(id, "Read", serde_json::json!({"file_path": "notes.txt"}));
+        let activate = |id: &str, skill: &str| {
+            call(
+                id,
+                "ActivateSkill",
+                serde_json::json!({"skill_name": skill}),
+            )
+        };
+        let provider = MockProvider::new(vec![
+            reply(vec![activate("on", "finder")]),
+            reply(vec![
+                read("read"),
+                call(
+                    "plan",
+                    "TodoWrite",
+                    serde_json::json!({"todos": [
+                        {"content": "Look", "status": "in_progress", "priority": "high"}
+                    ]}),
+                ),
+                call("find", "Glob", serde_json::json!({"pattern": "*.txt"})),
+            ]),
+            // `simplify` lists no tools, which lifts the scope.
+            reply(vec![activate("off", "simplify")]),
+            reply(vec![read("read-after")]),
+            MockResponse::Text("Done.".into()),
+        ]);
+
+        let events = env.run_inference(&provider).await;
+
+        let result = |wanted: &str| {
+            events
+                .iter()
+                .find_map(|e| match e {
+                    EngineEvent::ToolCallResult { id, output, .. } if id == wanted => {
+                        Some(output.as_str())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{route}: no result for {wanted}: {events:?}"))
+        };
+        for (id, name) in [("read", "Read"), ("plan", "TodoWrite")] {
+            assert_eq!(
+                result(id),
+                format!(
+                    "Tool '{name}' is not allowed by the active skill scope. \
+                     Allowed tools: Glob. Use ActivateSkill to switch to a different skill."
+                ),
+                "{route}"
+            );
+        }
+        let plan = env.db.get_todo(&env.session_id).await.unwrap();
+        assert_eq!(plan, None, "{route}");
+        let found = result("find");
+        assert!(found.contains("notes.txt"), "{route}: {found}");
+        let after = result("read-after");
+        assert!(after.contains("the notes"), "{route}: {after}");
+    }
+}
+
 #[tokio::test]
 async fn test_activate_skill_not_found() {
     let env = Env::new().await;
