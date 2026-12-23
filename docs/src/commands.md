@@ -227,8 +227,8 @@ A goal stops when:
   turns in a row have only failed commands, so a stuck goal doesn't loop.
 
 **It goes on hold** after eight of Koda's goal turns in a row that run no
-tool, as Claude Code stops a goal loop that only answers; a call that is
-refused ran none. The goal stays
+tool, as Claude Code stops a goal loop that only answers. A call that is
+refused ran none, nor did a question nobody answered. The goal stays
 active, a warning says so, and Koda goes on with it after your next message or
 `/goal resume`. The hold lasts while the session is open: resumed later, the
 session goes on with the goal.

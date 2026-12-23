@@ -288,7 +288,7 @@ impl TuiContext {
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(
-                        "Goal on hold: {} turns in a row called no tool. It goes on after your \
+                        "Goal on hold: {} turns in a row ran no tool. It goes on after your \
                          next message, or /goal resume.",
                         held.turns
                     ),

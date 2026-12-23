@@ -33,9 +33,9 @@ use crate::session::{internal, invalid};
 /// Turns in a row, of either kind, after which Codex blocks a goal.
 const STRIKES: u8 = 3;
 
-/// Goal turns in a row that call no tool before Koda stops starting them,
+/// Goal turns in a row that run no tool before Koda stops starting them,
 /// as Claude Code overrides its goal's Stop hook after eight blocks with
-/// no tool call between them.
+/// no tool call between them. A call that is refused runs none.
 pub(crate) const NO_TOOL_TURNS: u8 = 8;
 
 /// A goal as the protocol sends it.
@@ -155,9 +155,10 @@ pub(crate) async fn set(
 pub(crate) struct TurnActivity {
     /// The model wrote text, thought aloud, or called a tool.
     pub active: bool,
-    /// The model called a tool, and it ran: not a call that was refused, for
-    /// a tool the model wasn't offered or by a mode or a person.
-    pub tool_called: bool,
+    /// A tool the model called ran: not a call that was refused, for a tool
+    /// the model wasn't offered or by a mode or a person, nor a question
+    /// nobody answered.
+    pub tool_ran: bool,
     /// A tool call succeeded.
     pub tool_succeeded: bool,
     /// A command (`Bash`) failed.
@@ -187,18 +188,23 @@ impl TurnActivity {
             EngineEvent::ToolCallStart { .. } => self.active = true,
             EngineEvent::ToolCallResult {
                 name,
+                output,
                 outcome,
                 duration_ms,
                 ..
             } => {
                 self.active = true;
-                // Only a call that ran has a duration, but an answered
-                // question, which has none, did what it was for.
-                if duration_ms.is_some() || *outcome == ToolOutcome::Success {
-                    self.tool_called = true;
+                // Only a call that ran has a duration, but for a question,
+                // which did what it was for if it was answered.
+                let answered = *outcome == ToolOutcome::Success
+                    && output != koda_core::tools::ask_user::NO_ANSWER;
+                if duration_ms.is_none() && !answered {
+                    return;
                 }
+                self.tool_ran = true;
                 match outcome {
                     ToolOutcome::Success => self.tool_succeeded = true,
+                    // As Codex counts a failure only of a command it ran.
                     ToolOutcome::Error if name == "Bash" => self.command_failed = true,
                     _ => {}
                 }
@@ -261,7 +267,7 @@ impl Strikes {
         } else if turn.command_failed {
             self.failed_commands += 1;
         }
-        self.no_tools = if automatic && !turn.tool_called {
+        self.no_tools = if automatic && !turn.tool_ran {
             self.no_tools + 1
         } else {
             0
@@ -270,7 +276,7 @@ impl Strikes {
     }
 
     /// Whether Koda's goal turns have gone [`NO_TOOL_TURNS`] in a row
-    /// without a tool call, so it should stop starting them; the count
+    /// with no tool run, so it should stop starting them; the count
     /// starts over.
     pub(crate) fn take_stalled(&mut self) -> Option<u8> {
         (self.no_tools >= NO_TOOL_TURNS).then(|| std::mem::take(&mut self.no_tools))
@@ -809,14 +815,70 @@ mod tests {
         assert!(!strikes.count("h", true, &failing));
     }
 
+    /// What one call says of its turn, by how it ended.
+    #[test]
+    fn only_a_tool_that_ran_counts_for_a_goal() {
+        const NO_ANSWER: &str = koda_core::tools::ask_user::NO_ANSWER;
+        let refused = "Error: No such tool available: Bash.";
+        // (tool, output, outcome, ms it ran; ran, succeeded, command failed)
+        let cases = [
+            (
+                "Read",
+                "text",
+                ToolOutcome::Success,
+                Some(1),
+                [true, true, false],
+            ),
+            (
+                "Read",
+                "Error",
+                ToolOutcome::Error,
+                Some(1),
+                [true, false, false],
+            ),
+            (
+                "Bash",
+                "exit 1",
+                ToolOutcome::Error,
+                Some(1),
+                [true, false, true],
+            ),
+            ("Bash", refused, ToolOutcome::Error, None, [false; 3]),
+            ("Write", refused, ToolOutcome::Error, None, [false; 3]),
+            ("Bash", "Rejected", ToolOutcome::Declined, None, [false; 3]),
+            (
+                "AskUser",
+                "Blue",
+                ToolOutcome::Success,
+                None,
+                [true, true, false],
+            ),
+            ("AskUser", NO_ANSWER, ToolOutcome::Success, None, [false; 3]),
+        ];
+        for (name, output, outcome, duration_ms, expected) in cases {
+            let mut turn = TurnActivity::default();
+            turn.observe(&EngineEvent::ToolCallResult {
+                id: "c1".into(),
+                name: name.into(),
+                output: output.into(),
+                outcome,
+                exit_code: None,
+                duration_ms,
+            });
+            let got = [turn.tool_ran, turn.tool_succeeded, turn.command_failed];
+            assert_eq!(got, expected, "{name}, {outcome:?}: {output}");
+            assert!(turn.active, "{name}");
+        }
+    }
+
     /// Claude Code's no-progress stop: eight of Koda's goal turns in a row
-    /// with no tool call put the goal on hold; a tool call or the user's
+    /// that ran no tool put the goal on hold; one that did or the user's
     /// own turn starts the count over.
     #[test]
     fn goal_turns_with_no_tool_call_stall_after_eight() {
         let talking = turn(true);
         let working = TurnActivity {
-            tool_called: true,
+            tool_ran: true,
             ..turn(true)
         };
         let mut strikes = Strikes::default();
