@@ -77,11 +77,11 @@ pub(crate) fn reviewer_config(base: &crate::config::KodaConfig) -> crate::config
     config.system_prompt = REVIEW_RUBRIC.to_string();
     config.developer_instructions = None;
     config.trust = crate::trust::TrustMode::Plan;
-    for name in REVIEWER_DENIED {
-        if !config.disallowed_tools.iter().any(|denied| denied == name) {
-            config.disallowed_tools.push(name.to_string());
-        }
-    }
+    // Its own tools, not those of the agent the session runs: Codex's
+    // reviewer doesn't take over its session's allowlist either. Without
+    // `Bash` it couldn't read the diff.
+    config.allowed_tools.clear();
+    config.disallowed_tools = REVIEWER_DENIED.iter().map(|n| n.to_string()).collect();
     config
 }
 
@@ -450,6 +450,30 @@ mod tests {
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The reviewer has its own tools, whatever the session's agent has: one
+    /// without `Bash` couldn't read the diff.
+    #[test]
+    fn the_reviewer_does_not_take_the_agents_lists() {
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|n| n.to_string()).collect() };
+        for (allowed, denied) in [
+            (names(&["Read", "WebSearch"]), vec![]),
+            (vec![], names(&["Bash"])),
+        ] {
+            let mut session = crate::config::KodaConfig::default_for_testing(
+                crate::config::ProviderType::LMStudio,
+            );
+            session.allowed_tools = allowed;
+            session.disallowed_tools = denied;
+            let config = reviewer_config(&session);
+            assert!(
+                config.allowed_tools.is_empty(),
+                "{:?}",
+                config.allowed_tools
+            );
+            assert_eq!(config.disallowed_tools, names(REVIEWER_DENIED));
+        }
     }
 
     /// A base branch's request names the merge base Koda found, against

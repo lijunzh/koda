@@ -108,7 +108,7 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub enabled_tools: Option<Vec<String>>,
 
-    /// If set, hide these tools (denylist). `enabled_tools` takes priority.
+    /// If set, hide these tools (denylist), those in `enabled_tools` too.
     #[serde(default)]
     pub disabled_tools: Option<Vec<String>>,
 
@@ -213,15 +213,12 @@ impl McpServerConfig {
         Ok(())
     }
 
-    /// Check whether a tool name passes the include/exclude filter.
+    /// Whether `tool_name` is in `enabled_tools`, or that isn't set, and not
+    /// in `disabled_tools`, as in Codex.
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
-        if let Some(ref enabled) = self.enabled_tools {
-            return enabled.iter().any(|t| t == tool_name);
-        }
-        if let Some(ref disabled) = self.disabled_tools {
-            return !disabled.iter().any(|t| t == tool_name);
-        }
-        true
+        let names_it = |tools: &[String]| tools.iter().any(|t| t == tool_name);
+        self.enabled_tools.as_deref().is_none_or(names_it)
+            && !self.disabled_tools.as_deref().is_some_and(names_it)
     }
 }
 
@@ -307,12 +304,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_filter_allowlist_beats_denylist() {
+    fn a_tool_in_both_lists_is_not_allowed() {
         let mut config = stdio_config("test");
-        config.enabled_tools = Some(vec!["safe".into()]);
-        config.disabled_tools = Some(vec!["safe".into()]); // contradicts — allowlist wins
-        assert!(config.is_tool_allowed("safe"));
-        assert!(!config.is_tool_allowed("other"));
+        config.enabled_tools = Some(vec!["navigate".into(), "close".into()]);
+        config.disabled_tools = Some(vec!["close".into()]);
+        for (tool, allowed) in [("navigate", true), ("close", false), ("other", false)] {
+            assert_eq!(config.is_tool_allowed(tool), allowed, "{tool}");
+        }
     }
 
     #[test]

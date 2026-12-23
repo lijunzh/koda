@@ -45,15 +45,20 @@ with a result that says the tool isn't available, as in Claude Code. If an
 agent sets both, `allowed_tools` decides and `disallowed_tools` is ignored; so
 an agent with no `trust` that lists `Write` or `Edit` there has it.
 
-An allowlist leaves out Koda's own tools too, unless you name them. Without:
+An allowlist leaves out Koda's own tools too, unless you name them, and the
+agent can't use what it isn't offered. Without:
 
+- **`Bash`,** it can't search either, unless `allowed_tools` names `Grep`,
+  `Glob` or `List`.
 - **`ActivateSkill`,** the model can't activate [skills](./skills.md), and its
-  prompt doesn't list them. One you name with `$` still loads.
+  prompt doesn't list them. One you name with `$` still loads. `ListSkills`
+  searches for one that isn't listed.
 - **`InvokeAgent`,** it can't start sub-agents (no sub-agent can).
 - **`WrapUp`,** there is no next-step box.
 - **`WriteStdin`,** it can't read what a background command prints or type into
   it. In the main session it is still told how the command ended, with its last
   lines.
+- **`RecallContext`,** it can't look up the part of a long result that was cut.
 - **`UpdateGoal`,** it can't mark a [goal](./commands.md#goal) done, so a check
   after each turn decides, as with `goal_judge = "evaluator"`.
 

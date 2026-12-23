@@ -215,8 +215,8 @@ unknown key in `-c` stops the run instead.
 # env_vars = ["GITHUB_TOKEN"]                 # passed on from Koda's environment;
 #                                             # unset: only HOME, PATH and a few more
 # cwd = "/path/to/folder"                     # unset: where Koda was started
-# enabled_tools = ["navigate", "click", "screenshot"]   # only these, or:
-# disabled_tools = ["close"]                  # all but these (enabled_tools wins)
+# enabled_tools = ["navigate", "click", "screenshot"]   # only these
+# disabled_tools = ["close"]                  # never these, in enabled_tools or not
 # startup_timeout_sec = 30                    # unset: 30
 # tool_timeout_sec = 120                      # unset: 120
 # tool_input_schema_max_bytes = 5000          # unset: 5000; larger schemas shrink
