@@ -98,12 +98,23 @@ pub fn interrupt_group(_leader: u32) -> bool {
 }
 
 /// Whether any process is left in the group `leader` led, the leader itself
-/// included. A leader that has exited but not been reaped still counts, so
-/// reap it first.
+/// included. On macOS a leader that has exited but not been reaped still
+/// counts, so reap it first.
+///
+/// On Linux only a process that hasn't died counts. bwrap's process 1 is in
+/// the group and outlives the bwrap Koda started by a moment, so whatever
+/// adopts orphans has to reap it. In a container that is process 1, which
+/// often reaps nothing, Koda itself when the container runs only Koda: the
+/// signal reaches the zombie for good, and every command seemed to run on.
 #[cfg(unix)]
 pub fn group_alive(leader: u32) -> bool {
     // SAFETY: signal 0 only checks that the group exists and may be signalled.
-    unsafe { libc::killpg(leader as libc::pid_t, 0) == 0 }
+    let signalled = unsafe { libc::killpg(leader as libc::pid_t, 0) == 0 };
+    #[cfg(target_os = "linux")]
+    return signalled
+        && living().is_none_or(|all| all.iter().any(|p| p.group == leader as libc::pid_t));
+    #[cfg(not(target_os = "linux"))]
+    signalled
 }
 
 #[cfg(not(unix))]
@@ -336,14 +347,29 @@ pub fn session_alive(_leader: u32) -> bool {
 }
 
 /// The processes of the session `leader` leads that haven't died, each with
-/// its group: from `/proc`, where a process that died and isn't reaped yet
-/// shows as `Z`.
+/// its group.
 #[cfg(target_os = "linux")]
 fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
+    let all = living().unwrap_or_default().into_iter();
+    all.filter(|p| p.session == leader)
+        .map(|p| (p.pid, p.group))
+        .collect()
+}
+
+/// A process that hasn't died.
+#[cfg(target_os = "linux")]
+struct Living {
+    pid: libc::pid_t,
+    group: libc::pid_t,
+    session: u32,
+}
+
+/// Every process that hasn't died: from `/proc`, where one that died and
+/// isn't reaped yet shows as `Z`. `None` when `/proc` can't be read.
+#[cfg(target_os = "linux")]
+fn living() -> Option<Vec<Living>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let all = entries
         .flatten()
         .filter_map(|entry| {
             let pid: libc::pid_t = entry.file_name().to_str()?.parse().ok()?;
@@ -354,9 +380,14 @@ fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
             let state = fields.next()?;
             let group: libc::pid_t = fields.nth(1)?.parse().ok()?;
             let session: u32 = fields.next()?.parse().ok()?;
-            (session == leader && state != "Z" && state != "X").then_some((pid, group))
+            (state != "Z" && state != "X").then_some(Living {
+                pid,
+                group,
+                session,
+            })
         })
-        .collect()
+        .collect();
+    Some(all)
 }
 
 /// The processes of the session `leader` leads that haven't died, each with
@@ -433,6 +464,34 @@ mod tests {
                 .status();
         }
         assert!(left.is_empty(), "{} left behind: {left:?}", left.len());
+    }
+
+    /// A group with nothing in it but a process that died and nobody reaped
+    /// is gone, though a signal still finds it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_of_the_dead_is_not_alive() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = child.id();
+        assert!(group_alive(group));
+        child.kill().unwrap();
+        // SAFETY: an all-zero `siginfo_t` is a valid value, and writable here.
+        // `WNOWAIT` waits for the child's end and leaves it unreaped.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, group, &mut info, how)
+        };
+        assert_eq!(waited, 0);
+        // SAFETY: signal 0 only checks that the group exists.
+        let found = unsafe { libc::killpg(group as libc::pid_t, 0) };
+        assert_eq!(found, 0, "the zombie should still be there");
+        assert!(!group_alive(group));
+        child.wait().unwrap();
     }
 
     /// Killed while the shell is forking its jobs, the group leaves none

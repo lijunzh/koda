@@ -64,6 +64,14 @@ pub const STAGE2_BIN_ENV_KEY: &str = "KODA_SANDBOX_STAGE2_BIN";
 const STAGE2_PROXY_REWRITE_KEYS: &str =
     "HTTPS_PROXY,HTTP_PROXY,ALL_PROXY,https_proxy,http_proxy,all_proxy";
 
+/// The namespaces every command gets, whatever its network, as in Codex.
+///
+/// Without a PID namespace of its own a command can signal any process of
+/// the user's. The user namespace, which bwrap makes unasked only when it
+/// isn't root, keeps it from reading their environment where the host's
+/// `/proc` has to stay ([`can_mount_proc`]).
+const NAMESPACES: [&str; 2] = ["--unshare-user", "--unshare-pid"];
+
 /// Build a `bwrap` Command for the given command + project root.
 ///
 /// See module docs for layering. An empty `policy` produces the same
@@ -484,13 +492,16 @@ pub fn stage2_binary_from(env_override: Option<&std::path::Path>) -> Result<Path
 /// Just checking `bwrap --version` is insufficient: bwrap may be installed
 /// but unable to create sandboxes (e.g. GitHub Actions runners lack
 /// unprivileged user namespaces → "setting up uid map: Permission denied").
-/// Run a real sandboxed command to verify.
+/// Run a real sandboxed command to verify, in the namespaces every command
+/// gets.
 pub fn is_available() -> bool {
     use std::sync::OnceLock;
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         std::process::Command::new("bwrap")
-            .args(["--ro-bind", "/", "/", "--", "true"])
+            .args(["--ro-bind", "/", "/"])
+            .args(NAMESPACES)
+            .args(["--", "true"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -511,7 +522,8 @@ fn can_mount_proc() -> bool {
     static CAN_MOUNT: OnceLock<bool> = OnceLock::new();
     *CAN_MOUNT.get_or_init(|| {
         !std::process::Command::new("bwrap")
-            .args(["--ro-bind", "/", "/", "--unshare-user", "--unshare-pid"])
+            .args(["--ro-bind", "/", "/"])
+            .args(NAMESPACES)
             .args(["--proc", "/proc", "--", "true"])
             .stdin(std::process::Stdio::null())
             .output()
@@ -621,12 +633,7 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     for pin in server_folder_pins(&writable, &home) {
         cmd.arg("--bind").arg(&pin).arg(&pin);
     }
-    // A PID namespace of its own, whatever the network, as in Codex: without
-    // one the command can signal any process of the user's. The user
-    // namespace, which bwrap makes unasked only when it isn't root, keeps it
-    // from reading their environment where the host's `/proc` has to stay.
-    cmd.args(["--unshare-user", "--unshare-pid"]);
-    cmd.args(["--dev", "/dev"]);
+    cmd.args(NAMESPACES).args(["--dev", "/dev"]);
     if can_mount_proc() {
         cmd.args(["--proc", "/proc"]);
     }

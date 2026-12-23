@@ -95,7 +95,7 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
 
 /// macOS won't run a setuid program under `sandbox-exec`, and `ps` is one, so
 /// it fails with "Operation not permitted"; `pgrep` works. Linux's sandbox
-/// runs `ps`.
+/// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
     " ps can't run in the sandbox; find processes with pgrep -fl <pattern>."
 } else {
