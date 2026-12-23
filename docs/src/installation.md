@@ -100,8 +100,9 @@ After `brew upgrade koda`, an open desktop app offers to restart into the new
 version; otherwise `koda app` installs and opens it. Either way the app and
 `koda` stay one version ([Updates and the server](./desktop-app.md#updates-and-the-server)).
 
-The TUI tells you when a newer version is out (it asks crates.io). Coming
-from 0.6? Read [Upgrading to 0.7](./upgrading-0.7.md).
+The TUI tells you when a newer version is out (it asks crates.io). The
+[changelog](https://github.com/lijunzh/koda/blob/main/CHANGELOG.md) says what
+each version changed.
 
 ## Uninstalling
 

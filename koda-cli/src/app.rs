@@ -112,7 +112,7 @@ struct SessionFlags {
     #[arg(short = 'm', long, display_order = 1)]
     model: Option<String>,
 
-    /// Provider: anthropic, openai, gemini, groq, grok, ollama, lm-studio or llama-cpp.
+    /// Provider, such as anthropic, openai, gemini, lm-studio or llama-cpp (an unknown one lists them all).
     #[arg(long, display_order = 2)]
     provider: Option<String>,
 
@@ -625,7 +625,7 @@ const SERVER_REMOVED: &str = "`koda server` has been removed. Koda no longer spe
 so editors can't connect to it.
 Run `koda` in a terminal, `koda exec --json <prompt>` from a script, or
 `koda serve --stdio` to drive Koda from a program.
-See https://lijunzh.github.io/koda/upgrading-0.7.html#acp-is-gone";
+See https://lijunzh.github.io/koda/serve.html";
 
 pub(crate) async fn run() -> Result<()> {
     let mut cli = Cli::parse();

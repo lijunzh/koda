@@ -19,8 +19,6 @@ Getting started:
 - https://lijunzh.github.io/koda/installation.html — installing and updating
 - https://lijunzh.github.io/koda/quickstart.html — a first session
 - https://lijunzh.github.io/koda/how-koda-works.html — the parts and where Koda keeps its files
-- https://lijunzh.github.io/koda/upgrading-0.8.html — what changed in 0.8
-- https://lijunzh.github.io/koda/upgrading-0.7.html — what changed in 0.7
 - https://lijunzh.github.io/koda/cli-reference.html — every command-line flag
 - https://lijunzh.github.io/koda/headless.html — `koda exec`, headless and CI runs
 - https://lijunzh.github.io/koda/serve.html — Koda as a server
