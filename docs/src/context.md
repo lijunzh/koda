@@ -1,95 +1,39 @@
 # Context management
 
-Every provider has a context window limit (measured in tokens). The status
-bar shows how much of it is left (e.g. `66% context left`), as Codex does:
-the last model call's tokens against the window, with about 12,000 tokens
-of system prompt and tool definitions left out of both, so it reads 100%
-at the start. It moves when a call returns, since only then does the
-provider say what the call used.
+A model sees a fixed number of tokens at once, its context window. The status bar shows how
+much is left, not counting Koda's own prompt and tools. `/context` shows what fills it.
 
-## What fills the window
+## Compaction
 
-`/context` in the TUI, and the Context card in the desktop app, break the
-window down by category: messages, Koda's tools, MCP tools, the system
-prompt, skills, memory files and MCP server instructions, with the
-autocompact buffer (the 15% Koda keeps free by compacting at 85%) and the
-free space. See [`/context`](./commands.md#the-model-and-its-context). Clients read it
-with `session/context/read`.
+When a request would use **85%** of the window, Koda compacts the conversation first:
 
-## Auto-compact
+- **The newest part stays** as it is: about 30% of the history, and at least four messages.
+- **The model summarizes the rest.** Your own messages from it are kept word for word.
 
-When usage reaches **85%**, Koda automatically compacts the session:
+`/compact` does it now, before a large piece of work for instance. `Esc` stops it and leaves
+everything as it was. The replaced messages stay in the database, so nothing is lost from the
+session's record, and the model can look something up there with `RecallContext`.
 
-1. The newest 30% of the history by size stays as it is (at least 4 messages)
-2. The rest is summarised by the model, and your own messages from that part
-   are kept word for word beside the summary. The model is asked for the
-   summary after the conversation itself, with the same instructions, tools
-   and effort, as Codex asks, so a model server reuses what it has already
-   read instead of reading the whole conversation again. It is told which
-   newest messages stay, so its summary needn't repeat them, and it may not
-   call the tools (except on Anthropic, where barring them would lose the
-   cache, the instruction alone asks). If that request would leave the
-   reply less than 8K tokens, if the server refuses it as too long, or if
-   its reply has no summary (empty, a tool call in its place, or cut off
-   with no more room to ask again), the older part goes as text instead:
-   oldest messages dropped until it fits beside a quarter of the window
-   (4K to 32K tokens) kept for thinking and the summary
-3. The old messages are archived in the DB and the summary takes their place
-4. A status line appears: `📦 Context at 85% — compacting...`
-
-Usage is Koda's estimate, raised when the provider's last count came in higher,
-so the percentage can jump after a reply.
-
-Auto-compact is skipped if there are pending tool calls (it waits for the
-turn to finish cleanly).
-
-### Where it compacts
-
-Koda compacts once a request would use 85% of the window. To compact sooner,
-set `model_auto_compact_token_limit`, Codex's setting, to a number of tokens;
-Koda never waits past 90% of the window, as Codex doesn't:
+**To compact sooner,** give a number of tokens. Lower sends less with each request, but
+summarizes earlier. Koda never waits past 90% of the window:
 
 ```toml
-# ~/.config/koda/config.toml
 model_auto_compact_token_limit = 300000
 ```
 
-The desktop app's Context card sets it, as Claude Code's does: **Auto-compact
-at** offers Auto (Koda's 85%), the whole window, and the three steps below it
-(500K, 400K and 300K for a 1M window). A choice at or under what is already
-used would compact at once and can't be picked. Sessions that are open take
-the change at once, or when their turn ends. Lower sends less with each
-request; older messages are summarized sooner.
+The desktop app sets it in the Context card.
 
-### Compacting after a turn
-
-Auto-compact runs before a model call, so a reply that fills the context is
-compacted when the next turn starts. To compact as soon as the reply is in,
-set `model_post_turn_compact_threshold_percent` in your config file to the
-usage, from 1 to 100, past which a turn compacts after its final reply, before
-it ends:
+**To compact as soon as a reply is in,** instead of when the next turn starts, give a share of
+the window:
 
 ```toml
-# ~/.config/koda/config.toml
 model_post_turn_compact_threshold_percent = 85
 ```
 
-It is off by default, as Codex's `model_post_turn_compact_threshold_percent`
-is. It doesn't run when the turn was stopped or you typed while the reply
-streamed, and a failure keeps the reply.
+## The size of the window
 
-After a pause of 5 minutes or more, Koda also clears old tool results from the
-context. This makes no model call.
+Koda takes the first of these: `--max-context-tokens`, the agent's `max_context_tokens`,
+`model_context_window` in `config.toml`, what the server reports, and its own table of models.
 
-## Manual compact
-
-Run `/compact` at any time to compact early, e.g. before starting a large
-refactor so you have the full context window available. It runs like a turn:
-Esc stops it and leaves the history as it was.
-
-## The stored record
-
-`/compact` keeps the replaced messages in the database, marked as compacted,
-and Koda never rewrites a stored message, so a session's record is what the
-model saw and said. Deleting a session from `/resume` removes it with its
-messages.
+Set it yourself if a local server doesn't report its window; the table assumes 128,000 for a
+model it doesn't know. If a server refuses a request and names its limit, Koda adopts that.

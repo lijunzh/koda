@@ -504,4 +504,40 @@ mod tests {
             assert_eq!(provider.runs_locally(Some(url)), local, "{provider} {url}");
         }
     }
+
+    /// The manual's table of providers has every one with its key's variable
+    /// and its default model, and the page on the environment every variable.
+    #[test]
+    fn the_manual_lists_every_provider() {
+        let read = |page| {
+            std::fs::read_to_string(format!(
+                "{}/../docs/src/{page}.md",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+        };
+        // A published crate has no manual beside it.
+        let (Ok(providers), Ok(environment)) = (read("providers"), read("environment")) else {
+            return;
+        };
+        for provider in ProviderType::OFFERED {
+            let meta = provider.meta();
+            let row = if provider.is_local() {
+                format!("| `{}` | None |", meta.name)
+            } else {
+                format!(
+                    "| `{}` | `{}` | `{}` |",
+                    meta.name, meta.env_key, meta.model
+                )
+            };
+            assert!(
+                providers.contains(&row),
+                "docs/src/providers.md: no {row:?}"
+            );
+            let variable = format!("| `{}` |", meta.env_key);
+            assert!(
+                environment.contains(&variable),
+                "docs/src/environment.md: no {variable:?}"
+            );
+        }
+    }
 }

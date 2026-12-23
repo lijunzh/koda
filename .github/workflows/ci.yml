@@ -429,6 +429,35 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
 
+  # The manual builds, and every link in it to a page or a section works, as
+  # do the links to it from the READMEs and the koda-docs skill. Links to other
+  # sites aren't followed: a site that is down mustn't block a merge. The
+  # changelog isn't checked, since old entries name pages that are gone.
+  manual:
+    name: Manual
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mdbook
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2
+        with:
+          tool: mdbook
+      - name: Build the manual
+        run: mdbook build docs
+      # Not 404.html: its links start at the site's root, wherever that is.
+      - name: Check its links
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: >-
+            --offline --no-progress --include-fragments
+            --remap 'https://lijunzh.github.io/koda/ file://${{ github.workspace }}/docs/book/'
+            './docs/book/[a-z]*.html' ./README.md ./CONTRIBUTING.md ./SECURITY.md './koda-*/README.md'
+            './koda-skills/skills/koda-docs/SKILL.md'
+          fail: true
+
   # Audit gating: on pull_request, cargo audit runs only when the PR
   # changes a dependency manifest. A PR that leaves them alone can't add
   # or fix an advisory, so a newly published RustSec advisory against
@@ -599,7 +628,7 @@ jobs:
     # Without always(), a failed job would skip this one, and a skipped
     # required check counts as passing.
     if: always()
-    needs: [fmt, clippy, check, test, doc, audit, desktop]
+    needs: [fmt, clippy, check, test, doc, manual, audit, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

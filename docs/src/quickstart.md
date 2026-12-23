@@ -1,9 +1,7 @@
 # Quickstart
 
-A first session, start to finish: ask about a project, plan a change, make
-it, review it, and come back to it later. It assumes Koda is
-[installed](./installation.md). Any project works; a git repository makes
-reviewing the change easier.
+A first session, start to finish. It assumes Koda is [installed](./installation.md). Any
+project works; a git repository makes reviewing the change easier.
 
 ## 1. Open Koda in your project
 
@@ -12,15 +10,8 @@ cd ~/src/my-project
 koda
 ```
 
-The first time, Koda opens its provider picker. Choose a provider and paste
-its API key, or give a local server's address. Or skip the key altogether:
-`koda --oss` runs on a local model it starts for you (see [Local
-models](./local-models.md)). Koda keeps the key in its database on your
-machine; you won't be asked again.
-
-The status bar at the bottom shows the trust mode (`⚡ AUTO`), whether the
-sandbox is on (`🛡 sandboxed`), the model, and how much of its context is
-left.
+The first time, choose a provider and paste its API key, or give a local server's address.
+Koda keeps the key on your machine and won't ask again.
 
 ## 2. Give Koda the project's instructions
 
@@ -28,11 +19,10 @@ left.
 /init
 ```
 
-The model reads the project and writes an `AGENTS.md`: what the project is,
-how to build and test it, and its conventions. Koda reads that file into
-every request from then on, so the model doesn't rediscover it each time.
-Read it, cut what isn't true or isn't needed, and commit it; short is
-better ([Memory](./memory.md) explains why).
+The model reads the project and writes an `AGENTS.md`: what the project is, how to build and
+test it, and its conventions. Koda sends that file with every request from then on. Read it,
+cut what isn't true or isn't needed, and commit it; short is better
+([Memory](./memory.md#keep-it-short)).
 
 ## 3. Ask a question
 
@@ -40,81 +30,54 @@ better ([Memory](./memory.md) explains why).
 > how does a request get from the HTTP handler to the database?
 ```
 
-You see the model work: each tool call (a `grep` through `Bash`, a `Read`) appears as it
-runs, then the answer. Reads never ask for approval. Mention a file with `@`
-to hand it over directly: `@src/db.rs why is this query slow?`
+You see each step as the model takes it, then the answer. Mention a file with `@` to hand it
+over directly: `@src/db.rs why is this query slow?`
 
 ## 4. Plan a change
 
-For anything bigger than a small fix, plan first. `Shift+Tab` switches the
-trust mode to **Plan**, or type:
+For anything bigger than a small fix, plan first:
 
 ```text
 /plan add a --dry-run flag to the import command
 ```
 
-In Plan the model can only look. It explores, asks you what it can't find
-out, and proposes a plan, drawn as a framed **Proposed plan**. Koda then asks
-**Implement this plan?**:
-
-- **Yes, implement it:** switches to Auto and starts on the plan.
-- **No, keep planning:** answer with what to change, and it revises.
+In Plan the model only looks. It asks what it can't find out, and proposes a plan. Say yes,
+and Koda switches to Auto and starts on it; say no, and tell it what to change.
 
 ## 5. Let it make the change
 
-In **Auto**, edits and commands run without asking, inside the
-[sandbox](./sandbox.md). Koda asks before anything destructive (`rm -rf`,
-`git push --force`) and a command that needs to leave the sandbox (`git commit`,
-since the sandbox keeps `.git` read-only); [what
-asks](./approval.md#what-asks-in-auto) has the full list.
-The prompt shows what will run and waits:
-
-| Key | Does |
-|---|---|
-| `y` | Run this one |
-| `s` | Run it, and don't ask again this session for the same kind of call (`git commit`, say) |
-| `n` | Don't run it; the model tries something else |
-| `f` | Don't run it, and tell the model why |
-| `Esc` | Stop the turn |
+In **Auto**, edits and commands run without asking, inside the [sandbox](./sandbox.md). Koda
+asks before a destructive command such as `rm -rf`, and before a command that has to leave
+the sandbox, such as `git commit` ([what asks](./approval.md#what-asks-in-auto)). `y` runs
+it, `n` doesn't, and `f` tells the model why not ([all the keys](./approval.md#answering)).
 
 The model usually builds and tests what it changed; if it doesn't, ask it to.
 
 ## 6. Review it
 
-```text
-/diff
-```
-
-Shows the uncommitted changes, then offers a review by the model or a commit
-with a message it writes. Or read the diff in your own tools; Koda changes
-files in place, like any editor.
+`/diff` lists the changes, `/review` has a separate reviewer look for bugs in them, and
+`/diff commit` has the model write a commit message. Koda changes files in place, so you can
+also read the diff in your own tools.
 
 ## 7. Come back later
 
-Quit with `Ctrl+C` twice or `/exit`. The session is saved. To continue it:
+Quit with `/exit`, or `Ctrl+C` twice. The [session](./sessions.md) is saved:
 
 ```bash
 koda resume --last        # the latest session in this project
 koda resume               # pick one from the list
 ```
 
-`/new` starts a fresh conversation without leaving Koda; the old one stays
-in `/resume`.
+`/new` starts a fresh conversation without leaving Koda.
 
 ## 8. Run it without the TUI
 
-For scripts and CI, `koda exec` runs one prompt and exits:
+For scripts and CI, `koda exec` runs one prompt and exits ([Headless mode](./headless.md)):
 
 ```bash
 koda exec "update the changelog for the --dry-run flag"
 git diff | koda exec "review this"
 ```
 
-See [Headless mode](./headless.md).
-
-## Next
-
-- [How Koda works](./how-koda-works.md): the loop, tools, approval and context
-- [Trust modes](./approval.md) and the [sandbox](./sandbox.md): what Koda may
-  do without asking
-- [Slash commands](./commands.md) and [keys](./tui.md#keys)
+Next: [How Koda works](./how-koda-works.md), the [commands](./commands.md) and the
+[keys](./tui.md#keys).
