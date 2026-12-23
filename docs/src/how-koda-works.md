@@ -49,8 +49,8 @@ do. Your [trust mode](./approval.md) picks the sandbox and what asks first:
 
 - **Auto** (the default) runs edits and commands inside the sandbox without
   asking. It asks before a destructive command (`rm -rf`, `git push
-  --force`), a command that needs to leave the sandbox, and a file outside
-  the project.
+  --force`) and a command that needs to leave the sandbox ([what
+  asks](./approval.md#what-asks-in-auto) has the full list).
 - **Plan** only looks: commands run in a read-only sandbox, edits are
   refused, and the model proposes a plan for you to approve.
 

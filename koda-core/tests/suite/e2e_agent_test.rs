@@ -259,9 +259,7 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
 /// #1366 phase-1 validation), or (c) eventually hit the same
 /// empty-response edge in the parent's own loop. Post-fix the
 /// dispatcher walks backward through the sub-agent's assistant
-/// history for the most recent non-empty text, mirroring
-/// `claude_code_src/src/tools/AgentTool/agentToolUtils.ts::
-/// finalizeAgentTool` (~line 297, vendored at `peers/`).
+/// history for the most recent non-empty text, as Claude Code does.
 ///
 /// The unit tests in `sub_agent_dispatch::recover_last_assistant_text_tests`
 /// pin the helper's contract directly. This e2e pins the *integration*:

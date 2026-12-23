@@ -238,10 +238,10 @@ struct ConfigFlags {
 
     /// What Koda may do without asking: auto (the default) or plan.
     ///
-    /// auto: commands run without asking, inside the sandbox. A command that
-    /// needs to leave the sandbox, a dangerous one (such as rm -rf or git push
-    /// --force) and a file outside the project ask first. With no sandbox on
-    /// this machine, every command asks.
+    /// auto: edits and commands run without asking, inside the sandbox. A
+    /// command that needs to leave the sandbox and a dangerous one (such as rm
+    /// -rf or git push --force) ask first. With no sandbox on this machine,
+    /// every edit and command asks.
     ///
     /// plan: read only. Commands run in a read-only sandbox; Koda looks
     /// around, proposes a plan, and asks before carrying it out.

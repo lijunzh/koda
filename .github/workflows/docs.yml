@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - "docs/**"
-      - "koda-cli/src/lib.rs"   # slim pointer — update if content drifts back
+      - "README.md"            # the manual's first page shows its opening
   workflow_dispatch:             # manual trigger for emergency redeploys
 
 permissions:

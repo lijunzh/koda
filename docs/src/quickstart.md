@@ -64,8 +64,9 @@ out, and proposes a plan, drawn as a framed **Proposed plan**. Koda then asks
 
 In **Auto**, edits and commands run without asking, inside the
 [sandbox](./sandbox.md). Koda asks before anything destructive (`rm -rf`,
-`git push --force`), a command that needs to leave the sandbox (`git commit`,
-since the sandbox keeps `.git` read-only), and a file outside the project.
+`git push --force`) and a command that needs to leave the sandbox (`git commit`,
+since the sandbox keeps `.git` read-only); [what
+asks](./approval.md#what-asks-in-auto) has the full list.
 The prompt shows what will run and waits:
 
 | Key | Does |
