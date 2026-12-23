@@ -508,7 +508,8 @@ jobs:
   # always, which take seconds and need no Rust. Its tests against a real
   # `koda serve`, the app's own included, need a koda build, so on a PR they
   # run only when the PR changes what they exercise: the app, the protocol,
-  # the client and server crates or this file. Step-level, as in `audit`, so
+  # the client, server and sandbox crates (its Terminal runs in one) or this
+  # file. Step-level, as in `audit`, so
   # the job always reports. Electron's binary is downloaded only for the
   # app's test (`test:e2e`), not by `npm ci`.
   desktop:
@@ -552,7 +553,7 @@ jobs:
             exit 1
           fi
           changed=$(git diff --name-only 'HEAD^1' HEAD)
-          if printf '%s\n' "$changed" | grep -qE '^(apps/desktop/|docs/src/(protocol-schema\.json|desktop-(app|conversation)\.md)$|koda-protocol/|koda-client/|koda-server/|koda-cli/src/app\.rs$|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then
+          if printf '%s\n' "$changed" | grep -qE '^(apps/desktop/|docs/src/(protocol-schema\.json|desktop-(app|conversation)\.md)$|koda-protocol/|koda-client/|koda-server/|koda-sandbox/|koda-cli/src/app\.rs$|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice title=Desktop app::No change the koda serve test exercises; it runs on main and nightly."

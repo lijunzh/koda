@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+import { SAY_SHELL, shellAlive, shellIn } from './shell';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -33,18 +34,8 @@ afterEach(async () => {
 
 /** What a terminal shows, from its accessibility tree (WebGL draws on a canvas). */
 const screenOf = (page: Page) => page.locator('[data-testid=terminal-pane] .xterm-accessibility-tree').first();
-/** The shell's process id, as `echo shell-$$` printed it last. */
-const pidOf = async (page: Page) => [...(await screenOf(page).innerText()).matchAll(/^shell-(\d+)$/gm)].at(-1)?.[1];
-
-/** Whether process `pid` is still running. */
-function alive(pid: string): boolean {
-  try {
-    process.kill(Number(pid), 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** The Terminal's shell, as it named itself last. */
+const shellOf = async (page: Page) => shellIn(await screenOf(page).innerText());
 
 /** Each Browser view's visibility, in the app's window. */
 const views = (app: ElectronApplication) =>
@@ -104,14 +95,14 @@ async function start(answers: Array<string | Answer> | ((project: string) => Arr
     await box.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: answer }).waitFor({ timeout: 30_000 });
   };
-  /** Cmd+J, and the shell's process id once it says it. */
+  /** Cmd+J, and which shell it is once it says so. */
   const shell = async () => {
     await page.keyboard.press('Meta+j');
     await expect.poll(() => screenOf(page).innerText(), { timeout: 15_000 }).toContain("In Koda's sandbox");
     await page.getByTestId('terminal-pane').locator('.xterm').click();
-    await page.keyboard.type('echo shell-$$\n');
-    await expect.poll(() => pidOf(page), { timeout: 15_000 }).toMatch(/^\d+$/);
-    return (await pidOf(page))!;
+    await page.keyboard.type(SAY_SHELL);
+    await expect.poll(() => shellOf(page), { timeout: 15_000 }).toBeDefined();
+    return (await shellOf(page))!;
   };
   /** Shift+Cmd+B, and the site in it. */
   const browse = async () => {
@@ -143,7 +134,7 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await page.waitForTimeout(2_000);
     expect(await views(app)).toEqual([false]);
     expect(await terminated()).toBe(0);
-    expect(alive(alpha)).toBe(true);
+    expect(shellAlive(alpha)).toBe(true);
     // Beta's Terminal is its own shell.
     const beta = await shell();
     expect(beta).not.toBe(alpha);
@@ -162,15 +153,15 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await expect.poll(() => views(app)).toEqual([false]);
     await expect.poll(() => screenOf(page).innerText(), { timeout: 10_000 }).toContain('printed-before-42');
     await page.getByTestId('terminal-pane').locator('.xterm').click();
-    await page.keyboard.type('clear; echo shell-$$\n');
-    await expect.poll(() => pidOf(page), { timeout: 15_000 }).toBe(alpha);
+    await page.keyboard.type(`clear; ${SAY_SHELL}`);
+    await expect.poll(() => shellOf(page), { timeout: 15_000 }).toBe(alpha);
     expect(await terminated()).toBe(0);
-    expect(alive(beta)).toBe(true);
+    expect(shellAlive(beta)).toBe(true);
 
     // Closing its tab closes it.
     await side.getByRole('button', { name: 'Close Terminal' }).click();
     await expect.poll(terminated, { timeout: 15_000 }).toBe(1);
-    await expect.poll(() => alive(alpha), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => shellAlive(alpha), { timeout: 15_000 }).toBe(false);
   });
 
   it('closes a session’s shell and page when it is archived or deleted', async () => {
@@ -192,8 +183,8 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await page.getByRole('menuitem', { name: 'Archive' }).click();
     await expect.poll(terminated, { timeout: 30_000 }).toBe(1);
     await expect.poll(() => views(app)).toEqual([]);
-    await expect.poll(() => alive(alpha), { timeout: 15_000 }).toBe(false);
-    expect(alive(beta)).toBe(true);
+    await expect.poll(() => shellAlive(alpha), { timeout: 15_000 }).toBe(false);
+    expect(shellAlive(beta)).toBe(true);
 
     // Beta, on screen, deleted: its shell goes too.
     await app.evaluate(({ dialog }) => {
@@ -203,7 +194,7 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
     await expect.poll(terminated, { timeout: 30_000 }).toBe(2);
-    await expect.poll(() => alive(beta), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => shellAlive(beta), { timeout: 15_000 }).toBe(false);
   });
 
   it('keeps a popped-out Terminal open while another session is shown, and docks Changes back', async () => {
@@ -228,8 +219,8 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await expect.poll(() => changes.isClosed()).toBe(true);
     expect(terminal.isClosed()).toBe(false);
     await terminal.locator('.xterm').click();
-    await terminal.keyboard.type('clear; echo shell-$$\n');
-    await expect.poll(() => pidOf(terminal), { timeout: 15_000 }).toBe(alpha);
+    await terminal.keyboard.type(`clear; ${SAY_SHELL}`);
+    await expect.poll(() => shellOf(terminal), { timeout: 15_000 }).toBe(alpha);
 
     // Back to Alpha: Changes is a tab again; the Terminal is still popped
     // out, and Dock brings the same shell into the panel.
@@ -240,8 +231,8 @@ describe.skipIf(!koda)('each session’s panes', () => {
     await expect.poll(() => terminal.isClosed()).toBe(true);
     await side.getByRole('tab', { name: 'Terminal', selected: true }).waitFor();
     await page.getByTestId('terminal-pane').locator('.xterm').click();
-    await page.keyboard.type('clear; echo shell-$$\n');
-    await expect.poll(() => pidOf(page), { timeout: 15_000 }).toBe(alpha);
+    await page.keyboard.type(`clear; ${SAY_SHELL}`);
+    await expect.poll(() => shellOf(page), { timeout: 15_000 }).toBe(alpha);
   });
 
   it('keeps the side chat, with its answer and what is typed in its box, while another session is shown', async () => {

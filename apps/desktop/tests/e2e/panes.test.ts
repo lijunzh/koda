@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+import { SAY_SHELL, shellIn } from './shell';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -134,7 +135,7 @@ describe.skipIf(!koda)('arranging panes', () => {
     await box.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
 
-    // A shell that says its process id, then a page in the Browser, in front.
+    // A shell that says which it is, then a page in the Browser, in front.
     const views = () =>
       app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0].contentView.children.map((v) => (v as unknown as { getVisible(): boolean }).getVisible()),
@@ -144,10 +145,10 @@ describe.skipIf(!koda)('arranging panes', () => {
     const screen = terminal.locator('.xterm-accessibility-tree');
     await expect.poll(() => screen.innerText(), { timeout: 15_000 }).toContain("In Koda's sandbox");
     await terminal.locator('.xterm').click();
-    await page.keyboard.type('echo shell-$$\n');
-    const pid = async () => (await screen.innerText()).match(/^shell-(\d+)$/m)?.[1];
-    await expect.poll(pid, { timeout: 15_000 }).toMatch(/^\d+$/);
-    const before = await pid();
+    await page.keyboard.type(SAY_SHELL);
+    const shell = async () => shellIn(await screen.innerText());
+    await expect.poll(shell, { timeout: 15_000 }).toBeDefined();
+    const before = await shell();
     await page.keyboard.press('Meta+Shift+b');
     const address = page.getByTestId('browser-pane').getByRole('textbox', { name: 'Address' });
     await address.fill(base);
@@ -170,7 +171,7 @@ describe.skipIf(!koda)('arranging panes', () => {
     await side.getByRole('tab', { name: 'Terminal' }).click();
     expect(await screen.innerText()).toContain(`shell-${before}`);
     await terminal.locator('.xterm').click();
-    await page.keyboard.type('clear; echo shell-$$\n');
-    await expect.poll(pid, { timeout: 15_000 }).toBe(before);
+    await page.keyboard.type(`clear; ${SAY_SHELL}`);
+    await expect.poll(shell, { timeout: 15_000 }).toBe(before);
   });
 });
