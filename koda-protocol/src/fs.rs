@@ -94,7 +94,9 @@ pub struct FsGetMetadataResponse {
 
 /// `fs/watch`: tell this connection when a file, or a folder's entries,
 /// change. Not recursive, as Codex's: a folder's watch covers what is
-/// directly in it.
+/// directly in it. Refused for a second watch with the same id, and for a path
+/// whose folder doesn't exist. Watches end when the connection closes. They
+/// need the shared server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsWatchParams {

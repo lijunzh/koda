@@ -15,7 +15,7 @@ own.
 | Command | Also takes | More |
 |---|---|---|
 | `koda exec [PROMPT]` | `--json`, `--json-deltas`, `-o`/`--output-last-message FILE`, `--output-schema FILE`; `-` or no prompt reads stdin | [Headless mode](./headless.md) |
-| `koda exec resume`, `koda exec fork` | A session's ID or its start; `resume` also takes `--last` | [Headless mode](./headless.md#resuming-a-session-in-headless-mode) |
+| `koda exec resume`, `koda exec fork` | A session's ID or its start; `resume` also takes `--last` | [Headless mode](./headless.md#resuming-and-forking) |
 | `koda resume`, `koda fork` | A session's ID or its start, or `--last`; with neither, a list opens | [Sessions](./sessions.md) |
 | `koda archive`, `koda unarchive` | A session's ID or its start | [Archiving](./sessions.md#archiving-a-session) |
 | `koda mcp list`, `get`, `add`, `remove`, `login`, `logout` | `add`: `--env KEY=VALUE`, `--url URL`, `--bearer-token-env-var VAR`; `list` and `get`: `--json`; `login`: `--scopes` | [MCP servers](./mcp.md) |

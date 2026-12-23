@@ -12,7 +12,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `gitDiffToRemote`.
+/// `gitDiffToRemote`: what a folder's working tree changes against the
+/// closest commit a remote has, the branch's fork point, or against `HEAD`
+/// when no remote branch has a commit of its history. It runs no program the
+/// repository's config names, and reaches no network.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiffToRemoteParams {

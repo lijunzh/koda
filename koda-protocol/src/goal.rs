@@ -158,7 +158,6 @@ pub enum GoalVerdict {
     Impossible,
 }
 
-/// `session/goal/judged`: with `goal_judge = "evaluator"` (Claude Code's
 /// `session/goal/held`: Koda stopped starting turns on the goal, which
 /// stays set, after goal turns in a row that called no tool, as Claude
 /// Code stops a goal loop that answers without working. The user's next
@@ -174,8 +173,9 @@ pub struct SessionGoalHeldNotification {
     pub turns: u32,
 }
 
+/// `session/goal/judged`: with `goal_judge = "evaluator"` (Claude Code's
 /// way), the check after a turn on an active goal found it met, not yet
-/// met, or impossible.
+/// met, or impossible. It waits while background work goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionGoalJudgedNotification {

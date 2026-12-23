@@ -262,7 +262,7 @@ Koda's database, so these go through the server, which decides what a
 session's model may see.
 
 - **`SearchSessions`** takes a `query`, text matched in either case, as
-  [`session/search`](./serve.md#searching-sessions) matches it. It covers
+  [`session/search`](./serve.md) matches it. It covers
   the sessions you started in the terminal or an app, in every folder and
   on every provider, and gives one match per session, the most recently
   active first: the session's id, title and folder, the day it was last

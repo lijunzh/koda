@@ -24,7 +24,13 @@ pub enum ReviewDelivery {
     Inline,
 }
 
-/// `review/start`.
+/// `review/start`: have a reviewer look at the session's changes, as a turn
+/// of the session. The reviewer runs on `review_model` (else the session's
+/// model) in Plan, without the session's conversation, and asks nothing. The
+/// turn opens with an `enteredReviewMode` item and ends with an
+/// `exitedReviewMode` item and an `agentMessage`, which both hold the findings;
+/// the session's history keeps them, so a next turn can ask to fix one. It can
+/// be interrupted, not steered. Refused while a turn runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewStartParams {

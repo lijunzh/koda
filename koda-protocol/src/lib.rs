@@ -110,6 +110,45 @@ mod tests {
         );
     }
 
+    /// The manual's pages on the protocol name only methods the schema has.
+    #[test]
+    fn the_manual_names_no_unknown_method() {
+        let schema = schema();
+        let known: std::collections::BTreeSet<&str> =
+            ["methods", "notifications", "serverRequests"]
+                .iter()
+                .flat_map(|key| schema[key].as_object().unwrap().keys())
+                .map(String::as_str)
+                .collect();
+        let groups: std::collections::BTreeSet<&str> = known
+            .iter()
+            .filter_map(|name| name.split_once('/').map(|(group, _)| group))
+            .collect();
+        for page in ["serve.md", "headless.md"] {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/").to_string() + page;
+            // A published crate has no manual beside it.
+            let Ok(text) = std::fs::read_to_string(path) else {
+                return;
+            };
+            // `session/start` in prose, "session/start" in an example.
+            let named: Vec<&str> = text
+                .split(['`', '"'])
+                .filter(|word| {
+                    word.chars().all(|c| c.is_ascii_alphanumeric() || c == '/')
+                        && word
+                            .split_once('/')
+                            .is_some_and(|(group, _)| groups.contains(group))
+                })
+                .collect();
+            assert!(
+                named.len() > 3,
+                "{page} names no methods: is this test reading it?"
+            );
+            let unknown: Vec<_> = named.iter().filter(|name| !known.contains(*name)).collect();
+            assert!(unknown.is_empty(), "docs/src/{page} names {unknown:?}");
+        }
+    }
+
     #[test]
     fn the_schema_lists_every_method() {
         let schema = schema();

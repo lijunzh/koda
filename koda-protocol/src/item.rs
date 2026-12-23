@@ -138,8 +138,8 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         receiver_session_ids: Vec<String>,
     },
-    /// A review (`review/start`) began: the reviewer's tool calls follow,
-    /// each with this item as its `parentItemId`. Codex's.
+    /// A review (`review/start`) began: the reviewer's tool calls follow in
+    /// the turn, but not its own text. Codex's.
     #[serde(rename_all = "camelCase")]
     EnteredReviewMode {
         /// The item's id.
@@ -402,7 +402,9 @@ pub struct TextDeltaNotification {
     pub delta: String,
 }
 
-/// `item/toolCall/outputDelta`: a line of a running command's output.
+/// `item/toolCall/outputDelta`: a line of a running command's output. At
+/// most 10,000 for a call, each at most 8 KiB; a longer line is cut and ends
+/// with `…`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallOutputDeltaNotification {

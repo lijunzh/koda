@@ -701,7 +701,7 @@
       "type": "string"
     },
     "CommandExecParams": {
-      "description": "`command/exec`.",
+      "description": "`command/exec`: run a command outside any session, answered when it\nexits. It runs in Koda's sandbox for `cwd`, as an Auto session's commands\ndo but with no network, unless `sandboxPolicy` says otherwise. It belongs\nto this connection, and stops when that closes. Only the shared server\n(`koda serve` on a socket) takes it.",
       "properties": {
         "command": {
           "description": "The program and its arguments. An empty list is refused.",
@@ -814,7 +814,7 @@
       "description": "The answer to `command/exec`, once the command has exited.",
       "properties": {
         "exitCode": {
-          "description": "Its exit code; -1 when a signal ended it.",
+          "description": "Its exit code; -1 when a signal ended it, 124 when the time limit did.",
           "format": "int32",
           "type": "integer"
         },
@@ -1772,7 +1772,7 @@
       "type": "object"
     },
     "FsWatchParams": {
-      "description": "`fs/watch`: tell this connection when a file, or a folder's entries,\nchange. Not recursive, as Codex's: a folder's watch covers what is\ndirectly in it.",
+      "description": "`fs/watch`: tell this connection when a file, or a folder's entries,\nchange. Not recursive, as Codex's: a folder's watch covers what is\ndirectly in it. Refused for a second watch with the same id, and for a path\nwhose folder doesn't exist. Watches end when the connection closes. They\nneed the shared server.",
       "properties": {
         "path": {
           "description": "The file or folder, absolute.",
@@ -1840,7 +1840,7 @@
       ]
     },
     "FuzzyFileSearchParams": {
-      "description": "`fuzzyFileSearch`. An empty query or no roots finds nothing.",
+      "description": "`fuzzyFileSearch`: the files and folders to offer for an `@` mention.\nHidden files are included and links followed; in a git repository, what\n`.gitignore` ignores is left out. A match in a file's own name ranks above\none only in its folders. An empty query or no roots finds nothing.",
       "properties": {
         "cancellationToken": {
           "description": "A later request with the same token cancels this one, which then\nanswers with no files: a client sends one per text box as its user\ntypes.",
@@ -1931,7 +1931,7 @@
       "type": "object"
     },
     "GitDiffToRemoteParams": {
-      "description": "`gitDiffToRemote`.",
+      "description": "`gitDiffToRemote`: what a folder's working tree changes against the\nclosest commit a remote has, the branch's fork point, or against `HEAD`\nwhen no remote branch has a commit of its history. It runs no program the\nrepository's config names, and reaches no network.",
       "properties": {
         "cwd": {
           "description": "The folder, absolute: its repository is the one compared.",
@@ -2371,7 +2371,7 @@
           "type": "object"
         },
         {
-          "description": "A review (`review/start`) began: the reviewer's tool calls follow,\neach with this item as its `parentItemId`. Codex's.",
+          "description": "A review (`review/start`) began: the reviewer's tool calls follow in\nthe turn, but not its own text. Codex's.",
           "properties": {
             "id": {
               "description": "The item's id.",
@@ -4010,7 +4010,7 @@
     },
     "ReviewStartParams": {
       "additionalProperties": false,
-      "description": "`review/start`.",
+      "description": "`review/start`: have a reviewer look at the session's changes, as a turn\nof the session. The reviewer runs on `review_model` (else the session's\nmodel) in Plan, without the session's conversation, and asks nothing. The\nturn opens with an `enteredReviewMode` item and ends with an\n`exitedReviewMode` item and an `agentMessage`, which both hold the findings;\nthe session's history keeps them, so a next turn can ask to fix one. It can\nbe interrupted, not steered. Refused while a turn runs.",
       "properties": {
         "delivery": {
           "anyOf": [
@@ -4473,7 +4473,7 @@
           ]
         },
         "turns": {
-          "description": "Its turns, oldest first, each with its items. Filled only by\n`session/resume` and by `session/read` with\n`includeTurns`, as Codex's `Thread.turns` is.\n\nEach turn is the one the client saw: its id, status, usage and\ncompleted items, a sub-agent's tool calls under its `InvokeAgent`\ncall. A turn that never ended, Koda having stopped mid-way, reads as\ninterrupted.\n\nSessions from before Koda stored turns (0.6.4 and earlier) are\nrebuilt from the messages the model read, which keep less: a turn's id\nis its first message's, an interrupted turn followed by a new prompt\nreads as one turn, a tool call's status is read from its output, its\n`detail` and `changes` are missing, a sub-agent's tool calls and\ncompactions aren't listed, and turns have no usage or duration.",
+          "description": "Its turns, oldest first, each with its items. Filled only by\n`session/resume` and by `session/read` with\n`includeTurns`, as Codex's `Thread.turns` is.\n\nEach turn is the one the client saw: its id, status, usage and\nitems. A running one is `inProgress`, with the items it has so far. A\nsub-agent's steps are turns of its own session, not items here. A turn\nthat never ended, Koda having stopped mid-way, reads as interrupted.\n\nSessions from before Koda stored turns (0.6.4 and earlier) are\nrebuilt from the messages the model read, which keep less: a turn's id\nis its first message's, an interrupted turn followed by a new prompt\nreads as one turn, a tool call's status is read from its output, its\n`detail` and `changes` are missing, a sub-agent's tool calls and\ncompactions aren't listed, and turns have no usage or duration.",
           "items": {
             "$ref": "#/$defs/Turn"
           },
@@ -4509,7 +4509,7 @@
     },
     "SessionArchiveParams": {
       "additionalProperties": false,
-      "description": "`session/archive`: put a stored session away, as Codex's\n`thread/archive` does. It stays stored and readable (`session/read`,\n`session/fork`), but `session/list` leaves it out unless asked for\narchived ones, and `session/resume` refuses it until\n`session/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The sessions of the\nsub-agents it ran are archived with it. `session/archived` follows, one\nfor each session archived, to every client.",
+      "description": "`session/archive`: put a stored session away, as Codex's\n`thread/archive` does. It stays stored and readable (`session/read`,\n`session/fork`), but `session/list` leaves it out unless asked for\narchived ones, and `session/resume` refuses it until\n`session/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The sessions of the\nsub-agents it ran are archived with it. `session/archived` follows, one\nfor each session archived, to every client. A worktree Koda made for it is\nremoved, unless another session still works there.",
       "properties": {
         "discardWorktreeChanges": {
           "description": "Remove the session's own worktree even though it has uncommitted\nchanges or commits on no branch, discarding them, as Claude Code's\ndesktop app's \"Archive anyway\" does. Without it, archiving such a\nsession is refused, the error's data saying so (`{\"worktreeChanges\":\ntrue, \"worktree\": path, \"uncommittedChanges\": bool,\n\"commitsOnNoBranch\": n}`); a worktree with nothing to lose is removed\neither way.",
@@ -4652,7 +4652,7 @@
           ]
         },
         "cwd": {
-          "description": "The folder the copy works in, as `session/start` takes it; the copy\nbelongs to it.",
+          "description": "The folder the copy works in, as `session/start` takes it; the copy\nbelongs to it. Without one, the source's folder, a worktree included;\nrefused when that folder is gone.",
           "type": [
             "string",
             "null"
@@ -4771,7 +4771,7 @@
       "type": "object"
     },
     "SessionGoalHeldNotification": {
-      "description": "`session/goal/judged`: with `goal_judge = \"evaluator\"` (Claude Code's\n`session/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that called no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
+      "description": "`session/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that called no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
       "properties": {
         "sessionId": {
           "description": "The session.",
@@ -4796,7 +4796,7 @@
       "type": "object"
     },
     "SessionGoalJudgedNotification": {
-      "description": "way), the check after a turn on an active goal found it met, not yet\nmet, or impossible.",
+      "description": "`session/goal/judged`: with `goal_judge = \"evaluator\"` (Claude Code's\nway), the check after a turn on an active goal found it met, not yet\nmet, or impossible. It waits while background work goes on.",
       "properties": {
         "reason": {
           "description": "Why, in a sentence or two, if it said.",
@@ -5137,7 +5137,7 @@
     },
     "SessionResumeParams": {
       "additionalProperties": false,
-      "description": "`session/resume`: open an earlier session, as Codex's `thread/resume`,\nanswered with it and its turns. One this server has open is joined: the\nanswer has its running turn as it stands, and its notifications follow\nfrom there. A session another Koda process has open is refused\n(`-32600`, \"session … already has an active writer\"), as Codex refuses a\nthread with another writer.",
+      "description": "`session/resume`: open an earlier session, as Codex's `thread/resume`,\nanswered with it and its turns. One this server has open is joined: the\nanswer has its running turn as it stands, and its notifications follow\nfrom there. A session another Koda process has open is refused\n(`-32600`, \"session … already has an active writer\"), as Codex refuses a\nthread with another writer. So is an archived one, and a sub-agent's while\nthe session that started it is open, since its run goes on there. A session\nwhose goal is active goes on with it once this is answered, outside Plan.",
       "properties": {
         "approvalPolicy": {
           "anyOf": [
@@ -5628,7 +5628,7 @@
           ]
         },
         "worktree": {
-          "description": "Work in a new worktree of `cwd`'s repository, as `koda --worktree`\ndoes: a detached checkout of its `HEAD` in Koda's worktrees folder,\nas Codex's worktrees are, the session recorded as its owner. Codex\nmakes its worktrees in its clients; Koda's app has its server make\nthem. Ignored when resuming.",
+          "description": "Work in a new worktree of `cwd`'s repository, as `koda --worktree`\ndoes: a detached checkout of its `HEAD` in Koda's worktrees folder,\nas Codex's worktrees are, the session recorded as its owner. Codex\nmakes its worktrees in its clients; Koda's app has its server make\nthem. Refused outside a git repository and in one with no commit.\nIgnored when resuming.",
           "type": [
             "boolean",
             "null"
@@ -5874,7 +5874,7 @@
     },
     "SessionUnsubscribeParams": {
       "additionalProperties": false,
-      "description": "`session/unsubscribe`: the client is done with a session, as Codex's\n`thread/unsubscribe`. On the shared server (`koda serve`) only this\nclient stops hearing it: a running turn goes on, and the session closes\nafter a minute with no client and no turn. On a host of one client\n(`koda serve --stdio`, in-process) it is the last client, so the session\ncloses now and its running turn stops. `session/resume` with its id opens\nit again.",
+      "description": "`session/unsubscribe`: the client is done with a session, as Codex's\n`thread/unsubscribe`. On the shared server (`koda serve`) only this\nclient stops hearing it: a running turn goes on, and the session closes\nafter a minute (`session_unload_delay_secs`) with no client and nothing\ngoing on: no turn, no request waiting, no background agent or command. On a host of one client\n(`koda serve --stdio`, in-process) it is the last client, so the session\ncloses now and its running turn stops. `session/resume` with its id opens\nit again.",
       "properties": {
         "sessionId": {
           "description": "The session.",
@@ -6174,7 +6174,7 @@
             "$ref": "#/$defs/Usage"
           },
           "default": {},
-          "description": "`total` by agent, with its model calls: the session's own under\n`main`, each sub-agent's under its name. Koda's own: a Codex\nsub-agent is a thread with its own usage, while Koda's run inside\nthe session's turn, so the split is sent here.",
+          "description": "`total` by agent, with its model calls: the session's own under\n`main`, each sub-agent's under its name. Koda's own: Codex sends a\nsub-agent's usage in its own thread alone; Koda does that in the\nsub-agent's session, and counts it here too.",
           "type": "object"
         },
         "last": {
@@ -6390,7 +6390,7 @@
       "type": "object"
     },
     "ToolCallOutputDeltaNotification": {
-      "description": "`item/toolCall/outputDelta`: a line of a running command's output.",
+      "description": "`item/toolCall/outputDelta`: a line of a running command's output. At\nmost 10,000 for a call, each at most 8 KiB; a longer line is cut and ends\nwith `…`.",
       "properties": {
         "delta": {
           "description": "The output, ending in a newline.",
@@ -6570,7 +6570,7 @@
         },
         {
           "const": "auto",
-          "description": "Commands run without asking in a sandbox that can write the project;\na command that would leave it, a dangerous one, or a file outside the\nproject asks first.",
+          "description": "Commands run without asking in a sandbox that can write the project;\na command that would leave it, or a dangerous one, asks first. Files\noutside the project aren't edited, except in the user's notes vault\nand Koda's own settings, which ask.",
           "type": "string"
         }
       ]
@@ -6749,7 +6749,7 @@
     },
     "TurnInterruptParams": {
       "additionalProperties": false,
-      "description": "`turn/interrupt`.",
+      "description": "`turn/interrupt`: stop a running turn. Named with a sub-agent's session,\nit stops that sub-agent alone. A goal stays active, but Koda starts no turn\non it until the next `turn/start` turn has ended or `session/goal/set`\nsays to go on.",
       "properties": {
         "sessionId": {
           "description": "The session.",
@@ -6983,7 +6983,7 @@
           "type": "object"
         },
         {
-          "description": "A review (`review/start`) began: the reviewer's tool calls follow,\neach with this item as its `parentItemId`. Codex's.",
+          "description": "A review (`review/start`) began: the reviewer's tool calls follow in\nthe turn, but not its own text. Codex's.",
           "properties": {
             "id": {
               "description": "The item's id.",
@@ -7266,7 +7266,7 @@
     },
     "TurnSteerParams": {
       "additionalProperties": false,
-      "description": "`turn/steer`.",
+      "description": "`turn/steer`: say something to a running turn, which reads it at its next\nstep. Named with a sub-agent's session, it goes to that sub-agent.",
       "properties": {
         "clientUserMessageId": {
           "description": "The client's id for the text, echoed on the `userMessage` item that\ndelivers it.",

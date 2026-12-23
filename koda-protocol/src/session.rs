@@ -97,9 +97,9 @@ pub struct Session {
     /// `includeTurns`, as Codex's `Thread.turns` is.
     ///
     /// Each turn is the one the client saw: its id, status, usage and
-    /// completed items, a sub-agent's tool calls under its `InvokeAgent`
-    /// call. A turn that never ended, Koda having stopped mid-way, reads as
-    /// interrupted.
+    /// items. A running one is `inProgress`, with the items it has so far. A
+    /// sub-agent's steps are turns of its own session, not items here. A turn
+    /// that never ended, Koda having stopped mid-way, reads as interrupted.
     ///
     /// Sessions from before Koda stored turns (0.6.4 and earlier) are
     /// rebuilt from the messages the model read, which keep less: a turn's id
@@ -173,7 +173,8 @@ pub struct SessionStartParams {
     /// does: a detached checkout of its `HEAD` in Koda's worktrees folder,
     /// as Codex's worktrees are, the session recorded as its owner. Codex
     /// makes its worktrees in its clients; Koda's app has its server make
-    /// them. Ignored when resuming.
+    /// them. Refused outside a git repository and in one with no commit.
+    /// Ignored when resuming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
 }
@@ -266,7 +267,9 @@ pub struct SessionStartResponse {
 /// answer has its running turn as it stands, and its notifications follow
 /// from there. A session another Koda process has open is refused
 /// (`-32600`, "session … already has an active writer"), as Codex refuses a
-/// thread with another writer.
+/// thread with another writer. So is an archived one, and a sub-agent's while
+/// the session that started it is open, since its run goes on there. A session
+/// whose goal is active goes on with it once this is answered, outside Plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionResumeParams {
@@ -322,7 +325,8 @@ pub struct SessionStartedNotification {
 /// `session/unsubscribe`: the client is done with a session, as Codex's
 /// `thread/unsubscribe`. On the shared server (`koda serve`) only this
 /// client stops hearing it: a running turn goes on, and the session closes
-/// after a minute with no client and no turn. On a host of one client
+/// after a minute (`session_unload_delay_secs`) with no client and nothing
+/// going on: no turn, no request waiting, no background agent or command. On a host of one client
 /// (`koda serve --stdio`, in-process) it is the last client, so the session
 /// closes now and its running turn stops. `session/resume` with its id opens
 /// it again.
@@ -614,7 +618,8 @@ pub struct SessionDeleteResponse {}
 /// `session/unarchive`. An open one is closed first, its running turn
 /// stopped and its unanswered requests withdrawn. The sessions of the
 /// sub-agents it ran are archived with it. `session/archived` follows, one
-/// for each session archived, to every client.
+/// for each session archived, to every client. A worktree Koda made for it is
+/// removed, unless another session still works there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionArchiveParams {
@@ -792,9 +797,9 @@ pub struct TokenUsage {
     /// client can tell one running on a smaller window than its session.
     pub model_context_window: Option<u64>,
     /// `total` by agent, with its model calls: the session's own under
-    /// `main`, each sub-agent's under its name. Koda's own: a Codex
-    /// sub-agent is a thread with its own usage, while Koda's run inside
-    /// the session's turn, so the split is sent here.
+    /// `main`, each sub-agent's under its name. Koda's own: Codex sends a
+    /// sub-agent's usage in its own thread alone; Koda does that in the
+    /// sub-agent's session, and counts it here too.
     #[serde(default)]
     pub by_agent: std::collections::BTreeMap<String, crate::turn::Usage>,
 }
@@ -842,7 +847,8 @@ pub struct SessionForkParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The folder the copy works in, as `session/start` takes it; the copy
-    /// belongs to it.
+    /// belongs to it. Without one, the source's folder, a worktree included;
+    /// refused when that folder is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// Config values for the copy only, as `session/start` takes them. A

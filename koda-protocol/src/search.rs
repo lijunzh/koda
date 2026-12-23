@@ -10,7 +10,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `fuzzyFileSearch`. An empty query or no roots finds nothing.
+/// `fuzzyFileSearch`: the files and folders to offer for an `@` mention.
+/// Hidden files are included and links followed; in a git repository, what
+/// `.gitignore` ignores is left out. A match in a file's own name ranks above
+/// one only in its folders. An empty query or no roots finds nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FuzzyFileSearchParams {

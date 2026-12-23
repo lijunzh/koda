@@ -184,7 +184,7 @@ session's history keeps them, so your next message can say "fix the P1". It
 runs on `review_model` when [`config.toml`](./configuration.md) sets one, else
 on the session's model. It runs at the prompt, not during a turn; `Esc` stops
 it, and the history then says it was interrupted. Clients of
-[`koda serve`](./serve.md#reviewing-changes) start the same review with
+[`koda serve`](./serve.md) start the same review with
 `review/start`.
 
 ## `/side` (also `/btw`)
