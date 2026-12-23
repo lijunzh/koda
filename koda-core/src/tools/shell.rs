@@ -93,11 +93,18 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
     ("", "", "localhost")
 };
 
-/// macOS won't run a setuid program under `sandbox-exec`, and `ps` is one, so
-/// it fails with "Operation not permitted"; `pgrep` works. Linux's sandbox
+/// How to find a process from inside macOS's sandbox. It won't run a setuid
+/// program, as `ps` and `top` are ("Operation not permitted"), and `pgrep`
+/// and `pkill` ask a system service the profile doesn't allow,
+/// `com.apple.sysmond` ("Cannot get process list"). `lsof` asks the kernel,
+/// and sees what it sees outside. Its `-c` takes a regex because a plain name
+/// is case-sensitive: `python` misses Homebrew's `Python`. Linux's sandbox
 /// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
-    " ps can't run in the sandbox; find processes with pgrep -fl <pattern>."
+    " ps, top, pgrep and pkill can't run in the sandbox; lsof can: \
+     lsof -nP -iTCP:PORT -sTCP:LISTEN shows which process has a port, and \
+     lsof -a -c /NAME/i -d cwd finds processes by program name and shows \
+     their folders, not their arguments."
 } else {
     ""
 };
@@ -1287,9 +1294,9 @@ fn owner_of(
 
 /// Whether this Bash call only checks or stops background processes the
 /// caller started, which [`run_shell_command`] then does itself. The
-/// dispatchers use it to approve such a call in Auto even though `kill`
-/// classifies as destructive: the process is Koda's, like a file Koda
-/// created (#465).
+/// dispatcher uses it to approve such a call in Auto where a `kill` would
+/// ask, as any command that changes something does with no kernel sandbox to
+/// hold it: the process is Koda's, like a file Koda created (#465).
 pub(crate) fn signals_only_own_background(
     args: &Value,
     bg: &BgRegistry,
@@ -3579,12 +3586,51 @@ mod tests {
         }
     }
 
+    /// The commands the description gives for finding a process work where
+    /// the model runs them, on a process outside the sandbox: `pgrep`, which
+    /// it once named, stopped working when the profile's list of system
+    /// services was cut.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn the_description_says_to_find_processes_with_pgrep() {
-        let d = &definitions()[0].description;
-        assert!(d.contains("ps can't run in the sandbox"), "{d}");
-        assert!(d.contains("pgrep -fl"), "{d}");
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_description_s_ways_to_find_a_process_work_in_the_sandbox() {
+        if !crate::sandbox::is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let sleeper = tokio::process::Command::new("sleep")
+            .arg("600")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let registry = BgRegistry::new();
+        for (command, placeholder, value, pid) in [
+            (
+                "lsof -nP -iTCP:PORT -sTCP:LISTEN",
+                "PORT",
+                port.as_str(),
+                std::process::id(),
+            ),
+            (
+                "lsof -a -c /NAME/i -d cwd",
+                "NAME",
+                "SLEEP",
+                sleeper.id().unwrap(),
+            ),
+        ] {
+            let description = &definitions()[0].description;
+            assert!(description.contains(command), "{command}: {description}");
+            let found = proxied(&registry, &command.replace(placeholder, value), false).await;
+            assert!(
+                found
+                    .summary
+                    .split_whitespace()
+                    .any(|word| word == pid.to_string()),
+                "`{command}` didn't find {pid}: {}",
+                found.summary
+            );
+        }
     }
 
     #[test]

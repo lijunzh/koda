@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Commands in Auto run in a Linux container that masks `/proc`,** as Docker does, if it allows the sandbox at all. The kernel refuses a sandbox a `/proc` of its own there, and every command failed; now it sees the container's.
 - **In a Linux container where Koda is the first process, a command that ended counts as ended.** Koda said that it had left processes running, and a background command never finished, so `koda exec` waited until the command's time limit.
 - **What a command left running is stopped by the number Koda gives.** Koda told the model to use any PID the command had started; on Linux those count only inside the command's sandbox, so the `kill` found nothing. It now names the process group's number, which works everywhere.
+- **On macOS `Bash` tells the model to find processes with `lsof`, which works in the sandbox:** what has a port, or processes by program name with their folders. It named `pgrep`, which can't run there since 0.8.8 ("Cannot get process list"). Nor can `pkill`, `ps` or `top`, and the description now says so.
+- **A `kill` the sandbox refuses is reported to the model as a refused signal** (`deny signal`). It read `deny file-write*`, as if the command had tried to change a file.
 
 ### Added
 

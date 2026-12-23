@@ -1152,8 +1152,9 @@ fn approval_in_mode(
         Some(call.ctx.project_root),
         tools,
     );
-    // Stopping a background process Koda started is a local mutation,
-    // not the destructive `kill` it reads as: Auto doesn't ask.
+    // With no kernel sandbox to hold it, Auto asks about any command that
+    // changes something, a `kill` too. Stopping a background process Koda
+    // started is Koda's to do, not a command's, so it doesn't ask.
     if mode == TrustMode::Auto
         && approval == ToolApproval::NeedsConfirmation
         && tc.function_name == "Bash"
