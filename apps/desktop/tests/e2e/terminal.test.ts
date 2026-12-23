@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
 import { type Model, scriptedModel, useModel } from './model';
+import { SAY_SHELL, shellIn } from './shell';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -100,10 +101,10 @@ describe.skipIf(!koda)('the terminal', () => {
     const screen = pane.locator('.xterm-accessibility-tree');
     await expect.poll(() => screen.innerText(), { timeout: 15_000 }).toContain("In Koda's sandbox");
     await pane.locator('.xterm').click();
-    await page.keyboard.type('echo shell-$$\n');
-    const pid = async () => (await screen.innerText()).match(/^shell-(\d+)$/m)?.[1];
-    await expect.poll(pid, { timeout: 15_000 }).toMatch(/^\d+$/);
-    const before = await pid();
+    await page.keyboard.type(SAY_SHELL);
+    const shell = async () => shellIn(await screen.innerText());
+    await expect.poll(shell, { timeout: 15_000 }).toBeDefined();
+    const before = await shell();
 
     // The shells the main process closes, as it asks the server.
     await app.evaluate(() => {
@@ -137,8 +138,8 @@ describe.skipIf(!koda)('the terminal', () => {
           "document.querySelector('[data-testid=terminal-pane] .xterm-accessibility-tree')?.innerText ?? ''",
         ),
       ) as Promise<string>;
-    await page.keyboard.type('clear; echo shell-$$\n');
-    await expect.poll(async () => (await shown()).match(/^shell-(\d+)$/m)?.[1], { timeout: 15_000 }).toBe(before);
+    await page.keyboard.type(`clear; ${SAY_SHELL}`);
+    await expect.poll(async () => shellIn(await shown()), { timeout: 15_000 }).toBe(before);
     expect(await shown()).not.toContain('The shell ended');
 
     // Loaded again (DevTools can still reload it): the old page's shell is closed.
