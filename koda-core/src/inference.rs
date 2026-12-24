@@ -946,8 +946,8 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// and the tool is read-only + auto-approved, it executes immediately while
 /// subsequent tool call arguments are still being streamed. This overlaps
 /// tool execution with LLM generation time — the key latency optimization
-/// from Claude Code's `StreamingToolExecutor` pattern. A call after a question
-/// for the user waits for the normal dispatch, and so for the answer.
+/// from Claude Code's `StreamingToolExecutor` pattern. A call after one that
+/// [`runs_alone`] waits for the normal dispatch.
 ///
 /// Handles thinking → response state transitions, cancellation via `CancellationToken`,
 /// and spinner lifecycle. Returns a `StreamResult` — the caller is responsible for
@@ -1156,13 +1156,12 @@ impl StreamCollector {
             crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
         );
 
-        // A call after a question or an edit waits for it, as it does in
-        // [`run_batch`]: the file would be read too soon. Names are made
+        // A call after one that runs alone waits for it, as it does in
+        // [`run_batch`]: a file would be read too soon. Names are made
         // canonical only once the reply is whole.
         let waits = self.tool_calls.iter().any(|tc| {
-            runs_alone(&crate::tool_normalize::normalize_tool_name(
-                &tc.function_name,
-            ))
+            let name = crate::tool_normalize::normalize_tool_name(&tc.function_name);
+            runs_alone(&name, tools.catalog())
         });
 
         // Tools the dispatcher handles itself (sub-agents, `SendMessage`,
@@ -3165,7 +3164,7 @@ async fn record_eager_results(
 }
 
 /// Run `calls` in the turn's mode, in parallel or in order. One that
-/// [`runs_alone`], a question for the user or an edit, is a group of its own.
+/// [`runs_alone`], an edit say, is a group of its own.
 /// Each group runs in the mode it starts in: a background agent's session may
 /// have switched to a stricter one since the last
 /// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read it
@@ -3177,7 +3176,7 @@ async fn run_batch(
     tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
-    let alone = |tc: &ToolCall| runs_alone(&tc.function_name);
+    let alone = |tc: &ToolCall| runs_alone(&tc.function_name, turn_ctx.tools.catalog());
     let mut done = 0;
     for group in calls.chunk_by(|a, b| !alone(a) && !alone(b)) {
         if done > 0 && turn_ctx.cancel.is_cancelled() {
@@ -3190,10 +3189,9 @@ async fn run_batch(
             ..tool_ctx
         };
         // Execute the calls — parallelize when possible.
-        let vault = turn.tools.notes_vault();
         if group.len() == 1 {
             execute_tools_sequential(group, tool_ctx, cmd_rx).await?;
-        } else if can_parallelize(group, turn.mode, turn.project_root, vault.as_deref()) {
+        } else if can_parallelize(group, turn.mode, turn.project_root) {
             execute_tools_parallel(group, tool_ctx).await?;
         } else {
             execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;

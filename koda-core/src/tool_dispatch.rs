@@ -7,10 +7,10 @@
 //!
 //! ```text
 //! Model emits tool calls
-//!   → Classify each call's effect (ReadOnly / LocalMutation / Destructive)
-//!   → Split into read-only batch + mutation batch
-//!   → Read-only tools: execute in parallel (tokio::join)
-//!   → Mutation tools: execute sequentially with approval
+//!   → Some run alone, in their place: a question for the user, an edit, an
+//!     MCP call that may change something (`runs_alone`)
+//!   → Of the calls between two of those, the ones that need no approval run in
+//!     parallel, commands included; then the others, one at a time
 //!   → Record results in DB + inject into conversation
 //! ```
 //!
@@ -146,16 +146,19 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
 
 /// Whether a call to `name` has its place among a reply's calls to itself: the
 /// calls before it finish first, and those after it wait for it. A question for
-/// the user has, and so has an edit: a `cargo test` after it has to see the file
-/// as edited, and a command before it the file as it was. As in Codex, whose
-/// `request_user_input` and `apply_patch` take the reply's tool lock exclusively,
-/// while commands and reads share it.
-pub(crate) fn runs_alone(name: &str) -> bool {
+/// the user has. So has an edit, and a call of an MCP tool that its server
+/// doesn't mark read-only: a `cargo test` after it has to see the files as
+/// changed, and a command before it as they were. As in Codex, where
+/// `request_user_input`, `apply_patch` and such an MCP call take the reply's tool
+/// lock exclusively, while commands and reads share it.
+pub(crate) fn runs_alone(name: &str, catalog: &tools::ToolCatalog) -> bool {
     matches!(name, "AskUser" | "Write" | "Edit")
+        || (crate::mcp::is_mcp_tool_name(name)
+            && catalog.is_mutating_call(name, &serde_json::Value::Null))
 }
 
-/// Whether a batch of tool calls can run in parallel: every call in it
-/// auto-approves under the current trust mode.
+/// Whether a batch of tool calls can run in parallel: none of them asks or is
+/// refused in `mode`.
 ///
 /// The batch holds no call that [`runs_alone`]. An `AskUser` would count here,
 /// since it needs no approval, and only [`execute_tools_sequential`] can ask it.
@@ -163,21 +166,18 @@ pub(crate) fn can_parallelize(
     tool_calls: &[ToolCall],
     mode: TrustMode,
     project_root: &Path,
-    notes_vault: Option<&Path>,
 ) -> bool {
-    !tool_calls.iter().any(|tc| {
-        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        matches!(
-            trust::check_tool_with_vault(
-                &tc.function_name,
-                &args,
-                mode,
-                Some(project_root),
-                notes_vault,
-            ),
-            ToolApproval::NeedsConfirmation | ToolApproval::Blocked
-        )
-    })
+    tool_calls
+        .iter()
+        .all(|tc| runs_unasked(tc, mode, project_root))
+}
+
+/// Whether `tc` runs without asking. An MCP call counts as one that asks:
+/// whether its server marks it read-only is looked up when it runs.
+fn runs_unasked(tc: &ToolCall, mode: TrustMode, project_root: &Path) -> bool {
+    let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
+    trust::check_tool(&tc.function_name, &args, mode, Some(project_root))
+        == ToolApproval::AutoApprove
 }
 
 /// What a sub-agent is told when it calls `InvokeAgent`, `SpawnAgent` or
@@ -585,39 +585,19 @@ async fn validate_then_execute_one_tool(
     execute_one_tool(tc, tx).await
 }
 
-/// What each call will change, worked out before any of them runs. A batch
-/// that runs together reports its calls once they have finished, when the
-/// files no longer show what an edit changed.
-async fn previews_of<'a>(
-    tool_calls: impl Iterator<Item = &'a ToolCall>,
-    project_root: &Path,
-    notes_vault: Option<&Path>,
-) -> Vec<Option<preview::DiffPreview>> {
-    let mut previews = Vec::new();
-    for tc in tool_calls {
-        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        previews
-            .push(preview::compute_in(&tc.function_name, &args, project_root, notes_vault).await);
-    }
-    previews
-}
-
 /// Say that each of a batch's calls starts, before any runs, as Codex sends
 /// each call's begin event as it starts: a client shows them running, and
 /// what they do meanwhile (a sub-agent's progress) follows its own call's
 /// start.
-fn announce<'a>(
-    tool_calls: impl Iterator<Item = &'a ToolCall>,
-    previews: Vec<Option<preview::DiffPreview>>,
-    ctx: &TurnContext<'_>,
-) {
-    for (tc, preview) in tool_calls.zip(previews) {
+fn announce<'a>(tool_calls: impl Iterator<Item = &'a ToolCall>, ctx: &TurnContext<'_>) {
+    for tc in tool_calls {
         ctx.sink.emit(EngineEvent::ToolCallStart {
             id: tc.id.clone(),
             name: tc.function_name.clone(),
             args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
             is_sub_agent: false,
-            preview,
+            // No edit is in a batch: it runs alone.
+            preview: None,
         });
     }
 }
@@ -633,13 +613,7 @@ pub(crate) async fn execute_tools_parallel(
         message: format!("Running {count} tools in parallel..."),
     });
 
-    let previews = previews_of(
-        tool_calls.iter(),
-        ctx.project_root,
-        ctx.tools.notes_vault().as_deref(),
-    )
-    .await;
-    announce(tool_calls.iter(), previews, ctx);
+    announce(tool_calls.iter(), ctx);
 
     // Launch all tool calls concurrently
     let futures: Vec<_> = tool_calls
@@ -678,7 +652,7 @@ pub(crate) async fn execute_tools_parallel(
 ///
 /// This is the key optimization for mixed batches like
 /// `[InvokeAgent, InvokeAgent, Bash]` with a command that asks to leave the
-/// sandbox: the two sub-agents run in parallel while it waits for a yes.
+/// sandbox: the two sub-agents run in parallel, and then the command asks.
 pub(crate) async fn execute_tools_split_batch(
     tool_calls: &[ToolCall],
     tx: ToolExecutionContext<'_>,
@@ -686,20 +660,9 @@ pub(crate) async fn execute_tools_split_batch(
 ) -> Result<()> {
     let ctx = tx.turn;
     // Partition into parallelizable vs sequential
-    let vault = ctx.tools.notes_vault();
-    let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls.iter().partition(|tc| {
-        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        matches!(
-            trust::check_tool_with_vault(
-                &tc.function_name,
-                &args,
-                ctx.mode,
-                Some(ctx.project_root),
-                vault.as_deref(),
-            ),
-            ToolApproval::AutoApprove
-        )
-    });
+    let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
+        .iter()
+        .partition(|tc| runs_unasked(tc, ctx.mode, ctx.project_root));
 
     // Run parallelizable tools concurrently (if more than one)
     if parallel.len() > 1 {
@@ -707,9 +670,7 @@ pub(crate) async fn execute_tools_split_batch(
             message: format!("Running {} tools in parallel...", parallel.len()),
         });
 
-        let previews =
-            previews_of(parallel.iter().copied(), ctx.project_root, vault.as_deref()).await;
-        announce(parallel.iter().copied(), previews, ctx);
+        announce(parallel.iter().copied(), ctx);
         let futures: Vec<_> = parallel
             .iter()
             .map(|tc| {
@@ -1331,8 +1292,8 @@ async fn execute_and_record(
 
 /// Wait for a parallel batch. When every call in it is one a cancel may
 /// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`,
-/// unless the batch has finished; a batch with an edit or a sub-agent in it
-/// runs to the end.
+/// unless the batch has finished; a batch with a sub-agent in it, say, runs to
+/// the end.
 async fn join_unless_cancelled<'n, F: std::future::Future>(
     mut names: impl Iterator<Item = &'n str>,
     futures: Vec<F>,
@@ -1433,8 +1394,7 @@ mod tests {
         assert!(can_parallelize(
             &calls,
             TrustMode::Auto,
-            Path::new("/test/project"),
-            None,
+            Path::new("/test/project")
         ));
     }
 
@@ -1453,8 +1413,7 @@ mod tests {
         assert!(!can_parallelize(
             &calls,
             TrustMode::Auto,
-            Path::new("/test/project"),
-            None,
+            Path::new("/test/project")
         ));
     }
 
@@ -1479,8 +1438,7 @@ mod tests {
         assert!(can_parallelize(
             &calls,
             TrustMode::Auto,
-            Path::new("/test/project"),
-            None
+            Path::new("/test/project")
         ));
     }
 
@@ -1489,9 +1447,12 @@ mod tests {
     /// the sandbox asks, and the batch runs in order.
     #[test]
     fn a_command_leaving_the_sandbox_keeps_the_batch_in_order() {
-        let root = Path::new("/test/project");
         let calls = vec![bash("git status"), bash("touch new.txt")];
-        assert!(can_parallelize(&calls, TrustMode::Auto, root, None));
+        assert!(can_parallelize(
+            &calls,
+            TrustMode::Auto,
+            Path::new("/test/project")
+        ));
         let leaving = ToolCall {
             id: "t3".to_string(),
             function_name: "Bash".to_string(),
@@ -1504,7 +1465,11 @@ mod tests {
             thought_signature: None,
         };
         let calls = vec![bash("git status"), leaving];
-        assert!(!can_parallelize(&calls, TrustMode::Auto, root, None));
+        assert!(!can_parallelize(
+            &calls,
+            TrustMode::Auto,
+            Path::new("/test/project")
+        ));
     }
 
     #[test]
@@ -1513,8 +1478,7 @@ mod tests {
         assert!(can_parallelize(
             &calls,
             TrustMode::Auto,
-            Path::new("/test/project"),
-            None,
+            Path::new("/test/project")
         ));
     }
 
