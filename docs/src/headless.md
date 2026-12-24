@@ -1,23 +1,34 @@
 # Headless mode
 
-`koda exec` runs one prompt, prints the answer and exits. The reply goes to
-stdout; tool calls and notices go to stderr.
+`koda exec` runs one prompt, prints the answer and exits. What the model writes
+goes to stdout, its short notes between steps included; tool calls and notices go
+to stderr.
 
 ```bash
 koda exec "what does this codebase do?"
-git diff HEAD~1 | koda exec "review this"         # piped input
-koda exec - < my_question.txt                     # the prompt from stdin
+koda exec < my_question.txt                       # the prompt from stdin
 koda exec "review @src/auth.rs"                   # with a file attached
 koda exec --model claude-haiku "explain this"     # another model
-koda exec "list exported functions" > out.txt     # only the reply
-koda exec -o last.txt "summarize the diff"        # and the last reply to a file
+koda exec -o last.txt "summarize the diff"        # the last reply alone, in a file
+```
+
+With a prompt on the command line, stdin isn't read. To pipe something in, put the
+question in front of it:
+
+```bash
+{ echo "Why does this build fail?"; cat build.log; } | koda exec
 ```
 
 It exits 0 when the turn completes, and when Ctrl+C stops it cleanly. A failure
 exits 1, with the reason on stderr.
 
 A new run starts from the settings in `config.toml`; flags change them for that
-run alone.
+run alone. Where there is no such file, as on a CI machine, name the model and give
+its key; without them Koda looks for LM Studio on the machine itself:
+
+```bash
+ANTHROPIC_API_KEY=… koda exec --model claude-sonnet "fix the failing test"
+```
 
 ## What runs without asking
 
@@ -34,6 +45,8 @@ unless `--mode plan`:
   it.
 - **With no sandbox on the machine,** refuses every command and edit.
 - **A question from the model** gets an empty answer.
+- **Nothing limits the steps or tokens** of a run unless you set a
+  [`turn_token_budget`](./configuration.md#limiting-what-a-turn-spends).
 
 ### Read-only runs
 
@@ -80,8 +93,9 @@ protocol](./serve.md):
 {"jsonrpc":"2.0","method":"exec/summary","params":{"sessionId":"a3f8bc12-…","success":true,"response":"…","usage":{"…":"…"}}}
 ```
 
-`session/started` comes first and `exec/summary` last: the reply, how the turn
-ended, its time and tokens. `--json-deltas` adds text and command output as they
+`exec/summary` comes last: the last reply, how the turn ended, how long the run took,
+and the session's tokens so far. A config warning or an MCP server's start can come
+before `session/started`. `--json-deltas` adds text and command output as they
 stream. Koda's requests for approval appear too, each with its answer right
 behind it.
 
@@ -129,5 +143,8 @@ koda exec '/goal every test in tests/ passes' -c max_goal_token_budget=500000
 
 Set a budget: a goal the model never marks complete runs until something stops
 it. Resuming a session whose goal is active goes on with the goal, after your
-prompt. A goal is refused in Plan, and a run with `--output-schema` doesn't follow
-one.
+prompt. A goal is refused in Plan. Don't combine one with `--output-schema`: its turns
+don't get the schema.
+
+The exit code says how the last turn ended, not whether the goal was met. With
+`--json`, the last `session/goal/updated` says that.

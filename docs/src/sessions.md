@@ -40,7 +40,8 @@ shows the archived ones, and opening one there brings it back.
 - **Its own worktree is removed,** unless that would lose uncommitted changes or commits on no
   branch: then Koda refuses and says so.
 
-`/resume delete <id>` deletes a session for good.
+`/resume delete <id>` deletes one of the project's sessions for good. Bring an archived one back
+first.
 
 ## A session in its own worktree
 

@@ -18,7 +18,7 @@ Getting started:
 - https://lijunzh.github.io/koda/introduction.html — what Koda is
 - https://lijunzh.github.io/koda/installation.html — installing and updating
 - https://lijunzh.github.io/koda/quickstart.html — a first session
-- https://lijunzh.github.io/koda/how-koda-works.html — the parts and where Koda keeps its files
+- https://lijunzh.github.io/koda/how-koda-works.html — what happens when you send a message
 - https://lijunzh.github.io/koda/cli-reference.html — every command-line flag
 - https://lijunzh.github.io/koda/headless.html — `koda exec`, headless and CI runs
 - https://lijunzh.github.io/koda/serve.html — Koda as a server
@@ -47,7 +47,7 @@ Configuration:
 
 - https://lijunzh.github.io/koda/providers.html — providers and model aliases
 - https://lijunzh.github.io/koda/local-models.html — local models
-- https://lijunzh.github.io/koda/configuration.html — `config.toml` and precedence
+- https://lijunzh.github.io/koda/configuration.html — `config.toml`, precedence and where Koda keeps its files
 - https://lijunzh.github.io/koda/config-sample.html — a sample `config.toml`
 - https://lijunzh.github.io/koda/environment.html — environment variables and API keys
 - https://lijunzh.github.io/koda/agents.html — custom sub-agents

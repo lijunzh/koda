@@ -94,13 +94,15 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
 /// program, as `ps` and `top` are ("Operation not permitted"), and `pgrep`
 /// and `pkill` ask a system service the profile doesn't allow,
 /// `com.apple.sysmond` ("Cannot get process list"). `lsof` asks the kernel,
-/// and sees what it sees outside. Its `-c` takes a regex because a plain name
-/// is case-sensitive: `python` misses Homebrew's `Python`. Linux's sandbox
+/// and sees what it sees outside: the user's own processes, without a word
+/// about others'. Its `-c` takes a regex because a plain name is
+/// case-sensitive: `python` misses Homebrew's `Python`. Linux's sandbox
 /// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
-    " ps, top, pgrep and pkill can't run in the sandbox; lsof can: \
+    " ps, top, pgrep and pkill can't run in the sandbox; lsof can, but it leaves out \
+     other users' processes, such as root's: \
      lsof -nP -iTCP:PORT -sTCP:LISTEN shows which process has a port, and \
-     lsof -a -c /NAME/i -d cwd finds processes by program name and shows \
+     lsof -a -c '/REGEX/i' -d cwd finds processes by program name and shows \
      their folders, not their arguments."
 } else {
     ""
@@ -131,12 +133,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
             package caches in the home folder (a build that downloads dependencies has to \
             leave the sandbox), \
             can't change ~/.ssh or other credential folders, and reach \
-            the network only through a proxy that allows GitHub and the main package \
-            registries over HTTP(S){own_ports}; when a command reaches for another host, \
+            the network only through a proxy, over HTTPS, to hosts the user has \
+            allowed{own_ports}; when a command reaches for another host, \
             the user is asked whether to allow it where someone can answer, so just run \
-            the command. ssh, git over SSH, the local network and {other_localhost} are \
-            unreachable.{find_processes} The instructions say what to do when a command \
-            fails because of the sandbox.",
+            the command. Plain http:// addresses, ssh, git over SSH, the local network and \
+            {other_localhost} are unreachable.{find_processes} The instructions say what to \
+            do when a command fails because of the sandbox.",
             bg_localhost = LOCALHOST.0,
             own_ports = LOCALHOST.1,
             other_localhost = LOCALHOST.2,
@@ -1292,8 +1294,8 @@ fn owner_of(
 /// Whether this Bash call only checks or stops background processes the
 /// caller started, which [`run_shell_command`] then does itself. The
 /// dispatcher uses it to approve such a call in Auto where a `kill` would
-/// ask, as any command that changes something does with no kernel sandbox to
-/// hold it: the process is Koda's, like a file Koda created (#465).
+/// ask, as every command does with no kernel sandbox to hold it: the process
+/// is Koda's, like a file Koda created (#465).
 pub(crate) fn signals_only_own_background(
     args: &Value,
     bg: &BgRegistry,
@@ -3620,9 +3622,9 @@ mod tests {
                 std::process::id(),
             ),
             (
-                "lsof -a -c /NAME/i -d cwd",
-                "NAME",
-                "SLEEP",
+                "lsof -a -c '/REGEX/i' -d cwd",
+                "REGEX",
+                "nothing by this name|SLEEP",
                 sleeper.id().unwrap(),
             ),
         ] {

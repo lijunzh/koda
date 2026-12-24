@@ -84,8 +84,8 @@ turns in a row that run no tool, because it called none or every call was refuse
 the goal on hold until your next message.
 
 While a background command or agent runs, the goal waits for it, and Koda checks in after
-30 minutes (`goal_checkin_minutes`). In Plan, no turn starts by itself. `goals = false`
-turns goals off.
+30 minutes (`goal_checkin_minutes`). In Plan, a goal starts no turns. `goals = false` turns
+goals off.
 
 ### Who decides it's done
 

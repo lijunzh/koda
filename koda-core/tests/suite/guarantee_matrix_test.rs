@@ -8,8 +8,8 @@
 //! outside the project or a page off WebFetch's documentation list asks. Plan runs commands in a read-only sandbox and
 //! refuses edits.
 //!
-//! Without a kernel sandbox, Auto asks before every change and Plan refuses
-//! every command (#860); [`Exp::Contained`] and [`Exp::Sandboxed`] name
+//! Without a kernel sandbox, Auto asks before every command and edit, and Plan
+//! refuses every command (#860); [`Exp::Contained`] and [`Exp::Sandboxed`] name
 //! those cells.
 
 use koda_core::trust::{ToolApproval, TrustMode, check_tool, derive_child_trust};

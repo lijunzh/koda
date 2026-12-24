@@ -518,15 +518,10 @@ mod tests {
     #[test]
     fn the_manual_lists_every_provider() {
         let read = |page| {
-            std::fs::read_to_string(format!(
-                "{}/../docs/src/{page}.md",
-                env!("CARGO_MANIFEST_DIR")
-            ))
+            let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src");
+            std::fs::read_to_string(format!("{docs}/{page}.md")).expect(page)
         };
-        // A published crate has no manual beside it.
-        let (Ok(providers), Ok(environment)) = (read("providers"), read("environment")) else {
-            return;
-        };
+        let (providers, environment) = (read("providers"), read("environment"));
         for provider in ProviderType::OFFERED {
             let meta = provider.meta();
             let row = if provider.is_local() {

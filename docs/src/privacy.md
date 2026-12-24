@@ -19,18 +19,22 @@ Two things you may not expect:
   provider of the current one ([Memory from past
   sessions](./memory.md#memory-from-past-sessions)).
 
-To see each request, log it: `RUST_LOG=koda_providers=trace`
-([The log](./troubleshooting.md#the-log)).
+To see each request, write it to [a log file](./troubleshooting.md#the-log):
+`RUST_LOG=koda_providers=trace koda -c log_dir=logs`.
 
 ## What stays on your machine
 
 Everything Koda keeps is in `~/.config/koda` ([the files](./configuration.md#files)). Sessions
 and saved API keys are in one SQLite database, `db/koda.db`, which only you can read. Settings are
-in `config.toml`, without API keys.
+in `config.toml`, without API keys. Only what the desktop app's
+[Browser](./desktop-conversation.md#what-the-browser-keeps) saves is elsewhere, in
+`~/Library/Application Support/Koda`.
 
 ## Deleting it
 
-`/resume delete <id>` deletes one session. For the rest, close Koda and stop its server first:
+`/resume delete <id>` deletes one of this project's sessions, though not the one you are in, or an
+archived one until you bring it back. Its lines in the log go within ten days. For the rest, close
+Koda and stop its server first:
 
 ```bash
 koda serve --stop
@@ -38,6 +42,9 @@ rm ~/.config/koda/db/koda.db*       # every session, and the saved API keys
 rm ~/.config/koda/db/logs_1.db*     # the log
 rm ~/.config/koda/db/memories_1.db* # summaries of past sessions, if you turned them on
 rm ~/.config/koda/history.jsonl     # what you typed in the TUI
+rm -r ~/.config/koda/feedback       # reports that /feedback saved
+rm -r ~/.config/koda/mcp_oauth      # sign-ins to MCP servers
 ```
 
-There is no copy elsewhere, so this can't be undone.
+There is no copy elsewhere, so this can't be undone. To delete a single API key, use **Settings >
+API keys** in the desktop app.

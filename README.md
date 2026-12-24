@@ -55,14 +55,14 @@ desktop app, PDF support, building from source and updating.
 koda                                   # the full-screen TUI
 koda "why do the auth tests fail?"     # the TUI, starting with a prompt
 koda exec "fix the failing test"       # one prompt without the TUI, for scripts and CI
-git diff | koda exec "review this"     # piped input
+koda exec < task.md                    # the prompt from a file
 koda resume --last                     # pick up this project's latest session
 koda --oss                             # a local model, no API key (needs llama.cpp)
 koda app                               # the desktop app (Apple Silicon Macs, with Homebrew)
 ```
 
-The first run asks for a provider and its API key, or a local server's
-address. `/help` lists the commands and keys.
+The first run asks for a provider and its API key; `/provider` changes them
+later. `/help` lists the commands and keys.
 
 ## Documentation
 

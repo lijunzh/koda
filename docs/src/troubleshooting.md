@@ -16,9 +16,10 @@ koda-logs --session <id> --sessionless   # with startup and the TUI's
 koda-logs --search "model call" --follow # and new ones as they come
 ```
 
-It prints the newest 200 matching lines; `--backfill N` changes that. `/status`
-shows a session's ID, and `koda exec --json` prints it. Koda keeps a session's
-newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in all.
+It prints the newest 200 matching lines; `--backfill N` changes that. `--session`
+needs the whole ID: `/status` shows it, and `koda exec --json` prints it. Koda
+keeps a session's newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in
+all.
 
 **For a complete record, also write a file:** set `log_dir` in `config.toml`,
 or for one run:
@@ -33,8 +34,9 @@ replaces that, so name each part you want, separated by commas.
 compaction sent and got back; `koda_providers=trace` has every request body,
 exactly as sent.
 
-API keys are kept out of the log at every level. Your conversation isn't: at
-`debug` and `trace` it is there, with whatever you pasted into it.
+API keys are kept out of the log at every level. Your conversation isn't: the
+database has parts of it, such as what a compaction summarized, and a file at
+`trace` has all of it, with whatever you pasted.
 
 ## What a run did
 
@@ -49,7 +51,7 @@ koda-logs --session <id> --backfill 1000 \
 |---|---|
 | `context assembled` | How full the context window was before a call: `estimated_tokens`, `percent` |
 | `model call` | What one call cost and why it stopped: tokens, `elapsed_ms`, `stop_reason`. `model call failed` is a call that returned an error |
-| `compaction` | Older messages were replaced. `branch` says with what: `summary` is the normal case, `dropped`, `empty` and `cut_off` mean no summary could be had |
+| `compaction` | Older messages were replaced. `branch` says with what: `summary` is the normal case, `dropped`, `empty`, `cut_off` and `too_short` mean no summary could be had |
 | `history edited` | Stored messages were left out of the request; a warning when text was lost |
 | `turn end` | How the turn ended, in `outcome` |
 
@@ -65,6 +67,14 @@ koda-logs --session <id> --backfill 1000 \
 | `cancelled`, `abandoned` | you or a signal stopped it; `abandoned` was still busy five seconds later |
 | `aborted`, `error` | a server error, a dropped connection or another failure |
 | `stopped` | it ended with no answer and none of the above |
+
+## The model doesn't answer
+
+| The error | What to do |
+|---|---|
+| Connection refused, at `localhost:1234` | No provider is set, so Koda looked for LM Studio. Pick one with `/provider` |
+| Connection refused, elsewhere | Start the local server, or [give its address](./providers.md#any-openai-compatible-server) |
+| 401 | The key is wrong. Save it again with `/key`, and look for an old one in the [environment](./environment.md#api-keys), which wins |
 
 ## Koda crashed
 
@@ -82,7 +92,7 @@ Koda restores the terminal when it crashes. If yours is still garbled, that is
 a bug worth reporting; this puts it right:
 
 ```sh
-stty sane && tput cnorm && printf '\033[?1049l\033[?1000l\033[?1006l'
+stty sane && tput cnorm && printf '\033[?1002l\033[?1006l\033[?1004l\033[?2004l\033[?1049l'
 ```
 
 ## "…'s safety checks declined this request"
@@ -98,8 +108,8 @@ The request stays in the conversation, so the next one may be declined as well:
 - `/model` or `/provider`, to go on with another model;
 - start a new session. With `koda exec`, do this instead of resuming.
 
-A compaction or a goal's check can be declined too, and Koda says so. Some areas are billed even when nothing comes back; see
-Anthropic's [Refusals and
+A compaction or a goal's check can be declined too, and Koda says so. Some areas
+are billed even when nothing comes back; see Anthropic's [Refusals and
 fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
 
 ## Report a bug

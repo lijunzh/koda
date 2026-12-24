@@ -22,8 +22,9 @@ your proxy, logging and where Koda's folder is. A variable for a setting, such a
 | A local server that wants a key | `KODA_API_KEY` |
 | Brave Search, for [web search](./tools.md#web-search) | `BRAVE_API_KEY` |
 
-You don't need these: `/key` saves a key in Koda's database. A variable you set wins over a
-saved key when Koda starts.
+You don't need these, but for `KODA_API_KEY`: `/key` saves a key in Koda's database. A variable
+wins over a saved key if it was there when [Koda's
+server](./background-server.md#things-to-know) started.
 
 ## The rest
 
@@ -33,7 +34,7 @@ saved key when Koda starts.
 | `HTTPS_PROXY`, `HTTP_PROXY` | Koda reaches model providers through this proxy, except on your own machine |
 | `PROXY_USER`, `PROXY_PASS` | The proxy's user and password, if its address has none |
 | `KODA_ACCEPT_INVALID_CERTS=1` | Accept any certificate from a provider on `localhost`, such as a server with a self-signed one |
-| `RUST_LOG` | What Koda [logs](./troubleshooting.md#the-log), such as `debug` |
+| `RUST_LOG` | How much goes into the [log file](./troubleshooting.md#the-log), such as `debug`, if you set `log_dir` |
 | `RUST_BACKTRACE=1` | A backtrace if Koda crashes |
 
 ## What commands see

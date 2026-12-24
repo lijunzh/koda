@@ -811,23 +811,16 @@ Do the review.
         assert!(mention_block(debug).contains("<path>built-in</path>"));
     }
 
-    /// The source tree's file, or `None` in a packaged crate, which has no
-    /// `docs/` or `koda-core/`.
-    fn repo_file(relative: &str) -> Option<String> {
-        std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join(relative),
-        )
-        .ok()
+    /// A file of the repository, from its root.
+    fn repo_file(relative: &str) -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        std::fs::read_to_string(root.join(relative)).expect(relative)
     }
 
     #[test]
     fn create_agent_ships_the_built_in_agents_as_they_are() {
         for name in ["explore", "task"] {
-            let Some(agent) = repo_file(&format!("koda-core/agents/{name}.json")) else {
-                return;
-            };
+            let agent = repo_file(&format!("koda-core/agents/{name}.json"));
             let shipped = BUILTIN_FILES
                 .iter()
                 .find(|(p, _)| *p == format!("create-agent/references/{name}.json"))
@@ -839,9 +832,7 @@ Do the review.
 
     #[test]
     fn koda_docs_lists_every_page_of_the_manual() {
-        let Some(summary) = repo_file("docs/src/SUMMARY.md") else {
-            return;
-        };
+        let summary = repo_file("docs/src/SUMMARY.md");
         let pages =
             |text: &str, prefix: &str, suffix: &str| -> std::collections::BTreeSet<String> {
                 text.split(prefix)
@@ -1151,9 +1142,7 @@ Do the review.
     /// of a `SKILL.md`.
     #[test]
     fn the_manual_lists_every_skill_and_field() {
-        let Some(page) = repo_file("docs/src/skills.md") else {
-            return;
-        };
+        let page = repo_file("docs/src/skills.md");
         let table = page
             .split("## Built-in skills")
             .nth(1)

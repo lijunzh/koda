@@ -20,8 +20,9 @@ cargo nextest run --workspace      # every test but the doc tests
 cargo test --workspace --doc       # the doc tests
 ```
 
-rustup installs the pinned toolchain by itself. No test needs an API key or a
-model: they script a mock provider or a stub server (`koda-test-utils`).
+rustup installs the pinned toolchain by itself; you also need a C compiler. No
+test needs an API key or a model: they script a mock provider or a stub server
+(`koda-test-utils`).
 
 - **One test file:** `cargo nextest run -p koda-core -E
   'test(/^suite::session_test::/)'`. The integration tests of `koda-core` and

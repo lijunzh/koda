@@ -10,8 +10,8 @@ cd ~/src/my-project
 koda
 ```
 
-The first time, choose a provider and paste its API key, or give a local server's address.
-Koda keeps the key on your machine and won't ask again.
+The first time, choose a provider and paste its API key. Koda keeps the key on your machine and
+won't ask again.
 
 ## 2. Give Koda the project's instructions
 
@@ -76,7 +76,7 @@ For scripts and CI, `koda exec` runs one prompt and exits ([Headless mode](./hea
 
 ```bash
 koda exec "update the changelog for the --dry-run flag"
-git diff | koda exec "review this"
+koda exec --mode plan "review the uncommitted changes"
 ```
 
 Next: [How Koda works](./how-koda-works.md), the [commands](./commands.md) and the

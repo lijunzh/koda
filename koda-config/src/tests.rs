@@ -737,10 +737,7 @@ fn shutdown_grace_secs_loads_from_the_file_and_from_c() {
 #[test]
 fn the_manual_sample_has_every_setting() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/config-sample.md");
-    // A published crate has no manual beside it.
-    let Ok(page) = std::fs::read_to_string(path) else {
-        return;
-    };
+    let page = std::fs::read_to_string(path).expect("config-sample.md");
     let sample = page.split("```toml\n").nth(1).expect("the sample");
     let sample = sample.split("```").next().unwrap();
     // A commented-out setting or table; every other comment is prose.

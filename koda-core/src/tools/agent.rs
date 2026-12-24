@@ -60,10 +60,8 @@ EXECUTION MODEL
   exposes.
 - Emit multiple `InvokeAgent` calls in the same assistant message to fan out \
   N agents in parallel. The dispatcher runs them concurrently on the same \
-  turn; each write-capable agent gets its own isolated workspace, so \
-  parallel write-agents cannot trample each other. Use this when fan-out \
-  is genuinely useful \u{2014} a single sub-agent invocation is just a function \
-  call with extra context isolation.
+  turn. Use this when fan-out is genuinely useful \u{2014} a single sub-agent \
+  invocation is just a function call with extra context isolation.
 - `agent_name='fork'` inherits your full conversation context. Useful when \
   the sub-agent needs everything you've already loaded.
 
@@ -75,7 +73,7 @@ WHEN TO USE InvokeAgent
 
 AGENT SELECTION
 
-- For read-only exploration / search / analysis, use `explore` (faster, cheaper, no isolated workspace)
+- For read-only exploration / search / analysis, use `explore` (faster, cheaper, read-only)
 - For implementation that needs file writes, use `task` (general-purpose worker)
 - Sub-agents write in the project, so give each one files no other is touching, and don't edit those files yourself until it returns
 - An agent with `isolation: worktree` works on a branch instead, and its result names the branch

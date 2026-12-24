@@ -8,7 +8,8 @@ much is left, not counting Koda's own prompt and tools. `/context` shows what fi
 When a request would use **85%** of the window, Koda compacts the conversation first:
 
 - **The newest part stays** as it is: about 30% of the history, and at least four messages.
-- **The model summarizes the rest.** Your own messages from it are kept word for word.
+- **The model summarizes the rest.** The newest of your own messages in it are kept word for
+  word, up to 4,000 characters.
 
 `/compact` does it now, before a large piece of work for instance. `Esc` stops it and leaves
 everything as it was. The replaced messages stay in the database, so nothing is lost from the

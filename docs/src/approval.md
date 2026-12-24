@@ -2,7 +2,8 @@
 
 Koda's [sandbox](./sandbox.md) decides what runs without asking. What stays inside
 it runs; what needs more asks you first. The **trust mode** picks the sandbox.
-`Shift+Tab` switches between the two modes, and the status bar shows which is on.
+`Shift+Tab` switches between the two modes, and the status bar shows which is on. A turn
+that is running keeps the mode it started in; `Esc` stops it.
 
 | Mode | What it does |
 |------|--------------|
@@ -15,12 +16,13 @@ it runs; what needs more asks you first. The **trust mode** picks the sandbox.
 
 | What the model wants to do | Auto | Plan |
 |------|------|------|
-| Read a file, anywhere on the machine | runs | runs |
+| Read a file, anywhere on the machine but Koda's own keys and sign-ins | runs | runs |
 | Edit a file in the project or a temporary folder | runs | refused |
 | Run a command inside the sandbox | runs | runs, read-only and offline |
 | A **destructive** command | **asks** | refused |
 | A command outside the sandbox | **asks** | refused |
 | Reach a host you haven't allowed | **asks** | no network |
+| Search the web | runs | runs |
 | Fetch a web page that isn't from a known documentation site | **asks** | **asks** |
 | Edit `.git`, `.koda/agents` or `.koda/skills` in the project | **asks** | refused |
 | Edit your [notes vault](#the-notes-vault) | **asks** | refused |
@@ -32,9 +34,10 @@ something the sandbox can't hold:
 
 - a forced delete: `rm -f`, `rm -rf`, also inside `find -exec`, `xargs` or `sh -c`;
 - `git reset --hard`, `git clean -f`, a forced push, deleting a remote branch;
-- `npm publish`, `cargo publish`; `gh` merges and deletes, and `gh api` calls that
-  write;
-- `sudo`, disk tools, reboots.
+- `npm publish`, `cargo publish`; `gh` merges and deletes, changes to its sign-in, and
+  `gh api` calls that write;
+- `sudo` and `su`, disk tools, reboots;
+- a script piped into a shell, as in `curl … | sh`.
 
 A plain `rm`, `sed -i` or `chmod` can only touch what the sandbox lets it, so it
 runs.
@@ -59,14 +62,15 @@ A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-
 `s` shows only where it can cover something definite:
 
 - **A command outside the sandbox:** its prefix, as the prompt shows it. A yes to
-  `git commit …` covers every later `git commit`. A prefix that would cover any
-  program (`bash`, `sudo`, `git` alone) isn't offered.
+  `git commit …` covers every later `git commit` that stands alone, not one joined to
+  another command by `&&` or a pipe. A prefix that would cover any program (`bash`,
+  `sudo`, `git` alone) isn't offered.
 - **A host or a web site:** that host or site.
 - **An edit in the notes vault:** the whole vault, but for its `.git`.
 - **With no sandbox:** that exact command, or that file.
 
-Destructive commands, and edits of `.git`, `.koda/agents` or `.koda/skills`, ask
-every time. Nothing is saved: a new session asks again.
+Destructive commands, MCP tools, and edits of `.git`, `.koda/agents` or `.koda/skills`
+ask every time. Nothing is saved: a new session asks again.
 
 ## Planning before changing anything
 

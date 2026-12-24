@@ -50,7 +50,8 @@ env = { LOG_LEVEL = "info" }     # set to this value
 env_vars = ["GITHUB_TOKEN"]      # passed on from Koda's environment
 ```
 
-Write only names in `env_vars`, never values. Koda's environment is [that of whatever
+Write only names in `env_vars`, never values. A server that needs your proxy or your SSH
+agent needs `HTTPS_PROXY` or `SSH_AUTH_SOCK` there. Koda's environment is [that of whatever
 started its server](./background-server.md#things-to-know), so a variable from one shell
 may not be there; use `env` then. A key saved with `/key` isn't passed on.
 
@@ -95,15 +96,15 @@ run yourself.
   not instructions](./tools.md#external-content). Its tools' descriptions, which `/mcp
   verbose` shows, and any `instructions` it sends reach the model as they are, under its
   name.
-- **An HTTP server can't be on `localhost` or a private address,** one on your VPN
-  included. Koda refuses to connect.
+- **An HTTP server's address can't be** `localhost`, a private IP address, or a name that
+  ends in `.local` or `.internal`. Koda refuses to connect.
 - **A redirect** to another host fails, so a token never goes there. Use `https://`: over
   `http://` a token travels in the open.
 
 ## Resources
 
-A server can offer resources: an issue, a schema, a document. Mention one with
-`@server:uri`, and Koda sends it with your message:
+A server can offer resources: an issue, a schema, a document. In the terminal, mention one
+with `@server:uri`, and Koda sends it with your message:
 
 ```text
 > suggest a fix for @github:issue://123
@@ -140,7 +141,8 @@ koda exec "Anything in my inbox?" --mcp-config '{"mcpServers": {
 ```
 
 A server here replaces a saved one of the same name for this run. A value Koda can't use
-stops the start. Koda doesn't read a project's `.mcp.json` by itself.
+stops the start; a field it doesn't know is ignored. Koda doesn't read a project's
+`.mcp.json` by itself.
 
 ## If something doesn't work
 
