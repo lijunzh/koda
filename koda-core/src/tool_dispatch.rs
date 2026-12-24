@@ -1423,7 +1423,7 @@ mod tests {
 
     /// A stop cuts a call off where it is, but for one that stores something in
     /// a moment and for a sub-agent, which stops by itself.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_cuts_off_all_but_edits_plans_goals_and_sub_agents() {
         let stopped = tokio_util::sync::CancellationToken::new();
         stopped.cancel();
