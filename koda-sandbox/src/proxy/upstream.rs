@@ -83,10 +83,10 @@ impl UpstreamConfig {
     /// our workload, and HTTP_PROXY is conventionally for plaintext
     /// HTTP only (which we don't generate).
     pub fn from_env() -> Self {
-        let raw = std::env::var("HTTPS_PROXY")
-            .ok()
-            .or_else(|| std::env::var("https_proxy").ok());
-        let Some(raw) = raw else {
+        let set = ["HTTPS_PROXY", "https_proxy"]
+            .into_iter()
+            .find_map(|name| Some((name, std::env::var(name).ok()?)));
+        let Some((name, raw)) = set else {
             return Self::Direct;
         };
         let trimmed = raw.trim();
@@ -100,9 +100,11 @@ impl UpstreamConfig {
                 no_proxy: parse_no_proxy(),
             },
             None => {
+                // Without the value: it may hold a password, and the log is
+                // kept, and goes along in a feedback ZIP.
                 warn!(
-                    "HTTPS_PROXY={raw:?} is not parseable (expected http://host:port, no auth) — \
-                     falling back to direct upstream"
+                    "commands can't go through the proxy in {name}: expected \
+                     http://host:port, with no user or password. Connecting directly"
                 );
                 Self::Direct
             }
@@ -112,7 +114,7 @@ impl UpstreamConfig {
 
 /// Parse `[scheme://]host:port[/]` into `(host, port)`. Returns `None`
 /// for any of: missing port, embedded `@` (auth), non-numeric port,
-/// hostname containing whitespace.
+/// hostname containing whitespace, `%` or a second `:`.
 ///
 /// We accept both `http://` and `https://` schemes as input but ignore
 /// them — the connection to the proxy itself is always plain HTTP/1.1
@@ -124,15 +126,15 @@ pub fn parse_proxy_url(s: &str) -> Option<(String, u16)> {
         .or_else(|| s.strip_prefix("http://"))
         .unwrap_or(s);
 
-    if s.contains('@') || s.contains(char::is_whitespace) || s.contains('/') {
-        // `@` means user:pass auth (unsupported); whitespace / `/` mean
-        // a path component or a malformed URL — refuse rather than
-        // guess.
+    // An `@` means user:pass auth (unsupported), a `/` a path. A `%` or a
+    // second `:` can't be in a host, but in a password in the wrong place.
+    // Refuse rather than guess: an error names the host, and is logged.
+    if s.contains(['@', '/', '%']) || s.contains(char::is_whitespace) {
         return None;
     }
-
     let (host, port_str) = s.rsplit_once(':')?;
-    if host.is_empty() {
+    let ipv6 = host.starts_with('[') && host.ends_with(']');
+    if host.is_empty() || host.contains(':') && !ipv6 {
         return None;
     }
     let port: u16 = port_str.parse().ok()?;
@@ -449,6 +451,22 @@ mod tests {
         // we fall back to Direct rather than silently sending requests
         // without auth (corp proxy would 407 every one).
         assert_eq!(parse_proxy_url("http://user:pass@proxy.corp:8080"), None);
+    }
+
+    #[test]
+    fn parse_rejects_what_is_not_a_host() {
+        for raw in [
+            "http://user:pw%40proxy.corp:8080",
+            "http://proxy.corp:8080:user:8080",
+            "http://proxy corp:8080",
+            "http://:8080",
+        ] {
+            assert_eq!(parse_proxy_url(raw), None, "{raw}");
+        }
+        assert_eq!(
+            parse_proxy_url("http://[::1]:8080"),
+            Some(("[::1]".into(), 8080))
+        );
     }
 
     #[test]

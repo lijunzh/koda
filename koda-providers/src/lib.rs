@@ -388,12 +388,12 @@ fn client_builder(
         builder = builder.read_timeout(std::time::Duration::from_secs(read_timeout));
     }
 
-    let proxy_url = koda_config::runtime_env::get("HTTPS_PROXY")
-        .or_else(|| koda_config::runtime_env::get("HTTP_PROXY"))
-        .or_else(|| koda_config::runtime_env::get("https_proxy"))
-        .or_else(|| koda_config::runtime_env::get("http_proxy"));
+    let proxy = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]
+        .into_iter()
+        .find_map(|name| Some((name, koda_config::runtime_env::get(name)?)));
 
-    if let Some(ref url) = proxy_url
+    // The log names the variable, not the address: it may hold a password.
+    if let Some((name, ref url)) = proxy
         && !url.is_empty()
     {
         match reqwest::Proxy::all(url) {
@@ -412,10 +412,10 @@ fn client_builder(
                 }
 
                 builder = builder.proxy(proxy);
-                tracing::debug!("Using proxy: {}", redact_url_credentials(url));
+                tracing::debug!("Using the proxy in {name}");
             }
-            Err(e) => {
-                tracing::warn!("Invalid proxy URL '{}': {e}", redact_url_credentials(url));
+            Err(_) => {
+                tracing::warn!("invalid proxy address in {name}: expected http://host:port");
             }
         }
     }
@@ -437,29 +437,6 @@ fn client_builder(
     }
 
     builder
-}
-
-/// Redact embedded credentials from a URL.
-///
-/// `http://user:pass@proxy:8080` → `http://***:***@proxy:8080`
-fn redact_url_credentials(url: &str) -> String {
-    // Pattern: scheme://user:pass@host...
-    if let Some(at_pos) = url.find('@')
-        && let Some(scheme_end) = url.find("://")
-    {
-        #[expect(
-            clippy::string_slice,
-            reason = "`scheme_end` is the start of the ASCII \"://\", so `+ 3` is a char boundary"
-        )]
-        let prefix = &url[..scheme_end + 3]; // "http://"
-        #[expect(
-            clippy::string_slice,
-            reason = "`at_pos` is the start of the ASCII '@', a char boundary"
-        )]
-        let host_part = &url[at_pos..]; // "@proxy:8080/..."
-        return format!("{prefix}***:***{host_part}");
-    }
-    url.to_string()
 }
 
 /// A streaming chunk from the LLM.
@@ -792,36 +769,6 @@ mod tests {
     fn test_is_localhost_url_remote() {
         assert!(!is_localhost_url("https://api.openai.com/v1"));
         assert!(!is_localhost_url("https://api.anthropic.com/v1"));
-    }
-
-    // ── redact_url_credentials ─────────────────────────────────────────
-
-    #[test]
-    fn test_redact_with_credentials() {
-        let result = redact_url_credentials("http://user:secret@proxy.corp.com:8080");
-        assert!(
-            !result.contains("secret"),
-            "credentials should be redacted: {result}"
-        );
-        assert!(
-            result.contains("***:***"),
-            "should have redacted placeholder: {result}"
-        );
-        assert!(
-            result.contains("proxy.corp.com"),
-            "host should be preserved: {result}"
-        );
-    }
-
-    #[test]
-    fn test_redact_without_credentials() {
-        let url = "https://proxy.corp.com:8080";
-        assert_eq!(redact_url_credentials(url), url);
-    }
-
-    #[test]
-    fn test_redact_empty_url() {
-        assert_eq!(redact_url_credentials(""), "");
     }
 
     // ── ChatMessage::text ─────────────────────────────────────────────
