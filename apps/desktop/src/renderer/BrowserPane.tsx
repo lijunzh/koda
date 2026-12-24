@@ -78,8 +78,8 @@ export function BrowserPane({ sessionId, folder }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'import' | 'manage' | null>(null);
   const place = useRef<HTMLDivElement>(null);
-  // Whether the address is being typed: a page that still loads, or changes
-  // its title, doesn't write its own over it.
+  // Whether an address is being typed: a page that finishes loading, or
+  // changes its title, doesn't write its own over it.
   const typing = useRef(false);
   const shown = Boolean(state?.url);
 
@@ -225,7 +225,9 @@ export function BrowserPane({ sessionId, folder }: Props) {
             setTyped(e.target.value);
           }}
           onBlur={() => {
+            // Left without Enter: the page's address, as it is by now.
             typing.current = false;
+            if (state?.url) setTyped(state.url);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(typed);

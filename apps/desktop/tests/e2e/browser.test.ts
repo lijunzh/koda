@@ -99,6 +99,10 @@ describe.skipIf(!koda)('the browser pane', () => {
     await address.press('Enter');
     await pane.getByText(/type a web address/).waitFor();
     expect((await views())[0].url).toBe(`http://${base}/busy`);
+    // Left without Enter, the bar shows the page's address again.
+    await address.fill('half an addr');
+    await address.blur();
+    expect(await address.inputValue()).toBe(`http://${base}/busy`);
 
     // A menu over the page: the page steps aside while it is open.
     await page.getByRole('button', { name: 'Browser settings' }).click();
