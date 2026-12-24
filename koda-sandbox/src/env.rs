@@ -17,7 +17,7 @@
 //!
 //! 1. [`Command::env_clear`] — drop the entire inherited env.
 //! 2. Re-add a fixed [`SAFE_BASE_VARS`] allowlist (locale, identity,
-//!    `PATH`, tmpdir, proxy — never tokens / keys / secrets).
+//!    `PATH`, tmpdir — never tokens / keys / secrets).
 //! 3. Re-add a per-tool extras allowlist keyed on the *first token* of
 //!    the user-supplied command (so `cargo build` gets `CARGO_HOME` /
 //!    `RUSTUP_HOME` but `ls -la` doesn't).
@@ -79,10 +79,8 @@ use tokio::process::Command;
 ///   these, many tools mojibake or refuse to run.
 /// - **Paths** (`PATH`, `TMPDIR`, `TMP`, `TEMP`, `PWD`): required
 ///   to find the tool itself + scratch space.
-/// - **Proxy** (`HTTP_PROXY` etc.): URL-with-no-creds form; if
-///   credentials are baked into the URL the user has bigger problems.
-///   Both upper- and lower-case variants because tools disagree on
-///   convention (curl: lower, Java: upper, Rust: both).
+///
+/// The user's own proxy isn't here: see [`PROXY_VARS`].
 pub const SAFE_BASE_VARS: &[&str] = &[
     // ── Identity ──
     "HOME",
@@ -104,7 +102,17 @@ pub const SAFE_BASE_VARS: &[&str] = &[
     "TMP",
     "TEMP",
     "PWD",
-    // ── Network proxy (no creds in standard form) ──
+];
+
+/// The user's own proxy, for a command that runs outside the sandbox, whose
+/// caller adds them. Both cases, because tools disagree on convention (curl:
+/// lower, Java: upper, Rust: both).
+///
+/// No other command gets them. `http://user:password@host:3128` is the usual
+/// way to name a proxy that wants a login, so `env` would print the password
+/// into the conversation, and a sandboxed command has no use for the address:
+/// it goes through Koda's egress proxy, or has no network.
+pub const PROXY_VARS: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
