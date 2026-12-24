@@ -414,8 +414,8 @@ fn client_builder(
                 builder = builder.proxy(proxy);
                 tracing::debug!("Using the proxy in {name}");
             }
-            Err(e) => {
-                tracing::warn!("Invalid proxy address in {name}: {e}");
+            Err(_) => {
+                tracing::warn!("invalid proxy address in {name}: expected http://host:port");
             }
         }
     }

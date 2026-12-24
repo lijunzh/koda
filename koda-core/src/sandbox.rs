@@ -253,14 +253,14 @@ pub fn build_with_loopback(
 /// apply, and so does the environment scrub (#1228), so API keys and tokens
 /// still don't reach the command. Two things are added back whole, since a
 /// command leaves the sandbox to use them: `SSH_AUTH_SOCK`, for git over SSH
-/// with keys an agent holds, and the address of the user's proxy, which may
-/// want the login in it.
+/// with keys an agent holds, and the user's proxy, with the login its address
+/// may hold.
 pub fn build_unsandboxed(command: &str, project_root: &Path, policy: &SandboxPolicy) -> Command {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(project_root);
     koda_sandbox::env::scrub(&mut cmd, command);
-    let whole = koda_sandbox::env::PROXY_ADDRESS_VARS;
-    for name in whole.iter().chain(&["SSH_AUTH_SOCK"]) {
+    let proxy = koda_sandbox::env::PROXY_VARS;
+    for name in proxy.iter().chain(&["SSH_AUTH_SOCK"]) {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }

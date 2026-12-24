@@ -63,7 +63,7 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
         .env("CASE_PROGRAM", program)
         .env("CASE_ARGS", args.to_string())
         .env("CASE_PROJECT", project.path());
-    for name in PROXY_VARS {
+    for name in PROXY_VARS.iter().chain(&["ALL_PROXY"]) {
         child.env(name, USER_PROXY);
     }
     for (_, name, value) in TOOL_VARS {
@@ -97,6 +97,10 @@ fn assert_env(args: &serde_json::Value) {
                 "{name} in `{program}` run with {args}:\n{seen}"
             );
         }
+        assert!(
+            args["outside_sandbox"] == true || !seen.contains("bash-env-pw"),
+            "the proxy's password in `{program}` run with {args}:\n{seen}"
+        );
         for (owner, name, value) in TOOL_VARS {
             assert_eq!(
                 seen.lines().any(|line| line == format!("{name}={value}")),

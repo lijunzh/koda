@@ -115,7 +115,7 @@ async fn a_run_is_logged_under_its_session_and_read_back() {
 
 /// The user's proxy is logged by Koda's egress proxy, which can't use one
 /// that wants a password, and by the client for the model's requests. Both
-/// name the variable, so a password shows wherever it is in the address.
+/// name the variable and not the address, wherever in it the password is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proxys_password_is_not_logged() {
     let server = FakeLlmServer::spawn().await;

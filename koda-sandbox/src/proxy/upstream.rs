@@ -113,8 +113,8 @@ impl UpstreamConfig {
 }
 
 /// Parse `[scheme://]host:port[/]` into `(host, port)`. Returns `None`
-/// for any of: missing port, embedded `@` (auth), non-numeric port, a host
-/// that isn't a name or an IP address.
+/// for any of: missing port, embedded `@` (auth), non-numeric port,
+/// hostname containing whitespace, `%` or a second `:`.
 ///
 /// We accept both `http://` and `https://` schemes as input but ignore
 /// them — the connection to the proxy itself is always plain HTTP/1.1
@@ -126,11 +126,15 @@ pub fn parse_proxy_url(s: &str) -> Option<(String, u16)> {
         .or_else(|| s.strip_prefix("http://"))
         .unwrap_or(s);
 
-    // An `@` means user:pass auth (unsupported), a `/` a path; anything else
-    // that can't be in a host may be a password in the wrong place. Refuse
-    // rather than guess: the host is logged.
+    // An `@` means user:pass auth (unsupported), a `/` a path. A `%` or a
+    // second `:` can't be in a host, but in a password in the wrong place.
+    // Refuse rather than guess: an error names the host, and is logged.
+    if s.contains(['@', '/', '%']) || s.contains(char::is_whitespace) {
+        return None;
+    }
     let (host, port_str) = s.rsplit_once(':')?;
-    if !crate::env::is_proxy_host(host) {
+    let ipv6 = host.starts_with('[') && host.ends_with(']');
+    if host.is_empty() || host.contains(':') && !ipv6 {
         return None;
     }
     let port: u16 = port_str.parse().ok()?;
