@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **The desktop app says how to start a local model.** With no local server running, **More models** in the model menu had nothing about local models. It now has the commands that start LM Studio, Ollama and llama.cpp, to copy, and a link to the manual.
+- **The manual has a page on [mixing local and remote models](docs/src/mixing-models.md) in one session,** through an agent with a provider of its own.
 
 ### Fixed
 

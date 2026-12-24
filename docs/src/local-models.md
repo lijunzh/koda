@@ -64,6 +64,8 @@ the model's own size, or as much of it as fits in memory, which can be too littl
 load with far less. Load the model before you start Koda, or name it with `--model`: Koda takes the
 first one the server lists.
 
+**With a remote model in one session:** [Mixing local and remote models](./mixing-models.md).
+
 ## Choosing a model
 
 From Koda's own [evals](https://github.com/lijunzh/koda-evals), coding tasks in Rust and Python,

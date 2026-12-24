@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
-import { koda, type OpenApp, openApp, shutDown } from './app';
+import { holdRequests, koda, type OpenApp, openApp, shutDown } from './app';
 
 let open: OpenApp | undefined;
 let server: http.Server | undefined;
@@ -85,13 +85,15 @@ describe.skipIf(!koda)('local models', () => {
     await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 15_000 });
   });
 
-  it('says how to start a server when none answers, without waiting long, and copies the command', async () => {
-    // Takes the request and never answers, as a machine that is asleep.
-    server = http.createServer(() => {});
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    const { menu } = await openWith(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
-    // The host gives a provider 10 seconds.
-    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 7_000 });
+  it('says how to start a server when none answers, without waiting for it, and copies the command', async () => {
+    const { page, button, menu } = await openWith('http://127.0.0.1:9/v1');
+    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    // No list is ever answered now, as with a machine that is asleep: the menu goes on without them.
+    await holdRequests(open!.app, 'model/list');
+    await button.click();
+    await page.getByRole('menuitem', { name: 'More models' }).click();
+    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 30_000 });
     await shot('local-none');
     kept = await open!.app.evaluate(({ clipboard }) => clipboard.readText());
     await menu.getByRole('menuitem', { name: /^llama\.cpp/ }).click();

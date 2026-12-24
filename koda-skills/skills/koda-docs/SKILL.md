@@ -51,6 +51,7 @@ Configuration:
 - https://lijunzh.github.io/koda/config-sample.html — a sample `config.toml`
 - https://lijunzh.github.io/koda/environment.html — environment variables and API keys
 - https://lijunzh.github.io/koda/agents.html — custom sub-agents
+- https://lijunzh.github.io/koda/mixing-models.html — local and remote models in one session
 - https://lijunzh.github.io/koda/skills.html — skills
 - https://lijunzh.github.io/koda/mcp.html — MCP servers
 
