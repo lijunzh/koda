@@ -190,11 +190,10 @@ pub async fn run_headless(
     // A resumed session's active goal is followed after the prompt, as
     // `codex exec` follows one: Koda goes on with it outside Plan, with goals
     // on. Not with an output schema, which the goal's turns don't take.
+    let ignores_goal =
+        goal.is_none() && (opened.mode == Some(TrustMode::Plan) || run.output_schema.is_some());
     let follow_goal = goal.is_some()
-        || (opened.mode != Some(TrustMode::Plan)
-            && run.output_schema.is_none()
-            && goals_on(&client).await
-            && goal_is_active(&client, &session_id).await);
+        || (!ignores_goal && goals_on(&client).await && goal_is_active(&client, &session_id).await);
     let first_turn = match goal {
         Some(objective) => {
             set_goal(&client, &session_id, objective).await?;
@@ -220,7 +219,7 @@ pub async fn run_headless(
         // still being worked on.
         goal_active: follow_goal,
         next_goal_turn: None,
-        plan: opened.mode == Some(TrustMode::Plan),
+        ignores_goal,
     }
     .run()
     .await?;
@@ -463,9 +462,10 @@ struct TurnLoop<'a> {
     /// gives the server 30 seconds to start it: one that never comes (goals
     /// turned off in config.toml) doesn't hold the run forever.
     next_goal_turn: Option<tokio::time::Instant>,
-    /// In Plan, where Koda starts no turn on the session's goal: the run
-    /// doesn't wait for one.
-    plan: bool,
+    /// Whether the run ends with its prompt's turn, whatever becomes of the
+    /// session's goal: in Plan, where Koda starts no turn on it, and with an
+    /// output schema.
+    ignores_goal: bool,
 }
 
 impl TurnLoop<'_> {
@@ -507,7 +507,7 @@ impl TurnLoop<'_> {
         }
         match message {
             ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
-                if update.session_id == self.session_id && !self.plan =>
+                if update.session_id == self.session_id && !self.ignores_goal =>
             {
                 self.goal_active = update.goal.status == GoalStatus::Active;
                 !self.goal_active
