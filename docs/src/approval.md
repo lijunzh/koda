@@ -62,10 +62,11 @@ A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-
 `s` shows only where it can cover something definite:
 
 - **A command outside the sandbox:** its prefix, as the prompt shows it. A yes to
-  `git push …` covers every later `git push`, but not a command with `&`, `|`, `;`, `<`,
-  `>`, `$`, brackets or a line break in it, even in quotes. So a commit asks each time: Koda's
-  co-author line has a `<`. A prefix that would cover any program (`bash`, `sudo`, `git`
-  alone) isn't offered.
+  `git commit …` covers every later `git commit`, whatever its message says in quotes. It
+  doesn't cover one joined to other commands (`git add . && git commit …`), nor one with
+  a redirect, a wildcard, a bracket, `$`, a backtick, `\`, `~`, `^`, `#` or a line break
+  outside quotes. In double quotes, `$` and a backtick ask too. A prefix that would cover
+  any program (`bash`, `sudo`, `git` alone) isn't offered.
 - **A host or a web site:** that host or site.
 - **An edit in the notes vault:** the whole vault, but for its `.git`.
 - **With no sandbox:** that exact command, or that file.

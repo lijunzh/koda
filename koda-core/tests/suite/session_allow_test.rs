@@ -147,12 +147,18 @@ fn init_repo(env: &Env) {
 async fn a_session_yes_covers_commands_with_the_same_prefix_only() {
     let env = Env::new().await;
     init_repo(&env);
+    let commit = |subject: &str| {
+        let trailer = koda_core::git::COMMIT_TRAILER;
+        format!("git commit --allow-empty -m \"{subject}\n\n{trailer}\"")
+    };
     let mut session = session(
         &env,
         vec![
-            outside("git commit --allow-empty -m one", &["git", "commit"]),
+            // Messages as the system prompt asks for them, with Koda's
+            // co-author line: its `<` is in quotes, so it is text.
+            outside(&commit("one"), &["git", "commit"]),
             // The same prefix: covered, whatever follows it.
-            outside("git commit --allow-empty -m x", &["git", "commit"]),
+            outside(&commit("two"), &["git", "commit"]),
             // Another prefix asks.
             outside("git push origin main", &["git", "push"]),
             // A prefix too broad to allow offers no "this session".
