@@ -46,7 +46,7 @@ can't bring one into the conversation.
 
 **Your proxy's address,** which may hold a password, isn't either. In the
 [sandbox](./sandbox.md#reaching-a-host) a command goes through Koda's own proxy, which goes
-through yours if that needs no login. A command you let run outside the sandbox gets your proxy's
-address whole. No command gets `PROXY_USER` or `PROXY_PASS`.
+through the one in `HTTPS_PROXY` if that names a host and a port and needs no login. A command you
+let run outside the sandbox gets the address whole. No command gets `PROXY_USER` or `PROXY_PASS`.
 
 [MCP servers](./mcp.md#a-servers-environment) don't get your environment either.
