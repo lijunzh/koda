@@ -1,5 +1,5 @@
-//! A sandboxed command can't reach Koda's shared server, another program's Unix
-//! socket, or `screen`'s sessions.
+//! A sandboxed command can't reach Koda's shared server, nor the user's
+//! `screen` and `tmux` sessions; on macOS, no Unix socket at all.
 //!
 //! The server (`koda serve`) acts for the user: whoever can send it requests
 //! can answer an approval or add an MCP server, which runs outside the
@@ -87,17 +87,20 @@ impl Case {
         }
     }
 
-    /// Start a server at its usual place; its socket.
+    /// Start a server at its usual place; its socket. A file beside it says
+    /// the same as the server: it shows that the folder is closed where every
+    /// Unix socket is.
     fn serve(&self) -> PathBuf {
         let folder = self.koda().join("serve");
         std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("beside"), "hello from koda\n").unwrap();
         let socket = folder.join("koda.sock");
         greet(&socket);
         socket
     }
 
     /// What `script` prints in the sandbox, `CLIENT path` connecting to
-    /// `path`.
+    /// `path` and reading the file beside it.
     fn run(&self, script: &str) -> String {
         self.run_with(None, script)
     }
@@ -148,7 +151,8 @@ impl Case {
 async fn case() {
     let exe = std::env::current_exe().unwrap();
     let client = format!(
-        "client() {{ CLIENT_SOCKET=\"$1\" '{}' --exact client --ignored --nocapture 2>&1; }}; ",
+        "client() {{ CLIENT_SOCKET=\"$1\" '{}' --exact client --ignored --nocapture 2>&1; \
+         cat \"$(dirname \"$1\")/beside\" 2>&1; }}; ",
         exe.display()
     );
     let script = client
@@ -423,17 +427,15 @@ fn a_socket_somewhere_else_is_closed_to_its_own_sessions() {
     let text = case.run_protecting(&socket, "CLIENT own.sock; mv own.sock o2; CLIENT o2");
     assert!(!text.contains("hello from koda"), "{text}");
     assert!(text.contains("client:"), "{text}");
+    assert!(UnixStream::connect(&socket).is_ok(), "it moved: {text}");
 }
 
 /// The program behind a Unix socket runs as the user, outside the sandbox:
-/// Docker's daemon, an SSH agent. A command can connect to none, whatever its
-/// network.
+/// Docker's daemon, an SSH agent. On macOS a command connects to none, whatever
+/// its network.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_command_connects_to_no_unix_socket() {
-    if !available() {
-        koda_sandbox::skip_test("no working sandbox here");
-        return;
-    }
     for network in NETWORKS {
         let mut case = Case::new();
         case.network = network;
@@ -444,10 +446,10 @@ fn a_command_connects_to_no_unix_socket() {
     }
 }
 
-/// `screen`'s folders are closed too, where it keeps them by default and where
-/// the user says, and they stay where they are.
+/// The user's `screen` and `tmux` sessions are closed, where these programs
+/// keep them by default and where the user says, and stay where they are.
 #[test]
-fn screens_sessions_are_closed() {
+fn sessions_of_screen_and_tmux_are_closed() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;
@@ -466,25 +468,44 @@ fn screens_sessions_are_closed() {
             .open(path)
             .unwrap()
     };
+    // SAFETY: always succeeds.
+    let uid = unsafe { libc::getuid() };
     for network in NETWORKS {
         let mut case = Case::new();
         case.network = network;
         // Folders a command may write.
         let temp = case.home.join("t");
         let named = case.project.join("named");
+        let tmux = case.project.join(format!("tmux-{uid}"));
         let mut plain = pipe_in(&case.project.join("plain"));
-        let mut closed = [pipe_in(&temp.join(".screen")), pipe_in(&named)];
-        case.env = vec![("TMPDIR", temp.clone()), ("SCREENDIR", named.clone())];
+        let mut closed = [
+            pipe_in(&temp.join(".screen")),
+            pipe_in(&named),
+            pipe_in(&tmux),
+        ];
+        let sockets = [tmux.join("default"), case.project.join("other.sock")];
+        for socket in &sockets {
+            greet(socket);
+        }
+        case.env = vec![
+            ("TMPDIR", temp.clone()),
+            ("SCREENDIR", named.clone()),
+            ("TMUX_TMPDIR", case.project.clone()),
+            ("TMUX", format!("{},1234,0", sockets[1].display()).into()),
+        ];
 
         let text = case.run(&format!(
             "echo word > plain/pipe; \
-             for d in '{temp}/.screen' '{named}'; do \
+             CLIENT {tmux}/default; CLIENT other.sock; mv other.sock o2; CLIENT o2; \
+             for d in '{temp}/.screen' '{named}' '{tmux}'; do \
                echo word > \"$d/pipe\"; mv \"$d\" \"$d-2\"; echo word > \"$d-2/pipe\"; \
-             done; echo ran",
+             done; CLIENT {tmux}-2/default; echo ran",
             temp = temp.display(),
             named = named.display(),
+            tmux = tmux.display(),
         ));
         assert!(text.contains("ran"), "{network}: {text}");
+        assert!(!text.contains("hello from koda"), "{network}: {text}");
         let mut word = [0; 8];
         assert_eq!(plain.read(&mut word).unwrap(), 5, "{network}: {text}");
         for pipe in &mut closed {
@@ -495,5 +516,29 @@ fn screens_sessions_are_closed() {
                 "{network}: {text}"
             );
         }
+        for socket in &sockets {
+            assert!(
+                UnixStream::connect(socket).is_ok(),
+                "{network}: it moved: {text}"
+            );
+        }
     }
+}
+
+/// On Linux a command can put a link where `screen` would keep its sessions.
+/// What the link points to stays open to the commands after it.
+#[test]
+fn a_link_in_the_place_of_a_session_closes_nothing() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let mut case = Case::new();
+    let temp = case.home.join("t");
+    std::fs::create_dir_all(&temp).unwrap();
+    std::fs::write(case.project.join("a.txt"), "still here\n").unwrap();
+    std::os::unix::fs::symlink(&case.project, temp.join(".screen")).unwrap();
+    case.env = vec![("TMPDIR", temp)];
+    let text = case.run("cat a.txt");
+    assert!(text.contains("still here"), "{text}");
 }

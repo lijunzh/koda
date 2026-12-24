@@ -34,11 +34,11 @@ tokio = { workspace = true, features = ["process", "rt", "io-util", "io-std", "n
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Linux-only: stage 2 uses raw system calls (fork, prctl, execvp).
+# Linux-only: stage-2 helper binary uses raw syscalls (ioctl for `lo`,
+# prctl for parent-death, execvp). Tokio's tiny libc dep is not
+# enough — we want the public surface so it's a direct workspace dep.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
-# The system calls a sandboxed command may not make (`seccomp`), as in Codex.
-seccompiler = "0.5"
 
 # macOS needs libc for process groups and rlimits.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -52,8 +52,10 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 name = "koda-fs-worker"
 path = "src/bin/koda-fs-worker.rs"
 
-# Linux-only: what bwrap runs before every command (`stage2`), for binaries
-# other than `koda`, which does it itself.
+# Linux-only stage-2 helper for the bwrap kernel-enforced egress proxy
+# (Phase 3c.1 of #934). Spawned by `BwrapRuntime` as the bwrap entry
+# point; sets up the in-netns TCP↔UDS local bridge then `execvp`s into
+# the user's command.
 [[bin]]
 name = "koda-sandbox-stage2"
 path = "src/bin/koda-sandbox-stage2.rs"

@@ -137,9 +137,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             allowed{own_ports}; when a command reaches for another host, \
             the user is asked whether to allow it where someone can answer, so just run \
             the command. Plain http:// to another machine, ssh, git over SSH, the local \
-            network, {other_localhost} and Unix sockets, such as Docker's or an SSH agent's, \
-            are unreachable.{find_processes} The instructions say what to do when a \
-            command fails because of the sandbox.",
+            network and {other_localhost} are unreachable.{find_processes} The instructions say what to \
+            do when a command fails because of the sandbox.",
             bg_localhost = LOCALHOST.0,
             own_ports = LOCALHOST.1,
             other_localhost = LOCALHOST.2,

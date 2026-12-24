@@ -15,24 +15,22 @@
 //!
 //! Empty policy → behavior byte-identical to pre-#934 (Phase 0 invariant).
 //!
-//! ## Stage 2
-//!
-//! Every command starts through [`crate::stage2`]: bwrap runs
-//! `/path/to/koda-sandbox-stage2 sh -c <cmd>`, and that refuses the command
-//! some system calls before it becomes `sh` (`seccomp.rs`).
-//!
 //! ## Kernel-enforced egress (Phase 3c.1)
 //!
-//! With the session's proxy and its bridge
-//! ([`crate::bwrap_proxy::spawn_uds_bridge`]) a command is built by
-//! [`build_command_with_proxy`], which adds:
+//! When the caller supplies a proxy port AND a UDS bridge socket
+//! (built by [`crate::bwrap_proxy::spawn_uds_bridge`]) is reachable,
+//! [`build_command`] hands off to [`build_command_with_proxy`] which
+//! adds:
 //!
 //!   - `--unshare-net` — a fresh net namespace. It has no routes to
 //!     anywhere except its own (initially-down) loopback. **This is the
 //!     kernel enforcement**: direct TCP from the sandbox to anywhere
 //!     fails at `connect()` with ENETUNREACH.
 //!   - `--bind <uds> <uds>` — make the host UDS bridge socket
-//!     reachable inside the sandbox, for stage 2's TCP↔UDS bridge.
+//!     reachable inside the sandbox.
+//!   - Replaces `-- sh -c <cmd>` with
+//!     `-- /path/to/koda-sandbox-stage2 sh -c <cmd>` so the in-netns
+//!     `lo`-bring-up + TCP↔UDS bridge runs before the user command.
 //!
 //! ## Mapping policy → bwrap flags
 //!
@@ -75,9 +73,7 @@ const STAGE2_PROXY_REWRITE_KEYS: &str =
 /// `/proc` has to stay ([`can_mount_proc`]).
 const NAMESPACES: [&str; 3] = ["--unshare-user", "--unshare-pid", "--unshare-ipc"];
 
-/// Build a `bwrap` Command for the given command + project root, with no way
-/// to a proxy: no network at all where the policy is offline, or else the
-/// machine's own.
+/// Build a `bwrap` Command for the given command + project root.
 ///
 /// See module docs for layering. An empty `policy` produces the same
 /// arg vector as pre-#934.
@@ -86,16 +82,39 @@ pub fn build_command(
     project_root: &Path,
     policy: &SandboxPolicy,
 ) -> Result<Command> {
-    let mut cmd = contained(command, project_root, policy)?;
+    if !is_available() {
+        anyhow::bail!(
+            "Sandbox requested but bwrap is not installed. \
+             Install with: apt install bubblewrap  /  dnf install bubblewrap"
+        );
+    }
+
+    let (mut cmd, home) = base_cmd(project_root);
+    apply_credential_denies(&mut cmd, &home, project_root);
+    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
+    if !policy.fs.allow_git_config {
+        let root = project_root.to_string_lossy();
+        apply_git_config_deny(&mut cmd, &root);
+    }
+    apply_policy_overlay(&mut cmd, policy)?;
+    apply_koda_protection(&mut cmd, project_root, policy);
+    apply_socket_masks(&mut cmd, &home);
     // A network namespace of its own with no bridge out: loopback only.
     if policy.net.offline {
-        cmd.arg("--unshare-net");
+        cmd.args(["--unshare-net"]);
     }
-    through_stage2(cmd, command)
+    cmd.args(["--", "sh", "-c", command])
+        .current_dir(project_root);
+    // #1228: scrub the LLM-bound shell's env down to the allowlist.
+    // bwrap inherits-and-forwards parent env to the inner sh by default,
+    // so without this the inner shell sees OPENAI_API_KEY etc. The kernel
+    // namespaces gate filesystem + network but NOT env.
+    crate::env::scrub(&mut cmd, command);
+    Ok(cmd)
 }
 
-/// Like [`build_command`] but with the kernel-enforced way to the egress
-/// proxy that stage 2 sets up (Phase 3c.1.d).
+/// Like [`build_command`] but also wires up the kernel-enforced egress
+/// proxy via the stage 2 helper (Phase 3c.1.d).
 ///
 /// `proxy_port` is the host-side TCP port the proxy is listening on
 /// (used purely as a debug breadcrumb in the resulting Command —
@@ -106,6 +125,11 @@ pub fn build_command(
 /// exist; we bind-mount it into the sandbox so stage 2 can
 /// `connect()` to it.
 ///
+/// `stage2` starts stage 2 (located via [`stage2_command`]): Koda's own
+/// binary with its marker argument, or the standalone helper. The host
+/// filesystem is bind-mounted read-only into the sandbox, so the same
+/// path is reachable from inside.
+///
 /// `loopback` names the background servers the command may reach, and for
 /// a background command the socket to serve its own namespace on
 /// ([`crate::bwrap_loopback`]); its `ports` are seatbelt's and ignored here.
@@ -115,16 +139,40 @@ pub fn build_command_with_proxy(
     policy: &SandboxPolicy,
     proxy_port: u16,
     uds_path: &Path,
+    stage2: &Stage2Command,
     loopback: &crate::Loopback,
 ) -> Result<Command> {
-    let mut cmd = contained(command, project_root, policy)?;
+    if !is_available() {
+        anyhow::bail!(
+            "Sandbox requested but bwrap is not installed. \
+             Install with: apt install bubblewrap  /  dnf install bubblewrap"
+        );
+    }
+
+    let (mut cmd, home) = base_cmd(project_root);
+    apply_credential_denies(&mut cmd, &home, project_root);
+    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
+    if !policy.fs.allow_git_config {
+        let root = project_root.to_string_lossy();
+        apply_git_config_deny(&mut cmd, &root);
+    }
+    apply_policy_overlay(&mut cmd, policy)?;
+    apply_koda_protection(&mut cmd, project_root, policy);
+    apply_socket_masks(&mut cmd, &home);
+
+    // #1228: scrub the LLM-bound shell's env down to the allowlist BEFORE
+    // we add the STAGE2_* control vars below — env_clear() inside scrub()
+    // would otherwise wipe stage2's env, breaking the proxy bridge.
+    // Order matters: scrub first, then layer koda's own infrastructure
+    // env on top.
+    crate::env::scrub(&mut cmd, command);
 
     // Network isolation. The fresh netns has no routes anywhere
-    // except its own loopback — that's the kernel enforcement. It needs
-    // `base_cmd`'s `--unshare-user` when bwrap runs unprivileged, and its
-    // `--unshare-pid` keeps the bridge child from leaking PIDs into the host
-    // PID space (and gives stage 2's PR_SET_PDEATHSIG a clean parent to
-    // track).
+    // except its own (initially-down) loopback — that's the kernel
+    // enforcement. It needs `base_cmd`'s `--unshare-user` when bwrap runs
+    // unprivileged, and its `--unshare-pid` keeps the bridge child from
+    // leaking PIDs into the host PID space (and gives stage 2's
+    // PR_SET_PDEATHSIG a clean parent to track).
     cmd.arg("--unshare-net");
 
     // Bind-mount the UDS bridge socket so stage 2 can connect() to
@@ -164,50 +212,15 @@ pub fn build_command_with_proxy(
             cmd.env(crate::bwrap_loopback::SERVE_ENV_KEY, socket);
         }
     }
-    through_stage2(cmd, command)
-}
 
-/// What every command gets, whatever its network: the file system it sees,
-/// its namespaces, and few environment variables.
-fn contained(command: &str, project_root: &Path, policy: &SandboxPolicy) -> Result<Command> {
-    if !is_available() {
-        anyhow::bail!(
-            "Sandbox requested but bwrap is not installed. \
-             Install with: apt install bubblewrap  /  dnf install bubblewrap"
-        );
-    }
-
-    let (mut cmd, home) = base_cmd(project_root);
-    apply_credential_denies(&mut cmd, &home, project_root);
-    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
-    if !policy.fs.allow_git_config {
-        let root = project_root.to_string_lossy();
-        apply_git_config_deny(&mut cmd, &root);
-    }
-    apply_policy_overlay(&mut cmd, policy)?;
-    apply_koda_protection(&mut cmd, project_root, policy);
-    apply_socket_masks(&mut cmd, &home);
-    cmd.current_dir(project_root);
-    // #1228: scrub the LLM-bound shell's env down to the allowlist.
-    // bwrap inherits-and-forwards parent env to the inner sh by default,
-    // so without this the inner shell sees OPENAI_API_KEY etc. The kernel
-    // namespaces gate filesystem + network but NOT env. Stage 2's own
-    // variables come after, or this would take them out again.
-    crate::env::scrub(&mut cmd, command);
-    Ok(cmd)
-}
-
-/// End `cmd` with `command`, run by a shell that stage 2 becomes. The host's
-/// file system is bind-mounted read-only into the sandbox, so stage 2 has the
-/// same path inside. Without it there is no command: it would run without the
-/// limits stage 2 sets.
-fn through_stage2(mut cmd: Command, command: &str) -> Result<Command> {
-    let stage2 = stage2_command().context("locate koda-sandbox-stage2")?;
-    // As in Codex: root in a container would keep its capabilities otherwise.
-    cmd.args(["--cap-drop", "ALL", "--"])
+    // Replace the usual `-- sh -c <cmd>` terminator with the stage 2
+    // helper. Stage 2 sets up the in-netns bridge then execvp's
+    // ["sh", "-c", command].
+    cmd.arg("--")
         .arg(&stage2.program)
         .args(&stage2.args)
-        .args(["sh", "-c", command]);
+        .args(["sh", "-c", command])
+        .current_dir(project_root);
     Ok(cmd)
 }
 
@@ -246,31 +259,33 @@ fn apply_credential_denies(cmd: &mut Command, home: &str, project_root: &Path) {
     }
 }
 
-/// Close Koda's shared server to the command ([`crate::server_socket`]), as
-/// Codex's `append_daemon_socket_masks` closes its daemon: an empty folder
-/// nobody may enter over its folder, and `/dev/null` over a socket
-/// somewhere else. The folders of [`crate::server_socket::screens`] are
-/// covered as its own is. Applied last, so no other mount reopens them.
+/// Close Koda's shared server and the user's `screen` and `tmux` sessions to
+/// the command ([`crate::server_socket`]), as Codex's
+/// `append_daemon_socket_masks` closes its daemon: an empty folder nobody may
+/// enter over each folder, and `/dev/null` over a socket somewhere else.
+/// Applied last, so no other mount reopens them.
 ///
 /// A mask needs something to cover, and a server may start while the command
 /// runs, so its folder is made first wherever Koda keeps its own files.
 fn apply_socket_masks(cmd: &mut Command, home: &str) {
     use std::os::unix::fs::DirBuilderExt;
-    let folders = crate::server_socket::folders(home);
-    for folder in &folders {
+    let servers = crate::server_socket::folders(home);
+    for folder in &servers {
         if folder.parent().is_some_and(Path::is_dir) {
             let _ = std::fs::DirBuilder::new().mode(0o700).create(folder);
         }
     }
-    for folder in folders.iter().chain(&crate::server_socket::screens(home)) {
-        if folder.is_dir() {
-            cmd.args(["--perms", "000", "--tmpfs"]).arg(folder);
-            cmd.arg("--remount-ro").arg(folder);
+    let mut closed: Vec<PathBuf> = Vec::new();
+    let sessions = crate::server_socket::sessions(home);
+    for folder in servers.into_iter().chain(sessions) {
+        if folder.is_dir() && !closed.iter().any(|above| folder.starts_with(above)) {
+            cmd.args(["--perms", "000", "--tmpfs"]).arg(&folder);
+            cmd.arg("--remount-ro").arg(&folder);
+            closed.push(folder);
         }
     }
     for socket in crate::server_socket::sockets() {
-        let inside = folders.iter().any(|folder| socket.starts_with(folder));
-        if !inside && socket.exists() {
+        if !closed.iter().any(|folder| socket.starts_with(folder)) && socket.exists() {
             cmd.args(["--ro-bind", "/dev/null"]).arg(&socket);
         }
     }
@@ -583,7 +598,7 @@ fn is_shared_temp_root(root: &Path) -> bool {
         .any(|dir| dir == root || dir.canonicalize().is_ok_and(|dir| dir == canonical))
 }
 
-/// The folders between one of `writable` and what [`apply_socket_masks`]
+/// The folders between one of `writable` and a path [`apply_socket_masks`]
 /// closes, outermost first. Bound over themselves, as mount points, they can't be
 /// renamed: a command in a project that holds Koda's folder could otherwise
 /// move it, and the next command's mask would cover a path with nothing in
@@ -627,7 +642,10 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     for pin in server_folder_pins(&writable, &home) {
         cmd.arg("--bind").arg(&pin).arg(&pin);
     }
-    cmd.args(NAMESPACES).args(["--dev", "/dev"]);
+    // As in Codex: bwrap run by root would leave the command the capabilities
+    // to undo its mounts.
+    cmd.args(NAMESPACES)
+        .args(["--cap-drop", "ALL", "--dev", "/dev"]);
     if can_mount_proc() {
         cmd.args(["--proc", "/proc"]);
     }
@@ -919,6 +937,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uds = dir.path().join("bridge.sock");
         std::fs::write(&uds, b"placeholder").unwrap();
+        let stage2 = dir.path().join("koda-sandbox-stage2");
+        std::fs::write(&stage2, b"#!/bin/sh\n").unwrap();
+        let stage2 = Stage2Command::binary(stage2);
 
         let cmd = build_command_with_proxy(
             "echo hi",
@@ -926,6 +947,7 @@ mod tests {
             &SandboxPolicy::strict_default(),
             12345,
             &uds,
+            &stage2,
             &crate::Loopback::default(),
         )
         .unwrap();
@@ -948,6 +970,10 @@ mod tests {
         assert!(
             args.iter().any(|a| a == "--unshare-pid"),
             "--unshare-pid missing"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--cap-drop", "ALL"]),
+            "--cap-drop ALL missing"
         );
 
         // Koda's shared server stays closed behind the proxy too.
@@ -977,22 +1003,12 @@ mod tests {
             "--bind UDS must follow --unshare-net (got bind@{bind_idx} unshare@{unshare_idx})"
         );
 
-        // Terminator: -- <stage 2 program> sh -c "echo hi", with the proxy
-        // and without it.
-        let stage2 = stage2_command().unwrap().program;
-        let tail = [
-            "--cap-drop",
-            "ALL",
-            "--",
-            &stage2.to_string_lossy(),
-            "sh",
-            "-c",
-            "echo hi",
-        ];
-        assert!(args.ends_with(&tail.map(String::from)), "{args:?}");
-        let alone = build_command("echo hi", dir.path(), &SandboxPolicy::strict_default()).unwrap();
-        let args: Vec<_> = alone.as_std().get_args().collect();
-        assert!(args.ends_with(&tail.map(std::ffi::OsStr::new)), "{args:?}");
+        // Terminator: -- <stage 2 program> sh -c "echo hi".
+        let dash_dash = args.iter().rposition(|a| a == "--").expect("-- missing");
+        assert_eq!(args[dash_dash + 1], stage2.program.to_string_lossy());
+        assert_eq!(args[dash_dash + 2], "sh");
+        assert_eq!(args[dash_dash + 3], "-c");
+        assert_eq!(args[dash_dash + 4], "echo hi");
     }
 
     /// Companion: env vars are set on the parent Command so they
@@ -1006,6 +1022,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uds = dir.path().join("bridge.sock");
         std::fs::write(&uds, b"placeholder").unwrap();
+        let stage2 = dir.path().join("koda-sandbox-stage2");
+        std::fs::write(&stage2, b"#!/bin/sh\n").unwrap();
+        let stage2 = Stage2Command::binary(stage2);
 
         let cmd = build_command_with_proxy(
             "true",
@@ -1013,6 +1032,7 @@ mod tests {
             &SandboxPolicy::strict_default(),
             54321,
             &uds,
+            &stage2,
             &crate::Loopback::default(),
         )
         .unwrap();

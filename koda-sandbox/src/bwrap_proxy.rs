@@ -12,7 +12,8 @@
 //! including loopback — but it can't selectively allow a single
 //! loopback port. Worse, the host's proxy on `127.0.0.1:PORT` is
 //! unreachable from inside a fresh net namespace because the netns
-//! has its own loopback that doesn't share state with the host's.
+//! has its own (initially-down) loopback that doesn't share state
+//! with the host's.
 //!
 //! ## How codex solved this (and we borrowed the pattern)
 //!
@@ -25,9 +26,9 @@
 //! 2. Bind-mount that UDS path into the bwrap sandbox via
 //!    `--bind <uds> <uds>`.
 //! 3. Inside the sandbox, after `--unshare-net` strips all networking,
-//!    spawn a **local bridge** ([`crate::stage2`]) that binds an
-//!    in-netns TCP listener and forwards each accepted connection to
-//!    the UDS.
+//!    spawn a **local bridge** ([`crate::stage2`]) that brings up
+//!    `lo`, binds an in-netns TCP listener, and forwards each accepted
+//!    connection to the UDS.
 //! 4. Set `HTTPS_PROXY=http://127.0.0.1:LOCAL_PORT` inside the sandbox
 //!    so well-behaved clients use the in-netns TCP listener.
 //!

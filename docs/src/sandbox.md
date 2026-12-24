@@ -40,17 +40,15 @@ It doesn't protect against:
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
-Five things follow that you may notice:
+Four things follow that you may notice:
 
 - **Git commits ask.** `git status`, `diff` and `log` run; `add`, `commit` and
   `checkout` write to `.git`, so the model asks to run them outside.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
-- **Commands can't use Unix sockets:** not Docker's or `ssh-agent`'s, and none of their
-  own, which Python's `multiprocessing` needs on Linux from 3.14 on. The model asks to
-  run such a command outside.
-- **On macOS they can't** use the clipboard, or run `ps`, `top`, `pgrep` or `pkill`;
-  `lsof` works.
+- **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
+  run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a
+  Unix socket it can see.
 - **On Linux, commands don't see your processes.** `ps` and `pgrep` list only the
   command's own, or in some containers the container's.
 

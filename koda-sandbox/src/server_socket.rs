@@ -13,8 +13,8 @@
 //! - **A socket somewhere else** (`koda serve --listen unix://…`) is closed
 //!   to the commands of the process listening there ([`protect_socket`]).
 //!
-//! The folders where `screen` keeps its sessions are closed with it
-//! (`screens`).
+//! The user's `screen` and `tmux` sessions are closed with it: they run what
+//! they are sent as the user, too.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -34,13 +34,19 @@ pub fn protect_socket(socket: &Path) {
     }
 }
 
-/// The sockets [`protect_socket`] was given, as the kernel names them.
+/// The sockets [`protect_socket`] was given, and that of the `tmux` session
+/// Koda was started in, which may be anywhere; as the kernel names them.
 pub(crate) fn sockets() -> Vec<PathBuf> {
+    // `/tmp/tmux-501/default,1234,0`
+    let tmux = std::env::var("TMUX").ok();
+    let tmux = tmux.iter().filter_map(|value| value.split(',').next());
     SOCKETS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .map(|socket| real(socket))
+        .map(PathBuf::as_path)
+        .chain(tmux.map(Path::new).filter(|socket| socket.is_absolute()))
+        .map(real)
         .collect()
 }
 
@@ -52,18 +58,22 @@ pub(crate) fn folders(home: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where `screen` keeps its sessions, by its builds' defaults and the user's
-/// settings. The network rules close `tmux`'s, a Unix socket; a session of
-/// `screen` needn't be one.
-pub(crate) fn screens(home: &str) -> Vec<PathBuf> {
-    let in_dir = |dir: std::ffi::OsString| PathBuf::from(dir).join(".screen");
+/// Where `screen` and `tmux` keep the user's sessions, by their builds'
+/// defaults and the user's settings. A link is left out: a command can make
+/// one in a temp folder, and would have this close what it points to.
+pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
+    // SAFETY: always succeeds.
+    let uid = unsafe { libc::getuid() };
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let tmux = |folder: PathBuf| folder.join(format!("tmux-{uid}"));
     let mut folders: Vec<PathBuf> = ["/tmp/screens", "/tmp/uscreens", "/run/screen"]
         .map(PathBuf::from)
         .into_iter()
-        .chain([Path::new(home).join(".screen")])
-        .chain(std::env::var_os("TMPDIR").map(in_dir))
-        .chain(std::env::var_os("SCREENDIR").map(PathBuf::from))
-        .filter(|folder| folder.is_absolute())
+        .chain([Path::new(home).join(".screen"), tmux("/tmp".into())])
+        .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
+        .chain(var("SCREENDIR"))
+        .chain(var("TMUX_TMPDIR").map(tmux))
+        .filter(|folder| folder.is_absolute() && !folder.is_symlink())
         .map(|folder| real(&folder))
         .collect();
     folders.sort();
@@ -71,13 +81,13 @@ pub(crate) fn screens(home: &str) -> Vec<PathBuf> {
     folders
 }
 
-/// Every path closed to a command: the server's folders and sockets, and
-/// [`screens`].
+/// Every path closed to a command: the server's folders, the sockets and
+/// [`sessions`].
 pub(crate) fn closed(home: &str) -> impl Iterator<Item = PathBuf> {
     folders(home)
         .into_iter()
         .chain(sockets())
-        .chain(screens(home))
+        .chain(sessions(home))
 }
 
 /// `path` with every symlink in the part that exists resolved, so a rule
