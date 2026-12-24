@@ -11,7 +11,8 @@ pub struct ModelListParams {
     /// The provider, by id. Without one, the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint. Without one, its default.
+    /// The provider's endpoint. Without one, the config file's
+    /// (`[model_providers.<id>] base_url`), else its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
 }

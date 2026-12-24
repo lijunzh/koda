@@ -11,7 +11,7 @@ import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen
 import { call } from './bridge';
 import type { ControlsState } from './controls';
 import { type Entry, MenuButton } from './Menu';
-import { effortName, menuModels, modelName } from './models';
+import { effortName, LOCAL_MODELS_PAGE, menuModels, modelName, otherModels } from './models';
 
 export type Mode = 'auto' | 'plan';
 
@@ -61,6 +61,15 @@ function modelsOf(provider: string): Promise<Model[]> {
     (answer) => answer.data,
     () => [],
   );
+}
+
+/** How long More models waits for a local server, so that an address nothing answers at doesn't hold up the rest. */
+const LOCAL_WAIT_MS = 3000;
+
+function modelsInTime(provider: ModelProviderSummary): Promise<Model[]> {
+  const listed = modelsOf(provider.id);
+  if (provider.requiresApiKey) return listed;
+  return Promise.race([listed, new Promise<Model[]>((resolve) => setTimeout(() => resolve([]), LOCAL_WAIT_MS))]);
 }
 
 export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, onOther }: ModelProps) {
@@ -127,21 +136,19 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     entries: async () => {
       const providers = (await call('modelProvider/list', {})).data as ModelProviderSummary[];
       const usable = providers.filter((p) => p.id !== provider && (p.hasApiKey || !p.requiresApiKey));
-      const lists = await Promise.all(usable.map(async (p) => ({ p, models: await modelsOf(p.id) })));
-      return lists
-        .filter((l) => l.models.length)
-        .flatMap((l): Entry[] => [
-          { type: 'heading', label: l.p.name },
-          ...l.models.map(
-            (m): Entry => ({
-              type: 'item',
-              id: `${l.p.id}/${m.alias ?? m.id}`,
-              label: modelName(m),
-              detail: m.alias && !m.displayName ? m.id : undefined,
-              onPick: () => onOther(l.p.id, m.alias ?? m.id),
-            }),
-          ),
-        ]);
+      const own = providers.find((p) => p.id === provider);
+      // Asked again: `models` keeps what a local server listed before it stopped.
+      const [lists, onLocal] = await Promise.all([
+        Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsInTime(p) }))),
+        own && !own.requiresApiKey && modelsInTime(own).then((list) => list.length > 0),
+      ]);
+      return otherModels({
+        lists,
+        onLocal: Boolean(onLocal),
+        onPick: onOther,
+        onCopy: (command) => void navigator.clipboard.writeText(command).catch(() => {}),
+        onManual: () => window.open(LOCAL_MODELS_PAGE),
+      });
     },
   });
   return (

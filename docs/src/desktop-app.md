@@ -23,8 +23,9 @@ Applications folder, and opens it. After that, open it like any app.
 
 The app uses the provider, model and keys that `koda` has. If you haven't set up
 any, save a key under **Settings > API keys** and pick a model under the prompt
-box. A local server's address is set in [`config.toml`](./providers.md) or with
-`koda`.
+box. [Local models](./local-models.md) are there too, under **More models**, once their
+server runs. If it isn't at its usual address, set that in [`config.toml`](./providers.md)
+or with `koda`.
 
 ## Your first session
 

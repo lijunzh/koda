@@ -148,7 +148,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 
 # [model_providers.llama-cpp]
 # Its address. Unset: the provider's usual one.
-# base_url = "http://127.0.0.1:8080/v1"
+# base_url = "http://127.0.0.1:9931/v1"
 # Retries after a request fails, up to 100. Unset: 4.
 # request_max_retries = 4
 # Retries for a reply that breaks off, up to 100. Unset: 5.

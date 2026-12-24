@@ -130,6 +130,26 @@ async fn learn_levels(model: &str, ptype: ProviderType) {
     }
 }
 
+/// Where a session on `ptype` that names no endpoint goes: the one the config
+/// file gives the provider, else the host's for its own provider, else the
+/// provider's default.
+fn endpoint(
+    ptype: ProviderType,
+    host: &KodaConfig,
+    endpoints: &BTreeMap<String, ModelProviderConfigValue>,
+) -> String {
+    endpoints
+        .get(&ptype.to_string())
+        .and_then(|p| p.base_url.clone())
+        .unwrap_or_else(|| {
+            if ptype == host.provider_type {
+                host.base_url.clone()
+            } else {
+                ptype.default_base_url().to_string()
+            }
+        })
+}
+
 /// Apply `choice` to `config`, for a session that starts or resumes. A
 /// provider can be named, or picked by an alias (`claude-opus` picks
 /// Anthropic); a provider without a model gets its default, which is kept
@@ -155,16 +175,9 @@ pub(crate) async fn apply_start(
         (None, None, Some(url)) => ProviderType::from_url(url),
         (None, None, None) => config.provider_type,
     };
-    // A named endpoint, else the one the config file gives this provider,
-    // else the host's for its own provider or the provider's default.
-    let configured = endpoints
-        .get(&ptype.to_string())
-        .and_then(|p| p.base_url.clone());
-    let base_url = match (&choice.base_url, configured) {
-        (Some(url), _) => url.clone(),
-        (None, Some(url)) => url,
-        (None, None) if ptype == config.provider_type => config.base_url.clone(),
-        (None, None) => ptype.default_base_url().to_string(),
+    let base_url = match &choice.base_url {
+        Some(url) => url.clone(),
+        None => endpoint(ptype, config, endpoints),
     };
     let (model, alias) = match &choice.model {
         Some(model) => resolve_model(model, ptype)?,
@@ -252,9 +265,11 @@ pub(crate) fn report(
 
 /// `model/list`: the provider's aliases, then the models it lists that no
 /// alias names. For Anthropic that is the newest model of each line. A
-/// provider that can't be reached lists only its aliases.
+/// provider that can't be reached lists only its aliases. It is asked at the
+/// [`endpoint`] a session on it would use, unless the request names one.
 pub(crate) async fn list_models(
     host: &KodaConfig,
+    endpoints: &BTreeMap<String, ModelProviderConfigValue>,
     params: ModelListParams,
 ) -> Result<ModelListResponse, ErrorObject> {
     let ptype = match &params.model_provider {
@@ -265,8 +280,7 @@ pub(crate) async fn list_models(
     config.provider_type = ptype;
     config.base_url = match params.base_url {
         Some(url) => url,
-        None if ptype == host.provider_type => host.base_url.clone(),
-        None => ptype.default_base_url().to_string(),
+        None => endpoint(ptype, host, endpoints),
     };
     // First, since Anthropic's answer also moves the aliases to the newest
     // models, which the list below names.
@@ -585,7 +599,7 @@ mod tests {
 
     /// A provider's endpoint from the config file applies whenever a new
     /// session runs on it and names none, whichever provider is saved.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_endpoint_applies_to_its_provider() {
         let endpoints = saved_lm_studio().model_providers;
         let host = KodaConfig::default_for_testing(ProviderType::Anthropic);
@@ -637,6 +651,43 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(config.base_url, ProviderType::Ollama.default_base_url());
+    }
+
+    /// A provider's models are listed from the endpoint a session started on
+    /// it uses, whichever provider is the host's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_endpoint_is_asked_for_its_models() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut asked = [0u8; 4096];
+            let read = stream.read(&mut asked).await.unwrap();
+            assert!(asked[..read].starts_with(b"GET /v1/models "));
+            let body = r#"{"data":[{"id":"mine"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all((head + body).as_bytes()).await.unwrap();
+        });
+
+        let host = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        let endpoints = BTreeMap::from([(
+            "llama-cpp".to_string(),
+            ModelProviderConfigValue {
+                base_url: Some(url),
+                ..Default::default()
+            },
+        )]);
+        let params = ModelListParams {
+            model_provider: Some("llama-cpp".into()),
+            base_url: None,
+        };
+        let listed = list_models(&host, &endpoints, params).await.unwrap();
+        let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["mine"], "and no model that can't chat");
     }
 
     /// `koda exec --model claude-haiku` runs Anthropic's Haiku whatever

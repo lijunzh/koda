@@ -1,6 +1,6 @@
 // What the model menu calls models and efforts.
 import { describe, expect, it } from 'vitest';
-import { effortName, menuModels, modelName } from '../src/renderer/models';
+import { effortName, menuModels, modelName, otherModels } from '../src/renderer/models';
 
 describe('the model menu\'s models', () => {
   const opus = { id: 'claude-opus-5-6', alias: 'claude-opus', displayName: 'Claude Opus 5.6' };
@@ -49,5 +49,26 @@ describe('the model menu\'s names', () => {
       'Max',
       'ultra',
     ]);
+  });
+});
+
+describe('the models under "More models"', () => {
+  const provider = (id: string, requiresApiKey: boolean) => ({ id, name: id, baseUrl: '', envKey: '', requiresApiKey, hasApiKey: requiresApiKey });
+  const labels = (lists: Parameters<typeof otherModels>[0]['lists'], onLocal = false) =>
+    otherModels({ lists, onLocal, onPick: () => {}, onCopy: () => {}, onManual: () => {} }).flatMap((e) => ('label' in e ? [e.label] : []));
+  const HOW_TO = ['Local models', 'LM Studio', 'Ollama', 'llama.cpp', 'How to set one up'];
+
+  it('says how to start a local server after the other models, when none has a model', () => {
+    const lists = [
+      { provider: provider('gemini', true), models: [{ id: 'flash' }] },
+      { provider: provider('ollama', false), models: [] },
+    ];
+    expect(labels(lists)).toEqual(['gemini', 'flash', ...HOW_TO]);
+    expect(labels([])).toEqual(HOW_TO);
+  });
+
+  it('leaves that out once one runs, also when the session is on it', () => {
+    expect(labels([{ provider: provider('ollama', false), models: [{ id: 'qwen' }] }])).toEqual(['ollama', 'qwen']);
+    expect(labels([], true)).toEqual([]);
   });
 });

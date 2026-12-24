@@ -791,6 +791,7 @@ impl LlmProvider for OpenAiCompatProvider {
         Ok(body
             .data
             .into_iter()
+            .filter(|m| !is_embedding_model(&m.id))
             .map(|m| ModelInfo {
                 id: m.id,
                 display_name: None,
@@ -817,7 +818,7 @@ impl LlmProvider for OpenAiCompatProvider {
         // llama.cpp: GET /props → default_generation_settings.n_ctx.
         // A plain GET that other servers answer with a 404, so it costs
         // little before the Ollama POST.
-        if let Ok(caps) = self.query_llama_cpp_capabilities(base).await
+        if let Ok(caps) = self.query_llama_cpp_capabilities(base, model).await
             && caps.context_window.is_some()
         {
             return Ok(caps);
@@ -884,17 +885,31 @@ impl OpenAiCompatProvider {
     /// The server is started with `-c <n>` and enforces that limit, so the
     /// reported `n_ctx` is the one that matters. Any other answer (404, a
     /// body without `n_ctx`) falls through to the next probe.
-    async fn query_llama_cpp_capabilities(&self, base: &str) -> Result<super::ModelCapabilities> {
-        let resp = self
-            .with_key(self.client.get(format!("{base}/props")))
-            .send()
-            .await?;
-
+    ///
+    /// A router (`llama serve`, or `llama-server` without a model) runs a
+    /// server per model and has no window of its own, so it is asked for
+    /// `model`'s. Without `autoload=false` that would load the model and
+    /// wait for it.
+    async fn query_llama_cpp_capabilities(
+        &self,
+        base: &str,
+        model: &str,
+    ) -> Result<super::ModelCapabilities> {
+        let props = format!("{base}/props");
+        let mut resp = self.with_key(self.client.get(&props)).send().await?;
         if !resp.status().is_success() {
             return Ok(super::ModelCapabilities::default());
         }
-
-        let body: serde_json::Value = resp.json().await?;
+        let mut body: serde_json::Value = resp.json().await?;
+        if body["role"].as_str() == Some("router") {
+            let asked =
+                reqwest::Url::parse_with_params(&props, [("model", model), ("autoload", "false")])?;
+            resp = self.with_key(self.client.get(asked)).send().await?;
+            if !resp.status().is_success() {
+                return self.query_llama_cpp_unloaded(base, model).await;
+            }
+            body = resp.json().await?;
+        }
         let ctx = llama_cpp_n_ctx(&body);
         if let Some(c) = ctx {
             tracing::info!("llama.cpp reports context window: {c} tokens");
@@ -907,6 +922,35 @@ impl OpenAiCompatProvider {
             vision: body["modalities"]["vision"].as_bool(),
             // Its parser loads `image_url` parts from every role; checked
             // with Qwen3.8-27B and Flash-Next (2026-11-15).
+            tool_result_images: Some(true),
+        })
+    }
+
+    /// What a llama.cpp router says of a `model` it hasn't loaded, in its
+    /// model list: the most its window can be, as for an unloaded model in
+    /// LM Studio. Without a `--ctx-size` the server may cut it to what fits
+    /// in memory.
+    async fn query_llama_cpp_unloaded(
+        &self,
+        base: &str,
+        model: &str,
+    ) -> Result<super::ModelCapabilities> {
+        let body: serde_json::Value = self
+            .with_key(self.client.get(format!("{base}/v1/models")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let Some(entry) = llama_cpp_router_entry(&body, model) else {
+            return Ok(super::ModelCapabilities::default());
+        };
+        Ok(super::ModelCapabilities {
+            context_window: llama_cpp_unloaded_context(entry),
+            max_output_tokens: None,
+            vision: entry["architecture"]["input_modalities"]
+                .as_array()
+                .map(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("image"))),
             tool_result_images: Some(true),
         })
     }
@@ -1004,6 +1048,48 @@ fn llama_cpp_n_ctx(props: &serde_json::Value) -> Option<usize> {
         .as_u64()
         .filter(|&n| n > 0)
         .map(|n| n as usize)
+}
+
+/// The entry for `model` in a llama.cpp router's model list, by its id or
+/// one of its aliases.
+fn llama_cpp_router_entry<'a>(
+    body: &'a serde_json::Value,
+    model: &str,
+) -> Option<&'a serde_json::Value> {
+    body["data"].as_array()?.iter().find(|entry| {
+        entry["id"].as_str() == Some(model)
+            || entry["aliases"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(model)))
+    })
+}
+
+/// The window an unloaded model of a llama.cpp router gets at most: the
+/// smaller of the `--ctx-size` it will be started with and the entry's
+/// `context_length`. That is the model's own size, or since December 2026
+/// one request's share of `--ctx-size`. 0 stands for no limit of its own.
+fn llama_cpp_unloaded_context(entry: &serde_json::Value) -> Option<usize> {
+    let args = entry["status"]["args"].as_array();
+    let started_with = args.and_then(|args| {
+        let at = args.iter().position(|a| a.as_str() == Some("--ctx-size"))?;
+        args.get(at + 1)?.as_str()?.parse::<u64>().ok()
+    });
+    [started_with, entry["context_length"].as_u64()]
+        .into_iter()
+        .flatten()
+        .filter(|&tokens| tokens > 0)
+        .min()
+        .map(|tokens| tokens as usize)
+}
+
+/// Whether `id` names a model that turns text into vectors and can't chat.
+/// The model lists of LM Studio, Ollama and OpenAI hold them beside the chat
+/// models without saying which is which, but for the name:
+/// `text-embedding-nomic-embed-text-v1.5`, `nomic-embed-text:latest`.
+fn is_embedding_model(id: &str) -> bool {
+    id.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word.starts_with("embed"))
 }
 
 /// Convert OpenAI usage response to our TokenUsage, extracting reasoning and
@@ -1693,6 +1779,27 @@ mod tests {
     }
 
     #[test]
+    fn an_embedding_model_is_known_by_its_name() {
+        for id in [
+            "text-embedding-nomic-embed-text-v1.5",
+            "nomic-embed-text:latest",
+            "text-embedding-3-large",
+            "Qwen/Qwen3-Embedding-8B-GGUF:Q8_0",
+            "embeddinggemma:latest",
+            "snowflake-arctic-embed2:latest",
+        ] {
+            assert!(is_embedding_model(id), "{id}");
+        }
+        for id in [
+            "qwen3.8-flash-next",
+            "LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
+            "gpt-4o",
+        ] {
+            assert!(!is_embedding_model(id), "{id}");
+        }
+    }
+
+    #[test]
     fn llama_cpp_props_ignores_other_shapes() {
         for body in [
             serde_json::json!({}),
@@ -1782,6 +1889,65 @@ mod tests {
             let (provider, ct) = spawn(app).await;
             let caps = provider.model_capabilities("qwen").await.unwrap();
             assert_eq!(caps.context_window, Some(32768));
+            ct.cancel();
+        }
+
+        /// A llama.cpp router answers `/props` for itself, without a window;
+        /// a model's own is asked for by name, and never by loading it.
+        /// Shapes from llama.cpp 1.2.0.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_llama_cpp_router_is_asked_for_the_model() {
+            const MODELS: &str = r#"{"data":[
+                {"id":"org/Loaded-GGUF:Q4","aliases":[],"status":{"value":"loaded","args":["llama","serve"]},"context_length":262144},
+                {"id":"org/Pinned-GGUF:Q4","aliases":["pinned"],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","16384"]},
+                 "architecture":{"input_modalities":["text","image"]},"context_length":262144},
+                {"id":"org/Shared-GGUF:Q4","aliases":[],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","16384","--parallel","4"]},
+                 "architecture":{"input_modalities":["text"]},"context_length":4096},
+                {"id":"org/Free-GGUF:Q4","aliases":[],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","0"]},
+                 "architecture":{"input_modalities":["text"]},"context_length":131072}
+            ]}"#;
+            let app = Router::new()
+                .route(
+                    "/props",
+                    get(|uri: axum::http::Uri| async move {
+                        use axum::http::StatusCode;
+                        let asked = reqwest::Url::parse(&format!("http://x{uri}")).unwrap();
+                        let asked: std::collections::HashMap<_, _> = asked.query_pairs().collect();
+                        match asked.get("model").map(AsRef::as_ref) {
+                            None => (
+                                StatusCode::OK,
+                                r#"{"role":"router","default_generation_settings":{"params":null,"n_ctx":0}}"#,
+                            ),
+                            Some(_) if asked.get("autoload").map(AsRef::as_ref) != Some("false") => {
+                                panic!("the probe would load the model")
+                            }
+                            Some("org/Loaded-GGUF:Q4") => (StatusCode::OK, PROPS),
+                            Some(_) => (
+                                StatusCode::BAD_REQUEST,
+                                r#"{"error":{"code":400,"message":"model is not loaded"}}"#,
+                            ),
+                        }
+                    }),
+                )
+                .route("/v1/models", get(|| async { MODELS }));
+            let (provider, ct) = spawn(app).await;
+            for (model, window, vision) in [
+                ("org/Loaded-GGUF:Q4", Some(32768), None),
+                // Not loaded: the size it will be started with, else its own.
+                ("org/Pinned-GGUF:Q4", Some(16384), Some(true)),
+                ("pinned", Some(16384), Some(true)),
+                // Newer versions give one request's share.
+                ("org/Shared-GGUF:Q4", Some(4096), Some(false)),
+                ("org/Free-GGUF:Q4", Some(131072), Some(false)),
+                ("unknown", None, None),
+            ] {
+                let caps = provider.model_capabilities(model).await.unwrap();
+                assert_eq!(
+                    (caps.context_window, caps.vision),
+                    (window, vision),
+                    "{model}"
+                );
+            }
             ct.cancel();
         }
 
