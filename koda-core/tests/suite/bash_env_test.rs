@@ -48,8 +48,10 @@ const USER_PROXY: &str = "http://bash-env-user:bash-env-pw@proxy.invalid:3128";
 /// What `env` printed in a `Bash` command starting with `program`, called
 /// with `args` besides the command.
 fn env_of(program: &str, args: &serde_json::Value) -> String {
+    // Not `bash-env-`: with `pw` as its first random letters, the folder's name in
+    // `PWD` read as the proxy's password.
     let project = tempfile::Builder::new()
-        .prefix("bash-env-")
+        .prefix("case-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
