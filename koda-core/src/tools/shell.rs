@@ -539,13 +539,16 @@ async fn adopt_left_running(
     command: &str,
     caller_spawner: Option<u32>,
 ) -> Option<u32> {
-    let left_running = match group.take() {
+    // Ours until the registry has it: a stop during the wait drops this call,
+    // and the group with it.
+    let left_running = match group.leader() {
         Some(leader) if still_running_after(leader, EXIT_GRACE).await => Some(leader),
         _ => None,
     };
     if let Some(leader) = left_running {
         bg.adopt(leader, command.to_string(), caller_spawner);
     }
+    group.release();
     left_running
 }
 
@@ -2590,6 +2593,32 @@ mod tests {
             "{}",
             check.summary
         );
+    }
+
+    /// A stop that comes just after a command has ended, while Koda looks
+    /// whether it left something running, ends what it left. Nobody had it
+    /// then, and it outlived the session and Koda.
+    #[tokio::test]
+    async fn a_stop_as_a_command_ends_takes_the_job_it_left() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "sleep 600 & true"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        process_group::isolate(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let mut group = ProcessGroup::of(&child);
+        let leader = child.id().unwrap();
+        child.wait().await.unwrap();
+        assert!(process_group::group_alive(leader), "the job never ran");
+
+        let bg = BgRegistry::new();
+        let looking = adopt_left_running(&mut group, &bg, "sleep 600 & true", None);
+        // Polled once, then dropped, as a cancelled call is.
+        let looked = tokio::time::timeout(std::time::Duration::ZERO, looking).await;
+        assert!(looked.is_err(), "it didn't wait: {looked:?}");
+        drop(group);
+        until("the job ended", || !process_group::group_alive(leader)).await;
     }
 
     /// The one entry in `registry`: the group a test's call left running.

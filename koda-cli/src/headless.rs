@@ -244,7 +244,16 @@ pub async fn run_headless(
         ignores_goal,
     }
     .run()
-    .await?;
+    .await;
+    let completed = match (completed, stopped_by) {
+        (Ok(completed), _) => completed,
+        // Before the goal's first turn there is none to end the run with.
+        (Err(_), Some(stop)) => {
+            client.shutdown().await;
+            return Ok(stop.exit_code());
+        }
+        (Err(e), None) => return Err(e),
+    };
     let label = SessionLabel {
         id: &session_id,
         provider: &provider,
@@ -502,6 +511,15 @@ impl TurnLoop<'_> {
     async fn run(mut self) -> Result<Turn> {
         loop {
             tokio::select! {
+                // A signal wins over a turn that ends as it comes, so the exit
+                // code says it, and a hangup lets go of the terminal before
+                // anything more is printed.
+                biased;
+                stop = self.signals.recv() => {
+                    if let Some(done) = self.on_signal(stop)? {
+                        return Ok(done);
+                    }
+                }
                 message = self.client.next_event() => match message {
                     Some(message) => {
                         if let Some(done) = self.on_event(message).await? {
@@ -510,11 +528,6 @@ impl TurnLoop<'_> {
                     }
                     None => anyhow::bail!("Koda's host stopped during the turn"),
                 },
-                stop = self.signals.recv() => {
-                    if let Some(done) = self.on_signal(stop)? {
-                        return Ok(done);
-                    }
-                }
                 // A failure, as `codex exec`'s: the goal isn't done.
                 () = sleep_until(self.next_goal_turn), if self.next_goal_turn.is_some() => {
                     anyhow::bail!("timed out waiting for the goal's next turn to start");

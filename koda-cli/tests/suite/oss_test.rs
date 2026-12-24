@@ -108,12 +108,18 @@ fn setup() -> Option<Setup> {
 
 /// `koda exec --oss` with the stand-in first on `PATH`, started.
 fn spawn(setup: &Setup, delay: &str) -> std::process::Child {
+    command(setup, delay).spawn().expect("failed to run koda")
+}
+
+/// [`spawn`]'s command.
+fn command(setup: &Setup, delay: &str) -> Command {
     let path = format!(
         "{}:{}",
         setup.bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    Command::new(koda_bin())
+    let mut command = Command::new(koda_bin());
+    command
         .args(["exec", "--oss", "say hello"])
         .args(["-c", &format!("oss_model={MODEL}")])
         // The tests run stand-ins side by side, which the busy check counts.
@@ -126,9 +132,8 @@ fn spawn(setup: &Setup, delay: &str) -> std::process::Child {
         .env("LLAMA_STAND_IN_DELAY", delay)
         .env("OPENAI_API_KEY", "sk-oss-test")
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("failed to run koda")
+        .stderr(std::process::Stdio::piped());
+    command
 }
 
 /// `koda exec --oss` with the stand-in first on `PATH`, to the end.
@@ -280,4 +285,35 @@ fn oss_stops_the_server_when_koda_is_signalled() {
         child.wait().unwrap();
         assert!(wait_gone(pid), "{signal}: the server outlived koda");
     }
+}
+
+/// `nohup koda exec --oss` goes on when its terminal closes: the server's own
+/// watch for signals ended Koda on the hangup it was started to ignore.
+#[test]
+fn oss_under_nohup_ignores_the_hangup() {
+    use std::os::unix::process::CommandExt;
+    let Some(setup) = setup() else { return };
+    // Long enough for the hangup to come while the model answers.
+    let mut command = command(&setup, "3");
+    // SAFETY: `signal` is async-signal-safe; this is what `nohup` does.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let child = command.spawn().unwrap();
+    // The first request to the model is under way.
+    let asked = PathBuf::from(format!("{}.auth", setup.starts.display()));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !asked.exists() {
+        assert!(Instant::now() < deadline, "the model was never asked");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: sending a signal to koda.
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("Hello from the stand-in."), "{stdout}");
 }
