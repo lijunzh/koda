@@ -758,8 +758,8 @@ impl ModelPageReader {
         // thinking. A local server leaves a thinking model thinking unless
         // told otherwise, and Qwen spent the whole 4,096 tokens on it (2-3
         // minutes, then an empty answer). The local servers turn it off for
-        // `none`, Codex's lowest effort; elsewhere nothing is sent, since a
-        // server may reject the field.
+        // `none`, Codex's lowest effort, if the model can do without;
+        // elsewhere nothing is sent, since a server may reject the field.
         model.reasoning_effort = reader_thinks_off(config.provider_type).then(|| "none".into());
         model.task_budget = None;
         model.deferred_tools = Vec::new();
@@ -783,6 +783,22 @@ fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
         provider,
         ProviderType::LMStudio | ProviderType::LlamaCpp | ProviderType::Ollama | ProviderType::Vllm
     )
+}
+
+/// The answer in the reply of a model that was asked not to think. One that
+/// always thinks, such as Qwen3's Thinking models, does so all the same, and
+/// vLLM then leaves the thinking in the text, up to a `</think>` whose
+/// opening tag was in the prompt. A tag the answer only mentions, in
+/// backticks or after its opening one, stays.
+fn after_thinking(reply: &str) -> &str {
+    let start = reply.trim_start();
+    let start = start.strip_prefix("<think>").unwrap_or(start);
+    match start.split_once("</think>") {
+        Some((thinking, answer)) if !thinking.contains("<think>") && !thinking.ends_with('`') => {
+            answer.trim_start()
+        }
+        _ => reply,
+    }
 }
 
 #[async_trait::async_trait]
@@ -812,7 +828,11 @@ impl PageReader for ModelPageReader {
             );
         }
         let usage = crate::engine::UsageTotals::of_call(provider.as_ref(), &response.usage);
-        Ok((response.content.unwrap_or_default(), usage))
+        let mut text = response.content.unwrap_or_default();
+        if self.model.reasoning_effort.is_some() {
+            text = after_thinking(&text).to_string();
+        }
+        Ok((text, usage))
     }
 
     fn window(&self) -> usize {
@@ -1197,6 +1217,37 @@ mod tests {
         // Elsewhere the session's effort isn't passed on, and nothing replaces it.
         for other in [ProviderType::Anthropic, ProviderType::OpenAI] {
             assert_eq!(effort(other), None, "{other}");
+        }
+    }
+
+    /// A model that thinks although it was asked not to: its thinking isn't
+    /// part of the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_reader_leaves_out_thinking_in_the_reply() {
+        for (reply, answer) in [
+            ("The page says 1.2.\n</think>\n\nv1.2", "v1.2"),
+            ("<think>\nThe page says 1.2.</think>v1.2", "v1.2"),
+            ("v1.2", "v1.2"),
+            (
+                "Thinking ends at `</think>`, always.",
+                "Thinking ends at `</think>`, always.",
+            ),
+            (
+                "It stands between <think> and </think>.",
+                "It stands between <think> and </think>.",
+            ),
+        ] {
+            let server = koda_test_utils::network::FakeLlmServer::spawn().await;
+            server
+                .mount_chat_ok(serde_json::json!({
+                    "choices": [{"message": {"content": reply}, "finish_reason": "stop"}]
+                }))
+                .await;
+            let mut config =
+                crate::config::KodaConfig::default_for_testing(koda_providers::ProviderType::Vllm);
+            config.base_url = server.url();
+            let read = ModelPageReader::new(&config).read("a page".into()).await;
+            assert_eq!(read.unwrap().0, answer, "{reply}");
         }
     }
 
