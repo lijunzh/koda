@@ -676,6 +676,42 @@ pub(crate) async fn names_no_tool(
     (wrong != NoTools::default()).then_some(wrong)
 }
 
+/// What to tell the user when `config`'s `disallowed_tools` has entries that
+/// deny nothing because no tool goes by that name, such as `bash`: the agent
+/// keeps the tool its file means to take away. Claude Code warns about a deny
+/// rule the same way ("matches no tool · check for typos"); names are matched
+/// exactly there too. An MCP tool's name isn't judged, since its server may
+/// be missing from this session only.
+pub fn denied_names_warning(config: &crate::config::KodaConfig) -> Option<String> {
+    let known = ToolCatalog::default_static().all_builtin_tool_names();
+    let wrong: Vec<String> = config
+        .disallowed_tools
+        .iter()
+        .filter(|entry| {
+            let tool = without_specifier(entry);
+            !known.iter().any(|name| entry_names(entry, name))
+                && !crate::mcp::resource_tools::is_resource_tool(tool)
+                && !crate::mcp::is_mcp_tool_name(tool)
+        })
+        .map(|entry| {
+            let tool = without_specifier(entry);
+            let meant = crate::tool_normalize::normalize_tool_name(tool);
+            match known.contains(&meant) {
+                true => format!("`{entry}` (did you mean `{meant}`?)"),
+                false => format!("`{entry}`"),
+            }
+        })
+        .collect();
+    (!wrong.is_empty()).then(|| {
+        format!(
+            "Agent '{}': disallowed_tools has entries that match no tool and deny nothing: {}. \
+             Tool names are matched exactly, capitals included.",
+            config.agent_name,
+            wrong.join(", ")
+        )
+    })
+}
+
 /// `mgr`'s tool definitions, sorted by name, with the same allow/deny
 /// semantics as [`ToolCatalog::get_definitions`].
 pub fn mcp_definitions_from(
@@ -1019,6 +1055,53 @@ mod tests {
                 absent: names(absent),
             });
             assert_eq!(found, expected, "allowed {allowed:?}, denied {denied:?}");
+        }
+    }
+
+    /// An entry of `disallowed_tools` that names no tool is said, with the
+    /// tool it was probably meant for: `bash` left the agent `Bash`, without
+    /// a word. One for an MCP server that isn't here may be right.
+    #[test]
+    fn a_denied_name_no_tool_has_is_said() {
+        let warned = |denied: &[&str]| {
+            let mut config = crate::config::KodaConfig::default_for_testing(
+                crate::config::ProviderType::LMStudio,
+            );
+            config.agent_name = "reader".into();
+            config.disallowed_tools = denied.iter().map(|name| name.to_string()).collect();
+            denied_names_warning(&config)
+        };
+        for (denied, said) in [
+            (&["bash"][..], "`bash` (did you mean `Bash`?)"),
+            (
+                &["bash(git push *)"],
+                "`bash(git push *)` (did you mean `Bash`?)",
+            ),
+            (
+                &["Read", "WRITE", "Grpe"],
+                "`WRITE` (did you mean `Write`?), `Grpe`",
+            ),
+            (&["web_search"], "`web_search` (did you mean `WebSearch`?)"),
+            // No tool name is a pattern but an MCP server's.
+            (&["*"], "`*`"),
+        ] {
+            let warning = warned(denied).unwrap_or_else(|| panic!("{denied:?}: no warning"));
+            assert!(
+                warning.starts_with("Agent 'reader': disallowed_tools has entries")
+                    && warning.contains(&format!("deny nothing: {said}. ")),
+                "{denied:?}: {warning}"
+            );
+        }
+        for denied in [
+            &[][..],
+            &["Bash", " Edit ", "Bash(git push *)", "SpawnAgent"],
+            &["mcp__*", "mcp__github", "github__*", "ReadMcpResource"],
+        ] {
+            assert_eq!(warned(denied), None, "{denied:?}");
+        }
+        for (name, agent) in crate::config::KodaConfig::builtin_agents() {
+            let denied: Vec<&str> = agent.disallowed_tools.iter().map(String::as_str).collect();
+            assert_eq!(warned(&denied), None, "the built-in agent {name}");
         }
     }
 

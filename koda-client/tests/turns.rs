@@ -3822,6 +3822,95 @@ async fn model_with_scribe(scribe: Vec<ResponseTemplate>) -> FakeLlmServer {
     server
 }
 
+/// An agent whose `disallowed_tools` names no tool runs, and the user is told
+/// that the entry denies nothing: as a session opens with it, and as it starts
+/// as a sub-agent, waited for or in the background. With `bash` for `Bash` it
+/// kept the tool its file means to take away, and nothing said so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_denied_name_no_tool_has_is_said() {
+    const SUB: &str = "You are a sub-agent for this test.";
+    let look = |agent: &str, in_background: bool| {
+        tool_call(
+            "call_1",
+            "InvokeAgent",
+            json!({"agent_name": agent, "prompt": "look", "run_in_background": in_background}),
+        )
+    };
+    let main = std::sync::Mutex::new(std::collections::VecDeque::from(vec![
+        look("careless", false),
+        look("careful", false),
+        look("careless", true),
+    ]));
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+            if system.starts_with(SUB) {
+                return text("I had a look.");
+            }
+            main.lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| text("Done."))
+        })
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("project/.koda/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    for (name, denied) in [("careless", "bash"), ("careful", "Bash")] {
+        let agent = json!({
+            "name": name,
+            "system_prompt": SUB,
+            "trust": "auto",
+            "disallowed_tools": [denied],
+        });
+        std::fs::write(agents.join(format!("{name}.json")), agent.to_string()).unwrap();
+    }
+    let mut config = config(&server);
+    config.agent_name = "main".into();
+    config.disallowed_tools = vec!["wrapup".into()];
+    let mut koda = Koda::start_in(config, dir).await;
+
+    // Every warning of the session about the lists, up to the turn's end.
+    let about_lists = |messages: &[ServerEvent], session: &str| -> Vec<String> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                ServerEvent::Notification(ServerNotification::Warning(w))
+                    if w.session_id.as_deref() == Some(session)
+                        && w.message.contains("disallowed_tools") =>
+                {
+                    Some(w.message.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let session = koda.session.clone();
+    koda.turn("have them look").await;
+    let mut seen = koda.until("turn/completed").await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while about_lists(&seen, &session).len() < 3 {
+        let next = tokio::time::timeout_at(deadline, koda.client.next_event()).await;
+        seen.push(
+            next.expect("a warning is missing")
+                .expect("the host stopped"),
+        );
+    }
+    let mut said = about_lists(&seen, &session);
+    said.sort();
+    let entry = |agent: &str, entry: &str| {
+        format!(
+            "Agent '{agent}': disallowed_tools has entries that match no tool and deny \
+             nothing: {entry}. Tool names are matched exactly, capitals included."
+        )
+    };
+    let bash = entry("careless", "`bash` (did you mean `Bash`?)");
+    let wrap_up = entry("main", "`wrapup` (did you mean `WrapUp`?)");
+    assert_eq!(said, [bash.clone(), bash, wrap_up]);
+}
+
 impl Koda {
     /// The session's background agents, once one is listed with `mode`.
     async fn agents_in(
