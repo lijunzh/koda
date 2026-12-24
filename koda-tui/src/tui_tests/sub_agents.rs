@@ -348,8 +348,8 @@ async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
         driver.type_keys("Also count the files.");
         driver.wait_for_screen("Also count the files.").await;
         driver.press(KeyCode::Enter);
-        // Sent: the box is empty again.
-        driver.wait_for_screen("Message explore...").await;
+        // Its turn has the message.
+        driver.wait_for_screen("Next: Also count the files.").await;
         go(&driver);
         // Its next request, after its command, carries the message.
         let heard = driver.model_call(3).await;
