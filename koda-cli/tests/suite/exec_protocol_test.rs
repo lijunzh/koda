@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Output;
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -194,6 +195,8 @@ fn command(server: &FakeLlmServer, root: &Path) -> tokio::process::Command {
         .arg("--project-root")
         .arg(root)
         .env("XDG_CONFIG_HOME", root)
+        // Beside a prompt, Koda waits for the end of a piped stdin.
+        .stdin(Stdio::null())
         .kill_on_drop(true);
     command
 }
@@ -741,8 +744,6 @@ async fn a_failed_turn_still_reports_what_it_used() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_turn_still_reports_what_it_used() {
-    use std::process::Stdio;
-
     let server = stub(
         vec![
             tool_call("a", "Bash", json!({"command": "true"})),
@@ -1934,6 +1935,53 @@ async fn a_failed_goal_turn_ends_the_run() {
     assert_eq!(run.summary()["turnStatus"], "failed");
     assert_eq!(run.output.status.code(), Some(1), "{}", run.stdout);
     assert_eq!(chat_calls(&server).await.len(), 1, "no second turn");
+}
+
+/// What is piped in beside `/goal …` is part of the goal, which may be 4,000
+/// characters. A longer one is refused before the session opens: setting a
+/// goal clears the one the session has, which was then gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_piped_goal_that_is_too_long_leaves_the_sessions_goal() {
+    let rejected = || {
+        ResponseTemplate::new(401)
+            .set_body_json(json!({"error": {"message": "invalid api key", "type": "auth"}}))
+    };
+    let server = stub(vec![rejected(), rejected()], no_other_calls).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let koda = |args: &[&str], stdin: Stdio| {
+        let mut command = tokio::process::Command::new(koda_bin());
+        command
+            .arg("exec")
+            .args(args)
+            .args(["--json", "--provider", "lmstudio", "--model", "stub"])
+            .args(["--base-url", &server.url()])
+            .arg("--project-root")
+            .arg(tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(stdin)
+            .kill_on_drop(true);
+        finish(command)
+    };
+    let first = koda(&["/goal Keep the docs current"], Stdio::null()).await;
+    let session = first.summary()["sessionId"].as_str().unwrap().to_string();
+
+    let log = tmp.path().join("build.log");
+    std::fs::write(&log, "x".repeat(4_000)).unwrap();
+    let piped = std::fs::File::open(&log).unwrap();
+    let second = koda(&["resume", &session, "/goal Fix this"], piped.into()).await;
+
+    assert_eq!(second.output.status.code(), Some(1), "{}", second.stdout);
+    let stderr = String::from_utf8_lossy(&second.output.stderr).into_owned();
+    assert!(stderr.contains("at most 4000 characters"), "{stderr}");
+    let db = koda_state::db::Database::init(&tmp.path().join("koda"))
+        .await
+        .unwrap();
+    let goal = db
+        .get_goal(&session)
+        .await
+        .unwrap()
+        .expect("the goal is gone");
+    assert_eq!(goal.objective, "Keep the docs current");
 }
 
 /// With `goal_judge = "evaluator"`, a check after each turn decides, and

@@ -554,6 +554,9 @@ struct ExecForkArgs {
     session_id: String,
 
     /// Prompt to run in the copy; `-` reads it from stdin, and none only copies.
+    ///
+    /// Beside a prompt, what is piped in goes with it as a `<stdin>` block.
+    /// Close the pipe to start the turn.
     #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
 
@@ -2200,6 +2203,13 @@ fn exec_run(
     json_deltas: bool,
     output: ExecOutput,
 ) -> Result<headless::Run> {
+    // Before stdin, so a mistake in a flag doesn't wait for a pipe to close.
+    let images = koda_tui::input::load_images(&output.images)?;
+    let output_schema = output
+        .output_schema
+        .as_deref()
+        .map(crate::output_schema::load)
+        .transpose()?;
     let (prompt, piped) = match prompt.as_deref() {
         Some("-") => (read_stdin()?, None),
         Some(prompt) if !prompt.trim().is_empty() => (prompt.to_string(), read_piped()?),
@@ -2213,7 +2223,7 @@ fn exec_run(
     Ok(headless::Run {
         prompt,
         piped,
-        images: koda_tui::input::load_images(&output.images)?,
+        images,
         output: if json {
             headless::Output::Events {
                 deltas: json_deltas,
@@ -2222,11 +2232,7 @@ fn exec_run(
             headless::Output::Text
         },
         last_message: output.output_last_message,
-        output_schema: output
-            .output_schema
-            .as_deref()
-            .map(crate::output_schema::load)
-            .transpose()?,
+        output_schema,
         // Set once the flags are read.
         named: headless::Named::default(),
     })

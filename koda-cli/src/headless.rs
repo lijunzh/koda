@@ -122,6 +122,12 @@ pub async fn run_headless(
         Ok(())
     };
     refuse_goal(run.named.mode)?;
+    // Before the session is opened: setting a goal clears the one it has, and
+    // piped input is easily longer than a goal may be.
+    if let Some(objective) = goal {
+        koda_state::db::goals::validate_objective(&with_piped(objective, &run))
+            .map_err(|why| anyhow::anyhow!("{why}, what is piped in included"))?;
+    }
     let (user_message, attached) = prompt_inputs(&run);
 
     let mut client = InProcessClient::start(StartArgs {

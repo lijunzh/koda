@@ -14,7 +14,8 @@ koda exec -o last.txt "summarize the diff"        # the last reply alone, in a f
 ```
 
 With a prompt on the command line, what is piped in goes after it, in a `<stdin>`
-block. Files it mentions with `@` aren't attached. Koda reads to the end before it
+block. Files it mentions with `@` aren't attached, but a `$name` in it loads the
+[skill](./skills.md) of that name, as in a prompt. Koda reads to the end before it
 starts, so a program that runs `koda exec` with an open pipe has to close it. In a
 loop such as `while read`, add `< /dev/null`, or Koda reads the rest of the list.
 
