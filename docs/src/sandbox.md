@@ -46,8 +46,8 @@ Five things follow that you may notice:
   `checkout` write to `.git`, so the model asks to run them outside.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
-- **Commands can't reach your `tmux` and `screen` sessions.** The model asks to run one
-  that needs them outside.
+- **Commands can't use `tmux` and `screen`,** and so don't reach your sessions. The model
+  asks to run one that needs them outside.
 - **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
   run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a
   Unix socket it can see.

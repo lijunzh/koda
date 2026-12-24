@@ -499,13 +499,18 @@ fn sessions_of_screen_and_tmux_are_closed() {
              CLIENT {tmux}/default; CLIENT other.sock; mv other.sock o2; CLIENT o2; \
              for d in '{temp}/.screen' '{named}' '{tmux}'; do \
                echo word > \"$d/pipe\"; mv \"$d\" \"$d-2\"; echo word > \"$d-2/pipe\"; \
-             done; CLIENT {tmux}-2/default; echo ran",
+             done; CLIENT {tmux}-2/default; ls -l '{temp}' . > /dev/null && echo listed; \
+             mkdir -p /tmp/tmux-{uid}; touch /tmp/tmux-{uid}/koda-test && echo default open; \
+             echo ran",
             temp = temp.display(),
             named = named.display(),
             tmux = tmux.display(),
         ));
         assert!(text.contains("ran"), "{network}: {text}");
         assert!(!text.contains("hello from koda"), "{network}: {text}");
+        // The folders around them can still be listed.
+        assert!(text.contains("listed"), "{network}: {text}");
+        assert!(!text.contains("default open"), "{network}: {text}");
         let mut word = [0; 8];
         assert_eq!(plain.read(&mut word).unwrap(), 5, "{network}: {text}");
         for pipe in &mut closed {
@@ -526,9 +531,10 @@ fn sessions_of_screen_and_tmux_are_closed() {
 }
 
 /// On Linux a command can put a link where `screen` would keep its sessions.
-/// What the link points to stays open to the commands after it.
+/// What the link points to stays open to the commands after it. Nor does a
+/// name that macOS's profile can't hold stop them.
 #[test]
-fn a_link_in_the_place_of_a_session_closes_nothing() {
+fn a_session_koda_cant_close_stops_no_command() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;
@@ -538,7 +544,9 @@ fn a_link_in_the_place_of_a_session_closes_nothing() {
     std::fs::create_dir_all(&temp).unwrap();
     std::fs::write(case.project.join("a.txt"), "still here\n").unwrap();
     std::os::unix::fs::symlink(&case.project, temp.join(".screen")).unwrap();
-    case.env = vec![("TMPDIR", temp)];
+    let odd = case.home.join("odd (one)");
+    std::fs::create_dir_all(&odd).unwrap();
+    case.env = vec![("TMPDIR", temp), ("SCREENDIR", odd)];
     let text = case.run("cat a.txt");
     assert!(text.contains("still here"), "{text}");
 }

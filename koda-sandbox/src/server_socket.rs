@@ -34,19 +34,13 @@ pub fn protect_socket(socket: &Path) {
     }
 }
 
-/// The sockets [`protect_socket`] was given, and that of the `tmux` session
-/// Koda was started in, which may be anywhere; as the kernel names them.
+/// The sockets [`protect_socket`] was given, as the kernel names them.
 pub(crate) fn sockets() -> Vec<PathBuf> {
-    // `/tmp/tmux-501/default,1234,0`
-    let tmux = std::env::var("TMUX").ok();
-    let tmux = tmux.iter().filter_map(|value| value.split(',').next());
     SOCKETS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .map(PathBuf::as_path)
-        .chain(tmux.map(Path::new).filter(|socket| socket.is_absolute()))
-        .map(real)
+        .map(|socket| real(socket))
         .collect()
 }
 
@@ -58,36 +52,49 @@ pub(crate) fn folders(home: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where `screen` and `tmux` keep the user's sessions, by their builds'
-/// defaults and the user's settings. A link is left out: a command can make
-/// one in a temp folder, and would have this close what it points to.
-pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
-    // SAFETY: always succeeds.
-    let uid = unsafe { libc::getuid() };
-    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let tmux = |folder: PathBuf| folder.join(format!("tmux-{uid}"));
-    let mut folders: Vec<PathBuf> = ["/tmp/screens", "/tmp/uscreens", "/run/screen"]
-        .map(PathBuf::from)
-        .into_iter()
-        .chain([Path::new(home).join(".screen"), tmux("/tmp".into())])
-        .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
-        .chain(var("SCREENDIR"))
-        .chain(var("TMUX_TMPDIR").map(tmux))
-        .filter(|folder| folder.is_absolute() && !folder.is_symlink())
-        .map(|folder| real(&folder))
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
+/// Where `tmux` keeps the user's sessions unless told otherwise.
+#[cfg(unix)]
+pub(crate) fn tmux_folder() -> PathBuf {
+    in_tmux_folder(Path::new("/tmp"))
 }
 
-/// Every path closed to a command: the server's folders, the sockets and
-/// [`sessions`].
-pub(crate) fn closed(home: &str) -> impl Iterator<Item = PathBuf> {
-    folders(home)
-        .into_iter()
-        .chain(sockets())
-        .chain(sessions(home))
+#[cfg(unix)]
+fn in_tmux_folder(folder: &Path) -> PathBuf {
+    // SAFETY: always succeeds.
+    folder.join(format!("tmux-{}", unsafe { libc::getuid() }))
+}
+
+/// Where `screen` and `tmux` keep the user's sessions: folders, by their
+/// builds' defaults and the user's settings, and the socket of the `tmux`
+/// session Koda was started in, which may be anywhere. A link is left out: a
+/// command can make one in a temp folder, and would have this close what it
+/// points to.
+#[cfg(unix)]
+pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    // `/tmp/tmux-501/default,1234,0`
+    let inside = std::env::var("TMUX").unwrap_or_default();
+    let inside = inside.split(',').next().map(PathBuf::from);
+    let mut paths: Vec<PathBuf> = [
+        "/tmp/screen",
+        "/tmp/screens",
+        "/tmp/uscreens",
+        "/run/screen",
+        "/run/screens",
+    ]
+    .map(PathBuf::from)
+    .into_iter()
+    .chain([Path::new(home).join(".screen"), tmux_folder()])
+    .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
+    .chain(var("SCREENDIR"))
+    .chain(var("TMUX_TMPDIR").map(|folder| in_tmux_folder(&folder)))
+    .chain(inside)
+    .filter(|path| path.is_absolute() && !path.is_symlink())
+    .map(|path| real(&path))
+    .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// `path` with every symlink in the part that exists resolved, so a rule

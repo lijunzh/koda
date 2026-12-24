@@ -265,29 +265,32 @@ fn apply_credential_denies(cmd: &mut Command, home: &str, project_root: &Path) {
 /// enter over each folder, and `/dev/null` over a socket somewhere else.
 /// Applied last, so no other mount reopens them.
 ///
-/// A mask needs something to cover, and a server may start while the command
-/// runs, so its folder is made first wherever Koda keeps its own files.
+/// A mask needs something to cover, and a server or a session may start while
+/// the command runs. So Koda's own folder is made first, wherever it keeps its
+/// files, and the one `tmux` would make.
 fn apply_socket_masks(cmd: &mut Command, home: &str) {
+    use crate::server_socket::{folders, sessions, sockets, tmux_folder};
     use std::os::unix::fs::DirBuilderExt;
-    let servers = crate::server_socket::folders(home);
-    for folder in &servers {
+    for folder in folders(home).into_iter().chain([tmux_folder()]) {
         if folder.parent().is_some_and(Path::is_dir) {
-            let _ = std::fs::DirBuilder::new().mode(0o700).create(folder);
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
         }
     }
     let mut closed: Vec<PathBuf> = Vec::new();
-    let sessions = crate::server_socket::sessions(home);
-    for folder in servers.into_iter().chain(sessions) {
-        if folder.is_dir() && !closed.iter().any(|above| folder.starts_with(above)) {
-            cmd.args(["--perms", "000", "--tmpfs"]).arg(&folder);
-            cmd.arg("--remount-ro").arg(&folder);
-            closed.push(folder);
+    let paths = folders(home).into_iter().chain(sockets());
+    for path in paths.chain(sessions(home)) {
+        if closed.iter().any(|above| path.starts_with(above)) {
+            continue;
         }
-    }
-    for socket in crate::server_socket::sockets() {
-        if !closed.iter().any(|folder| socket.starts_with(folder)) && socket.exists() {
-            cmd.args(["--ro-bind", "/dev/null"]).arg(&socket);
+        if path.is_dir() {
+            cmd.args(["--perms", "000", "--tmpfs"]).arg(&path);
+            cmd.arg("--remount-ro").arg(&path);
+        } else if path.exists() {
+            cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
+        } else {
+            continue;
         }
+        closed.push(path);
     }
 }
 
@@ -609,7 +612,11 @@ fn server_folder_pins(writable: &[PathBuf], home: &str) -> Vec<PathBuf> {
         .filter_map(|root| root.canonicalize().ok())
         .collect();
     let mut pins = std::collections::BTreeSet::new();
-    for path in crate::server_socket::closed(home) {
+    let closed = crate::server_socket::folders(home)
+        .into_iter()
+        .chain(crate::server_socket::sockets())
+        .chain(crate::server_socket::sessions(home));
+    for path in closed {
         for folder in path.ancestors().skip(1) {
             let inside = |root: &PathBuf| folder != root && folder.starts_with(root);
             if folder.is_dir() && roots.iter().any(inside) {
@@ -970,6 +977,10 @@ mod tests {
         assert!(
             args.iter().any(|a| a == "--unshare-pid"),
             "--unshare-pid missing"
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-ipc"),
+            "--unshare-ipc missing"
         );
         assert!(
             args.windows(2).any(|pair| pair == ["--cap-drop", "ALL"]),

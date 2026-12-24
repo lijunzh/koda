@@ -641,19 +641,28 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
     rules
 }
 
-/// Close Koda's shared server to the command ([`crate::server_socket`]), as
-/// Codex's `seatbelt_daemon.rs` closes its daemon, and the other folders that
-/// module names: they can't be read, written or connected to, and no folder
-/// above them can be renamed, which would move them past rules that name
-/// paths. Emitted last, so nothing reopens them.
+/// Close Koda's shared server and the user's `screen` and `tmux` sessions to
+/// the command ([`crate::server_socket`]), as Codex's `seatbelt_daemon.rs`
+/// closes its daemon: they can't be read, written or connected to, and no
+/// folder above them can be renamed, which would move them past rules that
+/// name paths. That they are there may be read, or `ls -l /tmp` would fail.
+/// Emitted last, so nothing reopens them.
 fn server_socket_rules(home: &str) -> Result<String> {
     let mut rules = String::from("; \u{2500}\u{2500} Koda's shared server \u{2500}\u{2500}\n");
     let mut above = std::collections::BTreeSet::new();
-    for path in crate::server_socket::closed(home) {
+    let mut closed = crate::server_socket::folders(home);
+    closed.extend(crate::server_socket::sockets());
+    for path in &closed {
+        validate_seatbelt_path(&path.to_string_lossy())?;
+    }
+    // One the profile can't name is no reason to run nothing.
+    let sessions = crate::server_socket::sessions(home).into_iter();
+    closed.extend(sessions.filter(|path| validate_seatbelt_path(&path.to_string_lossy()).is_ok()));
+    for path in closed {
         let p = path.to_string_lossy();
-        validate_seatbelt_path(&p)?;
         rules.push_str(&format!(
             "(deny file-read* file-write* (literal \"{p}\") (subpath \"{p}\"))\n\
+             (allow file-read-metadata (literal \"{p}\"))\n\
              (deny network-outbound (remote unix-socket (subpath \"{p}\")))\n"
         ));
         above.extend(path.ancestors().skip(1).map(Path::to_path_buf));
