@@ -225,9 +225,10 @@ export function BrowserPane({ sessionId, folder }: Props) {
             setTyped(e.target.value);
           }}
           onBlur={() => {
-            // Left without Enter: the page's address, as it is by now.
+            // Left without Enter: the page's address, as it is by now. Not
+            // when the user goes to another app.
             typing.current = false;
-            if (state?.url) setTyped(state.url);
+            if (document.hasFocus() && state?.url) setTyped(state.url);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(typed);
