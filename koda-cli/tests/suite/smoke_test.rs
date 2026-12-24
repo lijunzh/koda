@@ -393,6 +393,56 @@ fn removed_one_shot_forms_are_refused_with_their_replacement() {
     }
 }
 
+/// What is piped in beside a prompt goes with it, as `git diff | codex exec
+/// "review this"` and `claude -p` take it: Koda dropped it without a word.
+/// An `@name` in it attaches no file. Nothing piped in leaves the prompt as
+/// it is, and `-` or no prompt still takes the whole of it for the prompt.
+#[test]
+fn piped_input_goes_with_the_prompt() {
+    use std::io::Write as _;
+    let block = "review this\n\n<stdin>\n+ see @data.txt\n</stdin>";
+    for (args, piped, sent) in [
+        (&["review this"][..], "+ see @data.txt\n", block),
+        (&["review this"], "+ see @data.txt", block),
+        (&["review this"], " \n", "review this"),
+        (&["-"], "say hi\n", "say hi"),
+        (&[], "say hi\n", "say hi"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("data.txt"), "important data").unwrap();
+        let server = ScriptedServer::start(r#"[{"text":"ok"}]"#);
+        let mut child = Command::new(koda_bin())
+            .arg("exec")
+            .args(args)
+            .arg("--project-root")
+            .arg(tmp.path())
+            .args(server.koda_args())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("Failed to run koda");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(piped.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?} {piped:?}: {stderr}");
+
+        let messages = server.chat_messages();
+        let user = messages[0].iter().rfind(|m| m["role"] == "user").unwrap();
+        let text = user["content"].to_string();
+        let sent = serde_json::to_string(sent).unwrap();
+        assert!(
+            text.contains(sent.trim_matches('"')),
+            "{args:?} {piped:?}: {text}"
+        );
+        assert_eq!(text.contains("<stdin>"), sent.contains("<stdin>"), "{text}");
+        assert!(!text.contains("important data"), "{text}");
+    }
+}
+
 /// `koda` alone opens the TUI, which needs a terminal. A piped prompt is
 /// `koda exec`'s, as `codex` refuses one too.
 #[test]

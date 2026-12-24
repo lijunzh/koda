@@ -7,17 +7,17 @@ to stderr.
 ```bash
 koda exec "what does this codebase do?"
 koda exec < my_question.txt                       # the prompt from stdin
+git diff | koda exec "review this"                # with something piped in
 koda exec "review @src/auth.rs"                   # with a file attached
 koda exec --model claude-haiku "explain this"     # another model
 koda exec -o last.txt "summarize the diff"        # the last reply alone, in a file
 ```
 
-With a prompt on the command line, stdin isn't read. To pipe something in, put the
-question in front of it:
-
-```bash
-{ echo "Why does this build fail?"; cat build.log; } | koda exec
-```
+With a prompt on the command line, what is piped in goes after it, in a `<stdin>`
+block. Files it mentions with `@` aren't attached, but a `$name` in it loads the
+[skill](./skills.md) of that name, as in a prompt. Koda reads to the end before it
+starts, so a program that runs `koda exec` with an open pipe has to close it. In a
+loop such as `while read`, add `< /dev/null`, or Koda reads the rest of the list.
 
 It exits 0 when the turn completes, and when Ctrl+C stops it cleanly. A failure
 exits 1, with the reason on stderr.
