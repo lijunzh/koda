@@ -234,10 +234,6 @@ pub fn build_system_prompt(
             if let Some(wtu) = &meta.when_to_use {
                 line.push_str(&format!(" — {wtu}"));
             }
-            // Append tool scope hint
-            if !meta.allowed_tools.is_empty() {
-                line.push_str(&format!(" (Tools: {})", meta.allowed_tools.join(", ")));
-            }
             // Append argument hint
             if let Some(hint) = &meta.argument_hint {
                 line.push_str(&format!(" `{hint}`"));
@@ -250,9 +246,8 @@ pub fn build_system_prompt(
             prompt.push_str(&line);
         }
         prompt.push_str(
-            "\nPrefer skills over sub-agents and external URLs. `(Tools: ...)` limits a skill \
-             to those tools while it is active. `[model-only]` skills are not shown to users. \
-             `ListSkills` searches for one not listed here.\n",
+            "\nPrefer skills over sub-agents and external URLs. `[model-only]` skills are not \
+             shown to users. `ListSkills` searches for one not listed here.\n",
         );
     }
 
@@ -845,23 +840,21 @@ mod tests {
         // Inject a skill with all metadata fields populated
         registry.insert(Skill {
             meta: SkillMeta {
-                name: "scoped".to_string(),
-                description: "Scoped skill".to_string(),
+                name: "full".to_string(),
+                description: "Full skill".to_string(),
                 tags: vec![],
-                when_to_use: Some("Use for scoped work".to_string()),
-                allowed_tools: vec!["Read".to_string(), "Grep".to_string()],
+                when_to_use: Some("Use for full work".to_string()),
                 user_invocable: false,
                 argument_hint: Some("<file_path>".to_string()),
                 source: SkillSource::BuiltIn,
                 path: None,
             },
-            content: "scoped content".to_string(),
+            content: "full content".to_string(),
         });
         let result = build_system_prompt("Base.", &env, false, false, &registry, &every_tool());
-        assert!(result.contains("**scoped**"), "skill name");
-        assert!(result.contains("Scoped skill"), "description");
-        assert!(result.contains("Use for scoped work"), "when_to_use");
-        assert!(result.contains("(Tools: Read, Grep)"), "allowed_tools");
+        assert!(result.contains("**full**"), "skill name");
+        assert!(result.contains("Full skill"), "description");
+        assert!(result.contains("Use for full work"), "when_to_use");
         assert!(result.contains("`<file_path>`"), "argument_hint");
         assert!(result.contains("[model-only]"), "user_invocable=false");
     }

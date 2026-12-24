@@ -3,7 +3,6 @@ name: code-review
 description: Read-only, defect-first review of a code change that returns every actionable finding, ranked P0 to P3.
 tags: [review, quality, bugs, diff]
 when_to_use: Use when asked to review a change for bugs: uncommitted changes, a branch against its base, a commit, or a pull request. For a whole-codebase security sweep use security-audit; for cleanup of your own changes use simplify.
-allowed_tools: [Read, Grep, Glob, List, Bash]
 ---
 
 # Code Review

@@ -2330,7 +2330,7 @@
               ]
             },
             "progress": {
-              "description": "The notices sent about it as `item/toolCall/progress` while it\nran, in order: a sub-agent's, for an `InvokeAgent` call. Set on\ncompletion. A skill's change of tool scope is sent once its call\nhas completed, so it isn't here.",
+              "description": "The notices sent about it as `item/toolCall/progress` while it\nran, in order: a sub-agent's, for an `InvokeAgent` call. Set on\ncompletion.",
               "items": {
                 "type": "string"
               },
@@ -6942,7 +6942,7 @@
               ]
             },
             "progress": {
-              "description": "The notices sent about it as `item/toolCall/progress` while it\nran, in order: a sub-agent's, for an `InvokeAgent` call. Set on\ncompletion. A skill's change of tool scope is sent once its call\nhas completed, so it isn't here.",
+              "description": "The notices sent about it as `item/toolCall/progress` while it\nran, in order: a sub-agent's, for an `InvokeAgent` call. Set on\ncompletion.",
               "items": {
                 "type": "string"
               },

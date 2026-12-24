@@ -1310,20 +1310,6 @@ pub(crate) fn signals_only_own_background(
     pids.iter().all(|pid| owner_of(*pid, &own).is_some())
 }
 
-/// Whether this Bash call stops background processes the caller started
-/// ([`signals_only_own_background`]), not only checks on them.
-pub(crate) fn stops_own_background(
-    args: &Value,
-    bg: &BgRegistry,
-    caller_spawner: Option<u32>,
-) -> bool {
-    let stops = args["command"]
-        .as_str()
-        .and_then(kill_command)
-        .is_some_and(|found| matches!(found.kill, PlainKill::Stop(_)));
-    stops && signals_only_own_background(args, bg, caller_spawner)
-}
-
 /// For a Bash call that isn't a plain `kill` but does `kill` (or `kill -0`)
 /// only Koda's own background processes among other commands, the message
 /// that sends the model to Koda's way: the sandbox can't signal a process an
