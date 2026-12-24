@@ -40,7 +40,7 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
 | `skip_memory` | `true`: leave out the project's and your [instructions](./memory.md) |
 | `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's |
-| `provider`, `base_url` | Its own provider. Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes |
+| `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. For another OpenAI-compatible server, give `base_url` and `model`, without `provider`. Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes |
 
 **`trust` doesn't set the mode of `koda --agent`.** A session you run as an agent has the
 session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.

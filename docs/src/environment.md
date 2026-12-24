@@ -40,11 +40,13 @@ server](./background-server.md#things-to-know) started.
 ## What commands see
 
 A command the model runs doesn't get your environment. It gets a fixed set: your user and
-locale, `PATH`, `TERM`, the temporary folder, your proxy, and for some tools their own, such as
-`CARGO_HOME` for `cargo` and the `GIT_*` identity for `git`. API keys and tokens aren't among
-them, so `env` can't bring one into the conversation.
+locale, `PATH`, `TERM`, the temporary folder, and for some tools their own, such as `CARGO_HOME`
+for `cargo` and the `GIT_*` identity for `git`. API keys and tokens aren't among them, so `env`
+can't bring one into the conversation.
 
-**Keep a proxy's password in `PROXY_PASS`,** not in its address: in Plan, commands see the
-address as it is.
+**Your proxy's address,** which may hold a password, isn't either. In the
+[sandbox](./sandbox.md#reaching-a-host) a command goes through Koda's own proxy, which goes
+through yours if that needs no login. A command you let run outside the sandbox gets your proxy's
+address whole. No command gets `PROXY_USER` or `PROXY_PASS`.
 
 [MCP servers](./mcp.md#a-servers-environment) don't get your environment either.
