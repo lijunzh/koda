@@ -41,6 +41,7 @@
 - [Sample config.toml](./config-sample.md)
 - [Environment variables](./environment.md)
 - [Custom agents](./agents.md)
+- [Mixing local and remote models](./mixing-models.md)
 - [Skills](./skills.md)
 - [MCP servers](./mcp.md)
 
