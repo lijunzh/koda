@@ -52,6 +52,9 @@ class Handler(BaseHTTPRequestHandler):
             f.write(f"{self.headers.get('Authorization')}\n")
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
         import time; time.sleep(float(os.environ.get("LLAMA_STAND_IN_DELAY", "0")))
+        hold = os.environ.get("LLAMA_STAND_IN_HOLD")
+        while hold and not os.path.exists(hold):
+            time.sleep(0.05)
         text = "Hello from the stand-in."
         if body.get("stream"):
             chunks = [
@@ -293,8 +296,10 @@ fn oss_stops_the_server_when_koda_is_signalled() {
 fn oss_under_nohup_ignores_the_hangup() {
     use std::os::unix::process::CommandExt;
     let Some(setup) = setup() else { return };
-    // Long enough for the hangup to come while the model answers.
-    let mut command = command(&setup, "3");
+    // The model answers once this file is there: after the hangup.
+    let go = setup.project.join("go");
+    let mut command = command(&setup, "0");
+    command.env("LLAMA_STAND_IN_HOLD", &go);
     // SAFETY: `signal` is async-signal-safe; this is what `nohup` does.
     unsafe {
         command.pre_exec(|| {
@@ -312,6 +317,7 @@ fn oss_under_nohup_ignores_the_hangup() {
     }
     // SAFETY: sending a signal to koda.
     unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    std::fs::write(&go, "").unwrap();
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");

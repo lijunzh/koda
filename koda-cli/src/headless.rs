@@ -248,7 +248,8 @@ pub async fn run_headless(
     let completed = match (completed, stopped_by) {
         (Ok(completed), _) => completed,
         // Before the goal's first turn there is none to end the run with.
-        (Err(_), Some(stop)) => {
+        (Err(e), Some(stop)) => {
+            tracing::warn!("the run was stopped by a signal, and ended with: {e:#}");
             client.shutdown().await;
             return Ok(stop.exit_code());
         }
