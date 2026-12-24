@@ -75,6 +75,9 @@ pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
     // `/tmp/tmux-501/default,1234,0`
     let inside = std::env::var("TMUX").unwrap_or_default();
     let inside = inside.split(',').next().map(PathBuf::from);
+    // In a folder for all users, `screen` gives each one of their own.
+    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME"));
+    let own = format!("S-{}", user.unwrap_or_default());
     let mut paths: Vec<PathBuf> = [
         "/tmp/screen",
         "/tmp/screens",
@@ -82,7 +85,7 @@ pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
         "/run/screen",
         "/run/screens",
     ]
-    .map(PathBuf::from)
+    .map(|folder| Path::new(folder).join(&own))
     .into_iter()
     .chain([Path::new(home).join(".screen"), tmux_folder()])
     .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
