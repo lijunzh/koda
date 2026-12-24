@@ -22,7 +22,7 @@ const AFTER_HELP: &str = "Examples:
   koda \"fix the failing test\"        Start one with a first prompt
   koda resume --last                 Continue the most recent session
   koda exec \"explain this codebase\"  Run one prompt and print the reply
-  git diff | koda exec \"review it\"    Send what is piped in with the prompt
+  git diff | koda exec \"review it\"   Send what is piped in with the prompt
 
 Documentation: https://lijunzh.github.io/koda/";
 
