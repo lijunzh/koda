@@ -2190,6 +2190,45 @@ mod tests {
         assert_eq!(call["detail"], "rm -rf build");
     }
 
+    /// What a yes for the session covers reaches the client as the prompt
+    /// shows it, and only when that answer is offered.
+    #[test]
+    fn a_joined_command_s_approval_lists_what_the_session_answer_covers() {
+        for (allow_for_session, listed) in [
+            (true, json!(["git add …", "git commit …"])),
+            (false, serde_json::Value::Null),
+        ] {
+            let mut p = EventProjector::new("s1");
+            let asked = EngineEvent::ApprovalRequest {
+                id: "engine-a".into(),
+                tool_call_id: "c1".into(),
+                tool_name: "Bash".into(),
+                detail: "git add a".into(),
+                command: koda_core::tools::approval_command(
+                    "Bash",
+                    &json!({
+                        "command": "git add a && git commit -m x", "outside_sandbox": true,
+                        "prefix_rule": ["git", "commit"],
+                    }),
+                    std::path::Path::new("/work"),
+                ),
+                preview: None,
+                effect: koda_core::tools::ToolEffect::Destructive,
+                allow_for_session,
+                grant_root: None,
+            };
+            let turn = EngineEvent::TurnStart {
+                turn_id: "t1".into(),
+            };
+            let lines = run(
+                &mut p,
+                vec![(None, turn), (None, start("c1", "Bash")), (None, asked)],
+            );
+            let sent = &lines[2]["params"];
+            assert_eq!(sent["sessionCommands"], listed);
+        }
+    }
+
     #[test]
     /// A sub-agent's events with no session of their own (a review's
     /// reviewer, a cached answer) go out in the session's turn, flat, as

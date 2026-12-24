@@ -659,18 +659,13 @@ impl SessionAllows {
             return session_allow_keys(tool_name, args, effect, project_root, notes_vault)
                 .is_some_and(|keys| self.contains(&keys));
         }
-        let inside = {
-            let mut inside = args.clone();
-            inside["outside_sandbox"] = serde_json::Value::Bool(false);
-            inside
-        };
-        if resolve_tool_effect(tool_name, &inside) == ToolEffect::Destructive {
+        if is_dangerous_in_itself(args) {
             return false;
         }
         let Some(commands) = args
             .get("command")
             .and_then(|v| v.as_str())
-            .and_then(plain_commands)
+            .and_then(|command| plain_commands(command, project_root))
         else {
             return false;
         };
@@ -794,17 +789,76 @@ const BANNED_PREFIXES: &[&[&str]] = &[
 ];
 
 /// First words that make no plain command: they start or go on with a
-/// control structure, or run the words after them as a command or a script.
+/// control structure, run the words after them, or change the shell, so that
+/// a command after them isn't the one that was allowed (`export PATH=…`,
+/// `alias git=…`). Codex's parser refuses them too, or most of them.
 const NOT_PLAIN: &[&str] = &[
-    "!", "builtin", "case", "command", "coproc", "do", "done", "elif", "else", "esac", "eval",
-    "exec", "fi", "for", "function", "if", "in", "select", "then", "time", "trap", "until",
+    "!",
+    ".",
+    "alias",
+    "bind",
+    "builtin",
+    "case",
+    "command",
+    "compgen",
+    "complete",
+    "compopt",
+    "coproc",
+    "declare",
+    "do",
+    "done",
+    "elif",
+    "else",
+    "enable",
+    "esac",
+    "eval",
+    "exec",
+    "export",
+    "fc",
+    "fi",
+    "for",
+    "function",
+    "getopts",
+    "hash",
+    "if",
+    "in",
+    "jobs",
+    "let",
+    "local",
+    "mapfile",
+    "read",
+    "readarray",
+    "readonly",
+    "select",
+    "set",
+    "shopt",
+    "source",
+    "test",
+    "then",
+    "time",
+    "trap",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unset",
+    "until",
+    "wait",
     "while",
 ];
+
+/// What changes the folder the commands after it run in.
+const CHANGES_FOLDER: &[&str] = &["cd", "chdir", "popd", "pushd"];
 
 /// The commands in `command`, each as its words, when it is plain commands
 /// joined by `&&`, `||`, `;`, `|` or line breaks, and their words are what
 /// they look like: no redirection, substitution, variable assignment,
 /// control structure, comment, wildcard or `~`.
+///
+/// A `cd` joined to other commands makes it none as well, as Claude Code
+/// asks about `cd` with `git`: the same words do something else in another
+/// folder. Only a `cd` to `project_root`, where commands run anyway, is
+/// fine, and is left out.
 ///
 /// Codex's rule (`try_parse_word_only_commands_sequence`,
 /// `codex-rs/shell-command/src/bash.rs`): what stands in quotes is text, so a
@@ -812,7 +866,7 @@ const NOT_PLAIN: &[&str] = &[
 /// or a backtick still counts, since the shell expands it there. Unlike
 /// Codex, `\"` and `\\` may stand in double quotes; `shlex` reads them as the
 /// shell does.
-fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
+fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Vec<String>>> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut chars = command.char_indices().peekable();
@@ -850,10 +904,21 @@ fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
         let Some(first) = words.first() else {
             continue; // a blank line, or nothing after the last `;`
         };
-        if first.contains('=') || NOT_PLAIN.contains(&first.as_str()) {
+        let sets_variable = first.contains('=')
+            || (first == "printf" && words.get(1).is_some_and(|word| word.starts_with("-v")));
+        if sets_variable || NOT_PLAIN.contains(&first.as_str()) {
             return None;
         }
         commands.push(words);
+    }
+    if commands.len() > 1 {
+        commands.retain(|words| words[..] != ["cd", &*project_root.to_string_lossy()]);
+        if commands
+            .iter()
+            .any(|words| CHANGES_FOLDER.contains(&words[0].as_str()))
+        {
+            return None;
+        }
     }
     (!commands.is_empty()).then_some(commands)
 }
@@ -888,6 +953,35 @@ impl SessionCommand {
     }
 }
 
+/// Whether `prefix` is too broad to allow ([`BANNED_PREFIXES`]), however its
+/// program is written: `/usr/bin/python3.12` is `python`.
+fn is_banned(prefix: &[String]) -> bool {
+    let Some((program, rest)) = prefix.split_first() else {
+        return true;
+    };
+    let name = program.rsplit('/').next().unwrap_or(program);
+    let unversioned = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    [program, name, unversioned].iter().any(|program| {
+        BANNED_PREFIXES.iter().any(|banned| {
+            banned.split_first()
+                == Some((
+                    program,
+                    &rest.iter().map(String::as_str).collect::<Vec<_>>()[..],
+                ))
+        })
+    })
+}
+
+/// Whether the command would be dangerous inside the sandbox too.
+fn is_dangerous_in_itself(args: &serde_json::Value) -> bool {
+    let mut inside = args.clone();
+    inside["outside_sandbox"] = serde_json::Value::Bool(false);
+    resolve_tool_effect("Bash", &inside) == ToolEffect::Destructive
+}
+
+/// The longest entry a prompt has room for on a row of 80 columns.
+const MAX_SHOWN: usize = 72;
+
 /// How many commands one yes covers at most, as in Claude Code.
 const MAX_SESSION_COMMANDS: usize = 5;
 
@@ -899,28 +993,30 @@ const COMMIT_PREFIXES: &[[&str; 2]] = &[["git", "add"], ["git", "commit"]];
 /// `None` when it has to ask every time.
 ///
 /// The model names a prefix in `prefix_rule`, which has to fit a command in
-/// it and not be one of [`BANNED_PREFIXES`]. In a joined command every
+/// it and not be one of [`BANNED_PREFIXES`]. A command dangerous in itself
+/// isn't offered, nor an entry the prompt has no room for. In a joined command every
 /// command gets an entry of its own, as in Claude Code, so that one yes is
 /// enough: the prefix where it fits, `git add` and `git commit` by theirs,
 /// and any other word for word, since nobody named a prefix for it.
-pub fn session_commands(args: &serde_json::Value) -> Option<Vec<SessionCommand>> {
-    let commands = plain_commands(args.get("command")?.as_str()?)?;
+pub fn session_commands(
+    args: &serde_json::Value,
+    project_root: &Path,
+) -> Option<Vec<SessionCommand>> {
+    let commands = plain_commands(args.get("command")?.as_str()?, project_root)?;
     let rule: Vec<String> = args
         .get("prefix_rule")?
         .as_array()?
         .iter()
         .map(|word| word.as_str().map(str::to_string))
         .collect::<Option<_>>()?;
-    let words: Vec<&str> = rule.iter().map(String::as_str).collect();
-    if rule.is_empty()
-        || BANNED_PREFIXES.contains(&words.as_slice())
+    if is_banned(&rule)
+        || is_dangerous_in_itself(args)
         || !commands.iter().any(|argv| argv.starts_with(&rule))
     {
         return None;
     }
     let mut covered = Vec::new();
     for argv in commands {
-        let program = argv.first()?.as_str();
         let entry = if argv.starts_with(&rule) {
             SessionCommand::Prefix(rule.clone())
         } else if COMMIT_PREFIXES
@@ -928,14 +1024,15 @@ pub fn session_commands(args: &serde_json::Value) -> Option<Vec<SessionCommand>>
             .any(|prefix| argv.iter().take(2).eq(prefix))
         {
             SessionCommand::Prefix(argv.into_iter().take(2).collect())
-        } else if program != "git" && BANNED_PREFIXES.contains(&[program].as_slice()) {
+        } else if argv[0] != "git" && is_banned(&argv[..1]) {
             // `… | python3` runs whatever comes before it.
             return None;
         } else {
             SessionCommand::Exact(argv)
         };
-        if entry.shown().contains(['\n', '\r']) {
-            return None; // a prompt couldn't show it on its line
+        let shown = entry.shown();
+        if shown.chars().any(char::is_control) || shown.chars().count() > MAX_SHOWN {
+            return None;
         }
         if !covered.contains(&entry) {
             covered.push(entry);
@@ -974,7 +1071,7 @@ pub fn session_allow_keys(
     }
     // A command asking to leave the sandbox: see [`SessionAllows::covers`].
     if tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args) {
-        return session_commands(args)
+        return session_commands(args, project_root)
             .map(|commands| commands.iter().map(SessionCommand::key).collect());
     }
     if effect != ToolEffect::LocalMutation {
@@ -1688,14 +1785,18 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            assert_eq!(session_commands(&args), None, "{command} {rule}");
+            assert_eq!(
+                session_commands(&args, Path::new("/p")),
+                None,
+                "{command} {rule}"
+            );
         }
         let args = serde_json::json!({
             "command": "yarn run build", "outside_sandbox": true, "reason": "r",
             "prefix_rule": ["yarn", "run", "build"],
         });
         assert!(
-            session_commands(&args).is_some(),
+            session_commands(&args, Path::new("/p")).is_some(),
             "a narrower prefix is fine"
         );
     }
@@ -1803,7 +1904,8 @@ mod tests {
             ),
             (r#"git commit -m "a \\ b""#.into(), r"a \ b".into()),
         ] {
-            let commands = plain_commands(&command).unwrap_or_else(|| panic!("refused: {command}"));
+            let commands = plain_commands(&command, Path::new("/p"))
+                .unwrap_or_else(|| panic!("refused: {command}"));
             let [argv] = &commands[..] else {
                 panic!("{command} is one command, not {commands:?}");
             };
@@ -1844,11 +1946,20 @@ mod tests {
             "! git commit",
             "eval 'touch x; touch y'",
             "git add x && command eval 'touch x'",
+            // What changes the shell the next command runs in.
+            "export PATH=/x && git commit",
+            "alias git=x\ngit commit",
+            "printf -v PATH /x; git commit",
+            "printf -vPATH /x; git commit",
+            ". ./env; git commit",
+            "cd /elsewhere && git commit",
+            "cd sub; git commit",
+            "git add x && pushd sub && git commit",
             // Not closed.
             "git commit -m 'one",
             "git commit -m \"one",
         ] {
-            assert_eq!(plain_commands(command), None, "{command}");
+            assert_eq!(plain_commands(command, Path::new("/p")), None, "{command}");
         }
         // The commands are told apart where the shell does it, not in quotes.
         for (command, commands) in [
@@ -1861,14 +1972,16 @@ mod tests {
             (r"a 'b\'; c 'd'", vec![vec!["a", r"b\"], vec!["c", "d"]]),
             (r#"a "b\\"; c "d""#, vec![vec!["a", r"b\"], vec!["c", "d"]]),
             (r#"a "b\"; c" d"#, vec![vec!["a", r#"b"; c"#, "d"]]),
+            // To the project, where it runs already: no change.
+            ("cd /p && a", vec![vec!["a"]]),
         ] {
             assert_eq!(
-                plain_commands(command).unwrap_or_default(),
+                plain_commands(command, Path::new("/p")).unwrap_or_default(),
                 commands,
                 "{command}"
             );
         }
-        assert_eq!(plain_commands(" ;\n"), None);
+        assert_eq!(plain_commands(" ;\n", Path::new("/p")), None);
     }
 
     /// One yes to a joined command covers each command in it: the model's
@@ -1882,6 +1995,8 @@ mod tests {
             })
         };
         let commit = &["git", "commit"][..];
+        let root = Path::new("/home/user/project");
+        let too_long = format!("git commit; git tag {}", "v".repeat(MAX_SHOWN));
         for (command, rule, shown) in [
             (
                 "git add a.rs && git commit -m 'one; two' && git log --oneline -1 | tail -3",
@@ -1912,6 +2027,22 @@ mod tests {
             ("git add a && git status", commit, None),
             // It would run what comes before it.
             ("git commit -m one && cat a | python3", commit, None),
+            (
+                "git commit -m one && cat a | /usr/bin/python3.12",
+                commit,
+                None,
+            ),
+            ("cat a | /usr/bin/python3", &["/usr/bin/python3"], None),
+            // It would ask again all the same.
+            ("git add a; /bin/rm -rf build", &["git", "add"], None),
+            // No room on a row, or it would show as something else.
+            (&too_long, commit, None),
+            ("git commit; git tag 'a\tb'", commit, None),
+            (
+                "cd /home/user/project && git commit -m one",
+                commit,
+                Some(vec!["git commit …"]),
+            ),
             // Six are too many to read.
             (
                 "git commit; a; b; c; d",
@@ -1921,13 +2052,12 @@ mod tests {
             ("git commit; a; b; c; d; e", commit, None),
             ("git commit -m one && echo 'a\nb'", commit, None),
         ] {
-            let got = session_commands(&args(command, rule))
+            let got = session_commands(&args(command, rule), root)
                 .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
             let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(got, shown, "{command}");
         }
 
-        let root = Path::new("/home/user/project");
         let allows = SessionAllows::default();
         let asked = args(
             "git add a.rs && git commit -m one && git status --short",

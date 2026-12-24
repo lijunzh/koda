@@ -2650,7 +2650,7 @@ pub fn approval_command(
         _ => return None,
     };
     let session_commands = outside_sandbox
-        .then(|| crate::trust::session_commands(args))
+        .then(|| crate::trust::session_commands(args, cwd))
         .flatten()
         .map(|commands| {
             commands

@@ -74,7 +74,9 @@ A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-
 
 Outside the sandbox, a command asks every time when it holds a redirect, a wildcard, a
 bracket, `$`, a backtick, `\`, `~`, `^`, `#` or a single `&` outside quotes, `$` or a
-backtick in double quotes, or when it sets a variable or uses `if`, a loop or `eval`.
+backtick in double quotes. So does one that sets a variable, changes the shell (`export`,
+`alias`, `source`), uses `if`, a loop or `eval`, or joins a `cd` to another folder with
+other commands.
 
 Destructive commands, MCP tools, and edits of `.git`, `.koda/agents` or `.koda/skills`
 ask every time. Nothing is saved: a new session asks again.
