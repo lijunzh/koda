@@ -49,4 +49,13 @@ can't bring one into the conversation.
 through the one in `HTTPS_PROXY` if that names a host and a port and needs no login. A command you
 let run outside the sandbox gets the address whole. No command gets `PROXY_USER` or `PROXY_PASS`.
 
-[MCP servers](./mcp.md#a-servers-environment) don't get your environment either.
+[MCP servers](./mcp.md#a-servers-environment) don't get your environment either, nor do `git`,
+where Koda runs it for itself, the [desktop app](./desktop-app.md) when `koda app` opens it, and
+the `llama-server` of [`koda --oss`](./local-models.md). That one gets the settings of llama.cpp
+and the GPU libraries, and `HF_TOKEN` and your proxy if it asks Hugging Face for the model.
+
+**On macOS, a command can read the environment of your other programs,** in the sandbox too. So a
+key is in reach if you exported it in the shell you started another program from, or passed it to
+an MCP server with `env` or `env_vars`. The same goes for an `HF_TOKEN` that `llama-server` got,
+and for a program you start in the desktop app's Terminal outside the sandbox, which has the
+environment of Koda's server. A key saved with `/key` is in no environment.

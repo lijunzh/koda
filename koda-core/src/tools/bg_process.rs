@@ -986,7 +986,11 @@ impl BgRegistry {
         if groups.is_empty() {
             return Vec::new();
         }
-        let lsof = tokio::process::Command::new("lsof")
+        let mut lsof = tokio::process::Command::new("lsof");
+        // It runs while the model's commands do, which could read its
+        // environment.
+        koda_sandbox::env::scrub(&mut lsof, "");
+        let lsof = lsof
             .args(["-nP", "-a", "-g", &groups.join(",")])
             .args(["-iTCP", "-sTCP:LISTEN", "-Fn"])
             .stdin(std::process::Stdio::null())

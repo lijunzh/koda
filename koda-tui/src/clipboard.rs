@@ -103,8 +103,25 @@ fn tmux_load_buffer(text: &str) {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
+    // No exported API key: while a program runs, the user's other programs
+    // can read its environment.
+    let env = [
+        "HOME",
+        "PATH",
+        "TERM",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMUX",
+        "TMUX_TMPDIR",
+        // Which client asks, so the copy reaches its terminal.
+        "TMUX_PANE",
+    ];
+    let env = env.iter().filter_map(|n| Some((n, std::env::var_os(n)?)));
     let Ok(mut child) = Command::new("tmux")
         .args(["load-buffer", "-w", "-"])
+        .env_clear()
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

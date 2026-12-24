@@ -11,9 +11,9 @@
 //! programs that git runs: hooks, an fsmonitor, clean and smudge filters, an
 //! external diff, a textconv. So every command:
 //!
-//! - selects the repository from its working directory only: inherited
-//!   selectors such as `GIT_DIR`, `GIT_WORK_TREE` and `GIT_CONFIG_PARAMETERS`
-//!   are removed;
+//! - gets a few variables of Koda's environment (`PASSED_ON`), so no API key
+//!   the user exported, and selects the repository from its working directory
+//!   only, whatever `GIT_DIR`, `GIT_WORK_TREE` or `GIT_CONFIG_PARAMETERS` say;
 //! - turns hooks and the fsmonitor off, refuses implicit bare repositories
 //!   (`safe.bareRepository=explicit`), ignores attribute files that config
 //!   names, skips Git LFS downloads and never prompts;
@@ -42,26 +42,68 @@ pub const DIFF_ARGS: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 /// `a/` and `b/` paths and no colour.
 pub const PLAIN_DIFF_ARGS: [&str; 3] = ["--src-prefix=a/", "--dst-prefix=b/", "--no-color"];
 
-/// Environment variables that select a repository or add configuration. Git
-/// wrappers and hooks export them to their children; Koda's own git commands
-/// select the repository from their working directory instead.
-const INHERITED_SELECTORS: [&str; 16] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
+/// The variables a command gets from Koda's environment, where they are set:
+/// the user, the locale, where programs and the user's git configuration
+/// are, the commit identity, and what git needs to reach a remote, for a
+/// partial clone that fetches what it is missing. [`PROXY`] goes with them
+/// where it holds no login.
+///
+/// Nothing else, because a process's environment can be read by the user's
+/// other programs while it runs, a sandboxed command included: exported API
+/// keys and tokens stay out of it. So do the variables that select a
+/// repository or add configuration (`GIT_DIR`, `GIT_WORK_TREE`,
+/// `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS` and others), which git wrappers
+/// and hooks export: Koda's commands select the repository from their
+/// working directory.
+const PASSED_ON: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_COLLATE",
+    "LC_TIME",
+    "LD_LIBRARY_PATH",
+    // Which Xcode `/usr/bin/git` on macOS runs.
+    "DEVELOPER_DIR",
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_EXEC_PATH",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+    "EMAIL",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "SSH_AUTH_SOCK",
+];
+
+/// The user's proxy, which a command gets unless its address holds a login
+/// (`http://user:password@host`). Git's own `http.proxy` works either way.
+const PROXY: &[&str] = &[
+    "http_proxy",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
 ];
 
 /// The configuration every command gets, as `-c` arguments.
@@ -404,8 +446,18 @@ pub fn diff_to_remote(dir: &Path) -> Option<RemoteDiff> {
 /// The hardened command without the filter overrides.
 fn base(dir: &Path) -> Command {
     let mut command = Command::new("git");
-    for name in INHERITED_SELECTORS {
-        command.env_remove(name);
+    command.env_clear();
+    for name in PASSED_ON {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    for name in PROXY {
+        if let Some(value) = std::env::var_os(name)
+            && !value.to_string_lossy().contains('@')
+        {
+            command.env(name, value);
+        }
     }
     for setting in SAFE_CONFIG {
         command.args(["-c", setting]);
@@ -606,19 +658,41 @@ mod tests {
         assert_eq!(ran(&repo), "", "a repository program ran");
     }
 
+    /// Git gets none of the user's keys, nor a variable that points it at
+    /// another repository. The variables must be in the environment of the
+    /// process that builds the command, so this runs the test binary again
+    /// with them set: `environment_case` prints what git was given.
     #[test]
-    fn inherited_selectors_are_removed() {
-        // Setting them in this process would race the other tests; the
-        // command's own environment says they're removed.
-        let command = command(Path::new("."), Operation::Metadata).unwrap();
-        let removed: Vec<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().to_string())
-            .collect();
-        for name in INHERITED_SELECTORS {
-            assert!(removed.iter().any(|key| key == name), "{name} kept");
+    fn git_gets_no_keys_and_no_selectors() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::environment_case", "--ignored"])
+            .arg("--nocapture")
+            .env("OPENAI_API_KEY", "sk-git-env-test")
+            .env("HTTPS_PROXY", "http://user:git-env-pw@proxy.invalid:1")
+            .env("GIT_DIR", "/git-env-test/elsewhere")
+            .env("GIT_CONFIG_PARAMETERS", "'git-env-test.x=1'")
+            .env("GIT_AUTHOR_NAME", "Git Env Author")
+            .env("ALL_PROXY", "http://plain-proxy.invalid:1")
+            .output()
+            .unwrap();
+        let seen = String::from_utf8_lossy(&out.stdout);
+        // What it does get shows that git ran and printed its environment.
+        assert!(seen.contains("GIT_AUTHOR_NAME=Git Env Author"), "{out:?}");
+        assert!(seen.contains("ALL_PROXY=http://plain-proxy"), "{seen}");
+        for hidden in ["sk-git-env-test", "git-env-pw", "git-env-test"] {
+            assert!(!seen.contains(hidden), "git saw {hidden}: {seen}");
         }
+    }
+
+    #[test]
+    #[ignore = "run by git_gets_no_keys_and_no_selectors"]
+    fn environment_case() {
+        let status = command(Path::new("."), Operation::Metadata)
+            .unwrap()
+            .args(["-c", "alias.show-env=!env", "show-env"])
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

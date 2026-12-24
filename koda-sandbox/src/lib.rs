@@ -68,6 +68,8 @@ pub mod seatbelt_cache;
 pub mod server_socket;
 #[cfg(target_os = "linux")]
 pub mod stage2;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod starting_env;
 pub mod url_guard;
 pub mod worker;
 #[cfg(unix)]

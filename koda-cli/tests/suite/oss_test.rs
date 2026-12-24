@@ -22,8 +22,10 @@ import json, os, socketserver, sys
 from http.server import BaseHTTPRequestHandler
 
 port = int(sys.argv[sys.argv.index("--port") + 1])
-with open(os.environ["STAND_IN_STARTS"], "a") as f:
+with open(os.environ["LLAMA_STAND_IN_STARTS"], "a") as f:
     f.write(f"{os.getpid()} {' '.join(sys.argv[1:])}\n")
+with open(os.environ["LLAMA_STAND_IN_STARTS"] + ".env", "a") as f:
+    f.write("\n".join(os.environ) + "\n")
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -46,10 +48,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_response(404); self.end_headers()
     def do_POST(self):
-        with open(os.environ["STAND_IN_STARTS"] + ".auth", "a") as f:
+        with open(os.environ["LLAMA_STAND_IN_STARTS"] + ".auth", "a") as f:
             f.write(f"{self.headers.get('Authorization')}\n")
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
-        import time; time.sleep(float(os.environ.get("STAND_IN_DELAY", "0")))
+        import time; time.sleep(float(os.environ.get("LLAMA_STAND_IN_DELAY", "0")))
         text = "Hello from the stand-in."
         if body.get("stream"):
             chunks = [
@@ -120,8 +122,9 @@ fn spawn(setup: &Setup, delay: &str) -> std::process::Child {
         .arg(&setup.project)
         .env("XDG_CONFIG_HOME", &setup.home)
         .env("PATH", path)
-        .env("STAND_IN_STARTS", &setup.starts)
-        .env("STAND_IN_DELAY", delay)
+        .env("LLAMA_STAND_IN_STARTS", &setup.starts)
+        .env("LLAMA_STAND_IN_DELAY", delay)
+        .env("OPENAI_API_KEY", "sk-oss-test")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -206,6 +209,10 @@ fn oss_starts_the_server_runs_on_it_and_stops_it() {
         auth.lines().all(|line| line == format!("Bearer {key}")),
         "{auth}"
     );
+    // It got llama.cpp's own settings, and not a key the user exported.
+    let names = std::fs::read_to_string(setup.starts.with_extension("log.env")).unwrap();
+    assert!(names.contains("LLAMA_STAND_IN_DELAY"), "{names}");
+    assert!(!names.contains("OPENAI_API_KEY"), "{names}");
     assert!(wait_gone(pid), "the server outlived koda");
     assert!(!oss_dir(&setup.home).join(format!("{SLUG}.json")).exists());
 }

@@ -2005,7 +2005,32 @@ fn open_desktop_app() -> Result<(), String> {
                  Silicon Mac, and `koda app` then puts it in ~/Applications",
             )?,
     };
-    let opened = std::process::Command::new("/usr/bin/open")
+    let mut open = std::process::Command::new("/usr/bin/open");
+    // `open` hands its environment to the app, which keeps it for as long
+    // as it runs, in reach of the user's other programs. So the app gets
+    // what it does from the Finder and what it and a server it starts can
+    // use, and no key; a proxy goes along if its address holds no login.
+    koda_sandbox::env::scrub_std(&mut open, "");
+    let settings = [
+        "XDG_CONFIG_HOME",
+        "KODA_SOCKET",
+        "KODA_BIN",
+        "KODA_ACCEPT_INVALID_CERTS",
+        "RUST_LOG",
+    ];
+    for name in settings {
+        if let Some(value) = std::env::var_os(name) {
+            open.env(name, value);
+        }
+    }
+    for name in koda_sandbox::env::PROXY_VARS {
+        if let Some(value) = std::env::var_os(name)
+            && !value.to_string_lossy().contains('@')
+        {
+            open.env(name, value);
+        }
+    }
+    let opened = open
         .arg(&app)
         .status()
         .map_err(|e| format!("couldn't run open: {e}"))?;

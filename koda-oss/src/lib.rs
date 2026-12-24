@@ -21,6 +21,7 @@
 //! prunes files whose process is gone, and a server nobody uses any more is
 //! stopped at the next start.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -183,6 +184,8 @@ pub fn memory_bytes() -> Option<u64> {
     {
         let out = std::process::Command::new("sysctl")
             .args(["-n", "hw.memsize"])
+            .env_clear()
+            .envs(environment(false))
             .output()
             .ok()?;
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
@@ -447,6 +450,72 @@ pub fn server_args(model: &OssModel, local: Option<&LocalFile>, port: u16) -> Ve
     args
 }
 
+/// Whether `llama-server` gets the variable `name` of Koda's environment: the
+/// basics, and llama.cpp's and the GPU libraries' own settings. Not the rest,
+/// exported API keys included: the server runs for as long as Koda does, and
+/// the user's other programs can read its environment, a sandboxed command
+/// among them.
+///
+/// `from_hub` is a server given a model's name rather than a file. It asks
+/// Hugging Face for the model, also when it has it, so it gets the user's
+/// token for that and the proxy.
+///
+/// Koda's other programs here (`ps`, `lms` and the like) get what a server
+/// given a file does.
+fn server_gets(name: &str, from_hub: bool) -> bool {
+    const NAMES: &[&str] = &[
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "LANG",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "HF_HOME",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "XDG_CACHE_HOME",
+    ];
+    const PREFIXES: &[&str] = &[
+        "LC_", "LLAMA_", "GGML_", "MTL_", "CUDA_", "NVIDIA_", "HIP_", "HSA_", "ROCR_", "VK_",
+        "ONEAPI_", "ZE_", "SYCL_", "OMP_",
+    ];
+    const HUB: &[&str] = &[
+        "HF_TOKEN",
+        "HF_ENDPOINT",
+        "MODEL_ENDPOINT",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ];
+    // A prefix also fits keys: `NVIDIA_API_KEY`, `LLAMA_CLOUD_API_KEY`. The
+    // options of `llama-server` don't hold one, though some count tokens.
+    let secret = !name.starts_with("LLAMA_ARG_")
+        && ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"]
+            .iter()
+            .any(|word| name.contains(word));
+    NAMES.contains(&name)
+        || (!secret && PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+        || (from_hub && HUB.contains(&name))
+}
+
+/// The variables of Koda's environment that [`server_gets`].
+fn environment(from_hub: bool) -> impl Iterator<Item = (OsString, OsString)> {
+    std::env::vars_os().filter(move |(name, _)| {
+        name.to_str()
+            .is_some_and(|name| server_gets(name, from_hub))
+    })
+}
+
 /// A model's file names under `<config dir>/oss/`.
 fn slug(model: &OssModel) -> String {
     model
@@ -473,6 +542,8 @@ fn alive(pid: u32) -> bool {
 fn is_llama_server(pid: u32) -> bool {
     std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
+        .env_clear()
+        .envs(environment(false))
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).contains("llama-server"))
         .unwrap_or(false)
@@ -490,6 +561,8 @@ pub fn gpu_busy() -> Option<String> {
     let output = |program: &str, args: &[&str]| {
         std::process::Command::new(program)
             .args(args)
+            .env_clear()
+            .envs(environment(false))
             .output()
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -662,6 +735,8 @@ impl Server {
                     command
                         .args(server_args(model, local.as_ref(), port))
                         .args(["--api-key", &key])
+                        .env_clear()
+                        .envs(environment(local.is_none()))
                         .stdin(std::process::Stdio::null())
                         .stdout(out.try_clone()?)
                         .stderr(out);
@@ -936,6 +1011,26 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn a_model_server_gets_no_keys() {
+        // (variable, given a file, given a name to fetch)
+        for (name, file, hub) in [
+            ("PATH", true, true),
+            ("LLAMA_ARG_THREADS", true, true),
+            ("LLAMA_ARG_IMAGE_MAX_TOKENS", true, true),
+            ("HF_HUB_CACHE", true, true),
+            ("HF_TOKEN", false, true),
+            ("HTTPS_PROXY", false, true),
+            ("OPENAI_API_KEY", false, false),
+            ("NVIDIA_API_KEY", false, false),
+            ("LLAMA_API_KEY", false, false),
+            ("GITHUB_TOKEN", false, false),
+        ] {
+            assert_eq!(server_gets(name, false), file, "{name}, from a file");
+            assert_eq!(server_gets(name, true), hub, "{name}, from the hub");
+        }
+    }
 
     #[test]
     fn the_hf_cache_is_hf_hub_cache_then_hf_home_then_home() {
