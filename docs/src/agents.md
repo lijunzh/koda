@@ -1,9 +1,9 @@
 # Custom agents
 
-An agent is a persona with its own instructions, tools and settings. The model hands
-work to one as a **sub-agent,** which has its own context and returns only its answer.
-You can also run a whole session as one, with `koda --agent <name>`. `/agents` lists
-them.
+An agent is a persona with its own instructions, tools and settings. When you, a skill or
+the project's instructions ask for it, the model hands work to one as a **sub-agent,**
+which has its own context and returns only its answer. You can also run a whole session as
+one, with `koda --agent <name>`. `/agents` lists them.
 
 | Built-in agent | What it is for |
 |-----------|------------------------------------------------------------|
@@ -42,8 +42,10 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's |
 | `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. For another OpenAI-compatible server, give `base_url` and `model`, without `provider`. Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes |
 
-**`trust` doesn't apply to `koda --agent`.** A session you run as an agent has the
+**`trust` doesn't set the mode of `koda --agent`.** A session you run as an agent has the
 session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
+But an agent whose file has no `trust` lacks `Write` and `Edit` there too, unless
+`allowed_tools` names them.
 
 ### Choosing tools
 
@@ -96,7 +98,8 @@ it allows, it runs without tools. So does a session you run as such an agent.
 - **It never has more than its session.** In a Plan session every sub-agent only
   reads, whatever its file says. If you switch to Plan while one runs in the
   background, its next call is held to Plan; switching back restores its own mode.
-- **It can't start sub-agents of its own.**
+- **It can't** start sub-agents of its own, ask you questions, watch a command with
+  `Monitor`, or use the tools for goals and other sessions.
 - **It works in the project,** beside the main agent, unless it has a worktree. A
   worktree is a fresh checkout of `HEAD`, without your uncommitted changes. When the
   agent is done, Koda commits what it left, removes the worktree and tells you the

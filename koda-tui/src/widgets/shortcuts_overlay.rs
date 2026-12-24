@@ -388,10 +388,7 @@ mod tests {
     #[test]
     fn the_manual_lists_every_shortcut() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/tui.md");
-        // A published crate has no manual beside it.
-        let Ok(page) = std::fs::read_to_string(path) else {
-            return;
-        };
+        let page = std::fs::read_to_string(path).expect("tui.md");
         let table = page.split("## Keys").nth(1).expect("the keys section");
         let table = table.split("\n#").next().unwrap().to_lowercase();
         for item in SHORTCUTS {

@@ -99,7 +99,7 @@ You are <role>. <One-sentence statement of the goal>.
 **Optional:**
 
 - `argument_hint` — usage hint for skills that take parameters,
-  e.g. `"<file_path>"` or `"[issue description]"`
+  e.g. `<file_path>` or `[issue description]`, without quotes
 - `user_invocable` — defaults to `true`. Set `false` for model-only
   skills (hidden from `/skills` but still activatable by the model).
 

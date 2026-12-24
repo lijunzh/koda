@@ -5,6 +5,10 @@ language    = "en"
 src         = "src"
 description = "Complete reference for the Koda terminal-native AI coding agent."
 
+[build]
+# A page that SUMMARY.md lists and nobody wrote is an error, not an empty page.
+create-missing = false
+
 [output.html]
 default-theme        = "navy"
 git-repository-url   = "https://github.com/lijunzh/koda"

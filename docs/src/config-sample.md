@@ -7,14 +7,14 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 ```toml
 # ── Model ──────────────────────────────────────────────────────────────
 
-# The model a new session starts with: an alias, such as claude-opus, or a
-# model id. Unset: Claude Sonnet.
-# model = "claude-opus"
-
-# The provider: anthropic, openai, gemini, groq, grok, deepseek, mistral,
-# minimax, openrouter, together, fireworks, lm-studio, ollama, vllm or
-# llama-cpp. Unset: the alias's provider, else anthropic.
+# The provider a new session starts with: anthropic, openai, gemini, groq,
+# grok, deepseek, mistral, minimax, openrouter, together, fireworks,
+# lm-studio, ollama, vllm or llama-cpp. Unset: lm-studio on this machine.
 # model_provider = "anthropic"
+
+# Its model: an alias, such as claude-opus, or a model id. Without
+# model_provider it does nothing. Unset: the provider's default.
+# model = "claude-opus"
 
 # How hard the model thinks. Claude: low, medium, high, xhigh or max. Other
 # servers may ignore it. Unset: a level that suits the model.
@@ -204,7 +204,8 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # ── Sandbox ────────────────────────────────────────────────────────────
 
 # [sandbox]
-# macOS: let commands use any port on this machine. Unset: false.
+# Let commands reach the hosts on your own network that you allowed and, on
+# macOS, any port on this machine. Unset: false.
 # allow_local_binding = true
 
 # Hosts commands reach without asking ("allow"), or never ("deny").

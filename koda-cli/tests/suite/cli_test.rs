@@ -81,11 +81,10 @@ fn test_cli_help_snapshot() {
 #[test]
 fn the_cli_reference_names_every_flag() {
     let manual = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/cli-reference.md");
-    // A published crate has no manual beside it.
-    let Ok(page) = std::fs::read_to_string(manual) else {
-        return;
-    };
-    let page = page + include_str!("../snapshots/help.snap");
+    let page = std::fs::read_to_string(manual).expect("cli-reference.md");
+    let include = "{{#include ../../koda-cli/tests/snapshots/help.snap}}";
+    assert!(page.contains(include), "the page doesn't include the help");
+    let page = page.replace(include, include_str!("../snapshots/help.snap"));
     let flags = |text: &str| -> std::collections::BTreeSet<String> {
         text.split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
             .filter(|word| word.len() > 3 && word.starts_with("--"))

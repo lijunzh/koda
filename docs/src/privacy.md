@@ -19,25 +19,34 @@ Two things you may not expect:
   provider of the current one ([Memory from past
   sessions](./memory.md#memory-from-past-sessions)).
 
-To see each request, log it: `RUST_LOG=koda_providers=trace`
-([The log](./troubleshooting.md#the-log)).
+To see each request, write it to [a log file](./troubleshooting.md#the-log):
+`RUST_LOG=koda_providers=trace koda -c log_dir=logs`.
 
 ## What stays on your machine
 
 Everything Koda keeps is in `~/.config/koda` ([the files](./configuration.md#files)). Sessions
 and saved API keys are in one SQLite database, `db/koda.db`, which only you can read. Settings are
-in `config.toml`, without API keys.
+in `config.toml`, without API keys. The desktop app has a folder of its own,
+`~/Library/Application Support/Koda`, for its settings and what its
+[Browser](./desktop-conversation.md#what-the-browser-keeps) saves.
 
 ## Deleting it
 
-`/resume delete <id>` deletes one session. For the rest, close Koda and stop its server first:
+`/resume delete <id>` deletes one of this project's sessions, though not the one you are in, or an
+archived one until you bring it back. Its lines in the log go within ten days. **Settings > API
+keys** in the desktop app deletes a single key.
 
-```bash
-koda serve --stop
-rm ~/.config/koda/db/koda.db*       # every session, and the saved API keys
-rm ~/.config/koda/db/logs_1.db*     # the log
-rm ~/.config/koda/db/memories_1.db* # summaries of past sessions, if you turned them on
-rm ~/.config/koda/history.jsonl     # what you typed in the TUI
-```
+For the rest, close the desktop app and every Koda window, which would start the server again. Run
+`koda serve --stop`, then what you need of these. There is no copy elsewhere, so they can't be
+undone:
 
-There is no copy elsewhere, so this can't be undone.
+| What goes | Command |
+|---|---|
+| Every session, and the saved API keys | `rm ~/.config/koda/db/koda.db*` |
+| The log | `rm ~/.config/koda/db/logs_1.db*` |
+| Log files, if you had them written to `logs` | `rm -r ~/.config/koda/logs` |
+| Summaries of past sessions, if you turned them on | `rm ~/.config/koda/db/memories_1.db*` |
+| What you typed in the TUI | `rm ~/.config/koda/history.jsonl` |
+| Reports that `/feedback` saved | `rm -r ~/.config/koda/feedback` |
+| Sign-ins to MCP servers | `rm -r ~/.config/koda/mcp_oauth` |
+| The desktop app's settings and saved cookies | `rm -r ~/Library/"Application Support"/Koda` |

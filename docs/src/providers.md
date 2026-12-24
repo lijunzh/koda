@@ -13,10 +13,10 @@
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-5.5` |
 | Together AI | `together` | `TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
 | Fireworks AI | `fireworks` | `FIREWORKS_API_KEY` | `accounts/fireworks/models/llama-v3p3-70b-instruct` |
-| LM Studio | `lm-studio` | None | What the server has loaded |
-| Ollama | `ollama` | None | What the server has loaded |
-| vLLM | `vllm` | None | What the server has loaded |
-| llama.cpp | `llama-cpp` | None | What the server has loaded |
+| LM Studio | `lm-studio` | None | The first one the server lists |
+| Ollama | `ollama` | None | The first one the server lists |
+| vLLM | `vllm` | None | The first one the server lists |
+| llama.cpp | `llama-cpp` | None | The first one the server lists |
 
 Pick one with `/provider`, and a model of it with `/model`. `/key` saves an API key. For
 servers on your own machine, see [Local models](./local-models.md).
@@ -26,15 +26,21 @@ Gemini gets far less testing than Claude; see its
 
 ## Any OpenAI-compatible server
 
-Give its address, and Koda finds the rest:
+Name the provider it is like, and its address:
 
 ```bash
-koda --base-url http://192.168.1.20:8080/v1
+koda --provider llama-cpp --base-url http://192.168.1.20:8080/v1
 ```
 
-`/provider <address>` does the same from the TUI and remembers it. To set it by hand:
+The address alone is enough for a server on your own machine, where Koda goes by the port:
+8080 is llama.cpp, 11434 Ollama, 8000 vLLM, and any other LM Studio. Elsewhere, an address
+Koda doesn't know counts as OpenAI, and gets your OpenAI key.
+
+In the TUI, `/provider llama-cpp` asks for the address and remembers it. To set it by hand:
 
 ```toml
+model_provider = "llama-cpp"
+
 [model_providers.llama-cpp]
 base_url = "http://192.168.1.20:8080/v1"
 ```
@@ -52,7 +58,6 @@ An alias stands for a model, and on the command line for its provider too:
 | `gemini-flash-lite` | Gemini | `gemini-flash-lite-latest` |
 | `gemini-flash` | Gemini | `gemini-flash-latest` |
 | `gemini-pro` | Gemini | `gemini-pro-latest` |
-| `local` | LM Studio | What the server has loaded |
 
 **The Claude aliases follow the newest model** of their line: Koda asks Anthropic when it
 starts, and the table is what it uses without an answer. An exact model ID, such as
@@ -64,8 +69,8 @@ use; add `--provider anthropic`, or use the alias.
 ## Timeouts and retries
 
 These are set per provider, under `[model_providers.<id>]`. The id is the name in the
-`--provider` column above, spelled exactly so: `lm-studio`, not `lmstudio`. Koda warns about a
-table with any other name and ignores it. In `-c` it stops the run.
+`--provider` column above, spelled exactly so: `lm-studio`, not `lmstudio`. Koda ignores a table
+with any other name, and says so when its server starts. In `-c` it stops the run.
 
 | Setting | Default | What it does |
 |---|---|---|

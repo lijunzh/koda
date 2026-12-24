@@ -126,9 +126,10 @@ unix://PATH` names. Only its owner can connect. `nc -U
 - **Coming back:** `session/resume` on an open session joins it. The answer has
   the running turn as it stands; the token counts, the plan, the diff and any
   waiting request follow, then everything new, once.
-- **Leaving:** a client that disconnects stops nothing. A session with no
-  client closes a minute after the last of its work ends: no turn, no waiting
-  request, no background agent or command.
+- **Leaving:** a client that disconnects or sends `session/unsubscribe` stops
+  nothing. A session with no client closes a minute after the last of its work
+  ends: no turn, no waiting request, no background agent or command. (On stdio,
+  `session/unsubscribe` closes the session at once and stops its turn.)
 - **Unanswered requests** are answered no after a day.
 - **One writer:** a session is open in one Koda process at a time. Opening,
   renaming or deleting it from another is refused with "session … already has
@@ -158,7 +159,8 @@ and the process exits 0. After a crash, a turn that was running reads as
 To replace it over the protocol, send `serve/stop` with `forUpdate` (your
 version) and `ifIdle`. If sessions are working, it answers how many and changes
 nothing: ask the user, then send it again with `forUpdate` and `afterTurns` to
-wait for the work, or `forUpdate` alone to stop it.
+wait for the work, or `forUpdate` alone to stop it. With `restarts: true` in the
+answer, a service manager starts the new server: wait for it, and start none.
 
 While it waits, the server refuses new turns with "Server is draining; retry
 after reconnecting". Every client hears `serve/updating` before it stops. Running

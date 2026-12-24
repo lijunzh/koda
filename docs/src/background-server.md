@@ -91,8 +91,9 @@ On Linux, have your service manager run [`koda serve
 - **API keys:** the server has the environment of whatever started it. A key saved
   with `/key` works everywhere. To give a running server a new environment, stop
   it, then run `koda` from the shell that has it.
-- **Config changes** saved to `config.toml` reach new sessions. Open ones take
-  changes to MCP servers after `/mcp reconnect`.
+- **Config changes** saved to `config.toml` reach new sessions, but for [a few
+  that wait for a new server](./configuration.md#how-the-file-is-read). Open ones
+  take changes to MCP servers after `/mcp reconnect`.
 - **Another socket:** `koda serve --listen unix://PATH` runs a server elsewhere, and
   `koda --remote unix://PATH` uses it. Koda doesn't start or replace that one.
 - **Privacy:** only you can connect to the socket, and commands in the sandbox

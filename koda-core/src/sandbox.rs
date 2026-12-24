@@ -9,7 +9,7 @@
 //!
 //! - [`build_with_loopback`](crate::sandbox::build_with_loopback) — main entry point, used by
 //!   `tools/shell.rs` and `koda-server`'s `command/exec`
-//! - [`is_available`](crate::sandbox::is_available) — used by `trust.rs`: with no sandbox, Auto asks before every change and Plan refuses commands
+//! - [`is_available`](crate::sandbox::is_available) — used by `trust.rs`: with no sandbox, Auto asks before every command and edit, and Plan refuses commands
 //! - [`is_fully_denied`](crate::sandbox::is_fully_denied) — used by `tools/mod.rs` for in-process Read/Edit
 //!   parity with the kernel sandbox (#882, #898)
 //!
@@ -101,7 +101,7 @@ pub fn setup_hint(backend: &str) -> String {
            Until then Koda asks before every command and edit.\n"
             .to_string(),
         // `none` backend = unknown platform (Windows pre-sandbox-port,
-        // exotic Unixes). No install path: Koda asks before every change.
+        // exotic Unixes). No install path: Koda asks before every command and edit.
         _ => format!(
             "  No kernel sandbox backend exists for this platform ({}).\n\
            Koda asks before every command and edit.\n",

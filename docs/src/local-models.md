@@ -12,7 +12,8 @@ koda --oss
 ```
 
 Koda downloads a model, starts llama.cpp's server with it, runs your session on it, and stops
-it when you quit. `koda exec --oss`, `koda resume --oss` and `koda fork --oss` work too.
+it when you quit. `koda exec --oss` works too, and `koda resume --oss` for a session that ran on
+that model.
 
 | Machine | Model | Download |
 |---|---|---|
@@ -46,7 +47,7 @@ koda --provider llama-cpp
 | Ollama | `ollama` | `http://localhost:11434/v1` |
 | vLLM | `vllm` | `http://localhost:8000/v1` |
 
-For another address, use [`--base-url`](./providers.md#any-openai-compatible-server).
+For another address, add [`--base-url`](./providers.md#any-openai-compatible-server).
 
 **Give it enough context.** Koda's prompt and tools take about 12,000 tokens before your first
 message. Use at least 16,384, and 65,536 or more for real work. `llama-server`'s default of 4,096

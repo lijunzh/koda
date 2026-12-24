@@ -591,10 +591,11 @@ async fn fetch(url: &str) -> Result<Fetched> {
 
 // ── Preapproved documentation sites ──────────────────────────────────
 
-/// Documentation sites Koda fetches from without asking, Claude Code's
-/// list (2.1.296) without its Anthropic-specific GitHub paths. An entry with
-/// a `/` covers that path and below on its host.
+/// Documentation sites Koda fetches from without asking: its own manual, and
+/// Claude Code's list (2.1.296) without its Anthropic-specific GitHub paths.
+/// An entry with a `/` covers that path and below on its host.
 const PREAPPROVED: &[&str] = &[
+    "lijunzh.github.io/koda",
     "platform.claude.com",
     "code.claude.com",
     "claude.dev",
@@ -1372,6 +1373,8 @@ mod tests {
         assert!(is_preapproved("https://doc.rust-lang.org/std/vec/"));
         assert!(is_preapproved("http://docs.python.org/3/"));
         assert!(is_preapproved("https://go.dev/doc/effective_go"));
+        assert!(is_preapproved("https://lijunzh.github.io/koda/tools.html"));
+        assert!(!is_preapproved("https://lijunzh.github.io/hunch/"));
         assert!(!is_preapproved("https://go.dev/blog/x"));
         assert!(!is_preapproved("https://go.dev/doc%2f..%2fblog"));
         assert!(!is_preapproved("https://doc.rust-lang.org.evil.com/"));

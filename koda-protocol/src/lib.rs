@@ -126,10 +126,7 @@ mod tests {
             .collect();
         for page in ["serve.md", "headless.md"] {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/").to_string() + page;
-            // A published crate has no manual beside it.
-            let Ok(text) = std::fs::read_to_string(path) else {
-                return;
-            };
+            let text = std::fs::read_to_string(path).expect(page);
             // `session/start` in prose, "session/start" in an example.
             let named: Vec<&str> = text
                 .split(['`', '"'])

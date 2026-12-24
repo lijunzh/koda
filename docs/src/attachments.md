@@ -39,9 +39,10 @@ don't reach Koda: copy the file there and give its path.
 An image stays in the conversation, and counts as about 1,600 tokens. The model can also open
 image files itself.
 
-**Which models take them:** Claude, Gemini and OpenAI models do. LM Studio, `llama-server` and
-Ollama say whether theirs does ([Local models](./local-models.md#images-and-pdfs)). Any other
-model gets a note where the image was. If Koda has it wrong, set it in `config.toml`:
+**Which models take them:** Claude and GPT models do, and every model of the Gemini and OpenAI
+providers. LM Studio, `llama-server` and Ollama say whether theirs does ([Local
+models](./local-models.md#images-and-pdfs)). Any other model gets a note where the image was. If
+Koda has it wrong, set it in `config.toml`:
 
 ```toml
 model_input_modalities = ["text", "image"]
@@ -58,7 +59,7 @@ What the model gets depends on what it takes:
 
 | Model | A PDF of up to 10 pages | Some pages of a longer one, up to 20 at a time |
 |---|---|---|
-| Takes PDFs (Claude) | The PDF itself | The pages as images |
+| Takes PDFs (Claude, from Anthropic) | The PDF itself | The pages as images |
 | Takes images | Its pages as images | The pages as images |
 | Text only | Its text | The pages' text |
 

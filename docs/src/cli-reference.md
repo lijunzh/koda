@@ -24,7 +24,10 @@ own.
 
 ## Which command takes which flag
 
-- **`koda`, `exec`, `resume` and `fork`** take the flags above.
+- **`koda`, `exec`, `resume` and `fork`** take the flags above, but `exec` not
+  `--no-daemon` or `--remote`, since it runs without the server. A resumed
+  session keeps its provider, so `--provider` changes nothing there, and
+  `--worktree` is refused.
 - **`koda serve`** takes the ones that set a config value, not `--model`,
   `--provider`, `--base-url` or `--resume`: its client names each session's
   model.
@@ -33,7 +36,7 @@ own.
 - **`-C DIR` goes before** `archive`, `unarchive` and `mcp`: `koda -C ~/src/app
   mcp list`.
 - **A flag before `exec`** carries over to it. One before a command that can't
-  use it is an error.
+  use it is an error, but before `app` it is ignored.
 
 ## Notes
 

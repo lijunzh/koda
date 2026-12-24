@@ -64,8 +64,8 @@ doesn't fill the conversation. On a Claude model Haiku reads it; elsewhere, the 
 model does.
 
 Koda asks before it fetches a page, because an address can carry data out. About 90
-documentation sites don't ask. It never fetches `localhost` or a private address. PDFs and
-downloads aren't read this way; the model uses `curl` and `Read`.
+documentation sites don't ask, this manual among them. It never fetches `localhost` or a
+private address. PDFs and downloads aren't read this way; the model uses `curl` and `Read`.
 
 ## Web search
 
@@ -75,9 +75,9 @@ if you saved a key with `/key`, and otherwise DuckDuckGo, which often refuses.
 
 ### Web search budget
 
-A session can make 200 searches. In a session you attend, one comes back every 36
-seconds after that. `max_web_searches_per_session` and `web_search_refills_per_hour` in
-`config.toml` change both.
+A session can make 200 searches. In a session you attend, a used one comes back every 36
+seconds. `max_web_searches_per_session` and `web_search_refills_per_hour` in `config.toml`
+change both.
 
 ## Other sessions
 

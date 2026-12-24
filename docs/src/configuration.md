@@ -10,7 +10,8 @@ The first of these that sets something wins:
 
 1. **A flag,** such as `--model` or `--mode`
 2. **`-c key=value`,** for one run
-3. **The agent's file,** if you run as an [agent](./agents.md)
+3. **The agent's file,** if you run as an [agent](./agents.md). But its `model` and `provider`
+   give way to a `model_provider` in `config.toml`
 4. **`config.toml`**
 5. **Koda's defaults**
 
@@ -27,7 +28,8 @@ from `/key`.
 ## How the file is read
 
 - **An edit applies to the next session.** `/mcp reconnect` takes changes to MCP servers into an
-  open one.
+  open one. Five settings wait for Koda's server to start again (`koda serve --stop`): `agent`,
+  `log_dir`, `approval_wait_timeout_secs`, `session_unload_delay_secs` and `shutdown_grace_secs`.
 - **A file that isn't valid stops Koda,** and it says where the mistake is.
 - **A key Koda doesn't know** is named in a warning and ignored. In `-c` it stops the run.
 - **Koda keeps your comments** when it writes the file, and makes it readable only by you. If you
@@ -45,6 +47,9 @@ Everything of yours is in `~/.config/koda/`:
 | `db/koda.db` | Sessions and saved API keys |
 | `db/logs_1.db` | [The log](./troubleshooting.md#the-log) |
 | `history.jsonl` | What you typed in the TUI, the newest 500 entries |
+| `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
+| `serve/` | The [background server](./background-server.md)'s socket and log |
+| `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
 | `worktrees/` | [Worktrees](./sessions.md#a-session-in-its-own-worktree) Koda made |
 
 A project can have its own `AGENTS.md`, `.koda/agents/` and `.koda/skills/`.
@@ -62,7 +67,7 @@ koda exec -c turn_token_budget=200000 "…"
   report its cache, so there the whole prompt counts each time.
 - **Near the limit,** the model is told to wrap up.
 - **At the limit,** the turn stops after the call that reached it, so it can go over by that one
-  call. `koda exec` then exits with 1. What was done stays, and a follow-up starts with a new
-  budget.
+  call, and by what running sub-agents use. `koda exec` then exits with 1. What was done stays,
+  and a follow-up starts with a new budget.
 
 The smallest budget is 20,000.

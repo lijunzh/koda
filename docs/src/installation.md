@@ -1,6 +1,6 @@
 # Installation
 
-Koda runs on macOS and Linux, as one binary.
+Koda runs on macOS and Linux.
 
 **Homebrew** (Apple Silicon Macs and Linux):
 
@@ -9,8 +9,8 @@ brew tap lijunzh/koda
 brew install koda
 ```
 
-**Cargo** (any Mac or Linux with the current stable Rust; the way to install on an Intel
-Mac, which has no prebuilt binary):
+**Cargo** (any Mac or Linux with the current stable Rust and a C and C++ compiler; the way to
+install on an Intel Mac, which has no prebuilt binary):
 
 ```bash
 cargo install koda-cli --locked
@@ -18,7 +18,7 @@ cargo install koda-cli --locked
 
 **A release binary:** each [GitHub release](https://github.com/lijunzh/koda/releases) has
 archives for Apple Silicon Macs (`aarch64-apple-darwin`) and Linux on x86_64 and ARM64.
-Unpack one and put `koda` on your `PATH`.
+Unpack one and put `koda` and `koda-logs` on your `PATH`.
 
 **The desktop app** comes with the Homebrew install on an Apple Silicon Mac. `koda app`
 puts it in `~/Applications` and opens it ([The desktop app](./desktop-app.md)).
@@ -38,7 +38,7 @@ puts it in `~/Applications` and opens it ([The desktop app](./desktop-app.md)).
 ## First run
 
 Run `koda` in a project. The first time, it asks for a [provider](./providers.md) and its API
-key, or a local server's address. The [Quickstart](./quickstart.md) goes on from there.
+key; `/provider` changes them later. The [Quickstart](./quickstart.md) goes on from there.
 
 **No API key?** On a Mac, this downloads a model once and runs it for you
 ([Local models](./local-models.md)):
@@ -61,8 +61,18 @@ Koda tells you when a newer version is out. An open desktop app offers to restar
 
 ## Uninstalling
 
+Close the desktop app and every Koda window first, or they start the server again. If you had the
+server start at login, run `koda serve --uninstall`.
+
 ```bash
-brew uninstall koda                 # or: cargo uninstall koda-cli
-rm -rf ~/.config/koda               # Koda's settings, keys, sessions and logs
-rm -rf ~/Applications/Koda.app      # the desktop app, if you opened it
+koda serve --stop
+brew uninstall koda
+```
+
+With Cargo it is `cargo uninstall koda-cli`. What Koda kept is still there: its settings, keys,
+sessions and logs, but also the `AGENTS.md`, agents and skills you wrote, and worktrees that may hold
+work you haven't committed. Copy what you want to keep, then delete it with the app:
+
+```bash
+rm -rf ~/.config/koda ~/Applications/Koda.app ~/Library/"Application Support"/Koda
 ```

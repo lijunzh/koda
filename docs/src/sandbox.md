@@ -38,7 +38,7 @@ It doesn't protect against:
 | **Write anywhere else** | No. Your [notes vault](./approval.md#the-notes-vault) once you allow it for the session | No |
 | **Read files** | All but Koda's keys, sign-ins and server socket | The same |
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
-| **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Never your API keys or tokens | The same |
+| **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
 Four things follow that you may notice:
 
@@ -46,8 +46,9 @@ Four things follow that you may notice:
   `checkout` write to `.git`, so the model asks to run them outside.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
-- **On macOS, commands can't use** the clipboard, or connect to Docker or `ssh-agent`.
-  On Linux a command can connect to a Unix socket it can see.
+- **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
+  run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a
+  Unix socket it can see.
 - **On Linux, commands don't see your processes.** `ps` and `pgrep` list only the
   command's own, or in some containers the container's.
 
@@ -59,8 +60,11 @@ warning.
 A command, and Koda's own `Read` tool, can read any file you can, such as
 `~/.ssh/id_rsa` or `~/.aws/credentials`. Tools like `gh` and `aws` need to read theirs
 to work, and `cat` could do it anyway. So a hidden instruction could get the model to
-read a secret. What stands in the way is the network: the secret leaves only through
-the model's provider, a host you allowed, or a page or command you approved.
+read a secret. What stands in the way is the network: a command reaches only the hosts
+you allowed. The model itself can still send text out without asking: to its provider,
+in a web search, in the address of a [documentation page](./tools.md#fetching-pages), and
+to an MCP server, through a tool that [doesn't ask](./mcp.md#which-tools-ask) or by reading
+a [resource](./mcp.md#resources).
 
 If that isn't enough for your work, run Koda in a container that has only the files
 you mean to expose.
@@ -75,9 +79,10 @@ time a command reaches for one, Koda asks:
   [y] approve  [s] docs.rs this session  [a] docs.rs always  [n] reject  [f] feedback  [esc] stop
 ```
 
-`y` lets this connection through, `s` the host for the session, and `a` the host for
-good. `n` stops the command. When several commands run at once, a new host is refused
-without asking, because Koda can't tell which one wants it.
+`y` lets this connection through, `s` the host on this port for the session, and `a` the
+host for good. `n` stops the command. When several commands run at once, a new host is
+refused without asking, because Koda can't tell which one wants it. So is one that a
+background command reaches for while no turn runs.
 
 The desktop app asks the same, and lists the hosts you settled for good under
 **Settings > Network**.
@@ -92,29 +97,29 @@ The desktop app asks the same, and lists the hosts you settled for good under
 "registry-1.docker.io" = "deny"
 ```
 
-A pattern is a host, or `*.` and a domain. Deny wins. An allowed host can be reached on
-any port. An unattended run (`koda exec`) needs its hosts listed here, since nobody can
-answer. Only your own config file counts, never a project's.
+A pattern is a host, or `*.` and a domain, where the `*` is one name: `*.npmjs.org` is
+`registry.npmjs.org`, but not `npmjs.org` or `a.b.npmjs.org`. Deny wins. An allowed host
+can be reached on any port. An unattended run (`koda exec`) needs its hosts listed here,
+since nobody can answer. Only your own config file counts, never a project's.
 
-The proxy speaks HTTP, HTTPS and SOCKS5. Plain `ssh`, and `git` over SSH, don't use it
-and fail; the model asks to run them outside.
+The proxy takes HTTPS and SOCKS5. Plain `http://` to another machine, `ssh`, and `git`
+over SSH don't get through; the model asks to run such a command outside.
 
 ### Servers on your machine
 
 A command can reach a server that Koda started in the background, so "start the dev
-server, then curl it" works. Every other port on `localhost` is closed, and so are
-addresses on your network.
-
-On macOS, this opens every local port:
+server, then curl it" works. Every other port on `localhost` is closed. So is your own
+network or VPN, even for a host you allowed. This setting opens it to those, by name and
+not by IP address:
 
 ```toml
 [sandbox]
 allow_local_binding = true
 ```
 
-A command can then talk to any server on your machine, such as a database, and accept
-connections. On Linux each command has a loopback of its own, so the setting changes
-nothing.
+On macOS it also opens every local port, in Plan too: a command can then talk to any
+server on your machine, such as a database, and accept connections. On Linux each command
+has a loopback of its own.
 
 ## When a command needs to leave the sandbox
 

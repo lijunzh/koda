@@ -13,8 +13,9 @@ conversation.
 ## The prompt box
 
 Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds your message
-to it, and Stop or Esc ends it. A message the turn didn't get to comes back to the
-box.
+to it, and Stop or Esc ends the turn. A message the turn didn't get to comes back to the
+box. ⌘↵ queues a message for after the turn, which is the way to send one with files, an
+image or a skill; ↑ in the empty box brings its text back.
 
 Under the box are the session's **model** with its effort, and its **mode**. A
 session keeps its provider, so another provider's model opens a new session.
@@ -26,14 +27,15 @@ Switching to Auto asks once to confirm.
 TUI's [slash commands](./commands.md), and mean the same here. Some open what the
 app has for them:
 
-- `/diff` opens Changes, `/memory` the folder's instruction file in Files, `/key`
-  the settings, and `/mcp` a dialog with each server's state, tools and sign-in.
+- `/diff` opens Changes (instead of `/diff review`, use `/review`), `/memory` the
+  folder's instruction file in Files, `/key` the settings, and `/mcp` a dialog with
+  each server's state, tools and sign-in.
 - `/status` and `/context` show the Activity panel.
 - `/resume` goes to the session list's search.
 - `/review` brings its findings as a card ([below](#code-review)).
 
-`/vim`, `/expand` and `/exit` work only in the terminal. `/feedback` and `/focus`
-aren't in the app yet.
+`/vim`, `/expand` and `/exit` work only in the terminal. The app has no `/feedback` or
+`/focus`.
 
 **`$`** lists the skills alone.
 

@@ -35,7 +35,8 @@ plan under it.
 ## While Koda works
 
 - **`Enter`** sends your text into the running turn. The model reads it at its next
-  step, which is how to correct it midway.
+  step, which is how to correct it midway. It goes as plain text: queue a message that
+  mentions a file or a skill, or has an image.
 - **`Tab`** queues it for after the turn. `Alt+Up` takes the last queued message back.
 - **`Esc`** stops the turn. What you queued comes back to the input box.
 - **Commands** don't run during a turn, except `/stop`, `/side` and `/goal`.
@@ -85,6 +86,10 @@ back, and the side conversation is deleted.
 | `Ctrl+C` | Stop the turn. With no turn running, clear the input; twice quits |
 | `Ctrl+D` | On an empty prompt: quit |
 | `?` | On an empty prompt: show the keys |
+
+While a turn runs, the keys for scrolling, for earlier prompts and for pasting an image don't
+work, and the lists of commands, files and skills don't open. The mouse wheel scrolls at any
+time.
 
 The keys that answer an approval are in [Trust modes](./approval.md#answering).
 

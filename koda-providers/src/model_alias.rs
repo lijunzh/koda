@@ -845,22 +845,20 @@ mod tests {
     }
 
     /// The manual's table of aliases has every one, with the model it stands
-    /// for when Koda can't ask.
+    /// for when Koda can't ask, but `local`, which a session refuses: it names
+    /// no model.
     #[test]
     fn the_manual_lists_every_alias() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/providers.md");
-        // A published crate has no manual beside it.
-        let Ok(page) = std::fs::read_to_string(path) else {
-            return;
-        };
+        let page = std::fs::read_to_string(path).expect("providers.md");
         let table = page.split("## Model aliases").nth(1).expect("the section");
-        for alias in ALIASES {
+        for alias in ALIASES.iter().filter(|a| a.alias != LOCAL_ALIAS) {
             let row = table
                 .lines()
                 .find(|line| line.starts_with(&format!("| `{}` |", alias.alias)));
             let row = row.unwrap_or_else(|| panic!("providers.md: no alias {}", alias.alias));
             assert!(
-                alias.alias == LOCAL_ALIAS || row.ends_with(&format!("| `{}` |", alias.model_id)),
+                row.ends_with(&format!("| `{}` |", alias.model_id)),
                 "{row} is for {}",
                 alias.model_id
             );

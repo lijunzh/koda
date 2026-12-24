@@ -98,10 +98,7 @@ mod tests {
     #[test]
     fn the_manual_lists_every_command() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/commands.md");
-        // A published crate has no manual beside it.
-        let Ok(page) = std::fs::read_to_string(path) else {
-            return;
-        };
+        let page = std::fs::read_to_string(path).expect("commands.md");
         let on_page: std::collections::BTreeSet<&str> = page
             .split('`')
             .filter_map(|code| code.strip_prefix('/')?.split(' ').next())
