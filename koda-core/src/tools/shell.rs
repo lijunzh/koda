@@ -334,7 +334,7 @@ pub async fn run_shell_command(
             let left_running = adopt_left_running(&mut group, bg, command, caller_spawner).await;
             let exit_code = status.code().unwrap_or(-1);
 
-            annotate_sandbox_denials(outside_sandbox, exit_code, command, &mut captured, sink);
+            annotate_sandbox_denials(outside_sandbox, exit_code, &mut captured, sink);
             Ok(foreground_output(
                 exit_code,
                 &captured,
@@ -351,16 +351,9 @@ pub async fn run_shell_command(
 fn annotate_sandbox_denials(
     outside_sandbox: bool,
     exit_code: i32,
-    command: &str,
     captured: &mut Captured,
     sink: Option<(&dyn EngineSink, &str)>,
 ) {
-    // Phase 1 of #934: surface kernel-sandbox denials to the model.
-    // The kernel makes the syscall fail with EACCES/EPERM and the
-    // child shell prints a libc error to stderr; parse those lines
-    // into structured violations and append a CC-style block.
-    // Always-on (informational only — doesn't change exit codes or
-    // change which lines we already collected).
     // A command run outside the sandbox can't hit a sandbox denial;
     // an "Operation not permitted" there is the OS's own. Nor can one
     // run where no sandbox backend exists (every command asks, and
@@ -371,7 +364,7 @@ fn annotate_sandbox_denials(
         // client answers approvals itself (headless) can't. With no
         // sink to ask (tests), keep the usual hint.
         let approvable = sink.is_none_or(|(sink, _)| sink.can_ask());
-        annotate_violations(exit_code, command, &mut captured.stderr_lines, approvable);
+        hint_at_refusal(exit_code, &mut captured.stderr_lines, approvable);
     }
 }
 
@@ -1750,60 +1743,40 @@ fn format_full_output(
     out
 }
 
-/// Phase 1 of #934: parse stderr for kernel-sandbox denials and append a
-/// `<sandbox_violations>` block (CC pattern) so the model can react.
+/// After a command the sandbox refused something
+/// ([`koda_sandbox::monitor::refused_lines`]), add to `stderr_lines` what the
+/// model can do about it.
 ///
-/// We only annotate when the command exited non-zero — a successful
-/// command with `Permission denied` in its stderr is almost always a
-/// false positive (e.g. `find / 2>/dev/null` swallows pre-sandbox
-/// errors that aren't sandbox denials at all).
-///
-/// The block is appended *to* `stderr_lines` (not stdout) so existing
-/// formatters carry it through unchanged. Violations are also recorded
-/// in the process-wide [`koda_sandbox::global_store`] for `/sandbox
-/// status` to surface later.
+/// Only when the command failed: words like these in the stderr of one that
+/// succeeded are mostly a folder it couldn't read and went past, as `find /`
+/// does.
 ///
 /// `approvable` says whether someone can approve a run outside the sandbox:
-/// the hint after the block offers that way out only then, so a sub-agent or
-/// a headless run isn't sent toward a call it will be refused.
-pub(crate) fn annotate_violations(
-    exit_code: i32,
-    command: &str,
-    stderr_lines: &mut Vec<String>,
-    approvable: bool,
-) {
-    if exit_code == 0 {
+/// the hint offers that way out only then, so a sub-agent or a headless run
+/// isn't sent toward a call it will be refused.
+pub(crate) fn hint_at_refusal(exit_code: i32, stderr_lines: &mut Vec<String>, approvable: bool) {
+    let stderr = stderr_lines.join("\n");
+    let refused = koda_sandbox::monitor::refused_lines(&stderr);
+    if exit_code == 0 || refused.is_empty() {
         return;
     }
-    let joined = stderr_lines.join("\n");
-    let violations = koda_sandbox::monitor::parse_stderr(&joined, Some(command));
-    if violations.is_empty() {
-        return;
-    }
-    let store = koda_sandbox::global_store();
-    for v in &violations {
-        store.record(v.clone());
-    }
-    if let Some(block) = koda_sandbox::render_block(&violations) {
-        // Push each line of the block as its own entry so the line-count
-        // accounting in format_summary stays accurate.
-        for line in block.lines() {
-            stderr_lines.push(line.to_string());
+    // `/dev/tty`, not `/dev/ttys003`: the command's own terminal.
+    let names_tty = |line: &&str| {
+        line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"'))
+            .any(|word| word == "/dev/tty")
+    };
+    stderr_lines.push(
+        if refused.iter().all(names_tty) {
+            NO_TERMINAL_HINT
+        } else if approvable {
+            OUTSIDE_SANDBOX_HINT
+        } else {
+            NO_WAY_OUT_HINT
         }
-        let no_terminal = |v: &koda_sandbox::Violation| v.target.as_deref() == Some("/dev/tty");
-        stderr_lines.push(
-            if violations.iter().all(no_terminal) {
-                NO_TERMINAL_HINT
-            } else if approvable {
-                OUTSIDE_SANDBOX_HINT
-            } else {
-                NO_WAY_OUT_HINT
-            }
-            .to_string(),
-        );
-        if approvable && wrote_to_git(&joined) {
-            stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
-        }
+        .to_string(),
+    );
+    if approvable && wrote_to_git(&stderr) {
+        stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
     }
 }
 
@@ -3316,56 +3289,29 @@ mod tests {
         assert!(lines.iter().any(|(_, is_stderr)| *is_stderr));
     }
 
-    // ── Phase 1 of #934: violation annotation ────────────────────────────
+    // ── What the model is told of a refusal ──────────────────────────────
 
+    /// A refusal is followed by the way out of the sandbox where someone can
+    /// approve it, and by what to do instead where nobody can. A command that
+    /// succeeded, or failed for another reason, gets no hint.
     #[test]
-    fn annotate_violations_skips_when_exit_code_zero() {
-        // Successful command with denial-looking stderr → no annotation.
-        // Otherwise `find / 2>/dev/null` would be falsely annotated every
-        // time it hits an unreadable subdir.
-        let mut stderr = vec!["touch: /etc/x: Permission denied".into()];
-        annotate_violations(0, "find /", &mut stderr, true);
-        assert_eq!(stderr.len(), 1, "no extra lines should be appended");
-        assert!(!stderr.iter().any(|l| l.contains("<sandbox_violations>")));
-    }
-
-    #[test]
-    fn annotate_violations_appends_block_on_real_denial() {
-        let mut stderr = vec!["touch: /etc/passwd: Operation not permitted".into()];
-        annotate_violations(1, "touch /etc/passwd", &mut stderr, true);
-        assert!(
-            stderr.iter().any(|l| l == "<sandbox_violations>"),
-            "open tag must be appended: {stderr:?}"
-        );
-        assert!(
-            stderr
-                .iter()
-                .any(|l| l.contains("deny file-write* /etc/passwd")),
-            "violation line must be appended: {stderr:?}"
-        );
-        assert!(
-            stderr.iter().any(|l| l == "</sandbox_violations>"),
-            "close tag must be appended: {stderr:?}"
-        );
-    }
-
-    #[test]
-    fn a_sandbox_denial_points_to_outside_sandbox() {
-        let mut stderr =
-            vec!["ssh: connect to host 192.168.10.50 port 2222: Operation not permitted".into()];
-        annotate_violations(128, "git push", &mut stderr.clone(), true);
-        let mut nobody = stderr.clone();
-        annotate_violations(128, "git push", &mut nobody, false);
-        assert_eq!(nobody.last().map(String::as_str), Some(NO_WAY_OUT_HINT));
-        annotate_violations(128, "git push", &mut stderr, true);
-        assert!(
-            stderr.iter().any(|l| l.contains("deny network-outbound")),
-            "{stderr:?}"
-        );
-        assert_eq!(
-            stderr.last().map(String::as_str),
-            Some(OUTSIDE_SANDBOX_HINT)
-        );
+    fn a_refusal_is_followed_by_what_the_model_can_do() {
+        let ssh = "ssh: connect to host 192.168.10.50 port 2222: Operation not permitted";
+        let node = "Error: EPERM: operation not permitted, open '/etc/x'";
+        let find = "find: /root: Permission denied";
+        let cases = [
+            (128, ssh, true, Some(OUTSIDE_SANDBOX_HINT)),
+            (128, ssh, false, Some(NO_WAY_OUT_HINT)),
+            (1, node, true, Some(OUTSIDE_SANDBOX_HINT)),
+            (0, find, true, None),
+            (101, "error[E0308]: mismatched types", true, None),
+        ];
+        for (exit_code, line, approvable, hint) in cases {
+            let mut stderr = vec![line.to_string()];
+            hint_at_refusal(exit_code, &mut stderr, approvable);
+            let added: Vec<&str> = stderr[1..].iter().map(String::as_str).collect();
+            assert_eq!(added, Vec::from_iter(hint), "{exit_code}: {line}");
+        }
     }
 
     /// Leaving the sandbox gives a command no terminal, so a refusal of
@@ -3378,18 +3324,9 @@ mod tests {
             (vec![refused.clone()], NO_TERMINAL_HINT),
             (vec![refused, other], OUTSIDE_SANDBOX_HINT),
         ] {
-            annotate_violations(1, "read x < /dev/tty", &mut stderr, true);
+            hint_at_refusal(1, &mut stderr, true);
             assert_eq!(stderr.last().map(String::as_str), Some(hint), "{stderr:?}");
         }
-    }
-
-    #[test]
-    fn annotate_violations_noop_when_no_denial_markers() {
-        // Failed command (exit_code != 0) but stderr doesn't look like
-        // a sandbox denial → no annotation. E.g. `cargo build` failure.
-        let mut stderr = vec!["error[E0277]: trait bound not satisfied".into()];
-        annotate_violations(101, "cargo build", &mut stderr, true);
-        assert_eq!(stderr.len(), 1, "no annotation expected: {stderr:?}");
     }
 
     /// An approved `outside_sandbox` call runs without the sandbox's proxy,
@@ -3849,13 +3786,6 @@ mod tests {
         );
     }
 
-    /// Phase 1 acceptance criterion of #934: a real sandboxed bash command
-    /// that touches ~/.ssh returns annotated stderr.
-    ///
-    /// Goes through the full `run_shell_command` pipeline — sandbox build,
-    /// process spawn, stream capture, kernel denial, stderr parse,
-    /// `<sandbox_violations>` annotation. This is the proof-of-life test
-    /// for the whole Phase 1 stack.
     /// A sandbox denial points to `outside_sandbox` only where someone can
     /// approve it: not for a headless run, whose client answers approvals
     /// itself. A sub-agent asks in the main session, as Codex's child
@@ -3906,6 +3836,11 @@ mod tests {
         };
         let tui = run(&Someone, None).await;
         assert!(tui.contains(OUTSIDE_SANDBOX_HINT), "{tui}");
+        let canary = format!("{ssh}/koda_hint_canary");
+        assert!(
+            !std::path::Path::new(&canary).exists(),
+            "the sandbox let it write"
+        );
         let headless = run(&Nobody, None).await;
         assert!(headless.contains(NO_WAY_OUT_HINT), "{headless}");
         assert!(!headless.contains("outside_sandbox=true"), "{headless}");
@@ -3915,56 +3850,6 @@ mod tests {
         assert!(
             headless_sub_agent.contains(NO_WAY_OUT_HINT),
             "{headless_sub_agent}"
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn run_shell_command_annotates_ssh_write_denial() {
-        use serde_json::json;
-
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/test".into());
-        let ssh_dir = format!("{home}/.ssh");
-        if !std::path::Path::new(&ssh_dir).exists() {
-            koda_sandbox::skip_test(format_args!("{ssh_dir} does not exist"));
-            return;
-        }
-        let project = tempfile::tempdir().unwrap();
-        let canary = format!("{ssh_dir}/koda_phase1_annotation_canary");
-
-        let result = run_shell_command(
-            project.path(),
-            &json!({"command": format!("touch {canary}")}),
-            500,
-            &bg(),
-            None,
-            &crate::trust::TrustMode::Auto,
-            &koda_sandbox::SandboxPolicy::strict_default(),
-            None,
-            None,
-            None,
-            false,
-        )
-        .await
-        .expect("run_shell_command should succeed even when child fails");
-
-        let full = result.full_output.expect("full output expected");
-        assert!(
-            full.contains("<sandbox_violations>"),
-            "missing open tag in full output:\n{full}"
-        );
-        assert!(
-            full.contains("deny file-write*"),
-            "missing violation kind in full output:\n{full}"
-        );
-        assert!(
-            full.contains("</sandbox_violations>"),
-            "missing close tag in full output:\n{full}"
-        );
-        // Acceptance: file was not created (sandbox actually enforced).
-        assert!(
-            !std::path::Path::new(&canary).exists(),
-            "canary file should NOT have been created: {canary}"
         );
     }
 

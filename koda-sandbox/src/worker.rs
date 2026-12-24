@@ -1,80 +1,22 @@
-//! FS worker dispatch loop (Phase 2c of #934).
+//! The file worker: `Write` and `Edit` run in it, inside the kernel sandbox.
 //!
-//! The worker is a tiny event loop:
-//!
-//! ```text
-//! loop {
-//!     read_message(transport) -> Request
-//!     handle(ctx, request)   -> Response
-//!     write_message(transport, response)
-//! }
-//! ```
-//!
-//! All FS request kinds are done by [`LocalFileSystem`]. A worker started with
-//! a writable root ([`run_with_policy`]) checks each write against the
-//! [`crate::policy::SandboxPolicy`] itself; one started without leaves that to
-//! the kernel sandbox it runs in.
-//!
-//! The transport is either:
-//! - **stdin/stdout** ([`run_stdio`]): the worker Koda's `Write` and `Edit`
-//!   write through, started inside the kernel sandbox
-//!   ([`crate::worker_client::WorkerClient::spawn_sandboxed`]), where the
-//!   kernel is what refuses a path outside the writable roots; also the
-//!   `worker_binary` integration tests.
-//! - **Unix domain socket** (the pool): the host spawns the binary with
-//!   `--socket <path>`, the worker binds and signals "ready\n" on stdout, the
-//!   host connects. See [`run_unix_socket`].
+//! It reads a [`Request`] from its stdin, does it with [`LocalFileSystem`] and
+//! answers with a [`Response`] on its stdout, until Koda closes the pipe.
+//! [`crate::worker_client::WorkerClient`] starts it and holds the other end.
+//! The kernel is what refuses a path outside the writable roots.
 
 use crate::fs::{FileSystem, FsError, LocalFileSystem};
 use crate::ipc::{ErrorCode, Request, Response, read_message, write_message};
-use crate::path_defense::{is_dangerous_system_path, is_path_inside, paths_for_write_check};
-use crate::policy::SandboxPolicy;
+use crate::path_defense::is_dangerous_system_path;
 use crate::policy_check::is_fully_denied;
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::{debug, warn};
 
-// ── Context ──────────────────────────────────────────────────────────────
-
-/// Per-connection state threaded through every handler.
-///
-/// Phase 2f adds `writable_root` and `policy` so the handlers can
-/// enforce write policy on each path before touching the filesystem.
-struct Context {
-    fs: LocalFileSystem,
-    /// Canonical path the slot is allowed to write to.
-    /// `None` means no write-root enforcement (legacy / test callers).
-    writable_root: Option<PathBuf>,
-    policy: SandboxPolicy,
-}
-
-impl Default for Context {
-    fn default() -> Self {
-        Self {
-            fs: LocalFileSystem::new(),
-            writable_root: None,
-            policy: SandboxPolicy::default(),
-        }
-    }
-}
-
-impl Context {
-    fn with_policy(writable_root: PathBuf, policy: SandboxPolicy) -> Self {
-        Self {
-            fs: LocalFileSystem::new(),
-            writable_root: Some(writable_root),
-            policy,
-        }
-    }
-}
-
 // ── Dispatch loop ─────────────────────────────────────────────────────────
 
-/// Run the worker dispatch loop against an arbitrary duplex transport.
-///
-/// Creates a default context (bare `LocalFileSystem`, no policy
-/// enforcement yet). All existing tests call this entry point.
+/// Serve requests from `reader` until it ends or asks for a shutdown.
 ///
 /// Returns `Ok(())` on clean shutdown (peer EOF or `Request::Shutdown`).
 /// Returns `Err(...)` only for genuine transport errors.
@@ -83,35 +25,7 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
-    let ctx = Context::default();
-    run_with_ctx(&ctx, reader, writer).await
-}
-
-/// Run the worker with a sandbox policy and writable root.
-///
-/// This is the entry point used by the production worker binary when
-/// spawned by [`crate::worker_client::WorkerClient`]. The policy is
-/// applied to every `Write` and `Edit` request.
-pub async fn run_with_policy<R, W>(
-    writable_root: PathBuf,
-    policy: SandboxPolicy,
-    reader: &mut R,
-    writer: &mut W,
-) -> Result<()>
-where
-    R: AsyncRead + Unpin + Send,
-    W: AsyncWrite + Unpin + Send,
-{
-    let ctx = Context::with_policy(writable_root, policy);
-    run_with_ctx(&ctx, reader, writer).await
-}
-
-/// Inner loop — separated so Phase 2f can inject a policy-bearing context.
-async fn run_with_ctx<R, W>(ctx: &Context, reader: &mut R, writer: &mut W) -> Result<()>
-where
-    R: AsyncRead + Unpin + Send,
-    W: AsyncWrite + Unpin + Send,
-{
+    let fs = LocalFileSystem::new();
     loop {
         let req = match read_message::<R, Request>(reader).await {
             Ok(Some(r)) => r,
@@ -134,7 +48,7 @@ where
         };
 
         let is_shutdown = matches!(req, Request::Shutdown);
-        let resp = handle(ctx, req).await;
+        let resp = handle(&fs, req).await;
         write_message(writer, &resp).await?;
 
         if is_shutdown {
@@ -146,158 +60,33 @@ where
 
 // ── Request handlers ──────────────────────────────────────────────────────
 
-/// Canonicalize `path` for a policy containment check.
-///
-/// `std::fs::canonicalize` fails with `ENOENT` for paths that don't
-/// exist yet (e.g. the target of a Write request). We resolve the
-/// deepest existing prefix instead, then rejoin the non-existing tail.
-/// This correctly resolves platform symlinks like macOS `/var` →
-/// `/private/var` even when the leaf file hasn't been created yet.
-fn canonicalize_for_check(path: &Path) -> PathBuf {
-    // Fast path: the path already exists and canonicalize succeeds.
-    if let Ok(c) = std::fs::canonicalize(path) {
-        return c;
-    }
-    // Slow path: walk up to the first existing ancestor, canonicalize it,
-    // then rejoin the non-existing tail segments.
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut dir = path.to_path_buf();
-    loop {
-        match std::fs::canonicalize(&dir) {
-            Ok(c) => {
-                return tail.iter().rev().fold(c, |acc, seg| acc.join(seg));
-            }
-            Err(_) => {
-                if let Some(name) = dir.file_name() {
-                    tail.push(name.to_os_string());
-                }
-                match dir.parent() {
-                    Some(p) => dir = p.to_path_buf(),
-                    None => return path.to_path_buf(), // gave up
-                }
-            }
-        }
-    }
-}
-
-/// Validate `path` against the slot's write policy.
-///
-/// Runs three layers in order:
-/// 1. **Fully-denied** — koda's own credential DB (`~/.config/koda/db`).
-/// 2. **Dangerous system path** — `/`, `/usr`, `/etc`, etc.
-/// 3. **Writable-root containment** — the path (and every hop in its
-///    symlink chain) must resolve to inside the slot's writable root.
-///
-/// Returns `Ok(())` when all checks pass, `Err(PolicyDenied { … })` otherwise.
-fn check_write_path(ctx: &Context, path: &Path) -> Result<(), FsError> {
-    // 1. Absolute fully-denied paths — e.g. koda's own API-key database.
-    if is_fully_denied(path) {
-        return Err(FsError::PolicyDenied {
-            message: format!(
-                "write denied: '{}' is a fully-protected path",
-                path.display()
-            ),
-        });
-    }
-
-    // 2. Catastrophic system-path guard — regardless of allow rules.
-    if is_dangerous_system_path(path) {
-        return Err(FsError::PolicyDenied {
-            message: format!(
-                "write denied: '{}' is a critical system path",
-                path.display()
-            ),
-        });
-    }
-
-    // 3. Writable-root containment — only enforced when a root is configured.
-    let Some(ref root) = ctx.writable_root else {
-        return Ok(()); // legacy/test mode: no root enforcement
+/// Refuse a write to Koda's own key database or a system folder (`/etc`,
+/// `/usr`), whatever the sandbox allows.
+fn check_write_path(path: &Path) -> Result<(), FsError> {
+    let what = if is_fully_denied(path) {
+        "a fully-protected path"
+    } else if is_dangerous_system_path(path) {
+        "a critical system path"
+    } else {
+        return Ok(());
     };
-
-    // Expand the full symlink chain so a symlink pointing outside the root
-    // is caught even when the link itself lives inside it. The chain depth
-    // is policy-derived (Plan/Safe/Auto get different ceilings via
-    // `policy_for_agent`), with a hardcoded floor of MIN_SAFE_SYMLINK_DEPTH
-    // inside the helper so a low policy value can't weaken this check.
-    let chain = paths_for_write_check(path, ctx.policy.fs.mandatory_deny_search_depth);
-
-    for candidate in &chain {
-        // Absolute-deny overrides a broad allow-write rule.
-        if is_fully_denied(candidate) || is_dangerous_system_path(candidate) {
-            return Err(FsError::PolicyDenied {
-                message: format!(
-                    "write denied: symlink chain reaches protected path '{}'",
-                    candidate.display()
-                ),
-            });
-        }
-
-        // Canonical containment check.
-        // For new files, `canonicalize(candidate)` returns ENOENT. Instead
-        // canonicalize the parent (which exists) and rejoin the filename.
-        // This handles the macOS `/var` → `/private/var` symlink, etc.
-        let canonical_candidate = canonicalize_for_check(candidate);
-        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-
-        if !is_path_inside(&canonical_candidate, &canonical_root) {
-            let explicitly_allowed = ctx
-                .policy
-                .fs
-                .allow_write
-                .iter()
-                .any(|pat| is_path_inside(&canonical_candidate, pat.as_path()));
-
-            let explicitly_denied = ctx
-                .policy
-                .fs
-                .deny_write_within_allow
-                .iter()
-                .any(|pat| is_path_inside(&canonical_candidate, pat.as_path()));
-
-            if !explicitly_allowed || explicitly_denied {
-                return Err(FsError::PolicyDenied {
-                    message: format!(
-                        "write denied: '{}' is outside writable root '{}'",
-                        path.display(),
-                        root.display()
-                    ),
-                });
-            }
-        } else {
-            // Inside the root — check deny_write_within_allow carve-outs.
-            let carved_out = ctx
-                .policy
-                .fs
-                .deny_write_within_allow
-                .iter()
-                .any(|pat| is_path_inside(&canonical_candidate, pat.as_path()));
-            if carved_out {
-                return Err(FsError::PolicyDenied {
-                    message: format!(
-                        "write denied: '{}' is in a write-protected sub-path",
-                        path.display()
-                    ),
-                });
-            }
-        }
-    }
-
-    Ok(())
+    Err(FsError::PolicyDenied {
+        message: format!("write denied: '{}' is {what}", path.display()),
+    })
 }
 
-async fn handle(ctx: &Context, req: Request) -> Response {
+async fn handle(fs: &LocalFileSystem, req: Request) -> Response {
     match req {
         Request::Ping | Request::Shutdown => Response::Pong,
-        Request::Read { path, max_bytes } => match ctx.fs.read(&path, max_bytes).await {
+        Request::Read { path, max_bytes } => match fs.read(&path, max_bytes).await {
             Ok(content) => Response::Read { content },
             Err(e) => fs_err_to_resp(e),
         },
         Request::Write { path, content } => {
-            if let Err(e) = check_write_path(ctx, &path) {
+            if let Err(e) = check_write_path(&path) {
                 return fs_err_to_resp(e);
             }
-            match ctx.fs.write(&path, &content).await {
+            match fs.write(&path, &content).await {
                 Ok(bytes_written) => Response::Write { bytes_written },
                 Err(e) => fs_err_to_resp(e),
             }
@@ -307,17 +96,17 @@ async fn handle(ctx: &Context, req: Request) -> Response {
             old_string,
             new_string,
         } => {
-            if let Err(e) = check_write_path(ctx, &path) {
+            if let Err(e) = check_write_path(&path) {
                 return fs_err_to_resp(e);
             }
             // Workers always do single-occurrence edits — the
             // `all` flag is a tool-layer choice, not an IPC primitive.
-            match ctx.fs.edit(&path, &old_string, &new_string, false).await {
+            match fs.edit(&path, &old_string, &new_string, false).await {
                 Ok(replacements) => Response::Edit { replacements },
                 Err(e) => fs_err_to_resp(e),
             }
         }
-        Request::Glob { pattern, root } => match ctx.fs.glob(&pattern, &root).await {
+        Request::Glob { pattern, root } => match fs.glob(&pattern, &root).await {
             Ok(paths) => Response::Glob { paths },
             Err(e) => fs_err_to_resp(e),
         },
@@ -325,11 +114,11 @@ async fn handle(ctx: &Context, req: Request) -> Response {
             pattern,
             root,
             include,
-        } => match ctx.fs.grep(&pattern, &root, include.as_deref()).await {
+        } => match fs.grep(&pattern, &root, include.as_deref()).await {
             Ok(matches) => Response::Grep { matches },
             Err(e) => fs_err_to_resp(e),
         },
-        Request::Stat { path } => match ctx.fs.stat(&path).await {
+        Request::Stat { path } => match fs.stat(&path).await {
             Ok(m) => Response::Stat {
                 size: m.size,
                 is_dir: m.is_dir,
@@ -337,13 +126,6 @@ async fn handle(ctx: &Context, req: Request) -> Response {
             },
             Err(e) => fs_err_to_resp(e),
         },
-        Request::GetEnv { names } => {
-            // No fs/policy check — the caller already controls what env vars
-            // we see, so this is a mirror, not a leak. Used by Phase 3a tests
-            // to verify proxy env-var injection across the process boundary.
-            let values = names.into_iter().map(|n| std::env::var(&n).ok()).collect();
-            Response::GetEnv { values }
-        }
     }
 }
 
@@ -376,10 +158,7 @@ fn fs_err_to_resp(e: FsError) -> Response {
 
 /// Run the dispatch loop against process stdin/stdout.
 ///
-/// Used by the binary when invoked without `--socket`, and by the worker
-/// the file tools write through inside the kernel sandbox
-/// ([`crate::worker_client::WorkerClient::spawn_sandboxed`]), which talks
-/// over its pipes as Codex's filesystem helper does.
+/// As Codex's filesystem helper, the worker talks over its pipes.
 pub async fn run_stdio() -> Result<()> {
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -410,59 +189,6 @@ pub(crate) fn main_stdio() -> ! {
             std::process::exit(1)
         }
     }
-}
-
-/// Bind a Unix domain socket at `path`, signal readiness to the host
-/// by writing "ready\n" to stdout, accept exactly one connection, and
-/// run the dispatch loop over it.
-///
-/// No policy enforcement — use [`run_unix_socket_with_policy`] for
-/// production slots. This entry point exists for tests and legacy callers.
-#[cfg(unix)]
-pub async fn run_unix_socket(path: &Path) -> Result<()> {
-    unix_socket_serve(path, Context::default()).await
-}
-
-/// Bind a Unix domain socket at `path` and serve one connection with
-/// write-policy enforcement.
-///
-/// This is the production entry point: the `koda-fs-worker` binary
-/// calls this when `--root <path>` is supplied. Every `Write` and `Edit`
-/// request is validated against `writable_root` and `policy` via
-/// `check_write_path` before touching the filesystem.
-///
-/// The policy JSON is passed to the binary via the
-/// `KODA_FS_WORKER_POLICY` environment variable; the writable root
-/// is passed via `--root <path>`. [`crate::worker_client::WorkerClient`]
-/// handles both when spawning with [`crate::worker_client::WorkerClient::spawn_with_policy`].
-#[cfg(unix)]
-pub async fn run_unix_socket_with_policy(
-    path: &Path,
-    writable_root: PathBuf,
-    policy: SandboxPolicy,
-) -> Result<()> {
-    unix_socket_serve(path, Context::with_policy(writable_root, policy)).await
-}
-
-/// Shared Unix-socket bind/accept/serve logic.
-///
-/// Binds `path`, prints `"ready\n"` to stdout, accepts one connection,
-/// runs the dispatch loop with `ctx`. Kept private — callers pick the
-/// right context via the public wrappers above.
-#[cfg(unix)]
-async fn unix_socket_serve(path: &Path, ctx: Context) -> Result<()> {
-    use std::io::Write as _;
-    use tokio::net::UnixListener;
-
-    let listener = UnixListener::bind(path)?;
-
-    // Signal host — must flush before the host tries to connect.
-    println!("ready");
-    std::io::stdout().flush()?;
-
-    let (stream, _addr) = listener.accept().await?;
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    run_with_ctx(&ctx, &mut reader, &mut writer).await
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
@@ -639,126 +365,22 @@ mod tests {
         ));
     }
 
-    // ── Phase 2f: policy-gate tests ──────────────────────────────
-
-    fn spawn_worker_with_root(
-        root: PathBuf,
-    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<Result<()>>) {
-        let (host, worker) = duplex(65536);
-        let (mut wr, mut ww) = tokio::io::split(worker);
-        let policy = crate::policy::SandboxPolicy::default();
-        let join =
-            tokio::spawn(async move { run_with_policy(root, policy, &mut wr, &mut ww).await });
-        (host, join)
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn write_inside_root_is_allowed() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("allowed.txt");
-        let (mut host, _join) = spawn_worker_with_root(dir.path().to_path_buf());
-        write_message(
-            &mut host,
-            &Request::Write {
-                path: path.clone(),
-                content: b"ok".to_vec(),
-            },
-        )
-        .await
-        .unwrap();
+    async fn a_system_path_is_refused() {
+        let (mut host, _join) = spawn_worker();
+        let write = Request::Write {
+            path: "/etc".into(),
+            content: b"evil".to_vec(),
+        };
+        write_message(&mut host, &write).await.unwrap();
         let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert!(
-            matches!(resp, Response::Write { .. }),
-            "expected Write ok, got {resp:?}"
+        let refused = matches!(
+            resp,
+            Response::Error {
+                code: ErrorCode::PolicyDenied,
+                ..
+            }
         );
-        assert_eq!(std::fs::read(&path).unwrap(), b"ok");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn write_outside_root_is_denied() {
-        let root = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
-        let path = outside.path().join("escape.txt");
-        let (mut host, _join) = spawn_worker_with_root(root.path().to_path_buf());
-        write_message(
-            &mut host,
-            &Request::Write {
-                path,
-                content: b"evil".to_vec(),
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert!(
-            matches!(
-                resp,
-                Response::Error {
-                    code: ErrorCode::PolicyDenied,
-                    ..
-                }
-            ),
-            "expected PolicyDenied, got {resp:?}"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn dangerous_system_path_always_denied() {
-        let dir = TempDir::new().unwrap();
-        // Even though root is set, /etc directly is always blocked.
-        let (mut host, _join) = spawn_worker_with_root(dir.path().to_path_buf());
-        write_message(
-            &mut host,
-            &Request::Write {
-                path: PathBuf::from("/etc"),
-                content: b"evil".to_vec(),
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert!(
-            matches!(
-                resp,
-                Response::Error {
-                    code: ErrorCode::PolicyDenied,
-                    ..
-                }
-            ),
-            "expected PolicyDenied, got {resp:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn symlink_escape_is_denied() {
-        let root = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
-        // Create a symlink inside root that points to outside.
-        let link = root.path().join("escape_link");
-        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-
-        let through_link = link.join("secret.txt");
-        let (mut host, _join) = spawn_worker_with_root(root.path().to_path_buf());
-        write_message(
-            &mut host,
-            &Request::Write {
-                path: through_link,
-                content: b"evil".to_vec(),
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert!(
-            matches!(
-                resp,
-                Response::Error {
-                    code: ErrorCode::PolicyDenied,
-                    ..
-                }
-            ),
-            "symlink escape should be denied, got {resp:?}"
-        );
+        assert!(refused, "{resp:?}");
     }
 }

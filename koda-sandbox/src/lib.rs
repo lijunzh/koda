@@ -57,8 +57,6 @@ pub mod monitor;
 pub mod path_defense;
 pub mod policy;
 pub mod policy_check;
-#[cfg(unix)]
-pub mod pool;
 pub mod process_group;
 pub mod proxy;
 pub mod pty;
@@ -71,31 +69,23 @@ pub mod server_socket;
 #[cfg(target_os = "linux")]
 pub mod stage2;
 pub mod url_guard;
-pub mod violations;
 pub mod worker;
 #[cfg(unix)]
 pub mod worker_client;
 pub mod workspace;
 
-pub use path_defense::{
-    find_symlink_in_path, is_dangerous_system_path, is_path_inside, paths_for_write_check,
-    resolve_deepest_existing_ancestor,
-};
+pub use path_defense::is_dangerous_system_path;
 pub use policy::{
     DomainPattern, FsPolicy, MitmConfig, NetPolicy, PathPattern, ResourceLimits, SandboxPolicy,
     TrustPreference,
 };
 pub use policy_check::{is_fully_denied, is_koda_config};
 pub use proxy::{
-    BuiltInProxy, BuiltInSocks5Proxy, DEFAULT_NO_PROXY, ExternalProxy, Filter, HostAsker,
-    NetworkProtocol, PROXY_PORT_ENV_KEY, ProxyHandle, Socks5Server, ca_bundle_for_policy,
-    is_valid_host, proxy_env_vars, socks5_env_vars,
+    BuiltInProxy, BuiltInSocks5Proxy, DEFAULT_NO_PROXY, Filter, HostAsker, NetworkProtocol,
+    ProxyHandle, Socks5Server, ca_bundle_for_policy, is_valid_host, proxy_env_vars,
+    socks5_env_vars,
 };
 pub use server_socket::protect_socket;
-pub use violations::{
-    DEFAULT_RING_CAPACITY, SandboxViolationStore, Violation, ViolationKind, global_store,
-    render_block,
-};
 pub use workspace::{CwdProvider, GitWorktreeProvider, WorkspaceProvider};
 
 use anyhow::Result;
@@ -207,9 +197,8 @@ pub struct DependencyReport {
 /// will add `acquire(&self, policy) -> SandboxSlot` for the long-lived
 /// per-agent slot model.
 ///
-/// Violation tracking lives outside the trait: see [`violations::global_store`]
-/// for the process-wide ring buffer and [`monitor::parse_stderr`] for
-/// the heuristic stderr parser used by the bash tool.
+/// Telling from a command's output that the sandbox refused it something is
+/// outside the trait: see [`monitor`].
 pub trait SandboxRuntime: Send + Sync {
     /// Compile a high-level command + policy into a concrete spawnable
     /// `Command`. Pure-ish (consults `$HOME`, canonicalizes paths) but

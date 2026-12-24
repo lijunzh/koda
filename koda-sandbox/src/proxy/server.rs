@@ -32,8 +32,6 @@
 //! - **Idle and total timeouts** — [`super::relay`].
 
 use super::Filter;
-#[cfg(test)]
-use super::pick_ephemeral_port;
 use super::relay;
 use anyhow::{Context, Result, bail};
 use std::time::Duration;
@@ -73,12 +71,8 @@ impl Server {
     /// Returns immediately with a configured server. Call [`Self::serve`]
     /// to start accepting connections.
     pub async fn bind(port: Option<u16>, filter: Filter) -> Result<Self> {
-        // Phase 3c drive-by: bind directly with port `0` for the
-        // ephemeral case instead of going through `pick_ephemeral_port`
-        // (which has a TOCTOU race — another process can grab the port
-        // between drop and re-bind, and it intermittently does in CI /
-        // parallel test runs). Letting the kernel pick + keep the port
-        // in one syscall closes the race entirely.
+        // Port `0`: the kernel picks one and keeps it, in one call. Picking a
+        // free one first leaves a moment for another process to take it.
         let bind_port = port.unwrap_or(0);
         let listener = TcpListener::bind(("127.0.0.1", bind_port))
             .await
@@ -499,11 +493,11 @@ mod tests {
         let proxy_port = server.port();
         tokio::spawn(server.serve());
 
-        // Pick a port nobody's listening on (use pick_ephemeral_port +
-        // immediately drop, then race the connect — same TOCTOU caveat
-        // as elsewhere; in practice the kernel won't reassign in the
-        // single-digit microseconds between drop and our connect).
-        let dead = pick_ephemeral_port().unwrap();
+        // A port nobody listens on: bound for the whole test, never listened
+        // at, so no other process can take it.
+        let taken = tokio::net::TcpSocket::new_v4().unwrap();
+        taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let dead = taken.local_addr().unwrap().port();
         let (status, _) = do_connect(proxy_port, &format!("127.0.0.1:{dead}")).await;
         assert!(status.starts_with("HTTP/1.1 502"), "got: {status:?}");
     }

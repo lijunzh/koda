@@ -53,8 +53,7 @@ pub fn build_command(
 /// Same as [`build_command`] but uses [`build_proxied_profile_string`]
 /// instead of the open-network baseline: every TCP outbound is denied
 /// except connections to `127.0.0.1:proxy_port` (the egress proxy).
-/// Pair with [`crate::worker_client::WorkerClient::spawn_with_policy_and_proxy`] for
-/// matching env-var injection.
+/// Pair with [`crate::proxy::proxy_env_vars`], which point the command at it.
 ///
 /// `allow_local_binding` corresponds to `policy.net.allow_local_binding`
 /// (when that field exists — today it's a hardcoded `false` until the

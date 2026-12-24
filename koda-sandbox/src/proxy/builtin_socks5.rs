@@ -8,7 +8,6 @@
 
 use super::{Filter, ProxyHandle, Socks5Server};
 use anyhow::{Context, Result};
-use std::time::Duration;
 use tracing::debug;
 
 /// Spec for the in-process built-in SOCKS5 proxy.
@@ -25,21 +24,12 @@ pub struct BuiltInSocks5Proxy {
 
     /// Bind port. `None` → ephemeral.
     pub port: Option<u16>,
-
-    /// Maximum wait for the proxy to start accepting. Largely
-    /// informational (see [`super::builtin::BuiltInProxy::startup_timeout`]).
-    pub startup_timeout: Duration,
 }
 
 impl BuiltInSocks5Proxy {
-    /// Construct with sensible defaults: deny-all filter, ephemeral
-    /// port, 5 s startup timeout.
+    /// A proxy for `filter` on an ephemeral port.
     pub fn new(filter: Filter) -> Self {
-        Self {
-            filter,
-            port: None,
-            startup_timeout: Duration::from_secs(5),
-        }
+        Self { filter, port: None }
     }
 
     /// Bind the listener and spawn the accept loop.
@@ -75,16 +65,9 @@ impl BuiltInSocks5Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
-
-    #[test]
-    fn new_sets_defaults() {
-        let p = BuiltInSocks5Proxy::new(Filter::default());
-        assert!(p.port.is_none());
-        assert_eq!(p.startup_timeout, Duration::from_secs(5));
-        assert!(p.filter.is_empty());
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spawn_returns_handle_with_assigned_port() {

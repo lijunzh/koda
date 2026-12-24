@@ -4,7 +4,6 @@
 //! Schema mirrors the design in <https://github.com/lijunzh/koda/issues/934>
 //! §4.2. Every field is enforced; the crate's README lists where.
 
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Path pattern for FS policy rules.
@@ -12,8 +11,7 @@ use std::path::{Path, PathBuf};
 /// Phase 0–1: plain absolute path, exact-prefix matching.
 /// Phase 2+: may grow glob/regex variants behind an enum once the
 /// requirement is real (YAGNI).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PathPattern(pub PathBuf);
 
 impl PathPattern {
@@ -39,8 +37,7 @@ impl<P: Into<PathBuf>> From<P> for PathPattern {
 /// Phase 0–2: raw string, exact match.
 /// Phase 3: wildcard support (`*.npmjs.org`) — semantics TBD with the
 /// proxy implementation so the consumer can compile the pattern once.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DomainPattern(pub String);
 
 impl DomainPattern {
@@ -56,8 +53,7 @@ impl DomainPattern {
 ///
 /// Phase 0 ignores all fields — the seatbelt/bwrap builders use the
 /// hardcoded defaults from [`crate::defaults`]. Phase 1 wires them in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FsPolicy {
     /// Paths whose reads are denied at the kernel layer.
     pub deny_read: Vec<PathPattern>,
@@ -77,63 +73,17 @@ pub struct FsPolicy {
     /// prevent agents from registering `core.fsmonitor` hooks → RCE.
     pub allow_git_config: bool,
 
-    /// How deeply path-deny matching walks the path hierarchy when
-    /// checking a candidate path against [`Self::deny_read`] /
-    /// [`Self::deny_write_within_allow`].
-    ///
-    /// **Perf vs paranoia dial.** Larger = catches more evasion patterns
-    /// (deep symlink chains, `..`-laden paths) but costs more per check.
-    /// Smaller = faster but might miss creative deny-rule bypasses.
-    ///
-    /// Phase 5 of #934. **Trust-derived, not user-configurable** —
-    /// populated by `koda_core::sandbox::policy_for_agent` from the
-    /// runtime trust mode (Plan/Safe/Auto). The serde default exists
-    /// purely for the IPC channel to `koda-fs-worker`: a worker spawned
-    /// without an explicit policy must still get a safe non-zero value.
-    ///
-    /// Compose rule: `max(parent, child)` — a child may *ratchet up*
-    /// paranoia (deeper checks) but never ratchet it down. See
-    /// [`SandboxPolicy::compose`].
-    #[serde(default = "default_mandatory_deny_search_depth")]
-    pub mandatory_deny_search_depth: u8,
-
     /// The terminal Koda opened for this one command (`Bash` with `tty`):
     /// the command may read, write and control it, and `/dev/tty`, which is
     /// that terminal for it. Only this device: other terminals, the user's
     /// own among them, stay closed. Codex opens every terminal device on
     /// macOS. Set per command, never from config.
-    #[serde(skip)]
     pub terminal: Option<std::path::PathBuf>,
-}
-
-/// Default depth for [`FsPolicy::mandatory_deny_search_depth`].
-///
-/// Matches the issue #934 spec: "default 3, max 10". Used by both the
-/// `Default` impl and serde's missing-field fallback so policies
-/// constructed in Rust *and* policies deserialized from the worker IPC
-/// channel get the same safe baseline.
-fn default_mandatory_deny_search_depth() -> u8 {
-    3
-}
-
-impl Default for FsPolicy {
-    fn default() -> Self {
-        Self {
-            deny_read: Vec::new(),
-            allow_read_within_deny: Vec::new(),
-            allow_write: Vec::new(),
-            deny_write_within_allow: Vec::new(),
-            allow_git_config: false,
-            mandatory_deny_search_depth: default_mandatory_deny_search_depth(),
-            terminal: None,
-        }
-    }
 }
 
 /// Network egress policy. All fields are Phase-3 territory — the runtime
 /// ignores them in Phase 0–2.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct NetPolicy {
     /// Domain allowlist. Empty + `denied_domains` empty == allow-all
     /// (Phase 0 behavior). Empty + `denied_domains` nonempty == deny-list
@@ -160,22 +110,20 @@ pub struct NetPolicy {
 }
 
 /// Corporate MITM proxy configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MitmConfig {
     /// Path to the trusted CA bundle (Zscaler / corp PKI).
     pub ca_bundle: PathBuf,
 
     /// Per-domain Unix socket map: traffic to `domain` is forwarded to
     /// the specified socket instead of the default proxy.
-    #[serde(default)]
     pub socket_map: Vec<(String, PathBuf)>,
 }
 
 /// Per-process resource limits. Phase 0 placeholder; enforcement lands in
 /// Phase 5 per the issue's roadmap. Using `Option<u64>` so absent ==
 /// "no limit" without needing a magic sentinel value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ResourceLimits {
     /// Max CPU time (seconds). `None` = unlimited.
     pub cpu_time_secs: Option<u64>,
@@ -191,8 +139,7 @@ pub struct ResourceLimits {
 
 /// Codex-style trust preference. Orthogonal to the FS/net policy: this
 /// controls *whether the user is asked*, not *what is allowed*.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TrustPreference {
     /// Auto-approve any tool call the policy permits.
     #[default]
@@ -206,27 +153,14 @@ pub enum TrustPreference {
 /// Top-level sandbox policy. One per slot; sub-agent slots inherit and
 /// `restrict()` from the parent (Phase 5 — `EffectiveSandboxPermissions::compose`).
 ///
-/// # Deserialization is IPC-only — a policy is never read from a file
+/// # A policy is never read from a file
 ///
 /// The trust mode sets the policy, via
 /// `koda_core::sandbox::policy_for_agent`, and the settings that open more
 /// (`[sandbox]` in the user's own config file) are applied to it in code,
-/// one named permission at a time. A whole policy never comes from a
-/// config file or a project.
-///
-/// `Deserialize` is implemented **solely** because [`crate::worker::run_unix_socket_with_policy`]
-/// is a separate crash-isolated process and the policy must cross that
-/// process boundary. The host serializes → JSON → env var
-/// `KODA_FS_WORKER_POLICY` → worker deserializes back. **That is the
-/// only authorized deserialization site in the entire workspace.**
-///
-/// A regression test (`sandbox_policy_deserialize_only_used_in_fs_worker_binary`
-/// in this module's tests) scans the workspace for any other call site
-/// and fails the build if one appears. If you have a legitimate reason
-/// to add another, update the allowlist in that test and explain why
-/// the new site doesn't let a file set a policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+/// one named permission at a time. It can't come from a config file or a
+/// project: the type isn't `Deserialize`, and that is on purpose.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SandboxPolicy {
     /// Filesystem rules (read/write deny + allow).
     pub fs: FsPolicy,
@@ -267,7 +201,6 @@ impl SandboxPolicy {
     /// | `fs.allow_read_within_deny`            | union          | Holes punched by either side stay open               |
     /// | `fs.allow_write`                       | parent values  | Child can't *widen* writable area (intersection ≈ parent when child empty) |
     /// | `fs.allow_git_config`                  | logical AND    | Both must permit                                     |
-    /// | `fs.mandatory_deny_search_depth`       | **maximum**    | Deeper = more paranoid; child may ratchet up, never down |
     /// | `net.denied_domains`                   | union          | Symmetric to fs denies                               |
     /// | `net.allowed_domains`                  | parent values  | Child can't add allowed domains                      |
     /// | `net.allow_local_binding`              | logical AND    | Both must permit                                     |
@@ -310,14 +243,6 @@ impl SandboxPolicy {
                     &child.fs.deny_write_within_allow,
                 ),
                 allow_git_config: parent.fs.allow_git_config && child.fs.allow_git_config,
-                // MAX (not min): for a depth dial, larger = more paranoid.
-                // Child may ratchet UP paranoia (request deeper checks)
-                // but never ratchet it down (which would be widening).
-                // Symmetric to the union/AND rules: "strictest wins".
-                mandatory_deny_search_depth: parent
-                    .fs
-                    .mandatory_deny_search_depth
-                    .max(child.fs.mandatory_deny_search_depth),
                 // A command's own terminal, not something to inherit.
                 terminal: None,
             },
@@ -348,7 +273,7 @@ impl SandboxPolicy {
 
 /// De-duplicated union of two pattern slices, preserving parent-first
 /// order so debug output stays predictable across composes. `Vec` (not
-/// `HashSet`) because policies are tiny and serde-friendly here.
+/// `HashSet`) because policies are tiny.
 fn union<T: Clone + PartialEq>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = a.to_vec();
     for x in b {
@@ -397,79 +322,6 @@ mod tests {
         // phases may diverge.
         assert_eq!(SandboxPolicy::strict_default(), SandboxPolicy::default());
     }
-
-    #[test]
-    fn path_pattern_serde_is_transparent() {
-        let p = PathPattern::new("/etc/passwd");
-        let json = serde_json::to_string(&p).unwrap();
-        // Transparent serde — serializes as the raw path string, not
-        // a wrapped object. Keeps wire format ergonomic.
-        assert_eq!(json, "\"/etc/passwd\"");
-        let parsed: PathPattern = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed, p);
-    }
-
-    #[test]
-    fn domain_pattern_serde_is_transparent() {
-        let d = DomainPattern::new("github.com");
-        let json = serde_json::to_string(&d).unwrap();
-        assert_eq!(json, "\"github.com\"");
-    }
-
-    #[test]
-    fn trust_preference_lowercase_serde() {
-        assert_eq!(
-            serde_json::to_string(&TrustPreference::Auto).unwrap(),
-            "\"auto\""
-        );
-        assert_eq!(
-            serde_json::to_string(&TrustPreference::Require).unwrap(),
-            "\"require\""
-        );
-        assert_eq!(
-            serde_json::to_string(&TrustPreference::Forbid).unwrap(),
-            "\"forbid\""
-        );
-    }
-
-    #[test]
-    fn policy_round_trips_through_json() {
-        let p = SandboxPolicy {
-            fs: FsPolicy {
-                deny_read: vec!["/etc/shadow".into()],
-                allow_write: vec!["/tmp".into(), "/work".into()],
-                allow_git_config: true,
-                ..Default::default()
-            },
-            net: NetPolicy {
-                allowed_domains: vec![DomainPattern::new("github.com")],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let json = serde_json::to_string(&p).unwrap();
-        let parsed: SandboxPolicy = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed, p);
-    }
-
-    #[test]
-    fn policy_accepts_partial_json_via_serde_default() {
-        // Wire-format stability: callers can omit any subtree and get
-        // sensible defaults. Critical for forward-compat as new fields
-        // are added across phases.
-        let json = r#"{"fs": {"allow_write": ["/tmp"]}}"#;
-        let p: SandboxPolicy = serde_json::from_str(json).unwrap();
-        assert_eq!(p.fs.allow_write, vec![PathPattern::new("/tmp")]);
-        assert_eq!(p.trust, TrustPreference::Auto);
-        assert!(p.net.allowed_domains.is_empty());
-    }
-
-    // ── Phase 5 PR-3 of #934: SandboxPolicy::compose ──
-    //
-    // The contract is "child can only narrow the parent". These tests
-    // pin each per-field rule independently so a regression in one
-    // (e.g. switching `allow_write` from intersection to union)
-    // shows up as a single failing test naming the violated rule.
 
     #[test]
     fn compose_with_default_child_is_identity_for_parent_denies() {
@@ -694,187 +546,5 @@ mod tests {
             Some(mitm),
             "parent MITM must survive composing with a no-MITM child"
         );
-    }
-
-    // ── Phase 5 of #934: mandatory_deny_search_depth (perf-vs-paranoia dial) ──
-
-    #[test]
-    fn fs_policy_default_has_safe_baseline_depth() {
-        // Both Rust-constructed and JSON-deserialized FsPolicy must
-        // get the same non-zero depth. A zero default would silently
-        // disable deny-rule traversal — a security regression.
-        assert_eq!(
-            FsPolicy::default().mandatory_deny_search_depth,
-            3,
-            "Rust default must match the issue's documented baseline"
-        );
-        let from_empty_json: FsPolicy = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            from_empty_json.mandatory_deny_search_depth, 3,
-            "serde missing-field default must match Rust default"
-        );
-    }
-
-    #[test]
-    fn compose_takes_max_mandatory_deny_search_depth() {
-        // Child wants deeper checking (more paranoid) than parent.
-        // Composed policy must adopt the deeper depth — child can ratchet UP.
-        let parent = SandboxPolicy {
-            fs: FsPolicy {
-                mandatory_deny_search_depth: 3,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let child = SandboxPolicy {
-            fs: FsPolicy {
-                mandatory_deny_search_depth: 10,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            SandboxPolicy::compose(&parent, &child)
-                .fs
-                .mandatory_deny_search_depth,
-            10,
-            "child must be able to ratchet paranoia UP via deeper checks"
-        );
-    }
-
-    #[test]
-    fn compose_keeps_parent_depth_when_child_is_shallower() {
-        // Anti-escalation: child trying to set a SHALLOWER depth than
-        // parent must be ignored. Child can only ratchet up paranoia,
-        // never down. Same security shape as deny-list union and
-        // logical-AND on bool flags.
-        let parent = SandboxPolicy {
-            fs: FsPolicy {
-                mandatory_deny_search_depth: 10,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let child = SandboxPolicy {
-            fs: FsPolicy {
-                mandatory_deny_search_depth: 3,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            SandboxPolicy::compose(&parent, &child)
-                .fs
-                .mandatory_deny_search_depth,
-            10,
-            "child cannot widen by requesting shallower deny-rule checks"
-        );
-    }
-
-    // ── Architectural guard: a SandboxPolicy is never read from a file ──
-
-    /// The trust mode sets the policy, via
-    /// `koda_core::sandbox::policy_for_agent`, and a user's settings are
-    /// applied to it in code, by name. The single legitimate
-    /// `SandboxPolicy` deserialization site is `koda-fs-worker`'s boot
-    /// path — it's IPC across a process boundary, not config.
-    ///
-    /// This test mechanically enforces that rule by scanning the
-    /// workspace for any other deserialization call site. If you have
-    /// a legitimate reason to add one (e.g. a new IPC boundary), update
-    /// the `ALLOWED` allowlist with the file path and a comment
-    /// explaining why the new site is IPC-only and not user-facing
-    /// config. If your motivation is "users want to override", add a named
-    /// setting to the user's config file and apply it in code instead.
-    #[test]
-    fn sandbox_policy_deserialize_only_used_in_fs_worker_binary() {
-        const ALLOWED: &[&str] = &[
-            // The crash-isolated FS worker process receives policy via
-            // env var (KODA_FS_WORKER_POLICY) at boot. Sole IPC channel.
-            "src/bin/koda-fs-worker.rs",
-        ];
-        // Patterns that indicate a SandboxPolicy is being deserialized.
-        // Kept narrow on purpose — false positives are worse than misses
-        // here because they punish legitimate refactors.
-        const PATTERNS: &[&str] = &[
-            "from_str::<SandboxPolicy>",
-            "from_slice::<SandboxPolicy>",
-            "from_str::<crate::policy::SandboxPolicy>",
-            ": SandboxPolicy = serde_json",
-            ": SandboxPolicy = serde",
-        ];
-
-        // Walk this crate + sibling crates from CARGO_MANIFEST_DIR.
-        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let workspace_root = manifest_dir
-            .parent()
-            .expect("koda-sandbox lives one level under the workspace root");
-        let mut violations: Vec<String> = Vec::new();
-        scan_rust_files(workspace_root, &mut |path, contents| {
-            // Skip target/ and any path containing this exact test (we
-            // mention the patterns ourselves and would self-flag).
-            let rel = path
-                .strip_prefix(workspace_root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if rel.starts_with("target/") {
-                return;
-            }
-            if rel.ends_with("koda-sandbox/src/policy.rs") {
-                // This file defines the patterns inside the test's
-                // `PATTERNS` const — don't self-flag.
-                return;
-            }
-            for pat in PATTERNS {
-                if contents.contains(pat) {
-                    let allowed = ALLOWED.iter().any(|a| rel.ends_with(a) || rel.contains(a));
-                    if !allowed {
-                        violations.push(format!("  {rel}: matched `{pat}`"));
-                    }
-                }
-            }
-        });
-
-        assert!(
-            violations.is_empty(),
-            "\n\nUnauthorized SandboxPolicy deserialization site(s) detected:\n{}\n\n\
-             A whole policy is never read from a file: policy_for_agent sets it, and\n\
-             the user's settings are applied in code. The single allowed deserialization site is the koda-fs-worker\n\
-             binary (IPC across a process boundary). If you have a legitimate IPC\n\
-             reason to add another, update the ALLOWED allowlist in this test with\n\
-             a comment explaining why. If your motivation is \"users want to override\",\n\
-             add a named setting to the user's config file and apply it in code.\n",
-            violations.join("\n")
-        );
-    }
-
-    /// Recursive walker over .rs files. Hand-rolled to avoid pulling in
-    /// `walkdir` purely for one test. Skips hidden dirs and target/.
-    fn scan_rust_files(root: &std::path::Path, on_file: &mut dyn FnMut(&std::path::Path, &str)) {
-        let entries = match std::fs::read_dir(root) {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
-                continue;
-            }
-            let file_type = match entry.file_type() {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            if file_type.is_dir() {
-                scan_rust_files(&path, on_file);
-            } else if file_type.is_file()
-                && path.extension().and_then(|e| e.to_str()) == Some("rs")
-                && let Ok(contents) = std::fs::read_to_string(&path)
-            {
-                on_file(&path, &contents);
-            }
-        }
     }
 }

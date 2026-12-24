@@ -16,12 +16,6 @@ use std::path::Path;
 pub const DEFAULT_NO_PROXY: &str =
     "localhost,127.0.0.1,::1,169.254.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
 
-/// Env-var name passed to a user proxy command so it knows which port to bind.
-///
-/// Mirrors Codex's `PROXY_ACTIVE_ENV_KEY` pattern. Avoids template-string
-/// parsing and lets the proxy command be a plain `Vec<String>`.
-pub const PROXY_PORT_ENV_KEY: &str = "KODA_PROXY_PORT";
-
 /// Generate the env-var bouquet for a sandboxed subprocess.
 ///
 /// `port` is where the proxy is listening on `127.0.0.1`. `ca_bundle` is

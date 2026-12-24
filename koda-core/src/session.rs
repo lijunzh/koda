@@ -176,8 +176,7 @@ pub struct KodaSession {
     ///
     /// `Option` rather than bare [`ProxyHandle`] because spawn can fail
     /// (ephemeral-port exhaustion, broken loopback, runtime shutdown).
-    /// Fail-open: on spawn failure we log + continue with `None`,
-    /// matching the contract of [`koda_sandbox::ExternalProxy::spawn`].
+    /// Fail-open: on spawn failure we log + continue with `None`.
     /// A broken proxy must never break a session — the kernel sandbox
     /// remains the authoritative network boundary anyway.
     ///

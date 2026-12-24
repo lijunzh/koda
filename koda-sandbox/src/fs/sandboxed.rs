@@ -12,8 +12,8 @@
 //! ```rust,ignore
 //! use koda_sandbox::fs::{FileSystem, SandboxedFileSystem};
 //!
-//! // Spawn a worker, wrap it in a shareable FS handle.
-//! let fs = SandboxedFileSystem::spawn().await?;
+//! // Spawn a worker in the sandbox, wrap it in a shareable FS handle.
+//! let fs = SandboxedFileSystem::spawn_in_sandbox(project, &policy).await?;
 //!
 //! // Use it just like LocalFileSystem — same trait, different backend.
 //! let bytes = fs.read(Path::new("/work/src/lib.rs"), Some(65536)).await?;
@@ -24,9 +24,7 @@
 //! `WorkerClient` is serial (one outstanding request at a time — that's
 //! the IPC protocol). `SandboxedFileSystem` wraps it in a
 //! `tokio::sync::Mutex` so multiple tool tasks can share one worker
-//! without data races. If contention becomes a bottleneck under the
-//! Phase 4 pool, each pool slot gets its own `SandboxedFileSystem` and
-//! the mutex becomes uncontested.
+//! without data races.
 
 use crate::fs::{FileSystem, FsError, FsResult, Metadata};
 use crate::ipc::{ErrorCode, GrepMatch, Request, Response};
@@ -46,14 +44,6 @@ pub struct SandboxedFileSystem {
 }
 
 impl SandboxedFileSystem {
-    /// Spawn a fresh worker and wrap it in a [`SandboxedFileSystem`].
-    pub async fn spawn() -> Result<Self> {
-        let client = WorkerClient::spawn().await?;
-        Ok(Self {
-            client: Arc::new(Mutex::new(client)),
-        })
-    }
-
     /// Spawn a worker inside the kernel sandbox, under `policy` for a
     /// project at `project_root` ([`WorkerClient::spawn_sandboxed`]). What
     /// it writes, the kernel checks as it would a command's writes: a write
