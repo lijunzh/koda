@@ -91,10 +91,11 @@ impl ProcessGroup {
         self.leader = None;
     }
 
-    /// Hand the group over without killing it: the leader's id, for a caller
-    /// that takes the group on (a registry of background commands).
-    pub fn take(&mut self) -> Option<u32> {
-        self.leader.take()
+    /// The leader's id, while the group is ours. A caller that hands the group
+    /// to someone else (a registry of background commands) does that first
+    /// and then [`Self::release`]s it, so it is never nobody's.
+    pub fn leader(&self) -> Option<u32> {
+        self.leader
     }
 }
 

@@ -82,11 +82,51 @@ impl RequestHandle {
             .map_err(|_| RequestError::Closed { method: "response" })
     }
 
+    /// What stops this host from outside the runtime. Called on it.
+    pub fn stopper(&self) -> HostStopper {
+        HostStopper {
+            commands: self.commands.downgrade(),
+            runtime: tokio::runtime::Handle::current(),
+        }
+    }
+
     /// Stop the host `host` this handle sends to, stopping running turns
     /// and cancelling requests still running. Waits up to five seconds,
     /// then stops it by force.
     pub async fn shutdown(&self, host: JoinHandle<()>) {
         stop_host(&self.commands, host).await;
+    }
+}
+
+/// Stops a host from a thread that isn't the runtime's, such as a signal
+/// handler's. It doesn't keep the host open: a host whose clients are gone
+/// still ends.
+pub struct HostStopper {
+    commands: mpsc::WeakSender<HostCommand>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl HostStopper {
+    /// Stop the host as [`RequestHandle::shutdown`] does, and wait until its
+    /// sessions, and the commands they run, have stopped: at most five
+    /// seconds.
+    pub fn stop(self) {
+        let (done, stopped) = std::sync::mpsc::channel::<()>();
+        // On the runtime, whose workers run the host. If the runtime is
+        // going down already, the task is dropped, `done` with it, and the
+        // wait ends.
+        self.runtime.spawn(async move {
+            let _done = done;
+            let Some(commands) = self.commands.upgrade() else {
+                return;
+            };
+            let (done, stopped) = oneshot::channel();
+            if commands.send(HostCommand::Shutdown { done }).await.is_ok() {
+                let _ = stopped.await;
+            }
+        });
+        // Disconnected is the end.
+        let _ = stopped.recv_timeout(SHUTDOWN_TIMEOUT);
     }
 }
 

@@ -80,17 +80,23 @@ pub(crate) mod wrap_util;
 /// What to do before a signal ends the TUI: the exit that follows runs no
 /// destructors, so `koda-cli` registers here what must not outlive it (the
 /// `--oss` server).
-static SIGNAL_EXIT_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static SIGNAL_HOOKS: std::sync::OnceLock<SignalHooks> = std::sync::OnceLock::new();
 
-/// Run `hook` when SIGHUP, SIGINT or SIGTERM ends the TUI, after the
-/// terminal is restored and before the process exits. Only the first call
-/// counts.
-pub fn set_signal_exit_hook(hook: fn()) {
-    let _ = SIGNAL_EXIT_HOOK.set(hook);
+/// What `koda-cli` does around the TUI's handling of SIGHUP, SIGINT and
+/// SIGTERM.
+pub struct SignalHooks {
+    /// Run once the TUI handles them: whatever did until then stands down.
+    pub taken: fn(),
+    /// Run when one ends the TUI, after the terminal is restored and before
+    /// the process exits.
+    pub exit: fn(),
 }
 
-pub(crate) fn run_signal_exit_hook() {
-    if let Some(hook) = SIGNAL_EXIT_HOOK.get() {
-        hook();
-    }
+/// Set the hooks. Only the first call counts.
+pub fn set_signal_hooks(hooks: SignalHooks) {
+    let _ = SIGNAL_HOOKS.set(hooks);
+}
+
+pub(crate) fn signal_hooks() -> Option<&'static SignalHooks> {
+    SIGNAL_HOOKS.get()
 }

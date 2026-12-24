@@ -20,11 +20,12 @@
 //!   config is its own).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use koda_client::InProcessClient;
 use koda_client::ensure::{self, Ensure, NotReady, RunningTurns};
 use koda_client::protocol::initialize::ClientInfo;
 use koda_client::reconnect::Failure;
+use koda_client::{HostStopper, InProcessClient};
 
 /// Where the TUI's host is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,14 +218,32 @@ fn client_info() -> ClientInfo {
 }
 
 async fn in_process(project_root: &Path, home: &Path) -> anyhow::Result<InProcessClient> {
-    InProcessClient::start(koda_client::StartArgs {
+    let client = InProcessClient::start(koda_client::StartArgs {
         config_file: crate::user_config::file()?,
         home: home.to_path_buf(),
         project_root: project_root.to_path_buf(),
         client_info: client_info(),
     })
     .await
-    .map_err(|e| anyhow::anyhow!("couldn't start Koda's host: {e}"))
+    .map_err(|e| anyhow::anyhow!("couldn't start Koda's host: {e}"))?;
+    *OWN_HOST.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(client.request_handle().stopper());
+    Ok(client)
+}
+
+/// The host in this process, for a signal to stop. A shared server isn't
+/// here: its sessions go on when a TUI closes.
+static OWN_HOST: Mutex<Option<HostStopper>> = Mutex::new(None);
+
+/// Stop the host in this process, if there is one, as quitting does.
+pub(crate) fn stop_own_host() {
+    let host = OWN_HOST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(host) = host {
+        host.stop();
+    }
 }
 
 #[cfg(test)]

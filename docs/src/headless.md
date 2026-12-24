@@ -20,7 +20,10 @@ starts, so a program that runs `koda exec` with an open pipe has to close it. In
 loop such as `while read`, add `< /dev/null`, or Koda reads the rest of the list.
 
 It exits 0 when the turn completes, and when Ctrl+C stops it cleanly. A failure
-exits 1, with the reason on stderr.
+exits 1, with the reason on stderr. `kill` and a closed terminal stop the run too,
+and every command it started, those in the background included; it then exits 143
+or 129. Under `nohup` it goes on when the terminal closes. `kill -9` can't be
+caught: commands still running then stay.
 
 A new run starts from the settings in `config.toml`; flags change them for that
 run alone. Where there is no such file, as on a CI machine, name the model and give

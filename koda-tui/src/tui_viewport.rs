@@ -1005,8 +1005,8 @@ fn install_panic_hook(restore: fn(), log: fn(&std::panic::PanicHookInfo<'_>)) {
     }));
 }
 
-/// Install signal handlers (SIGTERM, SIGINT, SIGHUP) that restore the
-/// terminal before the process dies (#1176).
+/// Install signal handlers (SIGTERM, SIGINT, SIGHUP) that stop a host in
+/// this process and restore the terminal before the process dies (#1176).
 ///
 /// Without this, `kill <pid>` from another shell or closing the iTerm tab
 /// while koda is running leaves the terminal in raw mode + alt-screen +
@@ -1056,6 +1056,11 @@ fn install_signal_handler_with(restore: fn()) {
             // iterator yields one signal per occurrence; we only need to
             // restore + exit once, so we take the first.
             if let Some(sig) = signals.forever().next() {
+                // A host in this process stops its sessions, and with them
+                // the commands they run, which lead sessions of their own
+                // and would outlive Koda. Before the terminal is put back:
+                // the TUI still draws while they stop.
+                crate::backend::stop_own_host();
                 // Putting the terminal back writes to it, which blocks for
                 // good when nothing reads it (a stalled SSH session, a hung
                 // terminal, a test run killed before it stopped the TUI):
@@ -1071,7 +1076,9 @@ fn install_signal_handler_with(restore: fn()) {
                 let restored = tried && restored.recv_timeout(RESTORE_WAIT).is_ok();
                 // A `koda --oss` server is left before the exit below, which
                 // runs no destructors (it would otherwise keep running).
-                crate::run_signal_exit_hook();
+                if let Some(hooks) = crate::signal_hooks() {
+                    (hooks.exit)();
+                }
                 if !restored {
                     leave_a_stuck_terminal(128 + sig);
                 }
@@ -1087,6 +1094,9 @@ fn install_signal_handler_with(restore: fn()) {
             }
         })
         .ok();
+    if let Some(hooks) = crate::signal_hooks() {
+        (hooks.taken)();
+    }
 }
 
 /// How long a signal waits for the terminal to be put back before koda

@@ -40,7 +40,7 @@ use tokio::task::JoinHandle;
 
 pub use koda_config::ConfigFile;
 pub use koda_protocol as protocol;
-pub use koda_server::in_process::{RequestError, RequestHandle};
+pub use koda_server::in_process::{HostStopper, RequestError, RequestHandle};
 #[cfg(unix)]
 pub use koda_server::socket;
 pub use koda_server::{earlier_input_history, feedback, load_config, stdio, tool_summary};

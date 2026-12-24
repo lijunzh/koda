@@ -247,7 +247,7 @@ impl Project {
     }
 }
 
-/// How a run ended after SIGINT.
+/// How a run ended after a signal.
 struct Interrupted {
     output: std::process::Output,
     stdout: String,
@@ -286,16 +286,21 @@ impl Interrupted {
 }
 
 async fn interrupt(child: tokio::process::Child) -> Interrupted {
+    end_with("INT", child).await
+}
+
+/// Send `child` the signal `kill -s` names `signal`, and wait for its end.
+async fn end_with(signal: &str, child: tokio::process::Child) -> Interrupted {
     let pid = child.id().unwrap().to_string();
     let sent = std::process::Command::new("kill")
-        .args(["-s", "INT", &pid])
+        .args(["-s", signal, &pid])
         .status()
         .unwrap();
     assert!(sent.success());
 
     let output = tokio::time::timeout(WAIT, child.wait_with_output())
         .await
-        .expect("koda ignored SIGINT")
+        .unwrap_or_else(|_| panic!("koda ignored SIG{signal}"))
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let events = stdout
@@ -433,6 +438,115 @@ async fn sigint_stops_a_running_command_at_once() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Wait until nothing whose command line matches `pattern` runs: a killed
+/// process is gone once it next runs, which a busy machine delays.
+fn wait_until_gone(pattern: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = std::process::Command::new("pgrep")
+            .args(["-f", pattern])
+            .output()
+            .unwrap();
+        if left.stdout.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = std::process::Command::new("pkill")
+                .args(["-9", "-f", pattern])
+                .status();
+            panic!("{pattern:?} still running after koda ended");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `kill` and a closed terminal stop the run as Ctrl+C does, with the
+/// command it waits for, the jobs that command started and those an earlier
+/// one left, and the command in the background. The exit code is the signal's, so
+/// a script doesn't take the run for a finished one. Koda's commands have a
+/// session of their own, so nothing else ends them: they ran on.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_and_sighup_stop_the_runs_commands() {
+    // The sleeps are this test's own, for `pgrep`.
+    for (signal, code, sleeps) in [("TERM", 143, "7101"), ("HUP", 129, "7102")] {
+        let project = Project::new();
+        let server = FakeLlmServer::spawn().await;
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        server
+            .mount_fn("POST", r".*/chat/completions$", move |_| {
+                let sleep = format!("sleep {sleeps}");
+                match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => stream_call("Bash", json!({"command": format!("{sleep}1 & true")})),
+                    1 => stream_call(
+                        "Bash",
+                        json!({"command": format!("{sleep}2"), "background": true}),
+                    ),
+                    _ => stream_call(
+                        "Bash",
+                        json!({"command": format!("{sleep}3 & touch started; {sleep}4")}),
+                    ),
+                }
+            })
+            .await;
+        let child = project.koda(&server);
+        project.wait_for("started").await;
+
+        let run = end_with(signal, child).await;
+        wait_until_gone(&format!("sleep {sleeps}"));
+        assert_eq!(run.output.status.code(), Some(code), "{signal}");
+        assert_eq!(run.one("turn/completed")["turn"]["status"], "interrupted");
+        assert_eq!(run.summary()["turnStatus"], "interrupted", "{signal}");
+    }
+}
+
+/// `nohup koda exec …` goes on when its terminal closes: a hangup Koda was
+/// started to ignore stays ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_under_nohup_ignores_the_hangup() {
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |_| stream_text("Done."))
+        .await;
+    let gate = server.gate("Fix the parser").await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::new(koda_bin());
+    command
+        .args(["exec", "Fix the parser", "--json"])
+        .args(["--provider", "lmstudio", "--model", "stub"])
+        .args(["--base-url", &gate.url()])
+        .arg("--project-root")
+        .arg(tmp.path())
+        .env("XDG_CONFIG_HOME", tmp.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // SAFETY: `signal` is async-signal-safe; this is what `nohup` does.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let child = command.spawn().unwrap();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while chat_requests(&server).await == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no model call");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // SAFETY: sending a signal to koda.
+    unsafe { libc::kill(child.id().unwrap() as i32, libc::SIGHUP) };
+    gate.release();
+
+    let output = tokio::time::timeout(WAIT, child.wait_with_output())
+        .await
+        .expect("koda hung")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains(r#""response":"Done.""#), "{stdout}");
 }
 
 async fn chat_requests(server: &FakeLlmServer) -> usize {

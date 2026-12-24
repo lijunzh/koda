@@ -140,8 +140,8 @@ unix://PATH` names. Only its owner can connect. `nc -U
 
 ## Ending
 
-`koda serve --stdio` stops when stdin closes, when stdout breaks, or on Ctrl+C or
-`SIGTERM`. The shared server stops on those signals, `koda serve --stop` or
+`koda serve --stdio` stops when stdin closes, when stdout breaks, or on Ctrl+C,
+`SIGTERM` or `SIGHUP` (its terminal closed). The shared server stops on those signals, `koda serve --stop` or
 `serve/stop`. Either way running turns end `interrupted`, sessions stay stored,
 and the process exits 0. After a crash, a turn that was running reads as
 `interrupted`.
