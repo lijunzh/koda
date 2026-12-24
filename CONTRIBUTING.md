@@ -14,9 +14,10 @@ Bug reports, fixes and ideas are welcome.
 Issues marked [`good first
 issue`](https://github.com/lijunzh/koda/labels/good%20first%20issue) or [`help
 wanted`](https://github.com/lijunzh/koda/labels/help%20wanted) are open to
-anyone. Say on the issue that you're taking it, so nobody does it twice. For
-anything larger than a small fix, say there how you'd go about it before you
-write it. Koda has one maintainer, so an answer can take a week or two.
+anyone; the first kind is easier. Say on the issue that you're taking it, so
+nobody does it twice, and start right away. For anything larger than a small
+fix, say there how you'd go about it and wait for an answer first. Koda has one
+maintainer, so an answer on an issue can take a week or two.
 
 **A security problem** goes to a private report, not an issue:
 [SECURITY.md](SECURITY.md) says how.
