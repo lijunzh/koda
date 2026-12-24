@@ -881,8 +881,8 @@ async fn describe_open(
 }
 
 /// Tell the client the session has started, and what it should know of its
-/// model: a guessed window, or a Claude model pinned while its line has
-/// moved on.
+/// model and its agent: a guessed window, a Claude model pinned while its
+/// line has moved on, or a denied tool that doesn't exist.
 fn announce_start(
     events: &mpsc::UnboundedSender<Outgoing>,
     described: &Session,
@@ -900,7 +900,9 @@ fn announce_start(
     let pinned_older = (config.provider_type == koda_core::config::ProviderType::Anthropic)
         .then(|| koda_core::model_alias::pinned_older_notice(&config.model))
         .flatten();
-    for message in notice.into_iter().chain(pinned_older) {
+    // The session's agent denies a tool under a name no tool has.
+    let denied_nothing = koda_core::tools::catalog::denied_names_warning(config);
+    for message in notice.into_iter().chain(pinned_older).chain(denied_nothing) {
         let _ = events.send(Outgoing::Notification(ServerNotification::Warning(
             WarningNotification {
                 session_id: Some(id.clone()),

@@ -415,6 +415,9 @@ pub(crate) async fn prepare(
     // to answer from if its MCP server is gone, and a fork has its parent's.
     if !is_fork && resume_session.is_none() {
         refuse_without_tools(agent_name, &sub_config, mcp.as_ref()).await?;
+        if let Some(message) = crate::tools::catalog::denied_names_warning(&sub_config) {
+            sink.emit(EngineEvent::Warn { message });
+        }
     }
 
     let sub_session = start_session(
