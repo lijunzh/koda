@@ -127,10 +127,15 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     entries: async () => {
       const providers = (await call('modelProvider/list', {})).data as ModelProviderSummary[];
       const usable = providers.filter((p) => p.id !== provider && (p.hasApiKey || !p.requiresApiKey));
-      const lists = await Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsOf(p.id) })));
+      const own = providers.find((p) => p.id === provider);
+      // Asked again: `models` keeps what a local server listed before it stopped.
+      const [lists, onLocal] = await Promise.all([
+        Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsOf(p.id) }))),
+        own && !own.requiresApiKey && modelsOf(own.id).then((list) => list.length > 0),
+      ]);
       return otherModels({
         lists,
-        onLocal: models.length > 0 && providers.some((p) => p.id === provider && !p.requiresApiKey),
+        onLocal: Boolean(onLocal),
         onPick: onOther,
         onCopy: (command) => void navigator.clipboard.writeText(command).catch(() => {}),
         onManual: () => window.open(LOCAL_MODELS_PAGE),

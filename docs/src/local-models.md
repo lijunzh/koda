@@ -57,8 +57,8 @@ models**. If none runs, the menu has the commands that start one.
 use it.
 
 **Give it enough context.** Koda's prompt and tools take about 12,000 tokens before your first
-message. Use at least 16,384, and 65,536 or more for real work. `llama-server`'s default of 4,096
-fails at once.
+message. Use at least 16,384, and 65,536 or more for real work. Without `-c`, `llama-server` takes
+the model's own size, or as much of it as fits in memory, which can be too little.
 
 **In LM Studio,** save the context length as the model's default load setting; otherwise it may
 load with far less. Load the model before you start Koda, or name it with `--model`: Koda takes the

@@ -928,7 +928,8 @@ impl OpenAiCompatProvider {
 
     /// What a llama.cpp router says of a `model` it hasn't loaded, in its
     /// model list: the window it will start it with, else the most the model
-    /// takes, as an unloaded model's in LM Studio.
+    /// takes, as an unloaded model's in LM Studio. That one is an upper
+    /// bound: the server may cut it to what fits in memory.
     async fn query_llama_cpp_unloaded(
         &self,
         base: &str,
@@ -1064,7 +1065,8 @@ fn llama_cpp_router_entry<'a>(
 }
 
 /// The window an unloaded model of a llama.cpp router gets: the `--ctx-size`
-/// it will be started with, else the model's own. 0 stands for the model's.
+/// it will be started with, else the model's own, the most it can be. 0
+/// stands for the model's.
 fn llama_cpp_unloaded_context(entry: &serde_json::Value) -> Option<usize> {
     let args = entry["status"]["args"].as_array();
     let started_with = args.and_then(|args| {
@@ -1089,7 +1091,7 @@ fn llama_cpp_unloaded_context(entry: &serde_json::Value) -> Option<usize> {
 fn is_embedding_model(id: &str) -> bool {
     id.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| matches!(word, "embed" | "embedding" | "embeddings"))
+        .any(|word| word.starts_with("embed"))
 }
 
 /// Convert OpenAI usage response to our TokenUsage, extracting reasoning and
@@ -1785,6 +1787,8 @@ mod tests {
             "nomic-embed-text:latest",
             "text-embedding-3-large",
             "Qwen/Qwen3-Embedding-8B-GGUF:Q8_0",
+            "embeddinggemma:latest",
+            "snowflake-arctic-embed2:latest",
         ] {
             assert!(is_embedding_model(id), "{id}");
         }

@@ -92,8 +92,7 @@ pub struct ModelProviderSummary {
     pub id: String,
     /// The name a person reads, such as `LM Studio`.
     pub name: String,
-    /// Its endpoint: the config file's (`[model_providers.<id>] base_url`),
-    /// else its default.
+    /// The default endpoint.
     pub base_url: String,
     /// Whether it needs an API key.
     pub requires_api_key: bool,

@@ -796,7 +796,6 @@ impl Host {
             ClientRequest::ModelProviderList { .. } => {
                 let _ = reply.send(to_json(crate::settings::list_providers(
                     &self.context.config,
-                    &self.saved_endpoints(),
                 )));
                 return;
             }

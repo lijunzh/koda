@@ -60,7 +60,7 @@ describe.skipIf(!koda)('local models', () => {
       res.end(JSON.stringify({ data: [{ id: 'my-local-model' }, { id: 'nomic-embed-text:latest' }] }));
     });
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-    const { button, menu } = await openWith(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+    const { page, button, menu } = await openWith(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
     const model = menu.getByRole('menuitem', { name: 'my-local-model' });
     await model.waitFor({ timeout: 15_000 });
     await shot('local-running');
@@ -69,6 +69,17 @@ describe.skipIf(!koda)('local models', () => {
     expect(await menu.getByText('Local models', { exact: true }).count()).toBe(0);
     await model.click();
     await expect.poll(() => button.textContent()).toBe('my-local-model');
+
+    // While it runs, nothing about starting one; once it has stopped, how to.
+    await button.click();
+    await page.getByRole('menuitem', { name: 'More models' }).click();
+    await menu.getByText('Nothing here').or(page.getByText('Nothing here')).waitFor({ timeout: 15_000 });
+    await page.keyboard.press('Escape');
+    server.close();
+    server.closeAllConnections();
+    await button.click();
+    await page.getByRole('menuitem', { name: 'More models' }).click();
+    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 15_000 });
   });
 
   it('says how to start a server when none runs, and copies the command', async () => {

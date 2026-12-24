@@ -3625,7 +3625,7 @@
       "description": "One provider. Codex's `ModelProviderSummary`, with Koda's key status.",
       "properties": {
         "baseUrl": {
-          "description": "Its endpoint: the config file's (`[model_providers.<id>] base_url`),\nelse its default.",
+          "description": "The default endpoint.",
           "type": "string"
         },
         "envKey": {

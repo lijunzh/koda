@@ -351,17 +351,14 @@ fn set_efforts(model: &mut Model) {
 
 /// `modelProvider/list`: every provider Koda offers, with whether a key is
 /// set for it (from the environment, where stored keys are put at start).
-pub(crate) fn list_providers(
-    host: &KodaConfig,
-    endpoints: &BTreeMap<String, ModelProviderConfigValue>,
-) -> ModelProviderListResponse {
+pub(crate) fn list_providers(host: &KodaConfig) -> ModelProviderListResponse {
     ModelProviderListResponse {
         data: ProviderType::OFFERED
             .iter()
             .map(|p| ModelProviderSummary {
                 id: p.to_string(),
                 name: p.display_name().to_string(),
-                base_url: endpoint(*p, host, endpoints),
+                base_url: p.default_base_url().to_string(),
                 requires_api_key: p.requires_api_key(),
                 has_api_key: koda_core::runtime_env::get(p.env_key_name())
                     .is_some_and(|k| !k.is_empty()),
@@ -602,7 +599,7 @@ mod tests {
 
     /// A provider's endpoint from the config file applies whenever a new
     /// session runs on it and names none, whichever provider is saved.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_endpoint_applies_to_its_provider() {
         let endpoints = saved_lm_studio().model_providers;
         let host = KodaConfig::default_for_testing(ProviderType::Anthropic);
@@ -656,10 +653,10 @@ mod tests {
         assert_eq!(config.base_url, ProviderType::Ollama.default_base_url());
     }
 
-    /// The lists a client picks from ask and name the same endpoint a session
-    /// started on the provider uses, whichever provider is the host's.
-    #[tokio::test]
-    async fn the_lists_use_a_configured_endpoint() {
+    /// A provider's models are listed from the endpoint a session started on
+    /// it uses, whichever provider is the host's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_configured_endpoint_is_asked_for_its_models() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -680,7 +677,7 @@ mod tests {
         let endpoints = BTreeMap::from([(
             "llama-cpp".to_string(),
             ModelProviderConfigValue {
-                base_url: Some(url.clone()),
+                base_url: Some(url),
                 ..Default::default()
             },
         )]);
@@ -691,11 +688,6 @@ mod tests {
         let listed = list_models(&host, &endpoints, params).await.unwrap();
         let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["mine"], "and no model that can't chat");
-
-        let providers = list_providers(&host, &endpoints).data;
-        let url_of = |id: &str| &providers.iter().find(|p| p.id == id).unwrap().base_url;
-        assert_eq!(url_of("llama-cpp"), &url);
-        assert_eq!(url_of("ollama"), ProviderType::Ollama.default_base_url());
     }
 
     /// `koda exec --model claude-haiku` runs Anthropic's Haiku whatever
