@@ -293,7 +293,14 @@ fn open_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    let _ = std::process::Command::new(opener)
+    let mut command = std::process::Command::new(opener);
+    // macOS's `open` hands its environment to a browser it has to start,
+    // which keeps it, keys included. `xdg-open` needs the desktop's own
+    // variables to find one.
+    if cfg!(target_os = "macos") {
+        koda_sandbox::env::scrub_std(&mut command, "");
+    }
+    let _ = command
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

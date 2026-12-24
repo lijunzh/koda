@@ -5,6 +5,13 @@
 //! binary's argument parsing context.
 
 fn main() -> anyhow::Result<()> {
+    // Before anything else: until this has run, the keys the user exported
+    // can be read from outside this process.
+    // SAFETY: `main` has started no thread yet.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+        koda_sandbox::starting_env::hide()
+    };
     // Started as `ugrep` or `bfs`, `koda` is that program, as Claude Code's
     // executable is (koda-search).
     koda_search::dispatch();

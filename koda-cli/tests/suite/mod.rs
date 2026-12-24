@@ -7,6 +7,7 @@ mod command_session_test;
 mod config_dir_test;
 mod context_count_test;
 mod exec_protocol_test;
+mod exported_keys_test;
 mod gemini_stub_test;
 mod headless_interrupt_test;
 mod history_edit_log_test;

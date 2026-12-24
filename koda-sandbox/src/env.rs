@@ -239,9 +239,9 @@ pub fn add_tool_extras(cmd: &mut Command, raw_command: &str) {
     });
 }
 
-/// `std::process::Command` variant of [`scrub`]. The `is_available`
-/// probes use the std variant; production runtime calls go through the
-/// tokio variant.
+/// `std::process::Command` variant of [`scrub`], for the `is_available`
+/// probes and for programs `koda` starts that keep running, such as the
+/// desktop app. The model's commands go through the tokio variant.
 pub fn scrub_std(cmd: &mut StdCommand, raw_command: &str) {
     cmd.env_clear();
     apply_allowlist(raw_command, |name, value| {

@@ -85,8 +85,19 @@ impl Level {
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    // With `--follow` it runs for long: keep what the user exported out of
+    // reach, as `koda` does.
+    // SAFETY: `main` has started no thread yet.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    unsafe {
+        koda_sandbox::starting_env::hide()
+    };
+    run()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let args = Args::parse();
     let path = match &args.db {
         Some(path) => path.clone(),
