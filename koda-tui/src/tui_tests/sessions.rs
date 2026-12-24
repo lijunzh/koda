@@ -1044,8 +1044,9 @@ async fn back_from_a_side_conversation_the_main_session_keeps_its_mode() {
                 driver.key(shift_tab());
                 driver.wait_for_screen("PLAN").await;
             }
-            driver.submit("/side what now").await;
-            driver.wait_for_screen("Side answer.").await;
+            driver
+                .submit_and_finish("/side what now", "Side answer.")
+                .await;
             go(&driver);
             driver
                 .wait_for_screen("The main session's turn has ended")
