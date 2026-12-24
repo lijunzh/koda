@@ -35,8 +35,9 @@
 //!   call without its sandbox (`escalate_on_failure`, `retry_preapproved`).
 
 use koda_sandbox::SandboxPolicy;
-use koda_sandbox::fs::{FileSystem, FsError, FsResult, Metadata, SandboxedFileSystem, is_refused};
-use koda_sandbox::ipc::GrepMatch;
+use koda_sandbox::fs::{
+    FileSystem, FsError, FsResult, GrepMatch, Metadata, SandboxedFileSystem, is_refused,
+};
 use std::path::{Path, PathBuf};
 
 /// The most workers a registry keeps, one per policy. A session uses one or

@@ -6,15 +6,10 @@
 //! [`crate::seatbelt::build_command_with_proxy`] re-runs the *exact same*
 //! sequence of canonicalize syscalls, env reads, format!s, path validations,
 //! and string concatenations to produce a profile that depends only on
-//! `(canonical_root, home, proxy_settings, policy)`. Inside a slot's
-//! lifetime — and across slots that share a policy — these inputs are
-//! stable, so the work is pure waste.
-//!
-//! The Phase 4 acceptance gate is `acquire_slot() < 15 ms p95 warm`, and
-//! a quick instrumentation pass shows the cold-path profile build is
-//! ~3-6 ms on a warm cache (fs canonicalize dominates), well over a
-//! third of the budget. After this cache the warm path is a single
-//! `HashMap::get` clone — sub-microsecond on every benchmark machine.
+//! `(canonical_root, home, proxy_settings, policy)`. A session's commands
+//! share these inputs, so the work is pure waste: building a profile takes
+//! ~3-6 ms (fs canonicalize dominates), and a single `HashMap::get` clone
+//! less than a microsecond.
 //!
 //! ## Key shape
 //!
@@ -33,7 +28,7 @@
 //!
 //! `Mutex<HashMap>` rather than `RwLock`. Writes are rare (one per new
 //! `(root, policy)` pair, which in practice is bounded by the number
-//! of slots × distinct trust modes — usually <20 entries for the
+//! of projects × distinct trust modes — usually <20 entries for the
 //! lifetime of a koda process). Read contention is the only concern,
 //! and `Mutex` outperforms `RwLock` for sub-microsecond critical
 //! sections on every libstd platform we ship.

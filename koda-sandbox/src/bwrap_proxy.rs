@@ -160,7 +160,7 @@ pub async fn spawn_uds_bridge(uds_path: PathBuf, tcp_port: u16) -> Result<JoinHa
     Ok(task)
 }
 
-/// Best-effort cleanup of a stale UDS path. Called by [`crate::proxy::ProxyHandle::shutdown`]
+/// Best-effort cleanup of a stale UDS path. Called by [`crate::proxy::ProxyHandle`]'s drop
 /// after aborting the bridge task.
 ///
 /// Errors are swallowed — if the file doesn't exist (the common case)

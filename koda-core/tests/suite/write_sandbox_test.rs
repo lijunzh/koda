@@ -13,8 +13,7 @@
 use async_trait::async_trait;
 use koda_core::tools::{CallApproval, ToolRegistry};
 use koda_core::trust::TrustMode;
-use koda_sandbox::fs::{FileSystem, FsResult, LocalFileSystem, Metadata};
-use koda_sandbox::ipc::GrepMatch;
+use koda_sandbox::fs::{FileSystem, FsResult, GrepMatch, LocalFileSystem, Metadata};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

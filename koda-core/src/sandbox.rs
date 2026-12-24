@@ -126,9 +126,9 @@ pub(crate) fn is_fully_denied(path: &Path) -> bool {
 /// same strict kernel-enforced baseline. Phase 1 of #934 will diverge
 /// per-mode policies through this entry point.
 ///
-/// The `proxy_port` argument is the loopback port of an in-process or
-/// external HTTP CONNECT proxy spawned by [`crate::session::KodaSession`]
-/// (Phase 3b of #934). When `Some`, the canonical env-var bouquet
+/// The `proxy_port` argument is the loopback port of the in-process HTTP
+/// CONNECT proxy spawned by [`crate::session::KodaSession`] (Phase 3b of
+/// #934). When `Some`, the canonical env-var bouquet
 /// (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, lowercase variants) is
 /// attached to the Command so well-behaved HTTP clients (curl, gh, npm,
 /// pip, cargo, go, node, python) route their traffic through the proxy.
@@ -297,20 +297,6 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
     policy.limits.wall_time_secs = Some(match trust {
         crate::trust::TrustMode::Plan | crate::trust::TrustMode::Auto => 120,
     });
-    // Phase 5 PR-5 of #934: deny-rule traversal depth, derived from
-    // trust mode, with no setting of its own.
-    //
-    // The security argument: the more permissive the trust mode, the
-    // less human gating exists, so the more paranoid the sandbox
-    // should be. Plan mode is read-only (lowest blast radius, perf
-    // matters because grep/read are hot); Auto has no human gate
-    // (highest blast radius, max paranoia).
-    //
-    // Bounds match the issue #934 spec: "default 3, max 10".
-    policy.fs.mandatory_deny_search_depth = match trust {
-        crate::trust::TrustMode::Plan => 3,  // read-only — perf-sensitive
-        crate::trust::TrustMode::Auto => 10, // no human gate — max paranoia
-    };
     // Gap 3 of #1072 (PR-4 of #934): seed allow_write with the canonical
     // project root so the composition lattice accurately reflects what the
     // kernel baseline already grants.  Without this, compose()'s intersection
@@ -1996,49 +1982,6 @@ print(\"connected\")'"
         }
     }
 
-    // ── Phase 5 PR-5 of #934: trust-derived deny-rule traversal depth ──
-
-    #[test]
-    fn policy_for_agent_plan_mode_uses_shallow_depth() {
-        // Plan is read-only (lowest blast radius). Perf > paranoia.
-        let dir = tempfile::tempdir().unwrap();
-        let policy = policy_for_agent(crate::trust::TrustMode::Plan, dir.path());
-        assert_eq!(policy.fs.mandatory_deny_search_depth, 3);
-    }
-
-    #[test]
-    fn policy_for_agent_auto_mode_uses_max_depth() {
-        // Auto has NO human gate — max paranoia. The security argument
-        // is the load-bearing rationale for the per-trust derivation.
-        let dir = tempfile::tempdir().unwrap();
-        let policy = policy_for_agent(crate::trust::TrustMode::Auto, dir.path());
-        assert_eq!(
-            policy.fs.mandatory_deny_search_depth, 10,
-            "Auto mode runs without a user gate — deep deny-rule checking is the \
-             defense-in-depth that prevents creative path-evasion bypasses"
-        );
-    }
-
-    #[test]
-    fn policy_for_agent_depth_is_strictly_monotone_with_permissiveness() {
-        // Architectural invariant: more permissive trust mode → deeper
-        // (more paranoid) deny checking. If anyone changes the per-trust
-        // values to violate this, they're breaking the security argument
-        // documented in `policy_for_agent`. This test names the invariant
-        // so the violation shows up in `git log` clearly.
-        let dir = tempfile::tempdir().unwrap();
-        let plan = policy_for_agent(crate::trust::TrustMode::Plan, dir.path())
-            .fs
-            .mandatory_deny_search_depth;
-        let auto = policy_for_agent(crate::trust::TrustMode::Auto, dir.path())
-            .fs
-            .mandatory_deny_search_depth;
-        assert!(
-            plan < auto,
-            "trust permissiveness must imply paranoia depth: Plan({plan}) < Auto({auto})"
-        );
-    }
-
     // ── Phase 5 PR-4 of #934: `compose_child_policy` wiring ──
     //
     // PR-3 added `SandboxPolicy::compose` as a pure function with its
@@ -2070,10 +2013,6 @@ print(\"connected\")'"
         let child_alone = policy_for_agent(crate::trust::TrustMode::Auto, dir.path());
         // All fields other than allow_write must match the child's policy.
         assert_eq!(composed.fs.deny_read, child_alone.fs.deny_read);
-        assert_eq!(
-            composed.fs.mandatory_deny_search_depth,
-            child_alone.fs.mandatory_deny_search_depth
-        );
         assert_eq!(
             composed.fs.allow_git_config,
             child_alone.fs.allow_git_config

@@ -1,30 +1,12 @@
-//! Spawn-shaped wrapper around [`super::Server`] (Phase 3b of #934).
+//! Starts the HTTP CONNECT proxy ([`super::Server`]) as a task of Koda's own
+//! process, behind a [`super::ProxyHandle`] that stops it.
 //!
-//! Exists so callers don't care whether the proxy is a child process
-//! ([`super::ExternalProxy`]) or an in-process tokio task: both return
-//! the same [`super::ProxyHandle`], with the same `port` and `Drop`
-//! contract. The slot manager / session factory then has a single
-//! `Option<ProxyHandle>` field instead of a polymorphic enum it has
-//! to match on.
-//!
-//! ## When you'd reach for this vs `ExternalProxy`
-//!
-//! - **`BuiltInProxy`**: default. The user has no upstream proxy
-//!   infrastructure, no corporate MITM, no `mitmdump` running. We
-//!   filter by hostname allowlist and that's it.
-//!
-//! - **`ExternalProxy`**: user *already* has a proxy doing the right
-//!   thing (Zscaler, Squid, mitmdump for debugging). Stacking ours on
-//!   top would create double-MITM chains. See [`super`] for the longer
-//!   discussion.
-//!
-//! A `BuiltInProxy` also goes through the user's `HTTPS_PROXY` when one is set
-//! ([`super::upstream`]), so a corp user has both hostname filtering and their
-//! own proxy.
+//! It also goes through the user's `HTTPS_PROXY` when one is set
+//! ([`super::upstream`]), so a user behind a corporate proxy has both hostname
+//! filtering and their own proxy.
 
 use super::{Filter, ProxyHandle, Server};
 use anyhow::{Context, Result};
-use std::time::Duration;
 use tracing::debug;
 
 /// Spec for the in-process built-in HTTP CONNECT proxy.
@@ -39,40 +21,21 @@ pub struct BuiltInProxy {
     /// the rest.
     pub filter: Filter,
 
-    /// Bind port. `None` selects an ephemeral port. Same defaulting
-    /// rationale as [`super::ExternalProxy::port`].
+    /// Bind port. `None` selects an ephemeral port.
     pub port: Option<u16>,
-
-    /// Maximum wait for the proxy to start accepting. The built-in
-    /// path is synchronous-bind so this is largely informational —
-    /// kept for API parity with `ExternalProxy` so config can be
-    /// shared between the two paths.
-    pub startup_timeout: Duration,
 }
 
 impl BuiltInProxy {
-    /// Construct with sensible defaults: deny-all filter, ephemeral
-    /// port, 5 s startup timeout (matching `ExternalProxy`).
+    /// A proxy for `filter` on an ephemeral port.
     pub fn new(filter: Filter) -> Self {
-        Self {
-            filter,
-            port: None,
-            startup_timeout: Duration::from_secs(5),
-        }
+        Self { filter, port: None }
     }
 
     /// Bind the listener and spawn the accept loop.
     ///
     /// Returns a [`ProxyHandle`] whose `Drop` impl aborts the spawned
-    /// task (closing the listener). Same fail-open contract as
-    /// [`super::ExternalProxy::spawn`]: on `Err`, callers should
-    /// `warn!` and continue without traffic interception.
-    ///
-    /// Why no `wait_for_bind` poll loop: [`Server::bind`] synchronously
-    /// completes the `TcpListener::bind` syscall before returning, so
-    /// the listener is already accepting when this function returns.
-    /// External proxies need polling because they're separate
-    /// processes whose readiness we can't observe directly.
+    /// task (closing the listener). On `Err`, callers should `warn!` and
+    /// continue without it. The listener already accepts when this returns.
     pub async fn spawn(&self) -> Result<ProxyHandle> {
         let server = Server::bind(self.port, self.filter.clone())
             .await
@@ -127,6 +90,7 @@ async fn attach_uds_bridge(handle: ProxyHandle, tcp_port: u16) -> ProxyHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpStream;
 
@@ -138,14 +102,6 @@ mod tests {
         let mut line = String::new();
         BufReader::new(sock).read_line(&mut line).await.unwrap();
         line
-    }
-
-    #[test]
-    fn new_sets_defaults() {
-        let p = BuiltInProxy::new(Filter::default());
-        assert!(p.port.is_none());
-        assert_eq!(p.startup_timeout, Duration::from_secs(5));
-        assert!(p.filter.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -208,15 +164,6 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ca_bundle_is_none_for_builtin() {
-        // 3b deliberately ships no MITM. Built-in proxy has no CA to
-        // advertise. 3d will swap this to Some(generated_path).
-        let p = BuiltInProxy::new(Filter::default());
-        let h = p.spawn().await.unwrap();
-        assert!(h.ca_bundle().is_none());
-    }
-
     /// Phase 3c.1.b contract: on Linux, every successful built-in proxy
     /// spawn also stands up a UDS bridge so the bwrap kernel-enforced
     /// path has a connectable socket inside the eventual `--unshare-net`
@@ -247,7 +194,7 @@ mod tests {
         let uds = h.uds_path().expect("bridge attached").to_owned();
         assert!(uds.exists());
         drop(h);
-        // Cleanup is synchronous in `ProxyHandle::shutdown`, so the
+        // Cleanup is synchronous in `ProxyHandle`'s drop, so the
         // file should be gone immediately — no sleep needed.
         assert!(
             !uds.exists(),

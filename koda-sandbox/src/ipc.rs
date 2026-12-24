@@ -1,8 +1,5 @@
-//! Length-prefixed JSON IPC for the FS worker (Phase 2a of #934).
-//!
-//! The host process and `koda-fs-worker` exchange messages over a duplex
-//! transport (stdin/stdout in unit tests, Unix domain socket in
-//! production — see Phase 2c). The wire format is intentionally boring:
+//! Length-prefixed JSON messages between Koda and its file worker, over the
+//! worker's stdin and stdout. The wire format is intentionally boring:
 //!
 //! ```text
 //! ┌──────────────────┬──────────────────────────────────┐
@@ -25,8 +22,8 @@
 //!
 //! ## Message envelope
 //!
-//! - [`Request`] — host → worker: `Ping`, `Shutdown` and the file operations,
-//!   all implemented.
+//! - [`Request`] — host → worker: `Ping`, and `Write`. Koda reads and searches
+//!   in its own process.
 //! - [`Response`] — worker → host. Always either the variant matching
 //!   the request kind or `Response::Error`.
 //!
@@ -60,23 +57,7 @@ pub enum Request {
     /// Liveness probe. Worker replies [`Response::Pong`] immediately.
     Ping,
 
-    /// Graceful shutdown. Worker drains its current handler then exits 0.
-    /// Used by `SandboxSlot::Drop` to retire workers cleanly without
-    /// leaving zombie processes. Phase 2c wires this up.
-    Shutdown,
-
-    // ── Phase 2c reserved variants (handlers stubbed today) ──────────
-    /// Read file contents. Phase 2c implements; today returns
-    /// `Response::Error { Unimplemented }`.
-    Read {
-        /// Absolute path to read.
-        path: PathBuf,
-        /// Cap on bytes returned (`None` = read whole file up to
-        /// [`MAX_PAYLOAD_BYTES`]). Tools pre-cap at a smaller value.
-        max_bytes: Option<usize>,
-    },
-
-    /// Write file contents. Phase 2c implements.
+    /// Write a file. Worker replies [`Response::Write`].
     Write {
         /// Absolute path to write.
         path: PathBuf,
@@ -86,72 +67,15 @@ pub enum Request {
         #[serde(with = "base64_bytes")]
         content: Vec<u8>,
     },
-
-    /// In-place string replacement. Phase 2c implements.
-    Edit {
-        /// Absolute path of the file to edit.
-        path: PathBuf,
-        /// Substring to find.
-        old_string: String,
-        /// Replacement substring.
-        new_string: String,
-    },
-
-    /// Glob expansion. Phase 2c implements.
-    Glob {
-        /// Glob pattern, e.g. `**/*.rs`.
-        pattern: String,
-        /// Directory to anchor the glob expansion.
-        root: PathBuf,
-    },
-
-    /// Recursive grep. Phase 2c implements.
-    Grep {
-        /// Regex pattern to search for.
-        pattern: String,
-        /// Directory to recurse into.
-        root: PathBuf,
-        /// Optional file glob to filter what gets grepped (e.g. `*.rs`).
-        include: Option<String>,
-    },
-
-    /// `stat`-like metadata fetch. Phase 2c implements.
-    Stat {
-        /// Absolute path to stat.
-        path: PathBuf,
-    },
-
-    /// Read one or more environment variables from the worker's process
-    /// environment.
-    ///
-    /// Phase 3a uses this to verify that proxy env vars (`HTTPS_PROXY`,
-    /// `SSL_CERT_FILE`, etc.) were piped into the worker subprocess. There
-    /// are no security implications — the caller already controls what
-    /// env vars the worker sees, so reading them back is just a mirror.
-    /// Useful for tests and for debugging proxy plumbing in production.
-    GetEnv {
-        /// Variable names to look up. Missing vars are reported as `None`
-        /// in the response, not as an error.
-        names: Vec<String>,
-    },
 }
 
 /// Worker → host message. Always matches the kind of the originating
-/// request, or `Error` on any failure (policy denial, IO error,
-/// unimplemented variant, etc.).
+/// request, or `Error` on any failure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    /// Reply to [`Request::Ping`] (and the ack for [`Request::Shutdown`]).
+    /// Reply to [`Request::Ping`].
     Pong,
-
-    /// Reply to [`Request::Read`].
-    Read {
-        /// File contents (possibly truncated to `max_bytes`). Base64 on the
-        /// wire, as [`Request::Write`]'s.
-        #[serde(with = "base64_bytes")]
-        content: Vec<u8>,
-    },
 
     /// Reply to [`Request::Write`].
     Write {
@@ -159,44 +83,9 @@ pub enum Response {
         bytes_written: usize,
     },
 
-    /// Reply to [`Request::Edit`].
-    Edit {
-        /// How many occurrences of `old_string` were replaced.
-        replacements: usize,
-    },
-
-    /// Reply to [`Request::Glob`].
-    Glob {
-        /// Matching paths in deterministic order (sorted).
-        paths: Vec<PathBuf>,
-    },
-
-    /// Reply to [`Request::Grep`].
-    Grep {
-        /// Hits in document order.
-        matches: Vec<GrepMatch>,
-    },
-
-    /// Reply to [`Request::Stat`].
-    Stat {
-        /// File size in bytes (0 for directories).
-        size: u64,
-        /// True if the path is a directory.
-        is_dir: bool,
-        /// True if the path itself is a symlink (not its target).
-        is_symlink: bool,
-    },
-
-    /// Reply to [`Request::GetEnv`].
-    GetEnv {
-        /// Same order as the request `names`. `None` means the variable
-        /// was unset (distinguished from empty-string).
-        values: Vec<Option<String>>,
-    },
-
-    /// Anything that didn't go right — policy denial, IO error,
-    /// unimplemented request kind, malformed input, etc. The host turns
-    /// this into a Rust `Err` and the calling tool decides what to do.
+    /// Anything that didn't go right — policy denial, IO error, malformed
+    /// input. The host turns this into a Rust `Err` and the calling tool
+    /// decides what to do.
     Error {
         /// Coarse classification (see [`ErrorCode`]).
         code: ErrorCode,
@@ -210,8 +99,6 @@ pub enum Response {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// Worker doesn't implement this variant yet (Phase 2c will).
-    Unimplemented,
     /// Sandbox policy refused the operation.
     PolicyDenied,
     /// `std::io::Error` flavor (file not found, …).
@@ -223,19 +110,6 @@ pub enum ErrorCode {
     PermissionDenied,
     /// Payload exceeded [`MAX_PAYLOAD_BYTES`] or otherwise malformed.
     Protocol,
-    /// Internal worker bug / panic guard. Should never appear in prod.
-    Internal,
-}
-
-/// One ripgrep-style hit in a `Grep` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrepMatch {
-    /// File the hit lives in.
-    pub path: PathBuf,
-    /// 1-based line number (matches `rg`/`grep` convention).
-    pub line: usize,
-    /// The full matching line, with no trailing newline.
-    pub text: String,
 }
 
 /// Serde for file contents as a base64 string.
@@ -380,45 +254,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn complex_request_roundtrips() {
-        // Edit carries a path + two strings — common worst case for
-        // serde-tagging bugs. If this works, simpler variants will too.
-        let (mut a, mut b) = duplex(512);
-        let req = Request::Edit {
-            path: PathBuf::from("/work/src/main.rs"),
-            old_string: "let x = 1;\nlet y = 2;".into(),
-            new_string: "let x = 42;".into(),
-        };
-        write_message(&mut a, &req).await.unwrap();
-        let got: Request = read_message(&mut b).await.unwrap().unwrap();
-        assert_eq!(got, req);
-    }
-
-    #[tokio::test]
     async fn multiple_messages_back_to_back_parse_correctly() {
         // Length-prefix correctness: two messages on the wire must not
         // bleed into each other. Streaming JSON parsers fail this test.
         let (mut a, mut b) = duplex(1024);
+        let write = Request::Write {
+            path: "/a".into(),
+            content: b"two\nlines\xff".to_vec(),
+        };
         write_message(&mut a, &Request::Ping).await.unwrap();
-        write_message(
-            &mut a,
-            &Request::Read {
-                path: "/a".into(),
-                max_bytes: Some(1024),
-            },
-        )
-        .await
-        .unwrap();
+        write_message(&mut a, &write).await.unwrap();
         let m1: Request = read_message(&mut b).await.unwrap().unwrap();
         let m2: Request = read_message(&mut b).await.unwrap().unwrap();
         assert_eq!(m1, Request::Ping);
-        assert_eq!(
-            m2,
-            Request::Read {
-                path: "/a".into(),
-                max_bytes: Some(1024)
-            }
-        );
+        assert_eq!(m2, write);
     }
 
     // ── EOF / error paths ────────────────────────────────────────────

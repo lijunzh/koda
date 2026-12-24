@@ -8,7 +8,7 @@
 
 #![cfg(unix)]
 
-use koda_sandbox::fs::{FileSystem, SandboxedFileSystem, is_refused};
+use koda_sandbox::fs::{SandboxedFileSystem, is_refused};
 use koda_sandbox::worker_client::WorkerClient;
 use koda_sandbox::{PathPattern, SandboxPolicy};
 use std::path::Path;

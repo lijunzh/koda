@@ -364,13 +364,11 @@ jobs:
             # ── MCP transport SSRF ─────────────────────────────────────
             # koda-mcp's own test binary (`koda-mcp/tests/http_transport.rs`).
             "mcp_client_connect_rejects_loopback_ssrf"
-            # ── sandbox path confinement (worker / fs / workspace) ────────
-            "worker::tests::write_outside_root_is_denied"
-            "worker::tests::symlink_escape_is_denied"
+            # ── the file tools' paths, checked and then held by the kernel ─
+            # (koda-sandbox/tests/sandboxed_writes.rs)
             "fs::policy::tests::rejects_path_outside_every_root"
-            # ── sandbox spawn-with-policy integration (`#[cfg(unix)]`) ─────
-            "unix::spawn_with_policy_write_outside_root_is_denied"
-            "unix::spawn_with_policy_symlink_escape_is_denied"
+            "a_widened_policy_writes_its_folder"
+            "a_folder_swapped_for_a_link_out_is_refused"
             # ── Koda's shared server (koda-sandbox/tests/server_socket.rs) ─
             "a_sandboxed_command_cannot_reach_the_server"
             "another_path_to_the_socket_is_closed_too"

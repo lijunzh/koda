@@ -65,9 +65,8 @@ pub async fn glob_search(
         .unwrap_or(".");
     let base = resolve_read_path(project_root, path_str)?;
 
-    // Delegate to the FileSystem abstraction — LocalFileSystem walks from
-    // `base`, skips ignored files and returns sorted absolute paths; SandboxedFileSystem
-    // does the same through the worker (Phase 2d, #934).
+    // The file system walks from `base`, skips ignored files and returns
+    // sorted absolute paths.
     let all_matches = fs
         .glob(pattern, &base)
         .await
