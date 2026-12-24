@@ -1,53 +1,46 @@
-//! Stage 2 helper: in-sandbox setup that runs after `bwrap --unshare-net`
-//! cuts host networking, before the user command starts (Phase 3c.1.c
-//! of #934).
-//!
-//! ## Where this runs in the lifecycle
+//! Stage 2: what runs inside bwrap before every sandboxed command, and then
+//! becomes it.
 //!
 //! ```text
-//! koda agent (host, tokio)
-//!   └─> BuiltInProxy::spawn  — binds host TCP + UDS bridge          ┌─── PHASE 3c.1.b
-//!   └─> BwrapRuntime::transform                                      │
-//!         └─> Command::new("bwrap")                                  │
-//!               │    --ro-bind / / --bind /tmp /tmp                    │ PHASE 3c.1.d
-//!               │    --unshare-net --unshare-user --unshare-pid        │ (next commit)
-//!               │    --bind <uds> <uds>                                │
-//!               │    -- /path/to/koda-sandbox-stage2 sh -c "$user_cmd" ┘
-//!               └──> [INSIDE THE NETNS]
-//!                    koda-sandbox-stage2 (THIS MODULE)            ┌─── THIS COMMIT
-//!                    ├─> bring up `lo` (ioctl SIOCSIFFLAGS)        │
-//!                    ├─> bind TCP listener on 127.0.0.1:0          │
-//!                    ├─> fork child: TCP↔UDS bridge thread         │
-//!                    ├─> rewrite HTTPS_PROXY etc to new TCP port   │
-//!                    └─> execvp into ["sh", "-c", user_cmd]         ┘
-//!                          └─> user code runs sandboxed, talks to
-//!                                127.0.0.1:NEW_PORT  →  bridge child
-//!                                →  UDS  →  host TCP  →  proxy filter
+//! koda (host)
+//!   └─> bwrap  --ro-bind / / … --unshare-user --unshare-pid --unshare-ipc …
+//!         └─> koda-sandbox-stage2 sh -c "$command"     inside the sandbox
+//!               ├─ behind the session's proxy only:
+//!               │    ├─ listen on 127.0.0.1:0
+//!               │    ├─ fork the bridge: that port ↔ the proxy's Unix socket
+//!               │    └─ point HTTPS_PROXY etc. at the port
+//!               ├─ refuse some system calls from here on (`seccomp`)
+//!               └─ execvp sh -c "$command"
 //! ```
+//!
+//! ## The bridge
+//!
+//! A command behind the proxy has a network namespace of its own
+//! (`--unshare-net`), whose loopback isn't the host's, so the address of
+//! Koda's proxy leads nowhere in it. A Unix socket crosses namespaces:
+//! `BuiltInProxy::spawn` listens on one on the host
+//! ([`crate::bwrap_proxy::spawn_uds_bridge`]), bwrap binds it in, and the
+//! bridge carries each connection to it. bwrap has brought the loopback up.
+//!
+//! The bridge needs Unix sockets, which the command may not make, so it is
+//! forked before the filter goes on. It is a process, not a thread, since
+//! `execvp` ends every other thread. Its parent becomes the command, and
+//! `PR_SET_PDEATHSIG` ends it when that exits.
 //!
 //! ## Why no tokio
 //!
 //! Stage 2 runs in every sandboxed shell invocation (every Bash tool
 //! call). Pulling in a tokio runtime would add ~5 ms of startup latency
-//! and ~3 MB to the binary. Pure std + libc keeps the helper tiny and
-//! fast — the bridge is just two `std::thread::spawn` blocking copies.
-//!
-//! ## Why fork before execvp
-//!
-//! The TCP listener thread must outlive `execvp` (which replaces the
-//! current process image with the user command). std::thread doesn't
-//! survive `execvp` — the kernel kills all threads except the calling
-//! one. So we `fork()`: the child stays alive running the bridge loop;
-//! the parent execs the user command. Parent-death-signal
-//! (`PR_SET_PDEATHSIG`) ensures the bridge child dies when the user
-//! command exits, even if the user command doesn't reap it.
+//! and ~3 MB to the binary. The bridge is just two `std::thread::spawn`
+//! blocking copies.
 //!
 //! ## Failure modes
 //!
-//! Every failure here is fatal to the sandboxed command — if we can't
-//! set up the bridge, the user's command will hit a dead `HTTPS_PROXY`
-//! and timeout. We exit with a distinctive code (88) so callers can
-//! distinguish "sandbox setup failed" from "user command failed".
+//! Every failure here is fatal to the sandboxed command: without the bridge it
+//! would time out on a dead `HTTPS_PROXY`, and without the filter it would run
+//! with less than the sandbox promises. We exit with a distinctive code (88)
+//! so callers can distinguish "sandbox setup failed" from "user command
+//! failed".
 
 #![cfg(target_os = "linux")]
 
@@ -101,10 +94,38 @@ pub fn run(argv: Vec<OsString>) -> Result<()> {
     if argv.len() < 2 {
         bail!("stage2: missing user command (usage: koda-sandbox-stage2 <cmd> [args...])");
     }
+    if let Some(uds_path) = std::env::var_os(STAGE2_UDS_ENV_KEY) {
+        start_bridge(PathBuf::from(uds_path))?;
+    }
+    crate::seccomp::install().context("stage2: limit system calls")?;
 
-    let uds_path = std::env::var(STAGE2_UDS_ENV_KEY)
-        .with_context(|| format!("stage2: {STAGE2_UDS_ENV_KEY} env var missing"))?;
-    let uds_path = PathBuf::from(uds_path);
+    // execvp into the user command. argv[1] is the program; argv[1..]
+    // becomes the new argv.
+    let prog = argv[1].clone();
+    let prog_c = osstring_to_cstring(&prog).context("stage2: convert program name")?;
+    let arg_cs: Vec<CString> = argv[1..]
+        .iter()
+        .map(osstring_to_cstring)
+        .collect::<Result<Vec<_>>>()
+        .context("stage2: convert command args")?;
+    let arg_ptrs: Vec<*const libc::c_char> = arg_cs
+        .iter()
+        .map(|c| c.as_ptr())
+        .chain(std::iter::once(std::ptr::null()))
+        .collect();
+
+    // SAFETY: pointers in `arg_ptrs` are kept alive by `arg_cs` for
+    // the entire syscall duration; null terminator present.
+    unsafe { libc::execvp(prog_c.as_ptr(), arg_ptrs.as_ptr()) };
+
+    // Only reached if execvp failed.
+    let err = std::io::Error::last_os_error();
+    bail!("stage2: execvp({:?}) failed: {err}", prog);
+}
+
+/// Fork the bridge to the proxy's socket at `uds_path`, and point the proxy
+/// variables at it.
+fn start_bridge(uds_path: PathBuf) -> Result<()> {
     if !uds_path.exists() {
         bail!(
             "stage2: UDS bridge socket {} not found inside sandbox (was it bind-mounted with --bind?)",
@@ -112,19 +133,14 @@ pub fn run(argv: Vec<OsString>) -> Result<()> {
         );
     }
 
-    // Step 1: bring `lo` up. Required because --unshare-net leaves
-    // the new netns's loopback interface DOWN by default.
-    bring_up_loopback().context("stage2: bring up lo")?;
-
-    // Step 1b: the ports of Koda's background servers this command may
-    // reach, and, for a background command, the socket its own namespace
-    // is served on (`bwrap_loopback`). Bound before the proxy listener, so
-    // its ephemeral port can't take one of theirs.
+    // The ports of Koda's background servers this command may reach, and,
+    // for a background command, the socket its own namespace is served on
+    // (`bwrap_loopback`). Bound before the proxy listener, so its ephemeral
+    // port can't take one of theirs.
     let loopback = crate::bwrap_loopback::Bridge::bind_from_env()
         .context("stage2: set up the loopback bridge")?;
 
-    // Step 2: bind a TCP listener on the in-netns loopback. Port 0 ->
-    // kernel-assigned ephemeral port. We must read the port back
+    // Port 0 -> kernel-assigned ephemeral port. We must read the port back
     // before forking so the parent can rewrite env vars correctly.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .context("stage2: bind in-netns TCP listener")?;
@@ -133,10 +149,9 @@ pub fn run(argv: Vec<OsString>) -> Result<()> {
         .context("stage2: read in-netns listener port")?
         .port();
 
-    // Step 3: fork a bridge child that owns the listener. Parent
-    // continues to env rewriting + execvp. Child loops accept-and-pipe
-    // until killed (by parent-death signal, since the user command
-    // becomes its parent after execvp — same PID).
+    // Fork a bridge child that owns the listener. It loops accept-and-pipe
+    // until killed (by parent-death signal, since the user command becomes
+    // its parent after execvp — same PID).
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         bail!("stage2: fork failed: {}", std::io::Error::last_os_error());
@@ -149,9 +164,8 @@ pub fn run(argv: Vec<OsString>) -> Result<()> {
         unsafe { libc::_exit(0) };
     }
 
-    // Step 4: rewrite proxy env vars. The host-side values point at
-    // 127.0.0.1:HOST_PORT which is unreachable in this netns; we want
-    // them to point at our new in-netns listener.
+    // The host-side values point at 127.0.0.1:HOST_PORT which is unreachable
+    // in this netns; we want them to point at our new in-netns listener.
     let rewrite_keys = std::env::var(STAGE2_REWRITE_KEYS_ENV_KEY).unwrap_or_default();
     for key in rewrite_keys.split(',').filter(|k| !k.is_empty()) {
         let Ok(old) = std::env::var(key) else {
@@ -175,98 +189,13 @@ pub fn run(argv: Vec<OsString>) -> Result<()> {
         std::env::remove_var(STAGE2_UDS_ENV_KEY);
         std::env::remove_var(STAGE2_REWRITE_KEYS_ENV_KEY);
     }
-
-    // Step 5: execvp into the user command. argv[1] is the program;
-    // argv[1..] becomes the new argv.
-    let prog = argv[1].clone();
-    let prog_c = osstring_to_cstring(&prog).context("stage2: convert program name")?;
-    let arg_cs: Vec<CString> = argv[1..]
-        .iter()
-        .map(osstring_to_cstring)
-        .collect::<Result<Vec<_>>>()
-        .context("stage2: convert command args")?;
-    let arg_ptrs: Vec<*const libc::c_char> = arg_cs
-        .iter()
-        .map(|c| c.as_ptr())
-        .chain(std::iter::once(std::ptr::null()))
-        .collect();
-
-    // SAFETY: pointers in `arg_ptrs` are kept alive by `arg_cs` for
-    // the entire syscall duration; null terminator present.
-    unsafe { libc::execvp(prog_c.as_ptr(), arg_ptrs.as_ptr()) };
-
-    // Only reached if execvp failed.
-    let err = std::io::Error::last_os_error();
-    bail!("stage2: execvp({:?}) failed: {err}", prog);
+    Ok(())
 }
 
 /// Convert an `OsString` to a `CString` for syscall use.
 fn osstring_to_cstring(s: &OsString) -> Result<CString> {
     CString::new(s.clone().into_vec())
         .with_context(|| format!("stage2: argv contains NUL byte: {s:?}"))
-}
-
-/// Bring the loopback (`lo`) interface UP via SIOCSIFFLAGS ioctl.
-///
-/// Required because `bwrap --unshare-net` creates a fresh net
-/// namespace whose loopback exists but starts DOWN — attempting to
-/// bind 127.0.0.1 fails with EADDRNOTAVAIL until `lo` is up.
-///
-/// Equivalent to `ip link set lo up` but doesn't require the `ip`
-/// binary to be present in the sandbox.
-fn bring_up_loopback() -> Result<()> {
-    // SOCK_DGRAM is fine for ioctl-on-interface — the socket is just a
-    // handle, never used to send packets.
-    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        bail!("socket(AF_INET): {}", std::io::Error::last_os_error());
-    }
-    // Defer fd close.
-    let _close = CloseOnDrop(fd);
-
-    let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
-    // "lo\0" — ifreq.ifr_name is a fixed-size i8 array.
-    let name: &[u8] = b"lo\0";
-    for (i, b) in name.iter().enumerate() {
-        req.ifr_name[i] = *b as libc::c_char;
-    }
-
-    // Read current flags.
-    let r = unsafe { libc::ioctl(fd, libc::SIOCGIFFLAGS as libc::Ioctl, &mut req) };
-    if r < 0 {
-        bail!(
-            "ioctl(SIOCGIFFLAGS, lo): {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    // Set IFF_UP (and IFF_RUNNING for good measure — some kernels
-    // require it for loopback to actually carry traffic).
-    let up = (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-    let cur = unsafe { req.ifr_ifru.ifru_flags };
-    if (cur & up) == up {
-        return Ok(()); // already up
-    }
-    // Write to a Copy union field is safe in current Rust (only
-    // reads need unsafe, since the discriminant isn't tracked).
-    // Wrapping this in `unsafe { }` triggers `unused_unsafe` under
-    // CI's -D warnings.
-    req.ifr_ifru.ifru_flags = cur | up;
-    let r = unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS as libc::Ioctl, &req) };
-    if r < 0 {
-        bail!(
-            "ioctl(SIOCSIFFLAGS, lo|UP): {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    Ok(())
-}
-
-/// RAII guard that closes a fd on drop.
-struct CloseOnDrop(libc::c_int);
-impl Drop for CloseOnDrop {
-    fn drop(&mut self) {
-        unsafe { libc::close(self.0) };
-    }
 }
 
 /// Body of the bridge child process. Runs forever (until killed by

@@ -37,23 +37,21 @@ fn bwrap_works() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// `koda <marker> <command>` is stage 2, not an unknown flag: without the
-/// bridge it is given inside a sandbox, it fails setup with stage 2's own
-/// error and exit code.
+/// `koda <marker> <command>` is stage 2, not an unknown flag: it becomes the
+/// command, with its limit on system calls in place (2: a filter).
 #[test]
 fn koda_runs_stage_2_when_given_its_marker() {
     let output = std::process::Command::new(koda_bin())
-        .args([koda_sandbox::stage2::STAGE2_ARG1, "true"])
+        .args([
+            koda_sandbox::stage2::STAGE2_ARG1,
+            "cat",
+            "/proc/self/status",
+        ])
         .env_remove(koda_sandbox::bwrap_proxy::STAGE2_UDS_ENV_KEY)
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        output.status.code(),
-        Some(koda_sandbox::stage2::STAGE2_SETUP_FAILED_EXIT),
-        "{stderr}"
-    );
-    assert!(stderr.starts_with("koda-sandbox-stage2:"), "{stderr}");
+    let status = String::from_utf8_lossy(&output.stdout);
+    assert!(status.contains("\nSeccomp:\t2\n"), "{output:?}");
 }
 
 /// A `koda` alone in its folder, as installed, still gives a sandboxed

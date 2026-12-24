@@ -138,7 +138,8 @@ async fn a_command_still_writes_the_project_and_commits() {
     let said = run(
         &root,
         "echo b > b.txt && mkdir -p src/x && mv src/x src/y && git add b.txt \
-         && git -c user.name=t -c user.email=t@t commit -qm two && git log --oneline | wc -l",
+         && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm two \
+         && git log --oneline | wc -l",
     )
     .await;
     assert!(root.join("src/y").is_dir(), "{said}");

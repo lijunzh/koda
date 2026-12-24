@@ -12,6 +12,9 @@
 //!   command is closed to it too.
 //! - **A socket somewhere else** (`koda serve --listen unix://…`) is closed
 //!   to the commands of the process listening there ([`protect_socket`]).
+//!
+//! The folders where `screen` keeps its sessions are closed with it
+//! (`screens`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -47,6 +50,34 @@ pub(crate) fn folders(home: &str) -> Vec<PathBuf> {
         .into_iter()
         .map(|config| real(&config.join(SERVER_SUBDIR)))
         .collect()
+}
+
+/// Where `screen` keeps its sessions, by its builds' defaults and the user's
+/// settings. The network rules close `tmux`'s, a Unix socket; a session of
+/// `screen` needn't be one.
+pub(crate) fn screens(home: &str) -> Vec<PathBuf> {
+    let in_dir = |dir: std::ffi::OsString| PathBuf::from(dir).join(".screen");
+    let mut folders: Vec<PathBuf> = ["/tmp/screens", "/tmp/uscreens", "/run/screen"]
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([Path::new(home).join(".screen")])
+        .chain(std::env::var_os("TMPDIR").map(in_dir))
+        .chain(std::env::var_os("SCREENDIR").map(PathBuf::from))
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| real(&folder))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
+/// Every path closed to a command: the server's folders and sockets, and
+/// [`screens`].
+pub(crate) fn closed(home: &str) -> impl Iterator<Item = PathBuf> {
+    folders(home)
+        .into_iter()
+        .chain(sockets())
+        .chain(screens(home))
 }
 
 /// `path` with every symlink in the part that exists resolved, so a rule

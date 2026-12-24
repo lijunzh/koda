@@ -143,15 +143,16 @@ fn bwrap_runtime_command_snapshot() {
     let result = BwrapRuntime.transform(req).unwrap();
     let (program, args, _cwd) = deconstruct(result.command.as_std());
 
-    // Last 4 args are the terminator: "--" "sh" "-c" "true". Stable shape.
+    // The last args are the terminator: "--", stage 2, "sh" "-c" "true". Stable shape.
     // arg_count itself is *not* asserted — it varies with the test
     // host (presence of /var/tmp, ~/.cargo, ~/.npm, ~/.cache shifts the
     // count by 3 each), and a brittle count just causes flaky CI without
     // catching real regressions.
-    let tail: Vec<String> = args.iter().rev().take(4).rev().cloned().collect();
+    let stage2 = koda_sandbox::bwrap::stage2_command().unwrap().program;
+    let tail = ["--", &stage2.to_string_lossy(), "sh", "-c", "true"];
 
     assert_eq!(program, "bwrap");
-    assert_eq!(tail, vec!["--", "sh", "-c", "true"]);
+    assert!(args.ends_with(&tail.map(String::from)), "{args:?}");
 }
 
 #[cfg(target_os = "linux")]

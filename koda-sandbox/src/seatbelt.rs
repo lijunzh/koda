@@ -352,10 +352,9 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
 }
 
 /// No terminal, the reads allowed before this included. A command started
-/// with one gets it after this ([`terminal_rules`]). Codex opens every
-/// terminal to every command; Koda opens only the command's own. Serial ports
+/// with one gets it after this ([`terminal_rules`]). Serial ports
 /// (`/dev/tty.usbserial-…`) aren't terminals and stay readable, and a
-/// terminal's owner and times do too, for `ps` and `w`.
+/// terminal's owner and times do too, for `ls -l /dev`.
 const NO_TERMINAL_RULE: &str = "(deny file-read-data (regex #\"^/dev/tty([p-w][0-9a-f]+)?$\"))\n";
 
 /// The Mach services every command may look up: Codex's base list
@@ -410,15 +409,18 @@ pub(crate) fn build_profile_string(root: &str) -> String {
     build_profile_string_with_network(root, &network_open_rules())
 }
 
-/// Network rules for the legacy unrestricted mode, used when the session's
-/// proxy didn't start.
-///
-/// Equivalent to pre-Phase-3a behavior: every connect / bind / inbound is
-/// allowed, Unix sockets included, as Codex's full-network profile allows
-/// them (`(allow network-outbound)`); only the proxied and offline rules
-/// close them.
+/// Network rules for the unrestricted mode, used when the session's proxy
+/// didn't start: every address, and no Unix socket but the system's that
+/// resolves names, as in the other modes ([`network_proxied_rules`] says why).
+/// Codex's full-network profile allows them all, for a user who asked for it.
 pub(crate) fn network_open_rules() -> String {
-    format!("(allow network*)\n{MACH_NETWORK_RULES}")
+    format!(
+        "(allow network*)\n\
+         (deny network-outbound (remote unix-socket))\n\
+         (deny network-bind (local unix-socket))\n\
+         (allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n\
+         {MACH_NETWORK_RULES}"
+    )
 }
 
 /// Network rules for a policy that's [offline](crate::NetPolicy::offline):
@@ -640,17 +642,14 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
 }
 
 /// Close Koda's shared server to the command ([`crate::server_socket`]), as
-/// Codex's `seatbelt_daemon.rs` closes its daemon: its folder and sockets
-/// can't be read, written or connected to, and no folder above them can be
-/// renamed, which would move them past rules that name paths. Emitted last,
-/// so nothing reopens them.
+/// Codex's `seatbelt_daemon.rs` closes its daemon, and the other folders that
+/// module names: they can't be read, written or connected to, and no folder
+/// above them can be renamed, which would move them past rules that name
+/// paths. Emitted last, so nothing reopens them.
 fn server_socket_rules(home: &str) -> Result<String> {
     let mut rules = String::from("; \u{2500}\u{2500} Koda's shared server \u{2500}\u{2500}\n");
     let mut above = std::collections::BTreeSet::new();
-    for path in crate::server_socket::folders(home)
-        .into_iter()
-        .chain(crate::server_socket::sockets())
-    {
+    for path in crate::server_socket::closed(home) {
         let p = path.to_string_lossy();
         validate_seatbelt_path(&p)?;
         rules.push_str(&format!(
@@ -837,10 +836,9 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
 
 /// The command's own terminal (`device`, a `/dev/ttys…` path) and
 /// `/dev/tty`, which is that terminal for a command that leads its session:
-/// reads, writes and ioctls (terminal settings, window size), as Codex's
-/// profile allows them for every terminal device. `file-read-data` is named
-/// since [`NO_TERMINAL_RULE`] names it: `file-read*` alone doesn't win over
-/// that.
+/// reads, writes and ioctls (terminal settings, window size).
+/// `file-read-data` is named since [`NO_TERMINAL_RULE`] names it: `file-read*`
+/// alone doesn't win over that.
 fn terminal_rules(device: &str) -> Result<String> {
     validate_seatbelt_path(device)?;
     Ok(format!(

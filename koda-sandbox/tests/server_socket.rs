@@ -1,4 +1,5 @@
-//! A sandboxed command can't reach Koda's shared server.
+//! A sandboxed command can't reach Koda's shared server, another program's Unix
+//! socket, or `screen`'s sessions.
 //!
 //! The server (`koda serve`) acts for the user: whoever can send it requests
 //! can answer an approval or add an MCP server, which runs outside the
@@ -13,11 +14,12 @@
 #![cfg(unix)]
 
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use koda_sandbox::{Loopback, SandboxPolicy, SandboxTransformRequest};
+use koda_sandbox::{BuiltInProxy, Filter, Loopback, SandboxPolicy, SandboxTransformRequest};
 
 /// A listener at `socket` that greets whoever connects.
 fn greet(socket: &Path) {
@@ -44,7 +46,14 @@ struct Case {
     /// The policy lists the project as writable itself, as a sub-agent's
     /// does.
     allow_write: bool,
+    /// The command's network: `open`, behind Koda's proxy (`proxied`), or
+    /// none (`offline`).
+    network: &'static str,
+    /// More variables for the process that builds the command.
+    env: Vec<(&'static str, PathBuf)>,
 }
+
+const NETWORKS: [&str; 3] = ["open", "proxied", "offline"];
 
 impl Case {
     fn new() -> Self {
@@ -65,6 +74,8 @@ impl Case {
             project,
             xdg: None,
             allow_write: false,
+            network: "open",
+            env: Vec::new(),
         }
     }
 
@@ -104,7 +115,9 @@ impl Case {
             .env("HOME", &self.home)
             .env_remove("XDG_CONFIG_HOME")
             .env("CASE_PROJECT", &self.project)
-            .env("CASE_SCRIPT", script);
+            .env("CASE_NETWORK", self.network)
+            .env("CASE_SCRIPT", script)
+            .envs(self.env.iter().cloned());
         if let Some(xdg) = &self.xdg {
             command.env("XDG_CONFIG_HOME", xdg);
         }
@@ -150,11 +163,17 @@ async fn case() {
     if std::env::var_os("CASE_ALLOW_WRITE").is_some() {
         policy.fs.allow_write = vec![project.clone().into()];
     }
+    let network = std::env::var("CASE_NETWORK").unwrap();
+    policy.net.offline = network == "offline";
+    let proxy = match network.as_str() {
+        "proxied" => Some(BuiltInProxy::new(Filter::default()).spawn().await.unwrap()),
+        _ => None,
+    };
     let request = SandboxTransformRequest {
         command: &script,
         project_root: &project,
         policy: &policy,
-        proxy_port: None,
+        proxy_port: proxy.as_ref().map(|proxy| proxy.port),
         loopback: &Loopback::default(),
     };
     let mut command = koda_sandbox::current_runtime()
@@ -400,9 +419,81 @@ fn a_socket_somewhere_else_is_closed_to_its_own_sessions() {
     let case = Case::new();
     let socket = case.project.join("own.sock");
     greet(&socket);
-    let text = case.run("CLIENT own.sock");
-    assert!(text.contains("hello from koda"), "the control: {text}");
+    assert!(UnixStream::connect(&socket).is_ok(), "nobody listens");
     let text = case.run_protecting(&socket, "CLIENT own.sock; mv own.sock o2; CLIENT o2");
     assert!(!text.contains("hello from koda"), "{text}");
     assert!(text.contains("client:"), "{text}");
+}
+
+/// The program behind a Unix socket runs as the user, outside the sandbox:
+/// Docker's daemon, an SSH agent. A command can connect to none, whatever its
+/// network.
+#[test]
+fn a_command_connects_to_no_unix_socket() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    for network in NETWORKS {
+        let mut case = Case::new();
+        case.network = network;
+        let socket = case.project.join("theirs.sock");
+        greet(&socket);
+        assert!(UnixStream::connect(&socket).is_ok(), "nobody listens");
+        case.assert_closed("CLIENT theirs.sock");
+    }
+}
+
+/// `screen`'s folders are closed too, where it keeps them by default and where
+/// the user says, and they stay where they are.
+#[test]
+fn screens_sessions_are_closed() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    // A pipe in `folder`, held open so that a write to it doesn't wait.
+    let pipe_in = |folder: &Path| {
+        std::fs::create_dir_all(folder).unwrap();
+        let path = folder.join("pipe");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a C string.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .unwrap()
+    };
+    for network in NETWORKS {
+        let mut case = Case::new();
+        case.network = network;
+        // Folders a command may write.
+        let temp = case.home.join("t");
+        let named = case.project.join("named");
+        let mut plain = pipe_in(&case.project.join("plain"));
+        let mut closed = [pipe_in(&temp.join(".screen")), pipe_in(&named)];
+        case.env = vec![("TMPDIR", temp.clone()), ("SCREENDIR", named.clone())];
+
+        let text = case.run(&format!(
+            "echo word > plain/pipe; \
+             for d in '{temp}/.screen' '{named}'; do \
+               echo word > \"$d/pipe\"; mv \"$d\" \"$d-2\"; echo word > \"$d-2/pipe\"; \
+             done; echo ran",
+            temp = temp.display(),
+            named = named.display(),
+        ));
+        assert!(text.contains("ran"), "{network}: {text}");
+        let mut word = [0; 8];
+        assert_eq!(plain.read(&mut word).unwrap(), 5, "{network}: {text}");
+        for pipe in &mut closed {
+            let nothing = pipe.read(&mut word).unwrap_err();
+            assert_eq!(
+                nothing.kind(),
+                std::io::ErrorKind::WouldBlock,
+                "{network}: {text}"
+            );
+        }
+    }
 }
