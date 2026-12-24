@@ -135,8 +135,6 @@ pub mod sandbox;
 pub mod session;
 /// Search through the shell, as Claude Code does (an experiment).
 pub mod shell_search;
-/// Skill-scoped tool filtering — hard enforcement of `allowed_tools`.
-pub mod skill_scope;
 /// Skill discovery and activation (project, user, built-in): the
 /// `koda-skills` crate, under its old path.
 pub use koda_skills as skills;

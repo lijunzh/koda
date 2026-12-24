@@ -86,19 +86,14 @@ pub fn list_skills(registry: &SkillRegistry, args: &serde_json::Value) -> String
             .as_deref()
             .map(|h| format!(" {h}"))
             .unwrap_or_default();
-        let tools_note = if meta.allowed_tools.is_empty() {
-            String::new()
-        } else {
-            format!(" (Tools: {})", meta.allowed_tools.join(", "))
-        };
         let visibility = if !meta.user_invocable {
             " [model-only]"
         } else {
             ""
         };
         out.push_str(&format!(
-            "  \u{1f4da} {}{} \u{2014} {}{}{}{visibility}\n",
-            meta.name, hint, meta.description, tags, tools_note
+            "  \u{1f4da} {}{} \u{2014} {}{}{visibility}\n",
+            meta.name, hint, meta.description, tags
         ));
         if let Some(wtu) = &meta.when_to_use {
             out.push_str(&format!("    When to use: {wtu}\n"));
@@ -112,15 +107,7 @@ pub fn list_skills(registry: &SkillRegistry, args: &serde_json::Value) -> String
 }
 
 /// Load a skill's full SKILL.md content by name.
-///
-/// Returns the skill content along with metadata about scoped tools
-/// (if `allowed_tools` is set in the skill's frontmatter), as they are where
-/// the session searches through the shell or doesn't (`shell_search`).
-pub fn activate_skill(
-    registry: &SkillRegistry,
-    args: &serde_json::Value,
-    shell_search: bool,
-) -> String {
+pub fn activate_skill(registry: &SkillRegistry, args: &serde_json::Value) -> String {
     let name = match args.get("skill_name").and_then(|v| v.as_str()) {
         Some(n) => n,
         None => return "Missing 'skill_name' parameter.".to_string(),
@@ -138,12 +125,6 @@ pub fn activate_skill(
                 ));
             }
             result.push_str(&format!(" Follow these instructions:\n\n{}", skill.content));
-            if !skill.meta.allowed_tools.is_empty() {
-                result.push_str(&format!(
-                    "\n\n[Skill scope: only use these tools: {}]",
-                    crate::skill_scope::tools_line(&skill.meta.allowed_tools, shell_search)
-                ));
-            }
             result
         }
         None => {
@@ -214,7 +195,7 @@ impl Tool for ActivateSkillTool {
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
         ToolResult {
-            output: activate_skill(ctx.skill_registry, args, ctx.shell_search),
+            output: activate_skill(ctx.skill_registry, args),
             success: true,
             full_output: None,
             images: Vec::new(),
@@ -358,14 +339,14 @@ mod tests {
     #[test]
     fn test_activate_skill_missing_param() {
         let registry = SkillRegistry::default();
-        let result = activate_skill(&registry, &json!({}), false);
+        let result = activate_skill(&registry, &json!({}));
         assert_eq!(result, "Missing 'skill_name' parameter.");
     }
 
     #[test]
     fn test_activate_skill_unknown_name() {
         let registry = SkillRegistry::default();
-        let result = activate_skill(&registry, &json!({"skill_name": "does-not-exist"}), false);
+        let result = activate_skill(&registry, &json!({"skill_name": "does-not-exist"}));
         assert!(result.contains("not found"));
     }
 
@@ -374,50 +355,12 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         write_project_skill(&tmp, "alpha", "Alpha skill");
         let registry = SkillRegistry::discover(tmp.path());
-        let result = activate_skill(&registry, &json!({"skill_name": "alpha"}), false);
+        let result = activate_skill(&registry, &json!({"skill_name": "alpha"}));
         assert!(
             result.contains("activated"),
             "expected activation message: {result}"
         );
         assert!(result.contains("Instructions for alpha"));
-    }
-
-    #[test]
-    fn test_activate_skill_with_allowed_tools() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(".koda").join("skills").join("scoped");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("SKILL.md"),
-            "---\nname: scoped\ndescription: Scoped skill\ntags: []\nallowed_tools: [Read, Grep]\n---\n\nDo stuff.",
-        )
-        .unwrap();
-        let registry = SkillRegistry::discover(tmp.path());
-        let result = activate_skill(&registry, &json!({"skill_name": "scoped"}), false);
-        assert!(result.contains("activated"), "should activate: {result}");
-        assert!(result.contains("Do stuff."));
-        assert!(
-            result.contains("[Skill scope: only use these tools: Read, Grep]"),
-            "should include tool scope: {result}"
-        );
-    }
-
-    #[test]
-    fn test_list_skills_shows_allowed_tools() {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path().join(".koda").join("skills").join("scoped");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("SKILL.md"),
-            "---\nname: scoped\ndescription: Scoped\ntags: []\nallowed_tools: [Read, Grep]\n---\n\ncontent",
-        )
-        .unwrap();
-        let registry = SkillRegistry::discover(tmp.path());
-        let result = list_skills(&registry, &json!({}));
-        assert!(
-            result.contains("(Tools: Read, Grep)"),
-            "should show allowed tools: {result}"
-        );
     }
 
     #[test]

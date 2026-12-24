@@ -159,13 +159,14 @@ fn builtin_fingerprint() -> String {
 ///
 /// ## Parity with Claude Code
 ///
-/// These fields map to Claude Code's `FrontmatterData`:
+/// These fields map to Claude Code's `FrontmatterData`. Any other is ignored,
+/// its `allowed-tools` among them: that approves tools ahead of time and
+/// blocks none, and here the trust mode alone decides what asks.
 ///
 /// | CC field | Koda field | Notes |
 /// |---|---|---|
 /// | `description` | `description` | |
 /// | `when_to_use` | `when_to_use` | |
-/// | `allowed-tools` | `allowed_tools` | Scoped tool access |
 /// | `user-invocable` | `user_invocable` | Default: `true` |
 /// | `argument-hint` | `argument_hint` | Usage guidance |
 #[derive(Debug, Clone)]
@@ -180,10 +181,6 @@ pub struct SkillMeta {
     /// Surfaced in `ListSkills` output so the model can decide without
     /// hard-coded hints in `instructions.md`.
     pub when_to_use: Option<String>,
-    /// Tool names allowed when this skill is active.
-    /// Empty = all tools available (default). Non-empty = only these tools.
-    /// Mirrors CC's `allowed-tools` frontmatter field.
-    pub allowed_tools: Vec<String>,
     /// Whether users can invoke this skill (e.g. via `/skill-name`).
     /// `true` (default) = shown in user-facing skill list.
     /// `false` = model-only, not surfaced in `/skills` but still activatable.
@@ -381,9 +378,6 @@ impl SkillRegistry {
     }
 
     /// Get the full skill metadata + content by name.
-    ///
-    /// Used when activation needs to inspect `allowed_tools` or other
-    /// metadata beyond just the content string.
     pub fn get(&self, name: &str) -> Option<&Skill> {
         self.skills.get(name)
     }
@@ -411,7 +405,6 @@ impl SkillRegistry {
                 description: description.to_string(),
                 tags: vec![],
                 when_to_use: when_to_use.map(str::to_string),
-                allowed_tools: vec![],
                 user_invocable: true,
                 argument_hint: None,
                 source: SkillSource::BuiltIn,
@@ -477,14 +470,13 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
     let content = after_open[close_pos + 4..].trim_start().to_string();
 
     // Simple YAML parsing (no serde_yaml dependency).
-    // Supported keys: name, description, tags, when_to_use, allowed_tools,
-    //   user_invocable, argument_hint.
+    // Supported keys: name, description, tags, when_to_use, user_invocable,
+    //   argument_hint.
     // Multi-line YAML values and complex types are intentionally not supported.
     let mut name = String::new();
     let mut description = String::new();
     let mut tags = Vec::new();
     let mut when_to_use: Option<String> = None;
-    let mut allowed_tools: Vec<String> = Vec::new();
     let mut user_invocable = true;
     let mut argument_hint: Option<String> = None;
 
@@ -496,25 +488,6 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
             description = val.trim().to_string();
         } else if let Some(val) = line.strip_prefix("when_to_use:") {
             when_to_use = Some(val.trim().to_string());
-        } else if let Some(val) = line
-            .strip_prefix("allowed_tools:")
-            .or_else(|| line.strip_prefix("allowed-tools:"))
-        {
-            // Parse [Tool1, Tool2] or comma-separated
-            let val = val.trim();
-            if let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                allowed_tools = inner
-                    .split(',')
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-            } else if !val.is_empty() {
-                allowed_tools = val
-                    .split(',')
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-            }
         } else if let Some(val) = line
             .strip_prefix("user_invocable:")
             .or_else(|| line.strip_prefix("user-invocable:"))
@@ -547,7 +520,6 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
             description,
             tags,
             when_to_use,
-            allowed_tools,
             user_invocable,
             argument_hint,
             source,
@@ -658,25 +630,10 @@ Do the review.
             skill.meta.when_to_use.as_deref(),
             Some("Use when asked to review code or a PR.")
         );
-        assert!(skill.meta.allowed_tools.is_empty());
         assert!(skill.meta.user_invocable);
         assert!(skill.meta.argument_hint.is_none());
         assert!(skill.content.contains("# Code Review"));
         assert!(skill.content.contains("Do the review."));
-    }
-
-    #[test]
-    fn test_parse_allowed_tools() {
-        let raw = "---\nname: scoped\ndescription: Scoped skill\ntags: []\nallowed_tools: [Read, Grep, Glob]\n---\ncontent";
-        let skill = parse_skill_md(raw, SkillSource::BuiltIn).unwrap();
-        assert_eq!(skill.meta.allowed_tools, vec!["Read", "Grep", "Glob"]);
-    }
-
-    #[test]
-    fn test_parse_allowed_tools_hyphenated() {
-        let raw = "---\nname: scoped\ndescription: Scoped skill\ntags: []\nallowed-tools: [Read, Write]\n---\ncontent";
-        let skill = parse_skill_md(raw, SkillSource::BuiltIn).unwrap();
-        assert_eq!(skill.meta.allowed_tools, vec!["Read", "Write"]);
     }
 
     #[test]
@@ -727,7 +684,6 @@ Do the review.
                     description: "model only".to_string(),
                     tags: vec![],
                     when_to_use: None,
-                    allowed_tools: vec![],
                     user_invocable: false,
                     argument_hint: None,
                     source: SkillSource::BuiltIn,
@@ -921,10 +877,6 @@ Do the review.
             agent.meta.when_to_use.is_some(),
             "create-agent needs when_to_use for auto-activation"
         );
-        assert!(
-            !agent.meta.allowed_tools.is_empty(),
-            "create-agent should scope its tools (least privilege)"
-        );
         // The body must include the trust footgun warning — this is
         // the #1 thing that breaks generated agents if missing (#1250).
         // Pre-#1250 the equivalent footgun was `write_access`; post-#1250
@@ -962,19 +914,11 @@ Do the review.
             skill.meta.when_to_use.is_some(),
             "create-skill needs when_to_use for auto-activation"
         );
-        assert!(
-            !skill.meta.allowed_tools.is_empty(),
-            "create-skill should scope its tools (least privilege)"
-        );
         let skill_body = registry.activate("create-skill").unwrap();
         // Frontmatter fields the model must teach.
         assert!(
             skill_body.contains("when_to_use"),
             "create-skill must teach the when_to_use field"
-        );
-        assert!(
-            skill_body.contains("allowed_tools"),
-            "create-skill must teach allowed_tools scoping"
         );
         // Both scope paths documented + correct personal path.
         assert!(

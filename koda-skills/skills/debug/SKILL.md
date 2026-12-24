@@ -4,7 +4,6 @@ description: Diagnose Koda itself: the provider and model it uses, API errors, t
 tags: [debug, diagnostics, troubleshooting, config]
 when_to_use: Use when Koda is misbehaving: the wrong provider or model, API errors, tools not working, unexpected behaviour. Not for debugging the user's own code.
 argument_hint: [issue description, e.g. "API calls are failing with 401"]
-allowed_tools: [Read, Grep, Glob, List, Bash]
 user_invocable: true
 ---
 
@@ -14,6 +13,9 @@ Help the user diagnose a problem with Koda. The issue is in their message;
 if they didn't describe one, look for anything wrong in the steps below.
 Work through them, run each check, and report what you found. A check that
 passes is still worth reporting.
+
+Diagnose only: don't change a file or a setting until the user has agreed to
+the fix.
 
 Below, `<config>` is `$XDG_CONFIG_HOME/koda`, which is `~/.config/koda` unless
 that variable is set.

@@ -127,8 +127,7 @@ pub enum Item {
         command_actions: Vec<CommandAction>,
         /// The notices sent about it as `item/toolCall/progress` while it
         /// ran, in order: a sub-agent's, for an `InvokeAgent` call. Set on
-        /// completion. A skill's change of tool scope is sent once its call
-        /// has completed, so it isn't here.
+        /// completion.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         progress: Vec<String>,
         /// The sessions of the sub-agents the call ran, as Codex's

@@ -1,9 +1,8 @@
 ---
 name: create-skill
-description: Scaffold a new skill (.koda/skills/<name>/SKILL.md) with correct frontmatter, tool scoping, and a clear when_to_use trigger.
+description: Scaffold a new skill (.koda/skills/<name>/SKILL.md) with correct frontmatter and a clear when_to_use trigger.
 tags: [skill, scaffold, create, meta]
 when_to_use: Use when the user asks to create a new skill, capture a workflow as a skill, or extend koda with reusable expert instructions.
-allowed_tools: [Read, Write, Glob, List, AskUser]
 ---
 
 # Create Skill
@@ -16,7 +15,7 @@ with `ActivateSkill`.
 ## Principles
 
 - **Read before writing.** The built-in skills sit in folders beside this
-  one: read `../security-audit/SKILL.md` (read-only, scoped tools) or
+  one: read `../security-audit/SKILL.md` (looks and reports) or
   `../debug/SKILL.md` (takes the user's issue) first, relative to this
   skill's folder, to ground yourself in the structure.
 - **Concise is key.** The skill body is loaded into context every time
@@ -24,9 +23,8 @@ with `ActivateSkill`.
   (it's a code agent, you don't need to explain what `Grep` is).
 - **`when_to_use` is the most important field.** It's what the model uses
   to decide whether to auto-activate the skill. Include trigger phrases.
-- **Scope tools.** A code-review skill should not have `Write` access. A
-  research skill should not have `Edit`. Use `allowed_tools` to
-  enforce least privilege.
+- **Say what it must not do.** A skill doesn't take tools away, so the
+  body of one that only looks says "Do not modify files".
 
 ## Process
 
@@ -39,8 +37,7 @@ like "create a skill that runs the tests." Things worth asking when unclear:
   personal/cross-project = `~/.config/koda/skills/<name>/`
 - **What triggers it?** The user naming it (`$<name>`)? The model
   activating it when it sees a matching task? Both?
-- **What tools does it need?** Read-only analysis (`Read`, `Grep`,
-  `Glob`), or also write (`Write`, `Edit`)?
+- **May it change files,** or does it only look and report?
 
 ### 2. Choose the file path
 
@@ -63,7 +60,6 @@ name: my-skill
 description: One-line purpose (shown in skill listing — keep under 200 chars)
 when_to_use: Use when the user asks to <trigger>. Example phrases: "<phrase>", "<phrase>".
 tags: [topic-a, topic-b]
-allowed_tools: [Read, Grep, Glob, List, Bash]
 ---
 
 # My Skill
@@ -99,11 +95,6 @@ You are <role>. <One-sentence statement of the goal>.
   with "Use when…" and include 1-2 example trigger phrases. **This drives
   auto-activation accuracy.**
 - `tags` — searchable tags; helps users find the skill via `/skills`
-- `allowed_tools` — when the model activates the skill, calls to any other
-  tool are refused (`ActivateSkill`, `InvokeAgent`, `AskUser` and the like
-  always work). Empty = all tools. List only what the skill needs. `Grep`,
-  `Glob` or `List` without `Bash` lets it search and read through `Bash` in
-  a read-only sandbox; list `Bash` only if it runs commands.
 
 **Optional:**
 
@@ -144,8 +135,6 @@ Optionally add:
 
 - **Don't omit `when_to_use`.** Without it, the model has no signal for
   when to auto-activate. The skill becomes user-invoke-only by accident.
-- **Don't grant `Write`/`Edit` unless the skill actually modifies
-  files.** A code-review skill with `Write` access is a footgun.
 - **Don't write a 500-line SKILL.md for a 5-step workflow.** Concision is
   a public good — every skill activation pays the token cost.
 - **Don't duplicate context the model already has.** Don't explain what
@@ -160,5 +149,5 @@ Optionally add:
 
 For tested examples, read the built-in skills beside this one:
 `../security-audit/SKILL.md` and `../debug/SKILL.md`, relative to this
-skill's folder. They show tight `when_to_use` phrasing, scoped
-`allowed_tools`, and concise process sections.
+skill's folder. They show tight `when_to_use` phrasing and concise process
+sections.
