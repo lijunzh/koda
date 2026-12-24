@@ -94,8 +94,8 @@ async fn validate_tool_call_in(
 /// Two call sites used to inline the same 9-line cache-pull-then-
 /// call-validate dance:
 ///
-///   * `tool_dispatch::validate_then_execute_one_tool` (parallel +
-///     split-batch arms, validates after auto-approval)
+///   * `tool_dispatch::validate_then_execute_one_tool` (parallel arm,
+///     validates after auto-approval)
 ///   * `tool_dispatch::execute_tools_sequential` (sequential arm,
 ///     validates before approval prompting so we don't bother the
 ///     user with doomed prompts)

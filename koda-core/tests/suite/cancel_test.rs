@@ -1,22 +1,32 @@
-//! Regression test: Ctrl+C must interrupt inference even before the first token.
+//! A stop (Esc, Ctrl+C) ends the turn at once, whatever it waits for.
 //!
-//! Issue: when a slow model (e.g., local LM Studio) takes seconds to return
-//! the HTTP response headers, `chat_stream().await` blocks and ignores the
-//! cancellation token. The fix wraps that await in `tokio::select!` against
-//! `cancel.cancelled()`.
+//! Before the first token: when a slow model (e.g., local LM Studio) takes
+//! seconds to return the HTTP response headers, `chat_stream().await` blocks
+//! and ignores the cancellation token. The fix wraps that await in
+//! `tokio::select!` against `cancel.cancelled()`.
+//!
+//! While tools run: each call races the stop by itself.
 
 use anyhow::Result;
 use async_trait::async_trait;
 use koda_core::{
     config::{KodaConfig, ProviderType},
-    engine::{EngineCommand, EngineEvent},
+    engine::{EngineCommand, EngineEvent, event::ToolOutcome},
     inference::{self, InferenceContext},
-    providers::{LlmResponse, ModelInfo},
+    mcp::McpManager,
+    mcp::config::{McpServerConfig, McpTransport},
+    providers::{LlmResponse, ModelInfo, ToolCall},
     tools::ToolRegistry,
+    trust::TrustMode,
 };
 use koda_state::db::{Database, Role};
 use koda_state::session_store::SessionStore;
-use koda_test_utils::{ChatMessage, LlmProvider, TestSink, ToolDefinition};
+use koda_test_utils::network::FakeLlmServer;
+use koda_test_utils::{
+    ChatMessage, ENV_MUTEX, Env, LlmProvider, MockProvider, MockResponse, TestSink, ToolDefinition,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -171,4 +181,364 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
             .any(|e| matches!(e, EngineEvent::Warn { message } if message == "Interrupted")),
         "should emit Interrupted warning, got: {events:?}"
     );
+}
+
+/// How long a call may take to get going.
+const WAIT: Duration = Duration::from_secs(30);
+
+fn call(id: &str, name: &str, args: Value) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        function_name: name.into(),
+        arguments: args.to_string(),
+        thought_signature: None,
+    }
+}
+
+/// A command that runs for a minute once it has made the file `sign`.
+fn slow(id: &str, sign: &str) -> ToolCall {
+    call(
+        id,
+        "Bash",
+        json!({ "command": format!("touch {sign}; sleep 60") }),
+    )
+}
+
+/// Run a turn on `reply` and stop it once `busy` holds for what it has said so
+/// far. Its events.
+async fn stop_once(
+    env: &Env,
+    reply: MockResponse,
+    busy: impl Fn(&[EngineEvent]) -> bool,
+) -> Vec<EngineEvent> {
+    env.insert_user_message("go").await;
+    let provider = MockProvider::new(vec![reply]);
+    let sink = Arc::new(TestSink::new());
+    let cancel = CancellationToken::new();
+    let stop = async {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !busy(&sink.events()) {
+            let events = sink.events();
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "it never got going: {events:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        cancel.cancel();
+    };
+    let turn = env.run_inference_with_sink(&provider, cancel.clone(), Arc::clone(&sink));
+    let ((result, events), ()) = tokio::join!(turn, stop);
+    result.unwrap();
+    assert!(interrupted(&events) > 0, "it didn't stop: {events:#?}");
+    events
+}
+
+/// How often it was said that a turn stopped. One that doesn't stop by itself is
+/// dropped after five seconds and says nothing.
+fn interrupted(events: &[EngineEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, EngineEvent::Warn { message } if message == "Interrupted"))
+        .count()
+}
+
+/// What the model reads for each tool call in the history, by its id.
+async fn read_by_the_model(env: &Env) -> BTreeMap<String, String> {
+    let history = env.db.load_context(&env.session_id).await.unwrap();
+    history
+        .into_iter()
+        .filter_map(|m| Some((m.tool_call_id?, m.content?)))
+        .collect()
+}
+
+/// How a call ended, what the model reads for it, and how long it ran.
+type End<'a> = (ToolOutcome, &'a str, Option<u64>);
+
+/// How each call that started ended, by its id. Each has ended once.
+fn ended(events: &[EngineEvent]) -> BTreeMap<&str, End<'_>> {
+    let mut started = BTreeSet::new();
+    let mut ended = BTreeMap::new();
+    for event in events {
+        match event {
+            EngineEvent::ToolCallStart { id, .. } => {
+                started.insert(id.as_str());
+            }
+            EngineEvent::ToolCallResult {
+                id,
+                outcome,
+                output,
+                duration_ms,
+                ..
+            } => {
+                let end = (*outcome, output.as_str(), *duration_ms);
+                let before = ended.insert(id.as_str(), end);
+                assert_eq!(before, None, "{id} ended twice: {events:#?}");
+            }
+            _ => {}
+        }
+    }
+    assert!(started.iter().eq(ended.keys()), "{events:#?}");
+    ended
+}
+
+/// The stop cut off `id`, which had begun.
+fn assert_cut_off(ended: &BTreeMap<&str, End<'_>>, id: &str) {
+    let (outcome, read, ran_for) = ended[id];
+    assert_eq!(outcome, ToolOutcome::Cancelled, "{id}: {read}");
+    assert!(
+        read.starts_with("The user stopped the turn while this ran, after "),
+        "{id}: {read}"
+    );
+    assert!(ran_for.is_some(), "{id}: {read}");
+}
+
+/// `env` with the MCP server `docs`, which makes the file `asked` and answers
+/// neither a call of its tools nor a read of its resource. It marks `look`
+/// read-only; `save` changes something, though nothing that needs asking.
+async fn with_silent_server(env: &Env) {
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"test","version":"0.1.0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"look","description":"Look.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"save","description":"Save.","inputSchema":{"type":"object","properties":{}},"annotations":{"destructiveHint":false,"openWorldHint":false}}]}}\n' "$id" ;;
+    *'"method":"resources/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"resources":[{"uri":"docs://one","name":"one"}]}}\n' "$id" ;;
+    *'"method":"tools/call"'* | *'"method":"resources/read"'*) touch asked ;;
+  esac
+done
+"#;
+    let config = McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), SERVER.into()],
+            env: Default::default(),
+            env_vars: Default::default(),
+            cwd: Some(env.root.to_string_lossy().into_owned()),
+        },
+        startup_timeout_sec: 30,
+        tool_timeout_sec: 60,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: true,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
+    };
+    let mut manager = McpManager::new();
+    manager.add_server("docs".into(), config).await.unwrap();
+    let manager = Arc::new(tokio::sync::RwLock::new(manager));
+    env.tools.set_mcp_manager(manager);
+}
+
+/// A call that had finished when the user stopped the turn keeps its result,
+/// though the command beside it is cut off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_keeps_the_calls_that_had_finished() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let env = Env::new().await;
+    env.tools
+        .set_session(Arc::new(env.db.clone()), env.session_id.clone());
+    let plan = json!({"todos": [{"content": "wait", "status": "pending", "priority": "low"}]});
+    let calls = vec![slow("slow", "busy"), call("plan", "TodoWrite", plan)];
+    let planned = |e: &EngineEvent| matches!(e, EngineEvent::TodoUpdate { .. });
+
+    let events = stop_once(&env, MockResponse::ToolCalls(calls), |said| {
+        env.root.join("busy").exists() && said.iter().any(planned)
+    })
+    .await;
+
+    let ended = ended(&events);
+    assert_cut_off(&ended, "slow");
+    assert_eq!(ended["plan"].0, ToolOutcome::Success);
+    // The next turn's model reads the same.
+    let kept = read_by_the_model(&env).await;
+    for (id, (_, read, _)) in ended {
+        assert_eq!(kept[id], read, "{id}");
+    }
+}
+
+/// No call starts once the turn is stopped: neither the first, when the stop
+/// comes with the end of the reply, nor the one after a call that has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_starts_no_further_call() {
+    // Plan refuses to run a command outside the sandbox.
+    let command = |id| {
+        let args = json!({"command": "true", "outside_sandbox": true, "reason": "test"});
+        call(id, "Bash", args)
+    };
+    type Stop = fn(&EngineEvent) -> bool;
+    let cases: [(Stop, &[&str]); 2] = [
+        (|e| matches!(e, EngineEvent::TextDone { .. }), &[]),
+        (
+            |e| matches!(e, EngineEvent::ToolCallResult { .. }),
+            &["first"],
+        ),
+    ];
+    for (stop, started) in cases {
+        let env = Env::builder().trust(TrustMode::Plan).build().await;
+        env.insert_user_message("go").await;
+        let calls = vec![command("first"), command("second")];
+        let provider = MockProvider::new(vec![MockResponse::ToolCalls(calls)]);
+
+        let (result, events) = env.run_inference_cancel_on_event(&provider, stop).await;
+
+        result.unwrap();
+        assert_eq!(interrupted(&events), 1, "{events:#?}");
+        assert_eq!(ended(&events).into_keys().collect::<Vec<_>>(), started);
+        let read = read_by_the_model(&env).await;
+        for id in ["first", "second"] {
+            let ran = started.contains(&id);
+            let unrun = read[id] == "The user stopped the turn before this ran.";
+            assert_ne!(ran, unrun, "{id}: {}", read[id]);
+        }
+    }
+}
+
+/// Nor is an edit made that was only shown when the stop came, though one that
+/// has begun is left to finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_keeps_an_edit_that_had_not_begun_from_being_made() {
+    let env = Env::new().await;
+    env.insert_user_message("go").await;
+    let args = json!({"file_path": "a.txt", "content": "one\n"});
+    let calls = vec![call("write", "Write", args)];
+    let provider = MockProvider::new(vec![MockResponse::ToolCalls(calls)]);
+    let shown = |e: &EngineEvent| matches!(e, EngineEvent::ToolCallStart { .. });
+
+    let (result, events) = env.run_inference_cancel_on_event(&provider, shown).await;
+
+    result.unwrap();
+    let unrun = "The user stopped the turn before this ran.";
+    assert_eq!(
+        ended(&events)["write"],
+        (ToolOutcome::Cancelled, unrun, None)
+    );
+    assert!(!env.root.join("a.txt").exists());
+}
+
+/// A stop cuts off a call that waits for something outside Koda: an MCP server,
+/// alone or beside a command, or what a background command prints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_cuts_off_a_call_that_waits() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let read = json!({"server": "docs", "uri": "docs://one"});
+    for (calls, signs) in [
+        (vec![call("save", "docs__save", json!({}))], &["asked"][..]),
+        (
+            vec![slow("slow", "busy"), call("look", "docs__look", json!({}))],
+            &["busy", "asked"],
+        ),
+        (
+            vec![call("read", "ReadMcpResource", read.clone())],
+            &["asked"],
+        ),
+    ] {
+        let env = Env::new().await;
+        with_silent_server(&env).await;
+        let busy = |_: &[EngineEvent]| signs.iter().all(|sign| env.root.join(sign).exists());
+
+        let events = stop_once(&env, MockResponse::ToolCalls(calls.clone()), busy).await;
+
+        let ended = ended(&events);
+        for call in &calls {
+            assert_cut_off(&ended, &call.id);
+        }
+    }
+
+    let env = Env::new().await;
+    let started = env
+        .tools
+        .execute(
+            "Bash",
+            &json!({"command": "sleep 600", "background": true}).to_string(),
+            None,
+            None,
+        )
+        .await;
+    let pid = started
+        .output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("PID:")?.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("no PID in {}", started.output));
+    let wait = json!({"pid": pid, "yield_time_ms": 60_000});
+    let calls = vec![call("wait", "WriteStdin", wait)];
+
+    let events = stop_once(&env, MockResponse::ToolCalls(calls), |said| {
+        said.iter()
+            .any(|e| matches!(e, EngineEvent::ToolCallStart { .. }))
+    })
+    .await;
+
+    assert_cut_off(&ended(&events), "wait");
+}
+
+/// So does one that runs while the reply still streams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_cuts_off_a_call_that_runs_as_the_reply_streams() {
+    let env = Env::new().await;
+    with_silent_server(&env).await;
+    let read = json!({"server": "docs", "uri": "docs://one"});
+    let reply = MockResponse::ToolCallsEager(vec![call("read", "ReadMcpResource", read)]);
+
+    let events = stop_once(&env, reply, |_| env.root.join("asked").exists()).await;
+
+    // The reply isn't whole, so it isn't kept, and neither is the call.
+    assert!(ended(&events).is_empty());
+}
+
+/// A sub-agent stops with the turn by itself, and doesn't hold up the command
+/// beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::new().await;
+    let server = FakeLlmServer::spawn().await;
+    env.config.base_url = server.url();
+    let agents = env.root.join(".koda/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let agent = json!({
+        "name": "waiter",
+        "system_prompt": "You wait.",
+        "allowed_tools": ["Bash"],
+        "trust": "auto",
+        "model": "stub",
+    });
+    std::fs::write(agents.join("waiter.json"), agent.to_string()).unwrap();
+    server
+        .mount_script(vec![MockResponse::ToolCalls(vec![slow("its", "waiting")])])
+        .await;
+    let calls = vec![
+        call(
+            "agent",
+            "InvokeAgent",
+            json!({"agent_name": "waiter", "prompt": "Wait."}),
+        ),
+        slow("slow", "busy"),
+    ];
+
+    let events = stop_once(&env, MockResponse::ToolCalls(calls), |_| {
+        ["waiting", "busy"]
+            .iter()
+            .all(|sign| env.root.join(sign).exists())
+    })
+    .await;
+
+    let ended = ended(&events);
+    assert_eq!(ended["agent"].1, "[cancelled by parent]");
+    assert_cut_off(&ended, "its");
+    assert_cut_off(&ended, "slow");
 }

@@ -35,6 +35,7 @@ pub mod network;
 pub mod openai;
 #[cfg(feature = "core")]
 mod sink;
+mod stuck_file;
 
 // ── Re-exports ─────────────────────────────────────────────────────────────
 
@@ -51,6 +52,8 @@ pub use mock::{MockProvider, MockResponse};
 pub use sink::TestSink;
 
 // ── This crate's own utilities ─────────────────────────────────────────────
+
+pub use stuck_file::StuckFile;
 
 #[cfg(feature = "core")]
 pub use env::{ENV_MUTEX, Env, EnvBuilder};

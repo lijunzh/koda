@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use koda_core::config::{KodaConfig, ProviderType};
 use koda_server::stdio::{ServeArgs, serve_with_config};
+use koda_test_utils::StuckFile;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, text_in, tool_call};
 use serde_json::{Value, json};
@@ -566,26 +567,6 @@ async fn eof_at_an_approval_ends_the_connection() {
     assert_eq!(turn_completed(&rest)["status"], "interrupted");
 }
 
-/// An MCP server with one tool, `wait`, whose calls it never answers,
-/// written to `dir`: its script's path. A turn that calls it doesn't stop
-/// when told to, as the engine lets a call that isn't a command or a read
-/// finish.
-fn stuck_tool_server(dir: &std::path::Path) -> String {
-    let script = r#"while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stuck","version":"0.1.0"}}}\n' "$id" ;;
-    *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
-  esac
-done
-"#;
-    let path = dir.join("mcp-stuck.sh");
-    std::fs::write(&path, script).unwrap();
-    path.display().to_string()
-}
-
 /// EOF while the turn is in a call that won't stop: the turn's end is still
 /// said, interrupted, before `koda serve` ends. Koda waits four seconds for
 /// a session to stop, then says its turn's end for it and stops its task,
@@ -594,24 +575,13 @@ done
 /// client never saw the turn it saw start end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn eof_ends_a_turn_that_wont_stop() {
-    let server = model(vec![tool_call("c1", "stuck__wait", json!({}))]).await;
+    let args = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
+    let server = model(vec![tool_call("c1", "Edit", args)]).await;
     let mut wire = Wire::open(config(&server)).await;
-    let script = stuck_tool_server(wire._dir.path());
-    wire.call(
-        "config/batchWrite",
-        json!({"edits": [{
-            "keyPath": "mcp_servers.stuck",
-            "value": {"command": "sh", "args": [script]},
-            "mergeStrategy": "replace",
-        }]}),
-    )
-    .await
-    .unwrap();
-    // A session opened now starts the server.
-    let started = wire.call("session/start", json!({})).await.unwrap();
-    wire.session = started["session"]["id"].as_str().unwrap().to_string();
-    let turn = wire.turn("Wait").await;
-    // The call is out, and its server never answers it.
+    let pipe = StuckFile::new(wire.project.join("pipe"));
+    let turn = wire.turn("Edit it").await;
+    // Read once to show the change; then the call is out, and reads again.
+    pipe.answer_once("a\n").await;
     wire.until(|l| l["method"] == "item/started" && l["params"]["item"]["id"] == "c1")
         .await;
 
@@ -629,6 +599,8 @@ async fn eof_ends_a_turn_that_wont_stop() {
     let ended = turn_completed(&rest);
     assert_eq!(ended["id"], turn.as_str(), "{ended}");
     assert_eq!(ended["status"], "interrupted", "{ended}");
+    let why = ended["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("did not stop"), "{ended}");
 }
 
 /// A client that stops reading stdout ends the connection when the pipe

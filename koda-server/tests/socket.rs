@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use koda_core::config::{KodaConfig, ProviderType};
 use koda_server::socket::{Ended, Options, ServeError, serve_with_config};
 use koda_server::stdio::ServeArgs;
+use koda_test_utils::StuckFile;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, tool_call, usage};
 use serde_json::{Value, json};
@@ -3300,26 +3301,6 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
     koda.stop().await;
 }
 
-/// An MCP server with one tool, `wait`, whose calls it never answers,
-/// written to `dir`: its script's path. A turn that calls it doesn't stop
-/// when told to, as the engine lets a call that isn't a command or a read
-/// finish.
-fn stuck_tool_server(dir: &std::path::Path) -> String {
-    let script = r#"while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stuck","version":"0.1.0"}}}\n' "$id" ;;
-    *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
-  esac
-done
-"#;
-    let path = dir.join("mcp-stuck.sh");
-    std::fs::write(&path, script).unwrap();
-    path.display().to_string()
-}
-
 /// A session closed with `method` while its turn is in a call that won't
 /// stop: its client hears the turn end, interrupted, before it hears the
 /// session is no longer open, and before `notice`. Koda waits four seconds
@@ -3330,29 +3311,24 @@ done
 async fn closing_a_session_ends_a_turn_that_wont_stop(
     method: &str,
     notice: &str,
-) -> (Server, Client, String, tempfile::TempDir) {
-    let server = model(vec![tool_call("c1", "stuck__wait", json!({}))]).await;
+) -> (Server, Client, String, (StuckFile, tempfile::TempDir)) {
+    let args = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
+    let server = model(vec![tool_call("c1", "Edit", args)]).await;
     let dir = tempfile::tempdir().unwrap();
-    let script = stuck_tool_server(dir.path());
-    let file = dir.path().join("config").join("config.toml");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(
-        &file,
-        format!("[mcp_servers.stuck]\ncommand = \"sh\"\nargs = [{script:?}]\n"),
-    )
-    .unwrap();
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let pipe = StuckFile::new(dir.path().join("project").join("pipe"));
     let mut owner = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
     let session = owner.start_session().await;
     owner
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "wait"}]}),
+            json!({"sessionId": session, "input": [{"type": "text", "text": "edit"}]}),
         )
         .await
         .unwrap();
-    // The call is out, and its server never answers it.
+    // Read once to show the change; then the call is out, and reads again.
+    pipe.answer_once("a\n").await;
     owner
         .until(|l| l["method"] == "item/started" && l["params"]["item"]["id"] == "c1")
         .await;
@@ -3388,12 +3364,12 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
             .any(|l| l["method"] == "item/completed" && l["params"]["item"]["id"] == "c1"),
         "{heard:?}"
     );
-    (koda, other, session, dir)
+    (koda, other, session, (pipe, dir))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn archiving_ends_a_turn_that_wont_stop_before_it_says_archived() {
-    let (koda, mut other, session, _dir) =
+    let (koda, mut other, session, _files) =
         closing_a_session_ends_a_turn_that_wont_stop("session/archive", "session/archived").await;
     // Stored as it was said.
     let read = other
@@ -3412,7 +3388,7 @@ async fn archiving_ends_a_turn_that_wont_stop_before_it_says_archived() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_ends_a_turn_that_wont_stop_before_it_says_deleted() {
-    let (koda, _other, _session, _dir) =
+    let (koda, _other, _session, _files) =
         closing_a_session_ends_a_turn_that_wont_stop("session/delete", "session/deleted").await;
     koda.stop().await;
 }
