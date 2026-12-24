@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-24
+
 ### Fixed
 
 - **Koda keeps the environment you start it with, exported API keys included, more closely to itself.** `git`, where Koda runs it for itself, `llama-server`, the desktop app, `tmux` and `lsof` no longer get the whole of it. `git` gets your user, locale, `PATH`, git configuration, commit identity, SSH agent and certificates, and your proxy if its address holds no login; for one with a login, set `http.proxy` in git's configuration. A credential helper that reads a token from a variable, such as `GH_TOKEN`, no longer works when that `git` fetches what a partial clone is missing. The `llama-server` of `koda --oss` gets the basics and the settings of llama.cpp and the GPU libraries (`LLAMA_*`, `GGML_*`, `CUDA_*` and the like), and `HF_TOKEN` and your proxy when it asks Hugging Face for the model. The desktop app opened with `koda app` gets what it does from the Finder: save its keys under **Settings > API keys**. For a server with everything your shell exports, such as `KODA_API_KEY` or a proxy that wants a login, run `koda serve --start` first.
