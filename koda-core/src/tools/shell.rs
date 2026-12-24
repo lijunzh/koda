@@ -3882,8 +3882,6 @@ mod tests {
         let t = BashTool;
         assert_eq!(t.name(), "Bash");
         assert_eq!(t.definition().name, "Bash");
-        // A command can change anything, so it names no one file.
-        assert!(t.mutated_path(&serde_json::json!({})).is_none());
     }
 
     /// Per-call classify is the headline feature of PR-6: same

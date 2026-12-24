@@ -37,6 +37,8 @@ struct User {
     cmd_tx: mpsc::Sender<EngineCommand>,
     stops: bool,
     asked: Mutex<Vec<Asked>>,
+    /// The calls that started, by id.
+    started: Mutex<Vec<String>>,
 }
 
 impl EngineSink for User {
@@ -55,6 +57,10 @@ impl EngineSink for User {
                 } else {
                     EngineCommand::AskUserResponse { id, answer }
                 }
+            }
+            EngineEvent::ToolCallStart { id, .. } => {
+                self.started.lock().unwrap().push(id);
+                return;
             }
             _ => return,
         };
@@ -78,15 +84,21 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
     }
 }
 
-fn write(file: &str) -> ToolCall {
-    call(file, "Write", json!({"file_path": file, "content": "x"}))
+/// A command that makes `file`. Not an edit, which would keep the question
+/// apart from the other calls by itself.
+fn make(file: &str) -> ToolCall {
+    call(
+        file,
+        "Bash",
+        json!({"command": format!("printf x > {file}")}),
+    )
 }
 
 fn ask(question: &str) -> ToolCall {
     call(question, "AskUser", json!({"question": question}))
 }
 
-/// Whether to skip a test: its writes run in the sandbox.
+/// Whether to skip a test: its commands run in the sandbox.
 fn no_sandbox() -> bool {
     let missing = !koda_core::sandbox::is_available();
     if missing {
@@ -107,9 +119,9 @@ async fn result_of(env: &Env, id: &str) -> String {
     results[0].content.clone().unwrap_or_default()
 }
 
-/// Run a turn whose first reply is `reply`. What was asked, and the
-/// environment it ran in.
-async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Env) {
+/// Run a turn whose first reply is `reply`. What was asked, which calls started,
+/// and the environment it ran in.
+async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Vec<String>, Env) {
     let env = Env::new().await;
     let agent = Arc::new(koda_core::agent::KodaAgent {
         project_root: env.root.clone(),
@@ -137,13 +149,15 @@ async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Env) {
         cmd_tx,
         stops,
         asked: Mutex::new(Vec::new()),
+        started: Mutex::new(Vec::new()),
     };
     let turn = session.run_turn(&env.config, None, &user, &mut cmd_rx, None);
     tokio::time::timeout(WAIT, turn)
         .await
         .expect("the turn did not end")
         .unwrap();
-    (user.asked.into_inner().unwrap(), env)
+    let started = user.started.into_inner().unwrap();
+    (user.asked.into_inner().unwrap(), started, env)
 }
 
 /// The command before the first question needs an approval of its own, and the
@@ -164,11 +178,11 @@ async fn a_question_among_other_calls_is_asked_in_its_place() {
             // As some models spell it.
             call("Which one?", "ask_user", json!({"question": "Which one?"})),
             call("list", "List", json!({})),
-            write("b.txt"),
-            write("c.txt"),
+            make("b.txt"),
+            make("c.txt"),
             ask("And then?"),
         ];
-        let (asked, env) = run(reply(calls), false).await;
+        let (asked, _, env) = run(reply(calls), false).await;
 
         assert_eq!(
             asked,
@@ -196,15 +210,17 @@ async fn a_stop_at_a_question_runs_nothing_after_it() {
     }
     for (way, reply) in WAYS {
         let calls = vec![
-            write("a.txt"),
+            make("a.txt"),
             ask("Which one?"),
-            write("b.txt"),
-            write("c.txt"),
+            make("b.txt"),
+            make("c.txt"),
         ];
-        let (asked, env) = run(reply(calls), true).await;
+        let (asked, started, env) = run(reply(calls), true).await;
 
         assert_eq!(asked.len(), 1, "calls sent {way}");
         assert_eq!(written(&env.root), ["a.txt"], "calls sent {way}");
+        // A stop ends a command before it writes, so that alone shows nothing.
+        assert_eq!(started, ["a.txt", "Which one?"], "calls sent {way}");
         for id in ["Which one?", "b.txt", "c.txt"] {
             let read = result_of(&env, id).await;
             assert!(read.contains("stopped the turn"), "{id}, {way}: {read}");
@@ -228,7 +244,7 @@ async fn a_sub_agents_question_among_other_calls_is_refused() {
             waiting: None,
         });
         env.insert_user_message("go").await;
-        let calls = vec![write("a.txt"), ask("Which one?"), write("b.txt")];
+        let calls = vec![make("a.txt"), ask("Which one?"), make("b.txt")];
         let provider = MockProvider::new(vec![reply(calls), MockResponse::Text("done".into())]);
         let events = env.run_inference(&provider).await;
 

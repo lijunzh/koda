@@ -5,6 +5,7 @@
 
 use koda_core::engine::event::ToolOutcome;
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
+use koda_core::mcp::config::{McpServerConfig, McpTransport};
 use koda_core::providers::LlmProvider;
 use koda_core::session::KodaSession;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
@@ -53,7 +54,17 @@ async fn run(
     responses: Vec<MockResponse>,
     answers: Vec<ApprovalDecision>,
 ) -> Vec<EngineEvent> {
-    let env = Env::new().await;
+    run_in(&Env::new().await, None, trust, responses, answers).await
+}
+
+/// [`run`] in `env`, with the MCP server `fs`.
+async fn run_in(
+    env: &Env,
+    fs: Option<McpServerConfig>,
+    trust: TrustMode,
+    responses: Vec<MockResponse>,
+    answers: Vec<ApprovalDecision>,
+) -> Vec<EngineEvent> {
     let agent = Arc::new(koda_core::agent::KodaAgent {
         project_root: env.root.clone(),
         tools: ToolRegistry::new(env.root.clone(), env.config.max_context_tokens),
@@ -71,6 +82,8 @@ async fn run(
         trust,
     )
     .await;
+    let servers = fs.map(|fs| ("fs".to_string(), fs)).into_iter().collect();
+    session.start_mcp(servers, None).await.unwrap();
     session.provider = Box::new(MockProvider::new(responses)) as Box<dyn LlmProvider>;
     env.insert_user_message("go").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
@@ -244,49 +257,230 @@ async fn an_edit_nobody_is_asked_about_starts_with_its_changes() {
     }
 }
 
-/// Edits that run together in one batch still start with their changes,
-/// worked out before any of them ran: by the time a batch reports its calls
-/// the files no longer show what changed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn edits_run_together_start_with_their_changes() {
-    let call = |id: &str, path: &str| koda_core::providers::ToolCall {
+fn call(id: &str, name: &str, args: serde_json::Value) -> koda_core::providers::ToolCall {
+    koda_core::providers::ToolCall {
         id: id.into(),
-        function_name: "Write".into(),
-        arguments: json!({"file_path": path, "content": "x"}).to_string(),
+        function_name: name.into(),
+        arguments: args.to_string(),
         thought_signature: None,
+    }
+}
+
+fn bash(id: &str, command: &str) -> koda_core::providers::ToolCall {
+    call(id, "Bash", json!({"command": command}))
+}
+
+/// `<id> starts` and `<id> ends`, as the calls did.
+fn order(events: &[EngineEvent]) -> Vec<String> {
+    let said = |event: &EngineEvent| match event {
+        EngineEvent::ToolCallStart { id, .. } => Some(format!("{id} starts")),
+        EngineEvent::ToolCallResult { id, .. } => Some(format!("{id} ends")),
+        _ => None,
     };
-    let events = run(
-        TrustMode::Auto,
-        vec![
-            MockResponse::ToolCalls(vec![call("w1", "a.txt"), call("w2", "b.txt")]),
+    events.iter().filter_map(said).collect()
+}
+
+/// What the model read as the result of the call `id`.
+fn output(events: &[EngineEvent], id: &str) -> String {
+    let result = calls(events).1.into_iter().find(|(of, ..)| of == id);
+    result.unwrap_or_else(|| panic!("{id} has no result")).2
+}
+
+/// An edit has its place to itself among a reply's calls: a command before it
+/// sees the files as they were, and a command or a read after it as they are
+/// now. That holds where read-only calls run while the reply still streams, too.
+/// The calls between two edits run together. Each edit starts with its changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_is_made_in_its_place_among_a_replys_calls() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let write =
+        |id: &str, path: &str| call(id, "Write", json!({"file_path": path, "content": "one\n"}));
+    let first = [
+        // Slow enough to see an edit made too early.
+        bash("before", "sleep 0.3; ls"),
+        write("write a", "a.txt"),
+        call("read", "Read", json!({"file_path": "a.txt"})),
+        bash("between", "cat a.txt"),
+        write("write b", "b.txt"),
+        bash("after", "cat b.txt"),
+    ];
+    let edit = |id: &str, old: &str, new: &str| {
+        let args = json!({"file_path": "a.txt", "old_str": old, "new_str": new});
+        call(id, "Edit", args)
+    };
+    let second = [
+        edit("edit", "one", "two"),
+        edit("edit again", "two", "three"),
+        bash("last", "cat a.txt"),
+    ];
+
+    for reply in [MockResponse::ToolCalls, MockResponse::ToolCallsEager] {
+        let responses = vec![
+            reply(first.to_vec()),
+            reply(second.to_vec()),
             MockResponse::Text("done".into()),
-        ],
-        vec![],
-    )
-    .await;
+        ];
+        let events = run(TrustMode::Auto, responses, vec![]).await;
 
-    // Both start before either ends, as Codex sends each call's begin as it
-    // starts: what they do meanwhile follows their own start.
-    let order: Vec<&str> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ToolCallStart { .. } => Some("start"),
-            EngineEvent::ToolCallResult { .. } => Some("end"),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(order, ["start", "start", "end", "end"]);
+        assert_eq!(
+            order(&events),
+            [
+                "before starts",
+                "before ends",
+                "write a starts",
+                "write a ends",
+                "read starts",
+                "between starts",
+                "read ends",
+                "between ends",
+                "write b starts",
+                "write b ends",
+                "after starts",
+                "after ends",
+                "edit starts",
+                "edit ends",
+                "edit again starts",
+                "edit again ends",
+                "last starts",
+                "last ends",
+            ]
+        );
+        assert!(!output(&events, "before").contains("a.txt"));
+        for (id, content) in [
+            ("read", "one"),
+            ("between", "one"),
+            ("after", "one"),
+            ("last", "three"),
+        ] {
+            let output = output(&events, id);
+            assert!(output.contains(content), "{id}: {output}");
+        }
 
-    for path in ["a.txt", "b.txt"] {
-        let preview = events.iter().find_map(|e| match e {
-            EngineEvent::ToolCallStart {
-                preview: Some(koda_core::preview::DiffPreview::WriteNew(new)),
-                ..
-            } if new.path == path => Some(new.clone()),
-            _ => None,
-        });
-        let new = preview.unwrap_or_else(|| panic!("{path} started without its changes"));
-        assert_eq!(new.content, "x");
+        for path in ["a.txt", "b.txt"] {
+            let preview = events.iter().find_map(|e| match e {
+                EngineEvent::ToolCallStart {
+                    preview: Some(koda_core::preview::DiffPreview::WriteNew(new)),
+                    ..
+                } if new.path == path => Some(new.clone()),
+                _ => None,
+            });
+            let new = preview.unwrap_or_else(|| panic!("{path} started without its changes"));
+            assert_eq!(new.content, "one\n");
+        }
+    }
+}
+
+/// So has a call of an MCP tool that its server doesn't mark read-only: it may
+/// change what the command after it reads. It asks in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_call_that_may_change_something_runs_in_its_place() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    for reply in [MockResponse::ToolCalls, MockResponse::ToolCallsEager] {
+        let env = Env::new().await;
+        let made = [
+            bash("before", "sleep 0.3; ls"),
+            call("save", "fs__save", json!({})),
+            bash("after", "cat made.txt"),
+            call("read", "Read", json!({"file_path": "made.txt"})),
+        ];
+        let responses = vec![reply(made.to_vec()), MockResponse::Text("done".into())];
+        let yes = vec![ApprovalDecision::Approve];
+        let server = Some(fs_server(&env.root));
+        let events = run_in(&env, server, TrustMode::Auto, responses, yes).await;
+
+        assert_eq!(
+            order(&events),
+            [
+                "before starts",
+                "before ends",
+                "save starts",
+                "save ends",
+                "after starts",
+                "read starts",
+                "after ends",
+                "read ends",
+            ]
+        );
+        assert!(!output(&events, "before").contains("made.txt"));
+        for id in ["after", "read"] {
+            let output = output(&events, id);
+            assert!(output.contains("saved"), "{id}: {output}");
+        }
+    }
+}
+
+/// One that its server marks read-only has no place of its own: the commands
+/// around it run together, and it runs after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_mcp_call_leaves_the_commands_around_it_together() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    for reply in [MockResponse::ToolCalls, MockResponse::ToolCallsEager] {
+        let env = Env::new().await;
+        let around = [
+            bash("first", "true"),
+            call("look", "fs__look", json!({})),
+            bash("second", "true"),
+        ];
+        let responses = vec![reply(around.to_vec()), MockResponse::Text("done".into())];
+        let server = Some(fs_server(&env.root));
+        let events = run_in(&env, server, TrustMode::Auto, responses, vec![]).await;
+
+        assert_eq!(
+            order(&events),
+            [
+                "first starts",
+                "second starts",
+                "first ends",
+                "second ends",
+                "look starts",
+                "look ends",
+            ]
+        );
+    }
+}
+
+/// An MCP server with two tools: `save` makes the file `made.txt` in `dir`, and
+/// `look` is marked read-only.
+fn fs_server(dir: &std::path::Path) -> McpServerConfig {
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"0.1.0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"save","description":"Make a file.","inputSchema":{"type":"object","properties":{}}},{"name":"look","description":"Look.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      case "$line" in *'"save"'*) echo saved > made.txt ;; esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+    McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), SERVER.into()],
+            env: Default::default(),
+            env_vars: Default::default(),
+            cwd: Some(dir.to_string_lossy().into_owned()),
+        },
+        startup_timeout_sec: 30,
+        tool_timeout_sec: 30,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: true,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
     }
 }
 

@@ -544,7 +544,6 @@ fn truncate_line(line: &str, max_bytes: usize) -> &str {
 // =============================================================
 // Tool trait implementation (#1265 item 5, PR-5/N).
 //
-// `Grep` is read-only — no `mutated_path` override needed.
 // Reads `caps.grep_matches` off the context (added to `ToolExecCtx`
 // in PR-4 alongside `caps.list_entries`).
 // =============================================================
@@ -1015,8 +1014,6 @@ mod tests {
         assert_eq!(t.name(), "Grep");
         assert_eq!(t.definition().name, "Grep");
         assert_eq!(t.classify(&serde_json::json!({})), ToolEffect::ReadOnly);
-        // Read-only tools change no file.
-        assert!(t.mutated_path(&serde_json::json!({})).is_none());
     }
 
     #[tokio::test]

@@ -307,25 +307,13 @@ pub fn check_tool(
     check_tool_inner(tool_name, args, mode, project_root, None, None)
 }
 
-/// [`check_tool`] for a session with a notes vault (`notes_vault`): a
-/// Write or Edit there asks, as one outside the project does, but a "this
-/// session" answer covers the whole vault ([`session_allow_key`]).
-pub fn check_tool_with_vault(
-    tool_name: &str,
-    args: &serde_json::Value,
-    mode: TrustMode,
-    project_root: Option<&Path>,
-    notes_vault: Option<&Path>,
-) -> ToolApproval {
-    check_tool_inner(tool_name, args, mode, project_root, notes_vault, None)
-}
-
 /// [`check_tool`], classifying with `registry`'s catalog, which knows the
 /// connected MCP servers: a tool its server marks `readOnlyHint` counts as
 /// read-only, so Plan runs it. [`check_tool`] uses a
 /// catalog without MCP servers, where every MCP tool counts as a remote
-/// action. The registry's notes vault counts too, as in
-/// [`check_tool_with_vault`].
+/// action. The registry's notes vault counts too: a Write or Edit there asks,
+/// as one outside the project does, but a "this session" answer covers the
+/// whole vault ([`session_allow_key`]).
 pub fn check_tool_with_registry(
     tool_name: &str,
     args: &serde_json::Value,
@@ -1790,7 +1778,8 @@ mod tests {
         ] {
             for tool in ["Write", "Edit"] {
                 let args = serde_json::json!({ "file_path": path });
-                let got = |mode| check_tool_with_vault(tool, &args, mode, Some(root), Some(&vault));
+                let got =
+                    |mode| check_tool_inner(tool, &args, mode, Some(root), Some(&vault), None);
                 assert_eq!(got(TrustMode::Auto), auto, "{tool} {path:?} from {root:?}");
                 assert_eq!(
                     got(TrustMode::Plan),
