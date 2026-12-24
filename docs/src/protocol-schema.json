@@ -6342,12 +6342,8 @@
             "null"
           ]
         },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "sessionPrefix": {
-          "description": "What `acceptForSession` covers for a command leaving the sandbox: the\ncommand prefix later commands are allowed under (`[\"git\", \"commit\"]`).\nKoda's own: Codex proposes an exec-policy amendment it writes to a\nfile, while Koda's yes lasts the session.",
+        "sessionCommands": {
+          "description": "What `acceptForSession` covers for a command leaving the sandbox, one\nentry for each command joined in it, ready to show: a prefix\n(`git commit …`) or one command word for word (`git status --short`).\nKoda's own: Codex proposes an exec-policy amendment it writes to a\nfile, while Koda's yes lasts the session.",
           "items": {
             "type": "string"
           },
@@ -6355,6 +6351,10 @@
             "array",
             "null"
           ]
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
         },
         "tool": {
           "description": "The tool.",

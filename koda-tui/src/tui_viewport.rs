@@ -197,8 +197,15 @@ pub(crate) fn draw_viewport(
 fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
     match menu {
         MenuContent::None => 0u16,
-        MenuContent::Approval { detail, agent, .. } => {
-            2 + u16::from(outside_sandbox_request(detail).is_some()) + u16::from(agent.is_some())
+        MenuContent::Approval {
+            detail,
+            agent,
+            session_commands,
+            ..
+        } => {
+            2 + u16::from(outside_sandbox_request(detail).is_some())
+                + u16::from(agent.is_some())
+                + u16::try_from(session_commands.len()).unwrap_or(u16::MAX)
         }
         MenuContent::LoopCap { .. } => 2,
         MenuContent::AskUser {
@@ -497,12 +504,19 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             detail,
             allow_for_session,
             session_label,
+            session_commands,
             always,
             agent,
             background,
             ..
         } => {
             let mut lines = approval_request_lines(tool_name, detail, agent.as_deref());
+            lines.extend(session_commands.iter().map(|command| {
+                Line::from(vec![
+                    Span::styled("  [s] ", Style::default().fg(Color::Green)),
+                    Span::styled(format!("`{command}`"), Style::default().fg(Color::DarkGray)),
+                ])
+            }));
             lines.push(approval_keys_line(
                 *allow_for_session,
                 session_label.as_deref(),
@@ -1579,5 +1593,45 @@ mod mouse_capture_tests {
             "rxvt coordinates (?1015) reintroduced; we standardize on SGR (?1006). \
              Got: {bytes:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+    /// Every command a yes for a joined command covers has its row above the
+    /// keys, so none is cut off behind another.
+    #[test]
+    fn a_joined_command_lists_what_the_session_answer_covers() {
+        let covered = ["git add …", "git commit …", "git status --short"];
+        let menu = MenuContent::Approval {
+            id: koda_client::protocol::rpc::RequestId::Integer(1),
+            tool_name: "Bash".into(),
+            detail: "git add a && git commit -m x && git status --short".into(),
+            allow_for_session: true,
+            session_label: Some("these 3 this session".into()),
+            session_commands: covered.map(String::from).to_vec(),
+            always: None,
+            agent: None,
+            background: false,
+        };
+        let screen = Rect::new(0, 0, 80, 24);
+        let height = menu_height(&menu, screen);
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).expect("test terminal");
+        terminal
+            .draw(|frame| render_menu(frame, &menu, frame.area()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        for (row, command) in rows[1..].iter().zip(covered) {
+            assert_eq!(row.trim_end(), format!("  [s] `{command}`"), "{rows:#?}");
+        }
+        let keys = rows.last().expect("a row of keys");
+        assert!(keys.contains("[s] these 3 this session"), "{rows:#?}");
+        assert!(keys.contains("[n] reject"), "{rows:#?}");
     }
 }

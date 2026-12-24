@@ -456,7 +456,7 @@ async fn run_registry_tool(
         vault_granted: tools.notes_vault().is_some_and(|vault| {
             tx.turn
                 .session_allows
-                .contains(&trust::notes_vault_key(&vault))
+                .contains(&[trust::notes_vault_key(&vault)])
         }),
     };
     let r = tools
@@ -889,8 +889,8 @@ async fn admit_call(
     let effect = (approval == ToolApproval::NeedsConfirmation).then(|| {
         crate::trust::resolve_tool_effect_with_registry(&tc.function_name, parsed_args, tools)
     });
-    let session_key = effect.and_then(|effect| {
-        trust::session_allow_key(
+    let session_keys = effect.and_then(|effect| {
+        trust::session_allow_keys(
             &tc.function_name,
             parsed_args,
             effect,
@@ -926,7 +926,7 @@ async fn admit_call(
         ToolApproval::NeedsConfirmation => {
             let effect = effect.expect("computed for every NeedsConfirmation");
             if let ControlFlow::Break(exit) =
-                confirm_call(call, effect, session_key, cmd_rx).await?
+                confirm_call(call, effect, session_keys, cmd_rx).await?
             {
                 return Ok(ControlFlow::Break(exit));
             }
@@ -1039,10 +1039,10 @@ fn approval_in_mode(
 async fn confirm_call(
     call: &Call<'_, '_>,
     effect: tools::ToolEffect,
-    session_key: Option<String>,
+    session_keys: Option<Vec<String>>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<ControlFlow<Exit>> {
-    let decision = match ask_decision(call, effect, session_key.is_some(), cmd_rx).await? {
+    let decision = match ask_decision(call, effect, session_keys.is_some(), cmd_rx).await? {
         ControlFlow::Continue(decision) => decision,
         ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
     };
@@ -1051,8 +1051,8 @@ async fn confirm_call(
     match decision {
         Some(ApprovalDecision::Approve) => {}
         Some(ApprovalDecision::ApproveForSession) => {
-            if let Some(key) = session_key {
-                ctx.session_allows.insert(key);
+            if let Some(keys) = session_keys {
+                ctx.session_allows.insert(keys);
             }
         }
         Some(ApprovalDecision::Reject) => {

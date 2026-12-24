@@ -81,16 +81,16 @@ export function networkAnswers(params: ToolCallApprovalParams): {
 
 /**
  * What "Yes, and don't ask again for …" covers, in three parts around the
- * one name shown as code: a network request's host for the rest of the
- * session (as the TUI's "[s] github.com this session"), a command prefix,
- * the notes vault an edit is in (Codex's grant root), or else the same call
+ * names shown as code: a network request's host for the rest of the
+ * session (as the TUI's "[s] github.com this session"), the prefix of a
+ * command (of each, when several are joined), the notes vault an edit is in (Codex's grant root), or else the same call
  * for the session.
  */
-export function sessionGrant(params: ToolCallApprovalParams): { before: string; code?: string; after: string } {
+export function sessionGrant(params: ToolCallApprovalParams): { before: string; code?: string[]; after: string } {
   const host = params.networkApprovalContext?.host;
-  if (host) return { before: '', code: host, after: ' this session' };
-  if (params.sessionPrefix?.length) return { before: '', code: params.sessionPrefix.join(' '), after: '' };
-  if (params.grantRoot) return { before: 'edits in ', code: params.grantRoot, after: '' };
+  if (host) return { before: '', code: [host], after: ' this session' };
+  if (params.sessionCommands?.length) return { before: '', code: params.sessionCommands, after: '' };
+  if (params.grantRoot) return { before: 'edits in ', code: [params.grantRoot], after: '' };
   return { before: 'this session', after: '' };
 }
 

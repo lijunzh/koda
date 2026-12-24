@@ -313,7 +313,7 @@ pub fn check_tool(
 /// catalog without MCP servers, where every MCP tool counts as a remote
 /// action. The registry's notes vault counts too: a Write or Edit there asks,
 /// as one outside the project does, but a "this session" answer covers the
-/// whole vault ([`session_allow_key`]).
+/// whole vault ([`session_allow_keys`]).
 pub fn check_tool_with_registry(
     tool_name: &str,
     args: &serde_json::Value,
@@ -627,23 +627,26 @@ pub(crate) fn resolve_through_links(path: &Path) -> std::path::PathBuf {
 pub struct SessionAllows(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
 
 impl SessionAllows {
-    /// Whether `key` (from [`session_allow_key`]) was allowed.
-    pub fn contains(&self, key: &str) -> bool {
-        self.0.lock().is_ok_and(|keys| keys.contains(key))
+    /// Whether every one of `wanted` (from [`session_allow_keys`]) was
+    /// allowed.
+    pub fn contains(&self, wanted: &[String]) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|keys| wanted.iter().all(|key| keys.contains(key)))
     }
 
-    /// Allow `key` for the rest of the session.
-    pub fn insert(&self, key: String) {
-        if let Ok(mut keys) = self.0.lock() {
-            keys.insert(key);
+    /// Allow `keys` for the rest of the session.
+    pub fn insert(&self, keys: Vec<String>) {
+        if let Ok(mut allowed) = self.0.lock() {
+            allowed.extend(keys);
         }
     }
 
-    /// Whether a "yes for the session" covers this call: the same key, or,
-    /// for a command asking to leave the sandbox, a prefix allowed for the
-    /// session that it starts with, as a Codex exec-policy prefix rule
-    /// does. A command dangerous in itself (`git push --force` under an
-    /// allowed `git push`) is never covered.
+    /// Whether a "yes for the session" covers this call: the same keys, or,
+    /// for a command asking to leave the sandbox, an allowed
+    /// [`SessionCommand`] for each command in it, as Codex and Claude Code
+    /// check every part of a joined command. A command dangerous in itself
+    /// (`git push --force` under an allowed `git push`) is never covered.
     pub fn covers(
         &self,
         tool_name: &str,
@@ -652,55 +655,52 @@ impl SessionAllows {
         project_root: &Path,
         notes_vault: Option<&Path>,
     ) -> bool {
-        let leaving = tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args);
-        if leaving {
-            // Checked first: the call's own `prefix_rule` can name a prefix
-            // already allowed (`git push` for `git push --force`).
-            let inside = {
-                let mut inside = args.clone();
-                inside["outside_sandbox"] = serde_json::Value::Bool(false);
-                inside
-            };
-            if resolve_tool_effect(tool_name, &inside) == ToolEffect::Destructive {
-                return false;
-            }
+        if tool_name != "Bash" || !crate::tools::shell::wants_outside_sandbox(args) {
+            return session_allow_keys(tool_name, args, effect, project_root, notes_vault)
+                .is_some_and(|keys| self.contains(&keys));
         }
-        if session_allow_key(tool_name, args, effect, project_root, notes_vault)
-            .is_some_and(|key| self.contains(&key))
-        {
-            return true;
-        }
-        if !leaving {
+        let inside = {
+            let mut inside = args.clone();
+            inside["outside_sandbox"] = serde_json::Value::Bool(false);
+            inside
+        };
+        if resolve_tool_effect(tool_name, &inside) == ToolEffect::Destructive {
             return false;
         }
-        let Some(argv) = args
+        let Some(commands) = args
             .get("command")
             .and_then(|v| v.as_str())
-            .and_then(plain_argv)
+            .and_then(plain_commands)
         else {
             return false;
         };
         let Ok(keys) = self.0.lock() else {
             return false;
         };
-        keys.iter()
-            .filter_map(|key| key.strip_prefix(PREFIX_KEY))
-            .any(|prefix| {
-                let words: Vec<&str> = prefix.split('\0').collect();
-                argv.len() >= words.len() && argv.iter().zip(&words).all(|(a, w)| a == w)
-            })
+        commands.iter().all(|argv| {
+            keys.contains(&SessionCommand::Exact(argv.clone()).key())
+                || keys
+                    .iter()
+                    .filter_map(|key| key.strip_prefix(PREFIX_KEY))
+                    .any(|prefix| {
+                        let words: Vec<String> = prefix.split('\0').map(String::from).collect();
+                        argv.starts_with(&words)
+                    })
+        })
     }
 }
 
 /// The start of a session key that allows a command prefix.
 const PREFIX_KEY: &str = "Bash-prefix\0";
 
+/// The start of a session key that allows one command, word for word.
+const EXACT_KEY: &str = "Bash-exact\0";
+
 /// Prefixes too broad to allow, as Codex refuses to suggest them
 /// (`BANNED_PREFIX_SUGGESTIONS`, `codex-rs/core/src/exec_policy.rs`): each
 /// would run any program or script, or (`rm`) remove anything. Codex's
 /// whole list, its Windows shells included (`pwsh` runs on macOS and
-/// Linux too), plus `xargs`, and `eval` and `trap`, whose quoted argument is
-/// a script.
+/// Linux too), plus `xargs`.
 const BANNED_PREFIXES: &[&[&str]] = &[
     &["bash"],
     &["bash", "-c"],
@@ -727,8 +727,6 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["/bin/zsh", "-c"],
     &["/bin/zsh", "-lc"],
     &["env"],
-    &["eval"],
-    &["trap"],
     &["git"],
     &["sudo"],
     &["xargs"],
@@ -795,9 +793,18 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["pwsh", "-f"],
 ];
 
-/// A command's words, when it is one plain command whose words are what
-/// they look like: no `&&`, `|`, `;`, redirection, substitution, comment,
-/// wildcard or `~`, which a prefix can't describe.
+/// First words that make no plain command: they start or go on with a
+/// control structure, or run the words after them as a command or a script.
+const NOT_PLAIN: &[&str] = &[
+    "!", "builtin", "case", "command", "coproc", "do", "done", "elif", "else", "esac", "eval",
+    "exec", "fi", "for", "function", "if", "in", "select", "then", "time", "trap", "until",
+    "while",
+];
+
+/// The commands in `command`, each as its words, when it is plain commands
+/// joined by `&&`, `||`, `;`, `|` or line breaks, and their words are what
+/// they look like: no redirection, substitution, variable assignment,
+/// control structure, comment, wildcard or `~`.
 ///
 /// Codex's rule (`try_parse_word_only_commands_sequence`,
 /// `codex-rs/shell-command/src/bash.rs`): what stands in quotes is text, so a
@@ -805,36 +812,99 @@ const BANNED_PREFIXES: &[&[&str]] = &[
 /// or a backtick still counts, since the shell expands it there. Unlike
 /// Codex, `\"` and `\\` may stand in double quotes; `shlex` reads them as the
 /// shell does.
-fn plain_argv(command: &str) -> Option<Vec<String>> {
-    let mut chars = command.chars();
-    while let Some(c) = chars.next() {
+fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut chars = command.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
         match c {
             '\'' => {
-                chars.find(|&c| c == '\'')?;
+                chars.find(|&(_, c)| c == '\'')?;
             }
             '"' => loop {
-                match chars.next()? {
+                match chars.next()?.1 {
                     '"' => break,
                     '$' | '`' => return None,
                     // `\"` doesn't end the string. An escaped `$`, backtick
                     // or line break is refused like a bare one.
-                    '\\' if matches!(chars.next()?, '$' | '`' | '\n') => return None,
+                    '\\' if matches!(chars.next()?.1, '$' | '`' | '\n') => return None,
                     _ => {}
                 }
             },
-            c if "&|;<>`$(){}\n\\#*?[]~^".contains(c) => return None,
+            '&' | '|' | ';' | '\n' => {
+                let doubled = "&|".contains(c) && chars.next_if(|&(_, next)| next == c).is_some();
+                if c == '&' && !doubled {
+                    return None; // runs in the background
+                }
+                parts.push(command.get(start..at)?);
+                start = at + 1 + usize::from(doubled);
+            }
+            c if "<>`$(){}\\#*?[]~^".contains(c) => return None,
             _ => {}
         }
     }
-    shlex::split(command).filter(|words| !words.is_empty())
+    parts.push(command.get(start..)?);
+    let mut commands = Vec::new();
+    for part in parts {
+        let words = shlex::split(part)?;
+        let Some(first) = words.first() else {
+            continue; // a blank line, or nothing after the last `;`
+        };
+        if first.contains('=') || NOT_PLAIN.contains(&first.as_str()) {
+            return None;
+        }
+        commands.push(words);
+    }
+    (!commands.is_empty()).then_some(commands)
 }
 
-/// The prefix a yes for the session would allow a command leaving the
-/// sandbox under: its `prefix_rule`, when that is a plain, allowed prefix of
-/// the command (not one of Codex's banned ones). One with a word that
-/// needs quotes isn't offered: the prompt shows the words without them.
-pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
-    let argv = plain_argv(args.get("command")?.as_str()?)?;
+/// One command a yes for the session covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionCommand {
+    /// Every command that starts with these words.
+    Prefix(Vec<String>),
+    /// This command, word for word.
+    Exact(Vec<String>),
+}
+
+impl SessionCommand {
+    /// What [`SessionAllows`] remembers it by.
+    fn key(&self) -> String {
+        match self {
+            Self::Prefix(words) => format!("{PREFIX_KEY}{}", words.join("\0")),
+            Self::Exact(words) => format!("{EXACT_KEY}{}", words.join("\0")),
+        }
+    }
+
+    /// How a prompt names it: `git commit …`, `git status --short`.
+    pub fn shown(&self) -> String {
+        let join = |words: &[String]| {
+            shlex::try_join(words.iter().map(String::as_str)).unwrap_or_else(|_| words.join(" "))
+        };
+        match self {
+            Self::Prefix(words) => format!("{} \u{2026}", join(words)),
+            Self::Exact(words) => join(words),
+        }
+    }
+}
+
+/// How many commands one yes covers at most, as in Claude Code.
+const MAX_SESSION_COMMANDS: usize = 5;
+
+/// What stages and commits, by its prefix: the files and the message differ
+/// each time.
+const COMMIT_PREFIXES: &[[&str; 2]] = &[["git", "add"], ["git", "commit"]];
+
+/// What a yes for the session covers for a command leaving the sandbox;
+/// `None` when it has to ask every time.
+///
+/// The model names a prefix in `prefix_rule`, which has to fit a command in
+/// it and not be one of [`BANNED_PREFIXES`]. In a joined command every
+/// command gets an entry of its own, as in Claude Code, so that one yes is
+/// enough: the prefix where it fits, `git add` and `git commit` by theirs,
+/// and any other word for word, since nobody named a prefix for it.
+pub fn session_commands(args: &serde_json::Value) -> Option<Vec<SessionCommand>> {
+    let commands = plain_commands(args.get("command")?.as_str()?)?;
     let rule: Vec<String> = args
         .get("prefix_rule")?
         .as_array()?
@@ -842,22 +912,40 @@ pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
         .map(|word| word.as_str().map(str::to_string))
         .collect::<Option<_>>()?;
     let words: Vec<&str> = rule.iter().map(String::as_str).collect();
-    let banned = BANNED_PREFIXES.contains(&words.as_slice());
-    let starts = argv.len() >= rule.len() && argv.iter().zip(&rule).all(|(a, w)| a == w);
-    let shown = rule
-        .iter()
-        .all(|w| shlex::try_quote(w).is_ok_and(|quoted| quoted == w.as_str()));
-    (!rule.is_empty() && !banned && starts && shown).then_some(rule)
+    if rule.is_empty()
+        || BANNED_PREFIXES.contains(&words.as_slice())
+        || !commands.iter().any(|argv| argv.starts_with(&rule))
+    {
+        return None;
+    }
+    let mut covered = Vec::new();
+    for argv in commands {
+        let program = argv.first()?.as_str();
+        let entry = if argv.starts_with(&rule) {
+            SessionCommand::Prefix(rule.clone())
+        } else if COMMIT_PREFIXES
+            .iter()
+            .any(|prefix| argv.iter().take(2).eq(prefix))
+        {
+            SessionCommand::Prefix(argv.into_iter().take(2).collect())
+        } else if program != "git" && BANNED_PREFIXES.contains(&[program].as_slice()) {
+            // `… | python3` runs whatever comes before it.
+            return None;
+        } else {
+            SessionCommand::Exact(argv)
+        };
+        if entry.shown().contains(['\n', '\r']) {
+            return None; // a prompt couldn't show it on its line
+        }
+        if !covered.contains(&entry) {
+            covered.push(entry);
+        }
+    }
+    (covered.len() <= MAX_SESSION_COMMANDS).then_some(covered)
 }
 
-/// The session key a command asking to leave the sandbox may be allowed
-/// under: its [`session_prefix`].
-fn prefix_rule_key(args: &serde_json::Value) -> Option<String> {
-    session_prefix(args).map(|rule| format!("{PREFIX_KEY}{}", rule.join("\0")))
-}
-
-/// The key a call can be allowed for the session under, or `None` when it
-/// has to ask every time.
+/// The keys a call can be allowed for the session under, or `None` when it
+/// has to ask every time. Only a joined command has more than one.
 ///
 /// Only a [`ToolEffect::LocalMutation`] inside the project or the notes
 /// vault qualifies. Destructive calls (including leaving the sandbox),
@@ -870,24 +958,24 @@ fn prefix_rule_key(args: &serde_json::Value) -> Option<String> {
 ///   notes vault, the vault ([`notes_vault_key`]), as Codex's `grant_root`
 ///   allows writes under a root for the rest of the session.
 /// - **Anything else:** the exact arguments.
-pub fn session_allow_key(
+pub fn session_allow_keys(
     tool_name: &str,
     args: &serde_json::Value,
     effect: ToolEffect,
     project_root: &Path,
     notes_vault: Option<&Path>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     // A fetch from a site: "allow for session" covers the site, as Claude
     // Code's allow covers a domain.
     if tool_name == "WebFetch" && effect == ToolEffect::RemoteAction {
         let url = args.get("url").and_then(|v| v.as_str())?;
         let host = crate::tools::web_fetch::host_of(url)?;
-        return Some(format!("WebFetch\0{host}"));
+        return Some(vec![format!("WebFetch\0{host}")]);
     }
-    // A command asking to leave the sandbox: its prefix, as Codex's
-    // `prefix_rule` (see [`SessionAllows::covers`]).
+    // A command asking to leave the sandbox: see [`SessionAllows::covers`].
     if tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args) {
-        return prefix_rule_key(args);
+        return session_commands(args)
+            .map(|commands| commands.iter().map(SessionCommand::key).collect());
     }
     if effect != ToolEffect::LocalMutation {
         return None;
@@ -895,7 +983,7 @@ pub fn session_allow_key(
     match edit_target(tool_name, args, project_root, notes_vault) {
         EditTarget::Free => {}
         EditTarget::AsksEveryTime => return None,
-        EditTarget::NotesVault(vault) => return Some(notes_vault_key(&vault)),
+        EditTarget::NotesVault(vault) => return Some(vec![notes_vault_key(&vault)]),
     }
     let subject = match tool_name {
         "Bash" => {
@@ -908,7 +996,7 @@ pub fn session_allow_key(
             .into_owned(),
         _ => args.to_string(),
     };
-    Some(format!("{tool_name}\0{subject}"))
+    Some(vec![format!("{tool_name}\0{subject}")])
 }
 
 // ── Tests ─────────────────────────────────────────────────
@@ -1142,7 +1230,7 @@ mod tests {
         let root = Path::new("/project");
         let key = |url: &str| {
             let args = serde_json::json!({"url": url, "prompt": "q"});
-            session_allow_key(
+            session_allow_keys(
                 "WebFetch",
                 &args,
                 resolve_tool_effect("WebFetch", &args),
@@ -1539,7 +1627,7 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            session_allow_key(
+            session_allow_keys(
                 "Bash",
                 &args,
                 resolve_tool_effect("Bash", &args),
@@ -1561,10 +1649,6 @@ mod tests {
                 "git commit -m 'one\ntwo'",
                 serde_json::json!(["git", "commit", "-m", "one\ntwo"]),
             ),
-            (
-                "ssh myhost 'cd app && make'",
-                serde_json::json!(["ssh", "myhost", "cd app && make"]),
-            ),
             ("eval 'a; b'", serde_json::json!(["eval"])),
             ("trap 'a; b' EXIT", serde_json::json!(["trap"])),
         ] {
@@ -1573,7 +1657,7 @@ mod tests {
         // No prefix, no session answer: it asks every time.
         let bare = serde_json::json!({"command": "git commit -m x", "outside_sandbox": true});
         assert_eq!(
-            session_allow_key(
+            session_allow_keys(
                 "Bash",
                 &bare,
                 resolve_tool_effect("Bash", &bare),
@@ -1604,13 +1688,16 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            assert_eq!(session_prefix(&args), None, "{command} {rule}");
+            assert_eq!(session_commands(&args), None, "{command} {rule}");
         }
         let args = serde_json::json!({
             "command": "yarn run build", "outside_sandbox": true, "reason": "r",
             "prefix_rule": ["yarn", "run", "build"],
         });
-        assert!(session_prefix(&args).is_some(), "a narrower prefix is fine");
+        assert!(
+            session_commands(&args).is_some(),
+            "a narrower prefix is fine"
+        );
     }
 
     /// An allowed prefix covers later commands that start with it and ask
@@ -1641,7 +1728,7 @@ mod tests {
             if rule[1] == "push" {
                 args["command"] = serde_json::json!("git push origin main");
             }
-            let key = session_allow_key(
+            let key = session_allow_keys(
                 "Bash",
                 &args,
                 resolve_tool_effect("Bash", &args),
@@ -1675,8 +1762,8 @@ mod tests {
         );
         assert!(!covers("git checkout main"), "another prefix");
         assert!(
-            !covers("git commit -m one && git push"),
-            "not a plain command"
+            !covers("git commit -m one && git checkout main"),
+            "another command joined to it"
         );
         let inside = serde_json::json!({"command": "git commit -m two"});
         assert!(
@@ -1716,7 +1803,10 @@ mod tests {
             ),
             (r#"git commit -m "a \\ b""#.into(), r"a \ b".into()),
         ] {
-            let argv = plain_argv(&command).unwrap_or_else(|| panic!("refused: {command}"));
+            let commands = plain_commands(&command).unwrap_or_else(|| panic!("refused: {command}"));
+            let [argv] = &commands[..] else {
+                panic!("{command} is one command, not {commands:?}");
+            };
             assert_eq!(argv[..2], ["git", "commit"], "{command}");
             assert_eq!(argv.last(), Some(&last), "{command}");
         }
@@ -1729,15 +1819,12 @@ mod tests {
             "git commit -m \"\\$x\"",
             "git commit -m \"one\\\ntwo\"",
             // After the string has ended.
-            "git commit -m \"one\"; touch x",
-            "git commit -m 'one'\ntouch x",
             "git commit -m 'one' > x",
-            // A backslash ends no single-quoted string.
-            r"git commit -m 'one\'; touch x; echo 'two'",
+            "git commit -m 'one' & touch x",
+            "git commit -m 'one' |& tee x",
             // An escaped quote opens no string.
             r#"git commit -m \"; touch x; echo \""#,
             r"git commit -m \'; touch x; echo \'",
-            r#"git commit -m "one\\"; touch x; echo "two""#,
             // Nor does a quote in a comment.
             "git commit -m one # '\ntouch x #'",
             // ANSI-C quoting ends where plain quotes wouldn't.
@@ -1749,17 +1836,133 @@ mod tests {
             "git add ~/x",
             "git reset HEAD^",
             r"git commit -m it\'s",
+            // Assignments, control structures, and words that run others.
+            "GIT_DIR=x git commit",
+            "PATH=x; git commit",
+            "if true; then git commit; fi",
+            "for f in a b; do git add x; done",
+            "! git commit",
+            "eval 'touch x; touch y'",
+            "git add x && command eval 'touch x'",
             // Not closed.
             "git commit -m 'one",
             "git commit -m \"one",
         ] {
-            assert_eq!(plain_argv(command), None, "{command}");
+            assert_eq!(plain_commands(command), None, "{command}");
+        }
+        // The commands are told apart where the shell does it, not in quotes.
+        for (command, commands) in [
+            ("a 'b && c' && d", vec![vec!["a", "b && c"], vec!["d"]]),
+            (
+                "a|b;c||d\n\ne;",
+                vec![vec!["a"], vec!["b"], vec!["c"], vec!["d"], vec!["e"]],
+            ),
+            // A backslash ends no single-quoted string.
+            (r"a 'b\'; c 'd'", vec![vec!["a", r"b\"], vec!["c", "d"]]),
+            (r#"a "b\\"; c "d""#, vec![vec!["a", r"b\"], vec!["c", "d"]]),
+            (r#"a "b\"; c" d"#, vec![vec!["a", r#"b"; c"#, "d"]]),
+        ] {
+            assert_eq!(
+                plain_commands(command).unwrap_or_default(),
+                commands,
+                "{command}"
+            );
+        }
+        assert_eq!(plain_commands(" ;\n"), None);
+    }
+
+    /// One yes to a joined command covers each command in it: the model's
+    /// prefix, `git add` and `git commit` by theirs, any other word for
+    /// word. What it covers is what the prompt lists.
+    #[test]
+    fn a_yes_to_a_joined_command_covers_each_command_in_it() {
+        let args = |command: &str, rule: &[&str]| {
+            serde_json::json!({
+                "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
+            })
+        };
+        let commit = &["git", "commit"][..];
+        for (command, rule, shown) in [
+            (
+                "git add a.rs && git commit -m 'one; two' && git log --oneline -1 | tail -3",
+                commit,
+                Some(vec![
+                    "git add …",
+                    "git commit …",
+                    "git log --oneline -1",
+                    "tail -3",
+                ]),
+            ),
+            // The rule may name any one of them.
+            (
+                "git add a.rs && git commit -m one && git push origin main",
+                &["git", "push"][..],
+                Some(vec!["git add …", "git commit …", "git push …"]),
+            ),
+            (
+                "git add a; git add b",
+                &["git", "add"],
+                Some(vec!["git add …"]),
+            ),
+            (
+                "ssh myhost 'cd app && make'",
+                &["ssh", "myhost", "cd app && make"],
+                Some(vec!["ssh myhost 'cd app && make' …"]),
+            ),
+            ("git add a && git status", commit, None),
+            // It would run what comes before it.
+            ("git commit -m one && cat a | python3", commit, None),
+            // Six are too many to read.
+            (
+                "git commit; a; b; c; d",
+                commit,
+                Some(vec!["git commit …", "a", "b", "c", "d"]),
+            ),
+            ("git commit; a; b; c; d; e", commit, None),
+            ("git commit -m one && echo 'a\nb'", commit, None),
+        ] {
+            let got = session_commands(&args(command, rule))
+                .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
+            let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
+            assert_eq!(got, shown, "{command}");
+        }
+
+        let root = Path::new("/home/user/project");
+        let allows = SessionAllows::default();
+        let asked = args(
+            "git add a.rs && git commit -m one && git status --short",
+            commit,
+        );
+        let effect = resolve_tool_effect("Bash", &asked);
+        let covers = |command: &str| {
+            let args = args(command, commit);
+            allows.covers(
+                "Bash",
+                &args,
+                resolve_tool_effect("Bash", &args),
+                root,
+                None,
+            )
+        };
+        assert!(!covers("git add b.rs && git commit -m two"), "nothing yet");
+        allows.insert(session_allow_keys("Bash", &asked, effect, root, None).unwrap());
+        for (command, covered) in [
+            ("git add b.rs c.rs && git commit -m 'two && three'", true),
+            ("git status --short; git add b.rs", true),
+            ("git commit -m two", true),
+            ("git status --short --branch", false),
+            ("git add b.rs && git commit -m two && git push", false),
+            ("git add b.rs && git commit -m two && rm -rf /", false),
+            ("git add b.rs & git commit -m two", false),
+            ("git add b.rs && git commit -m two > log", false),
+        ] {
+            assert_eq!(covers(command), covered, "{command}");
         }
     }
 
-    fn key(tool: &str, args: serde_json::Value, root: &Path) -> Option<String> {
+    fn key(tool: &str, args: serde_json::Value, root: &Path) -> Option<Vec<String>> {
         let effect = resolve_tool_effect(tool, &args);
-        session_allow_key(tool, &args, effect, root, None)
+        session_allow_keys(tool, &args, effect, root, None)
     }
 
     #[test]
@@ -1786,12 +1989,12 @@ mod tests {
         // Read-only calls don't ask; remote actions (MCP tools) always do.
         let read = serde_json::json!({"file_path": "src/lib.rs"});
         assert_eq!(
-            session_allow_key("Read", &read, ToolEffect::ReadOnly, root, None),
+            session_allow_keys("Read", &read, ToolEffect::ReadOnly, root, None),
             None
         );
         let args = serde_json::json!({"issue": 1});
         assert_eq!(
-            session_allow_key(
+            session_allow_keys(
                 "tracker__close",
                 &args,
                 ToolEffect::RemoteAction,
@@ -1928,10 +2131,10 @@ mod tests {
         };
         let key = |tool: &str, path: &Path| {
             let (args, effect) = call(tool, path);
-            session_allow_key(tool, &args, effect, &project, Some(&vault))
+            session_allow_keys(tool, &args, effect, &project, Some(&vault))
         };
         let first = key("Write", &vault.join("a.md")).expect("a vault edit can be allowed");
-        assert_eq!(first, notes_vault_key(&vault));
+        assert_eq!(first, [notes_vault_key(&vault)]);
         assert_eq!(
             key("Edit", &vault.join("deep/b.md")).as_deref(),
             Some(&*first)
@@ -1969,8 +2172,10 @@ mod tests {
     #[test]
     fn test_session_allows_remember_keys() {
         let allows = SessionAllows::default();
-        assert!(!allows.contains("Bash\0false\0cargo fmt"));
-        allows.insert("Bash\0false\0cargo fmt".to_string());
-        assert!(allows.contains("Bash\0false\0cargo fmt"));
+        let [fmt, test] = ["cargo fmt", "cargo test"].map(|c| format!("Bash\0false\0{c}"));
+        assert!(!allows.contains(std::slice::from_ref(&fmt)));
+        allows.insert(vec![fmt.clone()]);
+        assert!(allows.contains(std::slice::from_ref(&fmt)));
+        assert!(!allows.contains(&[fmt, test]), "all of them, not one");
     }
 }

@@ -8,8 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **"This session" on a `git commit` covers the commits after it,** as in Codex. For a command outside the sandbox, Koda offered `[s]` only when it held no `<`, `;`, `&`, bracket or line break, not even in quotes. Its own co-author line has a `<`, so every commit asked. What stands in quotes is now read as text, for any command: a yes to `ssh myhost …` also covers `ssh myhost 'cd app && make'`. A `$` or a backtick in double quotes still asks, since the shell acts on it there, and so does a commit joined to other commands (`git add . && git commit …`).
-- **A wildcard, `~`, `^`, `#` or `\` outside quotes now asks, also after a yes for the session,** as in Codex: the shell can turn such a word into another. With a file named `--force` in the folder, `git push origin *` is a forced push. `eval` and `trap` alone are no longer offered for the session.
+- **"This session" on a `git commit` covers the commits after it,** as in Codex. For a command outside the sandbox, Koda offered `[s]` only when it held no `<`, `;`, `&`, bracket or line break, not even in quotes. Its own co-author line has a `<`, so every commit asked. What stands in quotes is now read as text, for any command: a yes to `ssh myhost …` also covers `ssh myhost 'cd app && make'`. A `$` or a backtick in double quotes still asks, since the shell acts on it there.
+- **A wildcard, `~`, `^`, `#` or `\` outside quotes now asks, also after a yes for the session,** as in Codex: the shell can turn such a word into another. With a file named `--force` in the folder, `git push origin *` is a forced push.
+- **One "this session" covers a joined command, such as `git add . && git commit …`,** as in Claude Code: each command in it gets an entry of its own, up to five, and the prompt lists them. `git add`, `git commit` and the prefix the model names cover every command that starts with them; any other, such as `git status --short`, is covered word for word. A later joined command runs without asking when every part is covered. Commands joined by `&&`, `||`, `;`, `|` or a line break count, as in Codex.
+- **A command outside the sandbox that sets a variable first, or holds a loop, an `if`, `eval`, `trap`, `exec` or `command`, asks every time.** The prefix check read only its first words.
+- **Client protocol:** `sessionPrefix` in an approval request is now `sessionCommands`, a list ready to show (`["git add …", "git status --short"]`).
 
 ## [0.9.5] - 2026-12-24
 

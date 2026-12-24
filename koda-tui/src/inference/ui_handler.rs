@@ -73,6 +73,7 @@ pub(crate) fn show_request(
                 detail: params.detail.clone(),
                 allow_for_session: params.allow_for_session,
                 session_label: session_label(params),
+                session_commands: joined_commands(params).to_vec(),
                 always: params
                     .proposed_network_policy_amendments
                     .iter()
@@ -116,10 +117,20 @@ pub(crate) fn show_request(
     }
 }
 
+/// The commands `s` covers when they are several, joined in one: each gets
+/// a row of its own.
+fn joined_commands(params: &koda_client::protocol::item::ToolCallApprovalParams) -> &[String] {
+    match params.session_commands.as_deref() {
+        Some(commands) if commands.len() > 1 => commands,
+        _ => &[],
+    }
+}
+
 /// What `s` covers on an approval, in the words the prompt shows: the host
 /// a command asks to reach, as Codex's "allow this host", the command
 /// prefix, as Claude Code's "don't ask again for `git commit:*`", or the
-/// notes vault an edit is in, as Claude Code's "allow all edits".
+/// notes vault an edit is in, as Claude Code's "allow all edits". For
+/// several commands, how many: their rows name them.
 fn session_label(params: &koda_client::protocol::item::ToolCallApprovalParams) -> Option<String> {
     if let Some(network) = &params.network_approval_context {
         return Some(format!("{} this session", network.host));
@@ -127,8 +138,9 @@ fn session_label(params: &koda_client::protocol::item::ToolCallApprovalParams) -
     if let Some(root) = &params.grant_root {
         return Some(format!("edits in {root} this session"));
     }
-    params
-        .session_prefix
-        .as_ref()
-        .map(|prefix| format!("`{} …` this session", prefix.join(" ")))
+    match params.session_commands.as_deref()? {
+        [] => None,
+        [command] => Some(format!("`{command}` this session")),
+        commands => Some(format!("these {} this session", commands.len())),
+    }
 }

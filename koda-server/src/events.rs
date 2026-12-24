@@ -930,7 +930,7 @@ impl EventProjector {
                     reason: None,
                     outside_sandbox: false,
                     background: false,
-                    session_prefix: None,
+                    session_commands: None,
                     grant_root: grant_root_of(allow_for_session, grant_root),
                     network_approval_context: None,
                     proposed_network_policy_amendments: Vec::new(),
@@ -1304,7 +1304,7 @@ impl EventProjector {
                 id: request.agent_id,
                 session_id: request.session_id,
             }),
-            session_prefix: None,
+            session_commands: None,
             grant_root: grant_root_of(request.allow_for_session, request.grant_root),
             network_approval_context: None,
             proposed_network_policy_amendments: Vec::new(),
@@ -1349,7 +1349,7 @@ impl EventProjector {
                 background: false,
                 effect: effect_of(koda_core::tools::ToolEffect::RemoteAction),
                 allow_for_session: true,
-                session_prefix: None,
+                session_commands: None,
                 grant_root: None,
                 // As Codex proposes: allow the host for good, or refuse it.
                 proposed_network_policy_amendments: [
@@ -1696,7 +1696,7 @@ fn with_command(
         params.outside_sandbox = command.outside_sandbox;
         params.background = command.background;
         if params.allow_for_session {
-            params.session_prefix = command.session_prefix;
+            params.session_commands = command.session_commands;
         }
     }
     params

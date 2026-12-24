@@ -2619,8 +2619,9 @@ pub struct ApprovalCommand {
     /// Whether it runs in the background.
     pub background: bool,
     /// What a yes for the session would cover, for a command leaving the
-    /// sandbox with a valid `prefix_rule` ([`crate::trust::session_prefix`]).
-    pub session_prefix: Option<Vec<String>>,
+    /// sandbox with a valid `prefix_rule`, as a prompt names it
+    /// ([`crate::trust::session_commands`]).
+    pub session_commands: Option<Vec<String>>,
 }
 
 /// [`ApprovalCommand`] for a call of `tool_name` run in `cwd`; `None` for
@@ -2648,16 +2649,22 @@ pub fn approval_command(
         ),
         _ => return None,
     };
-    let session_prefix = outside_sandbox
-        .then(|| crate::trust::session_prefix(args))
-        .flatten();
+    let session_commands = outside_sandbox
+        .then(|| crate::trust::session_commands(args))
+        .flatten()
+        .map(|commands| {
+            commands
+                .iter()
+                .map(crate::trust::SessionCommand::shown)
+                .collect()
+        });
     Some(ApprovalCommand {
         command,
         cwd: cwd.to_path_buf(),
         reason,
         outside_sandbox,
         background,
-        session_prefix,
+        session_commands,
     })
 }
 
