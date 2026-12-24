@@ -690,7 +690,7 @@ fn may_name_mcp_tools(entry: &str) -> bool {
 /// keeps the tool its file means to take away. Claude Code warns about such a
 /// deny rule too ("matches no tool · check for typos"), but not about a name
 /// with `_` or `*`, which Koda does: it has no patterns but those for all of a
-/// server's tools ([`entry_names`]). An MCP tool's full name isn't judged,
+/// server's tools (`entry_names`). An MCP tool's full name isn't judged,
 /// since its server may be missing from this session only.
 pub fn denied_names_warning(config: &crate::config::KodaConfig) -> Option<String> {
     let known = ToolCatalog::default_static().all_builtin_tool_names();
