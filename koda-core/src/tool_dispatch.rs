@@ -174,9 +174,10 @@ pub(crate) fn can_parallelize(
         .all(|tc| runs_beside_others(tc, mode, project_root, tools))
 }
 
-/// Whether `tc` runs without asking in `mode` and isn't an MCP call. Even one
-/// that its server marks read-only runs after the others: a stop doesn't drop it
-/// ([`stops_on_cancel`]), so it would hold what runs beside it too.
+/// Whether `tc` runs without asking in `mode` and isn't an MCP call. Codex runs
+/// one that its server marks read-only beside commands. Here it runs after them:
+/// a stop doesn't drop it ([`stops_on_cancel`]), so it would hold what runs
+/// beside it too.
 fn runs_beside_others(
     tc: &ToolCall,
     mode: TrustMode,
