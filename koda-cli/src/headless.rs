@@ -210,6 +210,7 @@ pub async fn run_headless(
         output: run.output,
         ctrl_c,
         interrupted: false,
+        prompt_turn: first_turn.as_ref().map(|turn| turn.id.clone()),
         // The turn a Ctrl+C stops: this run's, then each one the session
         // starts for its goal or its background commands. `None` while
         // waiting.
@@ -452,6 +453,9 @@ struct TurnLoop<'a> {
     requests: koda_client::RequestHandle,
     /// Whether a Ctrl+C already asked the turn to stop.
     interrupted: bool,
+    /// The turn that has the run's prompt, until it completes. The goal of a
+    /// resumed session may have had one that ended before this one started.
+    prompt_turn: Option<String>,
     running: Option<String>,
     last: Option<Turn>,
     goal_active: bool,
@@ -541,6 +545,11 @@ impl TurnLoop<'_> {
         if self.interrupted {
             return Ok(Some(done));
         }
+        if self.prompt_turn.as_ref().is_some_and(|id| *id != done.id) {
+            self.running.clone_from(&self.prompt_turn);
+            return Ok(None);
+        }
+        self.prompt_turn = None;
         self.after_turn(done).await
     }
 
