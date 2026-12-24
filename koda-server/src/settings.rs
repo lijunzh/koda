@@ -48,13 +48,7 @@ pub(crate) fn provider(id: &str) -> Result<ProviderType, ErrorObject> {
         Some(ptype) => Err(invalid(format!(
             "unknown provider {id:?}; did you mean \"{ptype}\"?"
         ))),
-        None => {
-            let ids = ProviderType::OFFERED.map(|p| p.to_string());
-            Err(invalid(format!(
-                "unknown provider {id:?}; Koda offers {}",
-                ids.join(", ")
-            )))
-        }
+        None => Err(invalid(ProviderType::unknown_name(id))),
     }
 }
 
@@ -158,7 +152,7 @@ pub(crate) async fn apply_start(
         (Some(id), _, _) => provider(id)?,
         (None, Some(resolved), _) => resolved.provider,
         // An endpoint alone names its provider, as `--base-url` does.
-        (None, None, Some(url)) => ProviderType::from_url_or_name(url, None),
+        (None, None, Some(url)) => ProviderType::from_url(url),
         (None, None, None) => config.provider_type,
     };
     // A named endpoint, else the one the config file gives this provider,
@@ -376,7 +370,7 @@ pub(crate) fn with_saved(mut choice: ModelChoice, saved: &KodaConfigValues) -> M
     // picks its own provider (`claude-haiku` picks Anthropic).
     let named = match (&choice.provider, &choice.base_url) {
         (Some(id), _) => Some(id.clone()),
-        (None, Some(url)) => Some(ProviderType::from_url_or_name(url, None).to_string()),
+        (None, Some(url)) => Some(ProviderType::from_url(url).to_string()),
         (None, None) => choice
             .model
             .as_deref()

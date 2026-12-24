@@ -18,7 +18,7 @@
 //! 3. (Optional) Add a name alias in `from_name()` if the
 //!    provider has common alternate spellings (e.g. `claude` →
 //!    `Anthropic`).
-//! 4. (Optional) Add a URL fingerprint in `from_url_or_name()` if
+//! 4. (Optional) Add a URL fingerprint in `from_url()` if
 //!    the provider's base URL is auto-detectable.
 //! 5. Add a row to `koda-core/tests/suite/snapshot_test.rs` so the
 //!    metadata gets pinned by regression test.
@@ -260,13 +260,16 @@ impl ProviderType {
         })
     }
 
-    /// Detect provider type from a base URL or explicit name. A name that
-    /// is no provider's ([`Self::from_name`]) reads as OpenAI.
-    pub fn from_url_or_name(url: &str, name: Option<&str>) -> Self {
-        if let Some(n) = name {
-            return Self::from_name(n).unwrap_or(Self::OpenAI);
-        }
-        // Auto-detect from URL
+    /// What to say of a name that is no provider's ([`Self::from_name`]):
+    /// every id there is.
+    pub fn unknown_name(name: &str) -> String {
+        let ids = Self::OFFERED.map(|p| p.to_string());
+        format!("unknown provider {name:?}; Koda offers {}", ids.join(", "))
+    }
+
+    /// The provider whose server is at `url`: by its host, or by its port on
+    /// this machine. Any other address is a server that speaks OpenAI's API.
+    pub fn from_url(url: &str) -> Self {
         let url = url.to_lowercase();
         if url.contains("anthropic.com") {
             Self::Anthropic
