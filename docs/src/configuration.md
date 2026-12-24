@@ -46,7 +46,7 @@ Everything of yours is in `~/.config/koda/`:
 | `agents/`, `skills/` | Your [agents](./agents.md) and [skills](./skills.md). Koda writes its own skills to `skills/.system/` |
 | `db/koda.db` | Sessions and saved API keys |
 | `db/logs_1.db` | [The log](./troubleshooting.md#the-log) |
-| `history.jsonl` | What you typed, in the TUI and the app, the newest 500 entries |
+| `history.jsonl` | What you typed, in the TUI and the app. The TUI keeps the newest 500 entries |
 | `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
 | `serve/` | The [background server](./background-server.md)'s socket and log |
 | `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
