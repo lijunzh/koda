@@ -33,14 +33,15 @@ env:
 #   check   → compile sanity, every target (what crates.io users see)
 #   test    → behaviour, on ubuntu; also macos on PRs and nightly
 #   doc     → doc compile + intra-doc links + -Dwarnings
+#   manual  → the manual builds, and its links work
 #   audit   → dependency advisories (on PRs, only when deps change)
 #   desktop → the desktop app: type check, unit tests, build, and a test
 #             against koda serve
 #
-# On a PR that changes only the desktop app and Markdown, clippy, check,
-# test and doc skip their steps (scripts/ci_rust_scope.sh) and report
-# success: nothing they build or test changed. main, the nightly run and a
-# release always run them.
+# On a PR that changes only the desktop app, its pages in the manual, the
+# changelog or the README, clippy, check, test and doc skip their steps
+# (scripts/ci_rust_scope.sh) and report success: nothing they build or test
+# changed. main, the nightly run and a release always run them.
 #
 #   required → "CI required": succeeds only if every job above did
 #
@@ -505,7 +506,7 @@ jobs:
             echo "::error::Expected the pull_request test-merge commit at HEAD (two parents)."
             exit 1
           fi
-          changed=$(git diff --name-only 'HEAD^1' HEAD)
+          changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD)
           deps=$(printf '%s\n' "$changed" | grep -E '(^|/)Cargo\.(toml|lock)$|^\.cargo/audit\.toml$' || true)
           if [ -n "$deps" ]; then
             echo "Dependency manifests changed; auditing:"
@@ -535,12 +536,10 @@ jobs:
 
   # The desktop app (apps/desktop): its type check, unit tests and build
   # always, which take seconds and need no Rust. Its tests against a real
-  # `koda serve`, the app's own included, need a koda build, so on a PR they
-  # run only when the PR changes what they exercise: the app, the protocol,
-  # the client, server and sandbox crates (its Terminal runs in one) or this
-  # file. Step-level, as in `audit`, so
-  # the job always reports. Electron's binary is downloaded only for the
-  # app's test (`test:e2e`), not by `npm ci`.
+  # `koda serve`, the app's own included, need a koda build, so a PR that
+  # changes only the manual's pages, the changelog and the README skips them.
+  # Step-level, as in `audit`, so the job always reports. Electron's binary is
+  # downloaded only for the app's test (`test:e2e`), not by `npm ci`.
   desktop:
     name: Desktop app
     runs-on: ubuntu-latest
@@ -581,11 +580,15 @@ jobs:
             echo "::error::Expected the pull_request test-merge commit at HEAD (two parents)."
             exit 1
           fi
-          changed=$(git diff --name-only 'HEAD^1' HEAD)
-          if printf '%s\n' "$changed" | grep -qE '^(apps/desktop/|docs/src/(protocol-schema\.json|desktop-(app|conversation)\.md)$|koda-protocol/|koda-client/|koda-server/|koda-sandbox/|koda-cli/src/app\.rs$|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)'; then
+          changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD)
+          # Everything counts but this list. `koda serve` is built from nearly
+          # every crate, so a list of what these tests do reach goes stale.
+          # grep exits with 1 when nothing is left, and with 2 on an error.
+          reached=$(printf '%s\n' "$changed" | grep -vE '^(docs/src/[^/]+\.md|CHANGELOG\.md|README\.md)$' || [ $? -eq 1 ])
+          if [ -n "$reached" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=Desktop app::No change the koda serve test exercises; it runs on main and nightly."
+            echo "::notice title=Desktop app::Nothing the koda serve tests reach changed; they run on main and nightly."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Read the toolchain pin

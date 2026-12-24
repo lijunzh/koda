@@ -1504,7 +1504,8 @@ async fn compact_replaces_earlier_turns_with_the_summary() {
 }
 
 /// Esc stops `/compact` as it stops a turn (the host runs it as one), and
-/// the history stays as it was.
+/// the history stays as it was. Text typed meanwhile isn't for the summary: the
+/// TUI says so, and has it back in the input box after.
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_stops_a_compaction_and_keeps_the_history() {
     let server = scripted_model(vec![
@@ -1527,9 +1528,15 @@ async fn esc_stops_a_compaction_and_keeps_the_history() {
 
     run_command(&mut tui, "/compact");
     wait_for_model_call(&server, 4).await;
+    tui.submit("typed meanwhile");
+    tui.wait_for_screen("Not sent: typed meanwhile");
     tui.stop_turn(ESC);
 
-    tui.submit("after the stop");
+    tui.wait_for_screen_that(
+        |screen| input_box(screen).contains("typedmeanwhile"),
+        "show the text back in the input box",
+    );
+    tui.type_text("\r");
     let sent = wait_for_model_call(&server, 5).await;
     let body: Value = serde_json::from_str(&sent).unwrap();
     let kept = body["messages"]
@@ -1560,7 +1567,8 @@ async fn steering_text_reaches_the_next_call_of_the_turn() {
     let read = tool_calls(&[("Read", json!({"file_path": "notes.md"}))]);
     let server = scripted_model(vec![read]).await;
     // The model's reply waits at the gate until Koda has taken the steering
-    // text: text sent after the reply would miss the turn's next call.
+    // text, which the TUI then shows: text sent after the reply would miss
+    // the turn's next call.
     let gate = server.gate("first prompt").await;
     let home = home();
     std::fs::write(home.path().join("notes.md"), "alpha line\n").unwrap();

@@ -598,17 +598,23 @@ async fn submit_steer(
             .push_with_pastes(input_history.1, &text, &pastes.list);
         *history_idx = None;
 
-        let preview = truncate_preview(&text, 80);
-        scroll_buffer.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled("\u{1f4e5} Next: ", Style::default().fg(Color::Green)),
-            Span::styled(preview, Style::default().fg(Color::DarkGray)),
-        ]));
-
         // The model gets each paste where its marker is.
-        let text = input::expand_pastes(&text, &pastes.take());
-        let _ = cmd_tx.send(TurnCommand::Steer { text }).await;
+        let typed = text;
+        let text = input::expand_pastes(&typed, &pastes.take());
+        let _ = cmd_tx.send(TurnCommand::Steer { typed, text }).await;
     }
+}
+
+/// What the conversation shows of steering text the host has taken.
+pub(super) fn steer_line(typed: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled("\u{1f4e5} Next: ", Style::default().fg(Color::Green)),
+        Span::styled(
+            truncate_preview(typed, 80),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ])
 }
 
 /// Tab during inference: complete the text, or queue it for after the turn.
@@ -776,7 +782,7 @@ fn is_slash_command_attempt(text: &str) -> bool {
 
 /// Truncate a string to `max_chars`, replacing newlines with ↵ and
 /// appending "…" if it was shortened.
-fn truncate_preview(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     let flat: String = s.chars().map(|c| if c == '\n' { '↵' } else { c }).collect();
     if flat.len() <= max_chars {
         flat

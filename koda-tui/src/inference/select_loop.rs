@@ -1055,14 +1055,14 @@ impl TuiContext {
     /// Send what a key handler asked for: an answer as the response to its
     /// request, steering text as `turn/steer`.
     async fn send_turn_command(&mut self, command: TurnCommand, tracker: &mut TurnTracker) {
-        let text = match command {
+        let (typed, text) = match command {
             TurnCommand::Answer { request, response } => {
                 if let Err(e) = self.client.resolve_server_request(request, response).await {
                     tracing::warn!("an answer didn't reach Koda's host: {e}");
                 }
                 return;
             }
-            TurnCommand::Steer { text } => text,
+            TurnCommand::Steer { typed, text } => (typed, text),
             TurnCommand::Queue { text } => {
                 let message = crate::queued::QueuedMessage::take(
                     text,
@@ -1102,12 +1102,26 @@ impl TuiContext {
                 client_user_message_id,
             })
             .await;
-        if let Err(e) = steered {
-            tracing::debug!("turn/steer: {e}");
-            if self.in_agent_view() {
-                crate::tui_output::warn_msg(&mut self.scroll_buffer, format!("Not sent: {e}"));
+        match steered {
+            // Not before: until then the turn may end without it.
+            Ok(_) => {
+                self.scroll_buffer
+                    .push(super::crossterm_handler::steer_line(&typed));
+            }
+            Err(e) => {
+                tracing::debug!("turn/steer: {e}");
+                let typed = super::crossterm_handler::truncate_preview(&typed, 80);
+                let line = if self.in_agent_view() {
+                    format!("Not sent: {typed} ({e})")
+                } else {
+                    // `/compact` and `/review` take none, and may go on for a
+                    // while.
+                    format!("Not sent: {typed}. It's back in the input box when this turn ends.")
+                };
+                crate::tui_output::warn_msg(&mut self.scroll_buffer, line);
             }
         }
+        self.frame_requester.schedule_frame();
     }
 }
 

@@ -33,7 +33,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Move the pin to the newest stable Rust
         id: bump
-        run: echo "version=$(scripts/rust_bump.sh)" >> "$GITHUB_OUTPUT"
+        # On a line of its own, or a failure of the script would be lost.
+        run: |
+          version=$(scripts/rust_bump.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Open the pull request
         if: steps.bump.outputs.version != ''
         env:
