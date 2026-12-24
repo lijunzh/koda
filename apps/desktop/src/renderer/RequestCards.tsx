@@ -1,7 +1,7 @@
 // What Koda is waiting on you for, above the prompt box: an approval, a
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
-import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, Fragment, type RefObject, useContext, useEffect, useRef, useState } from 'react';
 import { call } from './bridge';
 import { DiffText } from './Markdown';
 import { elicitationEscape, formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
@@ -175,7 +175,12 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
           ) : params.allowForSession && (
             <button onClick={() => void send({ decision: 'acceptForSession' })}>
               Yes, and don't ask again for {grant.before}
-              {grant.code && <code>{grant.code}</code>}
+              {grant.code?.map((name, i) => (
+                <Fragment key={name}>
+                  {i > 0 && ', '}
+                  <code>{name}</code>
+                </Fragment>
+              ))}
               {grant.after}
             </button>
           )}

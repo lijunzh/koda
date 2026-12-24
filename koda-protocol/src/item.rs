@@ -471,12 +471,13 @@ pub struct ToolCallApprovalParams {
     pub effect: ToolEffect,
     /// Whether `acceptForSession` may be answered.
     pub allow_for_session: bool,
-    /// What `acceptForSession` covers for a command leaving the sandbox: the
-    /// command prefix later commands are allowed under (`["git", "commit"]`).
+    /// What `acceptForSession` covers for a command leaving the sandbox, one
+    /// entry for each command joined in it, ready to show: a prefix
+    /// (`git commit …`) or one command word for word (`git status --short`).
     /// Koda's own: Codex proposes an exec-policy amendment it writes to a
     /// file, while Koda's yes lasts the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_prefix: Option<Vec<String>>,
+    pub session_commands: Option<Vec<String>>,
     /// What `acceptForSession` covers for an edit in the user's notes vault:
     /// the vault's folder, every later Write and Edit under which (outside
     /// its `.git`) runs without asking for the rest of the session. Codex's

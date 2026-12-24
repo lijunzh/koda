@@ -185,9 +185,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "items": {"type": "string"},
                     "description": "With outside_sandbox: the words a command starts with that \
                         the user may allow for the rest of the session, e.g. [\"git\", \
-                        \"commit\"]. Only for a plain command (no &&, |, ; or $(...)) that \
-                        starts with them; too broad a prefix, such as [\"git\"] or \
-                        [\"bash\"], isn't offered."
+                        \"commit\"]. For plain commands, also joined with &&, ||, ; or | \
+                        (then the words one of them starts with), without redirects, \
+                        heredocs, wildcards or $; too broad a prefix, such as [\"git\"] \
+                        or [\"bash\"], isn't offered."
                 }
             },
             "required": ["command"]

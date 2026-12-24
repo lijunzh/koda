@@ -210,6 +210,36 @@ async fn a_session_yes_covers_commands_with_the_same_prefix_only() {
     assert_eq!(prompts.len(), 1, "a new session should ask again");
 }
 
+/// One yes to `git add … && git commit …` covers the next one, with other
+/// files and another message, but not a command joined to it that nobody
+/// allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_yes_to_a_joined_command_covers_each_part() {
+    let env = Env::new().await;
+    init_repo(&env);
+    for file in ["a.txt", "b.txt"] {
+        std::fs::write(env.root.join(file), file).unwrap();
+    }
+    let mut session = session(
+        &env,
+        vec![
+            outside("git add a.txt && git commit -m one", &["git", "commit"]),
+            outside(
+                "git add b.txt && git commit -m 'two; x'",
+                &["git", "commit"],
+            ),
+            outside("git add a.txt && git tag v1", &["git", "add"]),
+            done(),
+        ],
+    )
+    .await;
+    use ApprovalDecision::{ApproveForSession, Reject};
+    let prompts = run(&env, &mut session, vec![ApproveForSession, Reject]).await;
+    assert!(prompts[0].2, "a yes for the session is offered");
+    assert!(prompts[1].1.contains("git tag"), "{prompts:?}");
+    assert_eq!(git(&env, &["rev-list", "--count", "HEAD"]), "2");
+}
+
 /// An allowed prefix never covers a command dangerous in itself:
 /// `git push --force` under an allowed `git push` asks again, whether or not
 /// the model offers the same prefix for it.

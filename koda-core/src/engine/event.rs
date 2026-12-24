@@ -339,7 +339,7 @@ pub enum EngineEvent {
         effect: crate::tools::ToolEffect,
         /// Whether the client may answer
         /// [`ApprovalDecision::ApproveForSession`]: only for local changes
-        /// inside the project (see [`crate::trust::session_allow_key`]).
+        /// inside the project (see [`crate::trust::session_allow_keys`]).
         allow_for_session: bool,
         /// The folder a "for the session" answer covers: the notes vault,
         /// for an edit there, as Codex's `grant_root`.

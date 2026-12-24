@@ -84,7 +84,7 @@ describe('the session grant', () => {
     ({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', ...extra }) as unknown as Parameters<typeof sessionGrant>[0];
   const label = (extra: Record<string, unknown>) => {
     const g = sessionGrant(approval(extra));
-    return `${g.before}${g.code ? `\`${g.code}\`` : ''}${g.after}`;
+    return `${g.before}${(g.code ?? []).map((name) => `\`${name}\``).join(', ')}${g.after}`;
   };
 
   it("names a network request's host for the rest of the session, as the TUI does", () => {
@@ -92,7 +92,8 @@ describe('the session grant', () => {
   });
 
   it('names a command prefix or the notes vault', () => {
-    expect(label({ sessionPrefix: ['git', 'push'] })).toBe('`git push`');
+    expect(label({ sessionCommands: ['git push …'] })).toBe('`git push …`');
+    expect(label({ sessionCommands: ['git add …', 'git commit …'] })).toBe('`git add …`, `git commit …`');
     expect(label({ grantRoot: '/notes' })).toBe('edits in `/notes`');
   });
 

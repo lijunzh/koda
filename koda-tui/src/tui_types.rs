@@ -225,6 +225,8 @@ pub enum MenuContent {
         /// prefix (`` `git commit …` this session ``) or a host
         /// (`example.com this session`).
         session_label: Option<String>,
+        /// The commands `s` covers when they are several, a row each.
+        session_commands: Vec<String>,
         /// A network request's host, when the request offers to allow it
         /// for good: `a` then saves it, as Claude Code's "Yes, and don't ask
         /// again" and Codex's `applyNetworkPolicyAmendment`.

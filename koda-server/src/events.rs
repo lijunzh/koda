@@ -930,7 +930,7 @@ impl EventProjector {
                     reason: None,
                     outside_sandbox: false,
                     background: false,
-                    session_prefix: None,
+                    session_commands: None,
                     grant_root: grant_root_of(allow_for_session, grant_root),
                     network_approval_context: None,
                     proposed_network_policy_amendments: Vec::new(),
@@ -1304,7 +1304,7 @@ impl EventProjector {
                 id: request.agent_id,
                 session_id: request.session_id,
             }),
-            session_prefix: None,
+            session_commands: None,
             grant_root: grant_root_of(request.allow_for_session, request.grant_root),
             network_approval_context: None,
             proposed_network_policy_amendments: Vec::new(),
@@ -1349,7 +1349,7 @@ impl EventProjector {
                 background: false,
                 effect: effect_of(koda_core::tools::ToolEffect::RemoteAction),
                 allow_for_session: true,
-                session_prefix: None,
+                session_commands: None,
                 grant_root: None,
                 // As Codex proposes: allow the host for good, or refuse it.
                 proposed_network_policy_amendments: [
@@ -1696,7 +1696,7 @@ fn with_command(
         params.outside_sandbox = command.outside_sandbox;
         params.background = command.background;
         if params.allow_for_session {
-            params.session_prefix = command.session_prefix;
+            params.session_commands = command.session_commands;
         }
     }
     params
@@ -2188,6 +2188,45 @@ mod tests {
         let call = &lines[4]["params"]["item"];
         assert_eq!(call["status"], "declined");
         assert_eq!(call["detail"], "rm -rf build");
+    }
+
+    /// What a yes for the session covers reaches the client as the prompt
+    /// shows it, and only when that answer is offered.
+    #[test]
+    fn a_joined_command_s_approval_lists_what_the_session_answer_covers() {
+        for (allow_for_session, listed) in [
+            (true, json!(["git add …", "git commit …"])),
+            (false, serde_json::Value::Null),
+        ] {
+            let mut p = EventProjector::new("s1");
+            let asked = EngineEvent::ApprovalRequest {
+                id: "engine-a".into(),
+                tool_call_id: "c1".into(),
+                tool_name: "Bash".into(),
+                detail: "git add a".into(),
+                command: koda_core::tools::approval_command(
+                    "Bash",
+                    &json!({
+                        "command": "git add a && git commit -m x", "outside_sandbox": true,
+                        "prefix_rule": ["git", "commit"],
+                    }),
+                    std::path::Path::new("/work"),
+                ),
+                preview: None,
+                effect: koda_core::tools::ToolEffect::Destructive,
+                allow_for_session,
+                grant_root: None,
+            };
+            let turn = EngineEvent::TurnStart {
+                turn_id: "t1".into(),
+            };
+            let lines = run(
+                &mut p,
+                vec![(None, turn), (None, start("c1", "Bash")), (None, asked)],
+            );
+            let sent = &lines[2]["params"];
+            assert_eq!(sent["sessionCommands"], listed);
+        }
     }
 
     #[test]
