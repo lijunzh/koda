@@ -1110,9 +1110,15 @@ impl TuiContext {
             }
             Err(e) => {
                 tracing::debug!("turn/steer: {e}");
-                if self.in_agent_view() {
-                    crate::tui_output::warn_msg(&mut self.scroll_buffer, format!("Not sent: {e}"));
-                }
+                let typed = super::crossterm_handler::truncate_preview(&typed, 80);
+                let line = if self.in_agent_view() {
+                    format!("Not sent: {typed} ({e})")
+                } else {
+                    // `/compact` and `/review` take none, and may go on for a
+                    // while.
+                    format!("Not sent: {typed}. It's back in the input box when this turn ends.")
+                };
+                crate::tui_output::warn_msg(&mut self.scroll_buffer, line);
             }
         }
         self.frame_requester.schedule_frame();

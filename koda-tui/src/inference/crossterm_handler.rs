@@ -782,7 +782,7 @@ fn is_slash_command_attempt(text: &str) -> bool {
 
 /// Truncate a string to `max_chars`, replacing newlines with ↵ and
 /// appending "…" if it was shortened.
-fn truncate_preview(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     let flat: String = s.chars().map(|c| if c == '\n' { '↵' } else { c }).collect();
     if flat.len() <= max_chars {
         flat
