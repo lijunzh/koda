@@ -64,6 +64,37 @@ fn in_tmux_folder(folder: &Path) -> PathBuf {
     folder.join(format!("tmux-{}", unsafe { libc::getuid() }))
 }
 
+/// The account's name, as `screen` looks it up. `$USER` may be unset, as in a
+/// container, or someone else's, as after `su`.
+#[cfg(unix)]
+fn login() -> Option<&'static str> {
+    static LOGIN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let look_up = || {
+        let mut buffer = vec![0; 16 * 1024];
+        // SAFETY: `passwd` is plain data, which `getpwuid_r` fills in.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: every pointer is valid for the call, and the length is
+        // `buffer`'s.
+        unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            );
+        }
+        if found.is_null() {
+            return None;
+        }
+        // SAFETY: `found` isn't null, so `pw_name` is a string in `buffer`.
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+        Some(name.to_str().ok()?.to_string())
+    };
+    LOGIN.get_or_init(look_up).as_deref()
+}
+
 /// Where `screen` and `tmux` keep the user's sessions: folders, by their
 /// builds' defaults and the user's settings, and the socket of the `tmux`
 /// session Koda was started in, which may be anywhere. A link is left out: a
@@ -75,26 +106,24 @@ pub(crate) fn sessions(home: &str) -> Vec<PathBuf> {
     // `/tmp/tmux-501/default,1234,0`
     let inside = std::env::var("TMUX").unwrap_or_default();
     let inside = inside.split(',').next().map(PathBuf::from);
-    // In a folder for all users, `screen` gives each one of their own.
-    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME"));
-    let own = format!("S-{}", user.unwrap_or_default());
-    let mut paths: Vec<PathBuf> = [
-        "/tmp/screen",
-        "/tmp/screens",
-        "/tmp/uscreens",
-        "/run/screen",
-        "/run/screens",
-    ]
-    .map(|folder| Path::new(folder).join(&own))
-    .into_iter()
-    .chain([Path::new(home).join(".screen"), tmux_folder()])
-    .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
-    .chain(var("SCREENDIR"))
-    .chain(var("TMUX_TMPDIR").map(|folder| in_tmux_folder(&folder)))
-    .chain(inside)
-    .filter(|path| path.is_absolute() && !path.is_symlink())
-    .map(|path| real(&path))
-    .collect();
+    // `screen`'s folder in one that all users share. In `/tmp` only that one
+    // is closed: `/tmp/screens` may as well hold someone's screenshots.
+    let own = login().map(|name| format!("S-{name}"));
+    let own = own.iter().flat_map(|own| {
+        ["/tmp/screen", "/tmp/screens", "/tmp/uscreens"].map(|shared| Path::new(shared).join(own))
+    });
+    let mut paths: Vec<PathBuf> = ["/run/screen", "/run/screens"]
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(own)
+        .chain([Path::new(home).join(".screen"), tmux_folder()])
+        .chain(var("TMPDIR").map(|folder| folder.join(".screen")))
+        .chain(var("SCREENDIR"))
+        .chain(var("TMUX_TMPDIR").map(|folder| in_tmux_folder(&folder)))
+        .chain(inside)
+        .filter(|path| path.is_absolute() && !path.is_symlink())
+        .map(|path| real(&path))
+        .collect();
     paths.sort();
     paths.dedup();
     paths
@@ -131,5 +160,16 @@ mod tests {
             assert_eq!(real(&root.join("link/not/yet")), root.join("there/not/yet"));
         }
         assert_eq!(real(&root.join("there")), root.join("there"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_is_the_accounts() {
+        let id = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        let id = String::from_utf8(id.stdout).unwrap();
+        assert_eq!(login(), Some(id.trim()));
     }
 }

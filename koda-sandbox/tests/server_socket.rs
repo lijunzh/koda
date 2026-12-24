@@ -499,7 +499,7 @@ fn sessions_of_screen_and_tmux_are_closed() {
              CLIENT {tmux}/default; CLIENT other.sock; mv other.sock o2; CLIENT o2; \
              for d in '{temp}/.screen' '{named}' '{tmux}'; do \
                echo word > \"$d/pipe\"; mv \"$d\" \"$d-2\"; echo word > \"$d-2/pipe\"; \
-             done; CLIENT {tmux}-2/default; ls -l '{temp}' . > /dev/null && echo listed; \
+             done; CLIENT {tmux}-2/default; ls -la '{temp}' . > /dev/null && echo listed; \
              mkdir -p /tmp/tmux-{uid}; touch /tmp/tmux-{uid}/koda-test && echo default open; \
              echo ran",
             temp = temp.display(),
