@@ -136,8 +136,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             the network only through a proxy, over HTTPS, to hosts the user has \
             allowed{own_ports}; when a command reaches for another host, \
             the user is asked whether to allow it where someone can answer, so just run \
-            the command. Plain http:// addresses, ssh, git over SSH, the local network and \
-            {other_localhost} are unreachable.{find_processes} The instructions say what to \
+            the command. Plain http:// to another machine, ssh, git over SSH, the local \
+            network and {other_localhost} are unreachable.{find_processes} The instructions say what to \
             do when a command fails because of the sandbox.",
             bg_localhost = LOCALHOST.0,
             own_ports = LOCALHOST.1,

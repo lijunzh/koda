@@ -26,8 +26,8 @@ own.
 
 - **`koda`, `exec`, `resume` and `fork`** take the flags above, but `exec` not
   `--no-daemon` or `--remote`, since it runs without the server. A resumed
-  session keeps its provider and its folder: `--provider` changes nothing there,
-  and `--worktree` is refused.
+  session keeps its provider, so `--provider` changes nothing there, and
+  `--worktree` is refused.
 - **`koda serve`** takes the ones that set a config value, not `--model`,
   `--provider`, `--base-url` or `--resume`: its client names each session's
   model.

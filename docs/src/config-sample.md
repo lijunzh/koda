@@ -204,7 +204,8 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # ── Sandbox ────────────────────────────────────────────────────────────
 
 # [sandbox]
-# macOS: let commands use any port on this machine. Unset: false.
+# Let commands reach the hosts on your own network that you allowed and, on
+# macOS, any port on this machine. Unset: false.
 # allow_local_binding = true
 
 # Hosts commands reach without asking ("allow"), or never ("deny").

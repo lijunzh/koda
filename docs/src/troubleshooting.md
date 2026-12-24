@@ -72,7 +72,7 @@ koda-logs --session <id> --backfill 1000 \
 
 | The error | What to do |
 |---|---|
-| Connection refused, at `localhost:1234` | No provider is set, so Koda looked for LM Studio. Pick one with `/provider` |
+| Connection refused, at `localhost:1234` | LM Studio isn't running. Koda also looks for it when no provider is set: pick one with `/provider` |
 | Connection refused, elsewhere | Start the local server, or [give its address](./providers.md#any-openai-compatible-server) |
 | 401 | The key is wrong. Save it again with `/key`, and look for an old one in the [environment](./environment.md#api-keys), which wins |
 

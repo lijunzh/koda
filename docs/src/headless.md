@@ -30,6 +30,9 @@ its key; without them Koda looks for LM Studio on the machine itself:
 ANTHROPIC_API_KEY=… koda exec --model claude-sonnet "fix the failing test"
 ```
 
+On Linux, install [bubblewrap](./installation.md#what-koda-needs-from-the-system) there too:
+without a sandbox a run can't edit files or run commands.
+
 ## What runs without asking
 
 Nobody is there to approve anything, so Koda decides by a fixed rule, in Auto

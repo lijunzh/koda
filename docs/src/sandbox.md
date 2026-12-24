@@ -63,7 +63,8 @@ to work, and `cat` could do it anyway. So a hidden instruction could get the mod
 read a secret. What stands in the way is the network: a command reaches only the hosts
 you allowed. The model itself can still send text out without asking: to its provider,
 in a web search, in the address of a [documentation page](./tools.md#fetching-pages), and
-to an MCP tool that [doesn't ask](./mcp.md#which-tools-ask).
+to an MCP server, through a tool that [doesn't ask](./mcp.md#which-tools-ask) or by reading
+a [resource](./mcp.md#resources).
 
 If that isn't enough for your work, run Koda in a container that has only the files
 you mean to expose.
@@ -108,9 +109,8 @@ over SSH don't get through; the model asks to run such a command outside.
 
 A command can reach a server that Koda started in the background, so "start the dev
 server, then curl it" works. Every other port on `localhost` is closed. So is your own
-network or VPN, even for a host whose name you allowed; allow its IP address to reach it.
-
-This setting lets a command reach the hosts on your network that you allowed:
+network or VPN, even for a host you allowed. This setting opens it to those, by name and
+not by IP address:
 
 ```toml
 [sandbox]

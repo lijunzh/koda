@@ -9,8 +9,8 @@ brew tap lijunzh/koda
 brew install koda
 ```
 
-**Cargo** (any Mac or Linux with the current stable Rust and a C compiler; the way to install
-on an Intel Mac, which has no prebuilt binary):
+**Cargo** (any Mac or Linux with the current stable Rust and a C and C++ compiler; the way to
+install on an Intel Mac, which has no prebuilt binary):
 
 ```bash
 cargo install koda-cli --locked
@@ -61,14 +61,18 @@ Koda tells you when a newer version is out. An open desktop app offers to restar
 
 ## Uninstalling
 
+Close the desktop app and every Koda window first, or they start the server again. If you had the
+server start at login, run `koda serve --uninstall`.
+
 ```bash
-koda serve --uninstall              # if you had it start at login
 koda serve --stop
-brew uninstall koda                 # or: cargo uninstall koda-cli
-rm -rf ~/.config/koda               # Koda's settings, keys, sessions, logs and worktrees
-rm -rf ~/Applications/Koda.app      # the desktop app, if you opened it
-rm -rf ~/Library/"Application Support"/Koda   # and what its Browser kept
+brew uninstall koda
 ```
 
-A worktree that Koda made can hold work you haven't committed: look in
-`~/.config/koda/worktrees` first.
+With Cargo it is `cargo uninstall koda-cli`. What Koda kept is still there: its settings, keys,
+sessions and logs, but also the `AGENTS.md`, agents and skills you wrote, and worktrees that may hold
+work you haven't committed. Copy what you want to keep, then delete it with the app:
+
+```bash
+rm -rf ~/.config/koda ~/Applications/Koda.app ~/Library/"Application Support"/Koda
+```
