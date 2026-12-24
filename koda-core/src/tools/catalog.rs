@@ -676,12 +676,22 @@ pub(crate) async fn names_no_tool(
     (wrong != NoTools::default()).then_some(wrong)
 }
 
+/// Whether an entry is written as one for MCP tools is: a tool's full name,
+/// all of a server's (`github__*`, `mcp__github`) or `mcp__*`. No tool of any
+/// server matches a pattern such as `github__delete_*`.
+fn may_name_mcp_tools(entry: &str) -> bool {
+    let name = entry.strip_prefix("mcp__").unwrap_or(entry);
+    let server = name.strip_suffix("__*").unwrap_or(name);
+    crate::mcp::is_mcp_tool_name(entry) && (entry == "mcp__*" || !server.contains('*'))
+}
+
 /// What to tell the user when `config`'s `disallowed_tools` has entries that
 /// deny nothing because no tool goes by that name, such as `bash`: the agent
-/// keeps the tool its file means to take away. Claude Code warns about a deny
-/// rule the same way ("matches no tool · check for typos"); names are matched
-/// exactly there too. An MCP tool's name isn't judged, since its server may
-/// be missing from this session only.
+/// keeps the tool its file means to take away. Claude Code warns about such a
+/// deny rule too ("matches no tool · check for typos"), but not about a name
+/// with `_` or `*`, which Koda does: it has no patterns but those for all of a
+/// server's tools ([`entry_names`]). An MCP tool's full name isn't judged,
+/// since its server may be missing from this session only.
 pub fn denied_names_warning(config: &crate::config::KodaConfig) -> Option<String> {
     let known = ToolCatalog::default_static().all_builtin_tool_names();
     let wrong: Vec<String> = config
@@ -691,7 +701,7 @@ pub fn denied_names_warning(config: &crate::config::KodaConfig) -> Option<String
             let tool = without_specifier(entry);
             !known.iter().any(|name| entry_names(entry, name))
                 && !crate::mcp::resource_tools::is_resource_tool(tool)
-                && !crate::mcp::is_mcp_tool_name(tool)
+                && !may_name_mcp_tools(tool)
         })
         .map(|entry| {
             let tool = without_specifier(entry);
@@ -1082,8 +1092,10 @@ mod tests {
                 "`WRITE` (did you mean `Write`?), `Grpe`",
             ),
             (&["web_search"], "`web_search` (did you mean `WebSearch`?)"),
-            // No tool name is a pattern but an MCP server's.
+            // No pattern but those for all of a server's tools.
             (&["*"], "`*`"),
+            (&["github__*", "github__delete_*"], "`github__delete_*`"),
+            (&["mcp__*__delete_repo"], "`mcp__*__delete_repo`"),
         ] {
             let warning = warned(denied).unwrap_or_else(|| panic!("{denied:?}: no warning"));
             assert!(
@@ -1095,7 +1107,12 @@ mod tests {
         for denied in [
             &[][..],
             &["Bash", " Edit ", "Bash(git push *)", "SpawnAgent"],
-            &["mcp__*", "mcp__github", "github__*", "ReadMcpResource"],
+            &["mcp__*", "mcp__github", "github__*", "mcp__github__*"],
+            &[
+                "github__get_issue",
+                "mcp__github__get_issue",
+                "ReadMcpResource",
+            ],
         ] {
             assert_eq!(warned(denied), None, "{denied:?}");
         }

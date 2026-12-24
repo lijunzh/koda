@@ -71,8 +71,8 @@ But an agent whose file has no `trust` lacks `Write` and `Edit` there too, unles
 An entry in either list is a tool's exact name, and it stands for the whole tool:
 
 - **Capitals count:** `Bash`, not `bash`. When an entry in `disallowed_tools` names no
-  tool, it denies nothing, and Koda warns you as the agent starts, with the name it
-  thinks you meant. An MCP tool's name isn't checked.
+  tool, it denies nothing, and Koda warns you as the agent starts, with the right name
+  if it can tell. An MCP tool's name isn't checked: its server may not be connected.
 - **What is in brackets doesn't narrow it.** `Bash(git push *)` is all of `Bash`,
   whether you allow it or deny it. Only `InvokeAgent(explore)` in `allowed_tools` gives
   nothing: Koda can't limit which agents a session starts.
