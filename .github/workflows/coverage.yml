@@ -138,18 +138,10 @@ jobs:
         run: |
           # koda-sandbox is the security boundary. Gate: 80% lines,
           # same as koda-core. Measured baseline (2026-04-26): ~87.5%.
-          #
-          # --skip pool::tests: pool tests spawn a koda-fs-worker subprocess;
-          # under llvm-cov the instrumented binary path differs from the one
-          # cargo placed in PATH, so the worker is never found and all 12
-          # pool tests fail with "worker not found". They pass cleanly under
-          # `cargo test` — this is a tooling artifact, not a real failure.
-          # Normal CI already covers pool code at full fidelity.
           cargo llvm-cov \
             --lib -p koda-sandbox \
             --fail-under-lines 80 \
-            --lcov --output-path lcov-sandbox.info \
-            -- --skip pool::tests
+            --lcov --output-path lcov-sandbox.info
 
       # Symmetric to core_json above.
       - name: koda-sandbox JSON coverage report

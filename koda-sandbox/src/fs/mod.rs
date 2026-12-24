@@ -1,50 +1,25 @@
-//! Filesystem abstraction trait for sandboxed and unsandboxed file
-//! operations (Phase 2b of #934).
+//! The file system as the file tools (Read, Write, Edit, Glob, Grep — in
+//! `koda-core::tools`) see it: the [`FileSystem`] trait.
 //!
-//! [`FileSystem`] is the seam between the file tools (Read, Write, Edit,
-//! Glob, Grep — in `koda-core::tools`) and the actual filesystem they
-//! operate on. Two implementations are in this crate:
-//!
-//! - [`LocalFileSystem`] — direct `tokio::fs`, no policy enforcement. Reads
-//!   use it in Koda's process, and writes do on a machine with no sandbox.
-//! - [`SandboxedFileSystem`] — sends each call to a file-system worker over
-//!   IPC. `Write` and `Edit` go through one that runs inside the kernel
-//!   sandbox, which refuses what the policy doesn't allow.
-//!
-//! Both impls satisfy the same trait, so the tools get whichever one the call
-//! needs.
-//!
-//! ## Why a trait at all?
-//!
-//! 1. **Same tool code, two backends.** Read/Write/Edit don't change
-//!    based on whether they go through the sandbox or not — the only
-//!    thing that changes is the FS object they hold. Without a trait,
-//!    every tool would `if sandbox { … } else { … }` itself.
-//! 2. **Testability.** Tools can be unit-tested against
-//!    [`LocalFileSystem`] backed by a `tempfile::TempDir` without
-//!    spawning a worker process.
-//! 3. **A machine with no sandbox.** The tools get [`LocalFileSystem`] and
-//!    work unchanged.
+//! - [`LocalFileSystem`] — direct `tokio::fs`, no policy enforcement. Every
+//!   read goes through it, in Koda's process, and so do writes on a machine
+//!   with no sandbox.
+//! - [`SandboxedFileSystem`] — writes only, through a worker inside the kernel
+//!   sandbox, which refuses what the policy doesn't allow. koda-core's
+//!   `write_sandbox` puts the two behind the trait for each call.
 //!
 //! ## Why not put this in `koda-core::tools`?
 //!
-//! The original #934 sketch suggested koda-core. But koda-core already
-//! depends on koda-sandbox (for the `sandbox` shim used by
-//! `tools::shell`), and the natural Phase 2c implementation
-//! (`SandboxedFileSystem`) needs to live next to the worker code in
-//! koda-sandbox. Putting the trait in koda-core would force either
-//! a dep cycle or a third "interface" crate (overkill at this stage).
-//! The trait stays here; koda-core imports it for tool migration in 2d.
+//! The worker writes with [`LocalFileSystem`], and koda-core depends on this
+//! crate, not the other way round.
 //!
 //! ## Error model
 //!
 //! [`FsError`] is intentionally coarse — fine-grained classification
 //! belongs at the calling tool's level (e.g. "path not found" → user
 //! message vs. "policy denied" → "this path is outside your write
-//! permissions"). The IPC error code wire enum
-//! ([`crate::ipc::ErrorCode`]) maps 1:1 to FsError variants in 2c.
+//! permissions").
 
-use crate::ipc::GrepMatch;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
@@ -60,10 +35,7 @@ pub use sandboxed::{SandboxedFileSystem, is_refused};
 
 /// Abstraction over filesystem operations needed by the file tools.
 ///
-/// All methods are `async` because the `SandboxedFileSystem` impl
-/// (Phase 2c) round-trips each call to a worker process. The
-/// [`LocalFileSystem`] impl uses `tokio::fs` to keep the same
-/// signatures and avoid a sync/async split at the call sites.
+/// All methods are `async`: a write may round-trip to a worker process.
 ///
 /// `Send + Sync` are required because the file tools are dispatched
 /// by an async runtime that may move the future across threads.
@@ -72,9 +44,8 @@ pub trait FileSystem: Send + Sync {
     /// Read file contents.
     ///
     /// `max_bytes` caps the returned buffer; `None` reads the whole
-    /// file (still bounded by [`crate::ipc::MAX_PAYLOAD_BYTES`] on the
-    /// sandboxed impl). Tools should pass a tighter cap when the LLM
-    /// asks for a head/tail slice.
+    /// file. Tools should pass a tighter cap when the LLM asks for a
+    /// head/tail slice.
     async fn read(&self, path: &Path, max_bytes: Option<usize>) -> FsResult<Vec<u8>>;
 
     /// Overwrite a file with `content`. Creates parent directories if
@@ -125,9 +96,18 @@ pub trait FileSystem: Send + Sync {
     async fn stat(&self, path: &Path) -> FsResult<Metadata>;
 }
 
-/// Subset of `std::fs::Metadata` we care about — small and
-/// serializable so the IPC layer can ship it across the wire
-/// unchanged.
+/// One hit of [`FileSystem::grep`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrepMatch {
+    /// File the hit lives in.
+    pub path: PathBuf,
+    /// 1-based line number (matches `rg`/`grep` convention).
+    pub line: usize,
+    /// The full matching line, with no trailing newline.
+    pub text: String,
+}
+
+/// Subset of `std::fs::Metadata` we care about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Metadata {
     /// File size in bytes (0 for directories).
@@ -144,15 +124,13 @@ pub type FsResult<T> = Result<T, FsError>;
 /// Errors a [`FileSystem`] call can return.
 ///
 /// Coarse on purpose — the file tools translate these into user-facing
-/// messages, and richer classification happens in the IPC layer
-/// ([`crate::ipc::ErrorCode`]).
+/// messages.
 #[derive(Debug)]
 pub enum FsError {
     /// Underlying IO error (file not found, permission denied, …).
     Io(std::io::Error),
-    /// Sandbox policy refused the operation. Only the
-    /// `SandboxedFileSystem` impl (Phase 2c) returns this;
-    /// [`LocalFileSystem`] never does.
+    /// Sandbox policy refused the operation. Only a write through
+    /// [`SandboxedFileSystem`] returns this; [`LocalFileSystem`] never does.
     PolicyDenied {
         /// Human-readable explanation suitable for showing the LLM.
         message: String,

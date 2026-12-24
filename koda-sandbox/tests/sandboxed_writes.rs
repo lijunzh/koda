@@ -8,7 +8,7 @@
 
 #![cfg(unix)]
 
-use koda_sandbox::fs::{FileSystem, FsError, SandboxedFileSystem, is_refused};
+use koda_sandbox::fs::{SandboxedFileSystem, is_refused};
 use koda_sandbox::worker_client::WorkerClient;
 use koda_sandbox::{PathPattern, SandboxPolicy};
 use std::path::Path;
@@ -55,30 +55,6 @@ async fn the_worker_writes_in_the_project() {
     // One worker, many writes.
     fs.write(&path, b"two\n").await.unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
-}
-
-/// The rest of what the worker can do: a file is edited and read back, found
-/// by name and by content, and one that isn't there is an error.
-#[tokio::test]
-async fn the_worker_does_the_other_file_operations() {
-    if !ready() {
-        return;
-    }
-    let project = tempfile::tempdir().unwrap();
-    let root = project.path();
-    let fs = SandboxedFileSystem::spawn_in_sandbox(root, &project_policy(root))
-        .await
-        .unwrap();
-    let path = root.join("notes.txt");
-    std::fs::write(&path, "hello world\n").unwrap();
-
-    assert_eq!(fs.edit(&path, "world", "rust", false).await.unwrap(), 1);
-    assert_eq!(fs.read(&path, None).await.unwrap(), b"hello rust\n");
-    assert_eq!(fs.stat(&path).await.unwrap().size, 11);
-    assert_eq!(fs.glob("*.txt", root).await.unwrap().len(), 1);
-    assert_eq!(fs.grep("rust", root, None).await.unwrap()[0].line, 1);
-    let missing = fs.read(&root.join("missing"), None).await.unwrap_err();
-    assert!(matches!(missing, FsError::Io(_)), "{missing}");
 }
 
 /// The worker has no part in the session Koda runs in, as a command has none,

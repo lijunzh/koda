@@ -55,9 +55,9 @@ async fn git(dir: &Path, operation: Operation, args: &[&str]) -> std::io::Result
 
 // ── Trait ────────────────────────────────────────────────────────────────────
 
-/// Workspace lifecycle: provision on slot acquire, release on slot drop.
+/// Workspace lifecycle: provision before a sub-agent starts, release after.
 ///
-/// `slot_id` is supplied by the pool so providers can name their backing
+/// `slot_id` is supplied by the caller so providers can name their backing
 /// storage deterministically (e.g. `~/.koda/worktrees/<slot_id>`).
 #[async_trait]
 pub trait WorkspaceProvider: Send + Sync {

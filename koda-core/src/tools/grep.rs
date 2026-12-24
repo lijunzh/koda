@@ -1,9 +1,7 @@
 //! Grep tool — recursive text search across files.
 //!
-//! Uses the `FileSystem` trait (Phase 2d, #934) to walk directories
-//! (respecting `.gitignore`) and search for text patterns. This lets
-//! `LocalFileSystem` walk the host tree directly, while `SandboxedFileSystem`
-//! routes the same walk through the policy-enforcing worker process.
+//! Uses the `FileSystem` trait to walk directories (respecting `.gitignore`)
+//! and search for text patterns, in Koda's own process.
 //!
 //! The options follow Claude Code's Grep, the peer Koda is measured against
 //! in evals: a `glob` or `type` filter, three output modes with paths only by

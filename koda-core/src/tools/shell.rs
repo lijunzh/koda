@@ -364,7 +364,7 @@ fn annotate_sandbox_denials(
         // client answers approvals itself (headless) can't. With no
         // sink to ask (tests), keep the usual hint.
         let approvable = sink.is_none_or(|(sink, _)| sink.can_ask());
-        hint_at_refusal(exit_code, &mut captured.stderr_lines, approvable);
+        hint_at_refusal(exit_code, captured, approvable);
     }
 }
 
@@ -1744,19 +1744,22 @@ fn format_full_output(
 }
 
 /// After a command the sandbox refused something
-/// ([`koda_sandbox::monitor::refused_lines`]), add to `stderr_lines` what the
-/// model can do about it.
+/// ([`koda_sandbox::monitor::refused_lines`]), add to its stderr what the model
+/// can do about it. Its stdout counts too, as in Codex: `2>&1` puts the words
+/// there.
 ///
-/// Only when the command failed: words like these in the stderr of one that
+/// Only when the command failed: words like these in the output of one that
 /// succeeded are mostly a folder it couldn't read and went past, as `find /`
 /// does.
 ///
 /// `approvable` says whether someone can approve a run outside the sandbox:
-/// the hint offers that way out only then, so a sub-agent or a headless run
-/// isn't sent toward a call it will be refused.
-pub(crate) fn hint_at_refusal(exit_code: i32, stderr_lines: &mut Vec<String>, approvable: bool) {
-    let stderr = stderr_lines.join("\n");
-    let refused = koda_sandbox::monitor::refused_lines(&stderr);
+/// the hint offers that way out only then, so a headless run isn't sent toward
+/// a call it will be refused.
+fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
+    let output = [&captured.stdout_lines[..], &captured.stderr_lines[..]]
+        .concat()
+        .join("\n");
+    let refused = koda_sandbox::monitor::refused_lines(&output);
     if exit_code == 0 || refused.is_empty() {
         return;
     }
@@ -1765,7 +1768,7 @@ pub(crate) fn hint_at_refusal(exit_code: i32, stderr_lines: &mut Vec<String>, ap
         line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"'))
             .any(|word| word == "/dev/tty")
     };
-    stderr_lines.push(
+    captured.stderr_lines.push(
         if refused.iter().all(names_tty) {
             NO_TERMINAL_HINT
         } else if approvable {
@@ -1775,20 +1778,24 @@ pub(crate) fn hint_at_refusal(exit_code: i32, stderr_lines: &mut Vec<String>, ap
         }
         .to_string(),
     );
-    if approvable && wrote_to_git(&stderr) {
-        stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
+    if approvable && wrote_to_git(&output) {
+        captured.stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
     }
 }
 
-/// Whether a denial was a write into a repository's `.git`, which the
+/// Whether a refusal was of a write into a repository's `.git`, which the
 /// sandbox keeps read-only.
-fn wrote_to_git(stderr: &str) -> bool {
-    stderr.lines().any(|line| {
+fn wrote_to_git(output: &str) -> bool {
+    output.to_ascii_lowercase().lines().any(|line| {
         (line.contains("/.git/") || line.contains("'.git/"))
-            && (line.contains("Unable to create")
-                || line.contains("cannot lock ref")
-                || line.contains("Operation not permitted")
-                || line.contains("Read-only file system"))
+            && [
+                "unable to create",
+                "cannot lock ref",
+                "operation not permitted",
+                "read-only file system",
+            ]
+            .iter()
+            .any(|words| line.contains(words))
     })
 }
 
@@ -1803,9 +1810,9 @@ pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps .git read-only. R
 /// Follows a sandbox denial, so the model knows the way out and that the
 /// user decides, rather than guessing at the cause (it once took a blocked
 /// `nc` to mean the user was off their home network).
-pub(crate) const OUTSIDE_SANDBOX_HINT: &str = "Koda's sandbox blocked this command. If the user \
-     needs it, run it again with Bash, outside_sandbox=true and a reason; they'll be \
-     asked to approve it.";
+pub(crate) const OUTSIDE_SANDBOX_HINT: &str = "Koda's sandbox may have blocked this command. \
+     If the user needs it, run it again with Bash, outside_sandbox=true and a reason; \
+     they'll be asked to approve it.";
 
 /// Follows a refusal of `/dev/tty` alone, in place of
 /// [`OUTSIDE_SANDBOX_HINT`]: outside the sandbox a command has no terminal
@@ -1814,9 +1821,9 @@ pub(crate) const NO_TERMINAL_HINT: &str = "A command has no terminal unless it i
      tty=true, which gives it one of its own.";
 
 /// [`OUTSIDE_SANDBOX_HINT`] where no one can approve: a headless run.
-pub(crate) const NO_WAY_OUT_HINT: &str = "Koda's sandbox blocked this command, and this run can't \
-     leave the sandbox: no one is here to approve it. Do without it, or say which \
-     command the user should run themselves.";
+pub(crate) const NO_WAY_OUT_HINT: &str = "Koda's sandbox may have blocked this command, \
+     and this run can't leave the sandbox: no one is here to approve it. Do without it, \
+     or say which command the user should run themselves.";
 
 // =============================================================
 // Tool trait implementation (#1265 item 5, PR-6/N).
@@ -3291,26 +3298,44 @@ mod tests {
 
     // ── What the model is told of a refusal ──────────────────────────────
 
+    /// The hints a command that wrote `output` gets, to stdout or to stderr
+    /// alike.
+    #[track_caller]
+    fn hints(exit_code: i32, output: &str, approvable: bool) -> Vec<String> {
+        let lines: Vec<String> = output.lines().map(String::from).collect();
+        let mut to_stdout = Captured {
+            stdout_lines: lines.clone(),
+            ..Captured::default()
+        };
+        let mut to_stderr = Captured {
+            stderr_lines: lines.clone(),
+            ..Captured::default()
+        };
+        hint_at_refusal(exit_code, &mut to_stdout, approvable);
+        hint_at_refusal(exit_code, &mut to_stderr, approvable);
+        let added = to_stderr.stderr_lines.split_off(lines.len());
+        assert_eq!(to_stdout.stderr_lines, added, "{output}");
+        added
+    }
+
     /// A refusal is followed by the way out of the sandbox where someone can
     /// approve it, and by what to do instead where nobody can. A command that
     /// succeeded, or failed for another reason, gets no hint.
     #[test]
     fn a_refusal_is_followed_by_what_the_model_can_do() {
         let ssh = "ssh: connect to host 192.168.10.50 port 2222: Operation not permitted";
-        let node = "Error: EPERM: operation not permitted, open '/etc/x'";
+        let node = "Error: connect EPERM 192.168.10.50:2222 - Local (0.0.0.0:0)";
+        let git = "open .git/HEAD.lock: '.git/HEAD.lock': operation not permitted";
         let find = "find: /root: Permission denied";
-        let cases = [
-            (128, ssh, true, Some(OUTSIDE_SANDBOX_HINT)),
-            (128, ssh, false, Some(NO_WAY_OUT_HINT)),
-            (1, node, true, Some(OUTSIDE_SANDBOX_HINT)),
-            (0, find, true, None),
-            (101, "error[E0308]: mismatched types", true, None),
-        ];
-        for (exit_code, line, approvable, hint) in cases {
-            let mut stderr = vec![line.to_string()];
-            hint_at_refusal(exit_code, &mut stderr, approvable);
-            let added: Vec<&str> = stderr[1..].iter().map(String::as_str).collect();
-            assert_eq!(added, Vec::from_iter(hint), "{exit_code}: {line}");
+        for (exit_code, output, approvable, hint) in [
+            (128, ssh, true, &[OUTSIDE_SANDBOX_HINT][..]),
+            (128, ssh, false, &[NO_WAY_OUT_HINT]),
+            (1, node, true, &[OUTSIDE_SANDBOX_HINT]),
+            (1, git, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
+            (0, find, true, &[]),
+            (101, "error[E0308]: mismatched types", true, &[]),
+        ] {
+            assert_eq!(hints(exit_code, output, approvable), hint, "{output}");
         }
     }
 
@@ -3318,15 +3343,10 @@ mod tests {
     /// `/dev/tty` names what does, unless something else was refused too.
     #[test]
     fn a_refused_terminal_points_to_tty() {
-        let refused = "sh: line 1: /dev/tty: Operation not permitted".to_string();
-        let other = "touch: /etc/passwd: Operation not permitted".to_string();
-        for (mut stderr, hint) in [
-            (vec![refused.clone()], NO_TERMINAL_HINT),
-            (vec![refused, other], OUTSIDE_SANDBOX_HINT),
-        ] {
-            hint_at_refusal(1, &mut stderr, true);
-            assert_eq!(stderr.last().map(String::as_str), Some(hint), "{stderr:?}");
-        }
+        let refused = "sh: line 1: /dev/tty: Operation not permitted";
+        assert_eq!(hints(1, refused, true), [NO_TERMINAL_HINT]);
+        let both = format!("{refused}\ntouch: /etc/passwd: Operation not permitted");
+        assert_eq!(hints(1, &both, true), [OUTSIDE_SANDBOX_HINT]);
     }
 
     /// An approved `outside_sandbox` call runs without the sandbox's proxy,

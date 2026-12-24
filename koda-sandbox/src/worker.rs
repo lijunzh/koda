@@ -1,6 +1,7 @@
-//! The file worker: `Write` and `Edit` run in it, inside the kernel sandbox.
+//! The file worker: what `Write` and `Edit` write, it writes, inside the kernel
+//! sandbox.
 //!
-//! It reads a [`Request`] from its stdin, does it with [`LocalFileSystem`] and
+//! It reads a [`Request`] from its stdin, writes with [`LocalFileSystem`] and
 //! answers with a [`Response`] on its stdout, until Koda closes the pipe.
 //! [`crate::worker_client::WorkerClient`] starts it and holds the other end.
 //! The kernel is what refuses a path outside the writable roots.
@@ -16,10 +17,8 @@ use tracing::{debug, warn};
 
 // ── Dispatch loop ─────────────────────────────────────────────────────────
 
-/// Serve requests from `reader` until it ends or asks for a shutdown.
-///
-/// Returns `Ok(())` on clean shutdown (peer EOF or `Request::Shutdown`).
-/// Returns `Err(...)` only for genuine transport errors.
+/// Serve requests from `reader` until it ends. Returns `Err(...)` only for
+/// genuine transport errors.
 pub async fn run<R, W>(reader: &mut R, writer: &mut W) -> Result<()>
 where
     R: AsyncRead + Unpin + Send,
@@ -47,21 +46,15 @@ where
             }
         };
 
-        let is_shutdown = matches!(req, Request::Shutdown);
         let resp = handle(&fs, req).await;
         write_message(writer, &resp).await?;
-
-        if is_shutdown {
-            debug!("worker: shutdown requested, exiting cleanly");
-            return Ok(());
-        }
     }
 }
 
 // ── Request handlers ──────────────────────────────────────────────────────
 
-/// Refuse a write to Koda's own key database or a system folder (`/etc`,
-/// `/usr`), whatever the sandbox allows.
+/// Refuse a write to Koda's own key database or over a system folder itself
+/// (`/etc`, `/usr`), whatever the sandbox allows.
 fn check_write_path(path: &Path) -> Result<(), FsError> {
     let what = if is_fully_denied(path) {
         "a fully-protected path"
@@ -76,56 +69,17 @@ fn check_write_path(path: &Path) -> Result<(), FsError> {
 }
 
 async fn handle(fs: &LocalFileSystem, req: Request) -> Response {
-    match req {
-        Request::Ping | Request::Shutdown => Response::Pong,
-        Request::Read { path, max_bytes } => match fs.read(&path, max_bytes).await {
-            Ok(content) => Response::Read { content },
-            Err(e) => fs_err_to_resp(e),
-        },
-        Request::Write { path, content } => {
-            if let Err(e) = check_write_path(&path) {
-                return fs_err_to_resp(e);
-            }
-            match fs.write(&path, &content).await {
-                Ok(bytes_written) => Response::Write { bytes_written },
-                Err(e) => fs_err_to_resp(e),
-            }
-        }
-        Request::Edit {
-            path,
-            old_string,
-            new_string,
-        } => {
-            if let Err(e) = check_write_path(&path) {
-                return fs_err_to_resp(e);
-            }
-            // Workers always do single-occurrence edits — the
-            // `all` flag is a tool-layer choice, not an IPC primitive.
-            match fs.edit(&path, &old_string, &new_string, false).await {
-                Ok(replacements) => Response::Edit { replacements },
-                Err(e) => fs_err_to_resp(e),
-            }
-        }
-        Request::Glob { pattern, root } => match fs.glob(&pattern, &root).await {
-            Ok(paths) => Response::Glob { paths },
-            Err(e) => fs_err_to_resp(e),
-        },
-        Request::Grep {
-            pattern,
-            root,
-            include,
-        } => match fs.grep(&pattern, &root, include.as_deref()).await {
-            Ok(matches) => Response::Grep { matches },
-            Err(e) => fs_err_to_resp(e),
-        },
-        Request::Stat { path } => match fs.stat(&path).await {
-            Ok(m) => Response::Stat {
-                size: m.size,
-                is_dir: m.is_dir,
-                is_symlink: m.is_symlink,
-            },
-            Err(e) => fs_err_to_resp(e),
-        },
+    let (path, content) = match req {
+        Request::Ping => return Response::Pong,
+        Request::Write { path, content } => (path, content),
+    };
+    let written = match check_write_path(&path) {
+        Ok(()) => fs.write(&path, &content).await,
+        Err(refused) => Err(refused),
+    };
+    match written {
+        Ok(bytes_written) => Response::Write { bytes_written },
+        Err(e) => fs_err_to_resp(e),
     }
 }
 
@@ -144,12 +98,7 @@ fn fs_err_to_resp(e: FsError) -> Response {
         }
         FsError::Io(e) => (ErrorCode::Io, e.to_string()),
         FsError::PolicyDenied { message } => (ErrorCode::PolicyDenied, message),
-        FsError::EditNotFound { path } => (
-            ErrorCode::Io,
-            format!("old_string not found in {}", path.display()),
-        ),
-        FsError::InvalidPattern { message } => (ErrorCode::Protocol, message),
-        FsError::Transport { message } => (ErrorCode::Internal, message),
+        other => (ErrorCode::Io, other.to_string()),
     };
     Response::Error { code, message }
 }
@@ -207,7 +156,7 @@ mod tests {
         (host, join)
     }
 
-    // ── Protocol mechanics (unchanged from 2a) ───────────────────────
+    // ── Protocol mechanics ───────────────────────────────────────────
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ping_returns_pong() {
@@ -215,20 +164,6 @@ mod tests {
         write_message(&mut host, &Request::Ping).await.unwrap();
         let resp: Response = read_message(&mut host).await.unwrap().unwrap();
         assert_eq!(resp, Response::Pong);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn shutdown_acks_then_worker_exits() {
-        let (mut host, join) = spawn_worker();
-        write_message(&mut host, &Request::Shutdown).await.unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert_eq!(resp, Response::Pong);
-        drop(host);
-        tokio::time::timeout(std::time::Duration::from_secs(2), join)
-            .await
-            .expect("worker must exit within 2s of Shutdown")
-            .expect("join error")
-            .expect("worker returned Err");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -255,31 +190,6 @@ mod tests {
     // ── FS handlers ──────────────────────────────────────────────────
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn read_handler_returns_file_contents() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("hello.txt");
-        std::fs::write(&path, b"hello from worker").unwrap();
-
-        let (mut host, _join) = spawn_worker();
-        write_message(
-            &mut host,
-            &Request::Read {
-                path,
-                max_bytes: None,
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert_eq!(
-            resp,
-            Response::Read {
-                content: b"hello from worker".to_vec()
-            }
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn write_handler_creates_file() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("out.txt");
@@ -297,72 +207,6 @@ mod tests {
         let resp: Response = read_message(&mut host).await.unwrap().unwrap();
         assert_eq!(resp, Response::Write { bytes_written: 7 });
         assert_eq!(std::fs::read(&path).unwrap(), b"written");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn edit_handler_replaces_string() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("e.txt");
-        std::fs::write(&path, b"foo bar baz").unwrap();
-
-        let (mut host, _join) = spawn_worker();
-        write_message(
-            &mut host,
-            &Request::Edit {
-                path: path.clone(),
-                old_string: "bar".to_string(),
-                new_string: "BAR".to_string(),
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert_eq!(resp, Response::Edit { replacements: 1 });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "foo BAR baz");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stat_handler_reports_file_metadata() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("s.txt");
-        std::fs::write(&path, b"123456").unwrap();
-
-        let (mut host, _join) = spawn_worker();
-        write_message(&mut host, &Request::Stat { path })
-            .await
-            .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert_eq!(
-            resp,
-            Response::Stat {
-                size: 6,
-                is_dir: false,
-                is_symlink: false
-            }
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn read_missing_file_returns_io_error() {
-        let dir = TempDir::new().unwrap();
-        let (mut host, _join) = spawn_worker();
-        write_message(
-            &mut host,
-            &Request::Read {
-                path: dir.path().join("nope"),
-                max_bytes: None,
-            },
-        )
-        .await
-        .unwrap();
-        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
-        assert!(matches!(
-            resp,
-            Response::Error {
-                code: ErrorCode::Io,
-                ..
-            }
-        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

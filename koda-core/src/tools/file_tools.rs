@@ -237,7 +237,7 @@ pub async fn read_text_or_image(
 
     // Use tokio::fs::metadata for the mtime/size cache check — this is a
     // host-side performance optimization only; actual content reads go through
-    // the FileSystem abstraction so the sandbox can intercept them (Phase 2d).
+    // the FileSystem abstraction.
     let metadata = tokio::fs::metadata(&resolved)
         .await
         .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", resolved.display(), e))?;

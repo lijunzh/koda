@@ -126,9 +126,9 @@ pub(crate) fn is_fully_denied(path: &Path) -> bool {
 /// same strict kernel-enforced baseline. Phase 1 of #934 will diverge
 /// per-mode policies through this entry point.
 ///
-/// The `proxy_port` argument is the loopback port of an in-process or
-/// external HTTP CONNECT proxy spawned by [`crate::session::KodaSession`]
-/// (Phase 3b of #934). When `Some`, the canonical env-var bouquet
+/// The `proxy_port` argument is the loopback port of the in-process HTTP
+/// CONNECT proxy spawned by [`crate::session::KodaSession`] (Phase 3b of
+/// #934). When `Some`, the canonical env-var bouquet
 /// (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, lowercase variants) is
 /// attached to the Command so well-behaved HTTP clients (curl, gh, npm,
 /// pip, cargo, go, node, python) route their traffic through the proxy.

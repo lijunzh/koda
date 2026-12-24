@@ -493,12 +493,8 @@ mod tests {
         let proxy_port = server.port();
         tokio::spawn(server.serve());
 
-        // A port nobody listens on: bound for the whole test, never listened
-        // at, so no other process can take it.
-        let taken = tokio::net::TcpSocket::new_v4().unwrap();
-        taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let dead = taken.local_addr().unwrap().port();
-        let (status, _) = do_connect(proxy_port, &format!("127.0.0.1:{dead}")).await;
+        // Port 1: nobody listens there, and only root could.
+        let (status, _) = do_connect(proxy_port, "127.0.0.1:1").await;
         assert!(status.starts_with("HTTP/1.1 502"), "got: {status:?}");
     }
 

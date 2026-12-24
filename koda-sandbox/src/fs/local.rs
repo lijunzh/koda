@@ -26,8 +26,7 @@
 //! offload them to the runtime's blocking pool. Same shape `tokio::fs`
 //! uses internally.
 
-use crate::fs::{FileSystem, FsError, FsResult, Metadata};
-use crate::ipc::GrepMatch;
+use crate::fs::{FileSystem, FsError, FsResult, GrepMatch, Metadata};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::fs;

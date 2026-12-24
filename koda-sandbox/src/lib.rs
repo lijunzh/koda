@@ -193,10 +193,6 @@ pub struct DependencyReport {
 
 /// Backend-agnostic sandbox runtime.
 ///
-/// Phase 0 has [`Self::transform`] + [`Self::check_dependencies`]; Phase 2
-/// will add `acquire(&self, policy) -> SandboxSlot` for the long-lived
-/// per-agent slot model.
-///
 /// Telling from a command's output that the sandbox refused it something is
 /// outside the trait: see [`monitor`].
 pub trait SandboxRuntime: Send + Sync {
