@@ -785,18 +785,14 @@ fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
     )
 }
 
-/// The answer in the reply of a model that was asked not to think. One that
-/// always thinks, such as Qwen3's Thinking models, does so all the same, and
-/// vLLM then leaves the thinking in the text, up to a `</think>` whose
-/// opening tag was in the prompt. A tag the answer only mentions, in
-/// backticks or after its opening one, stays.
+/// The answer in the reply of a model that vLLM was asked to keep from
+/// thinking. One that always thinks, such as Qwen3's Thinking models, does so
+/// all the same, and vLLM then leaves the thinking in the text. It ends with
+/// `</think>` on a line of its own; the opening tag was in the prompt. Any
+/// other reply stays whole: too much thinking beats half an answer.
 fn after_thinking(reply: &str) -> &str {
-    let start = reply.trim_start();
-    let start = start.strip_prefix("<think>").unwrap_or(start);
-    match start.split_once("</think>") {
-        Some((thinking, answer)) if !thinking.contains("<think>") && !thinking.ends_with('`') => {
-            answer.trim_start()
-        }
+    match reply.split_once("\n</think>\n") {
+        Some((thinking, answer)) if !thinking.contains("<think>") => answer.trim_start(),
         _ => reply,
     }
 }
@@ -806,12 +802,18 @@ impl PageReader for ModelPageReader {
     async fn read(&self, prompt: String) -> Result<(String, crate::engine::UsageTotals)> {
         let provider = crate::providers::create_provider(&self.settings);
         let messages = [crate::providers::ChatMessage::text("user", &prompt)];
+        let asked_not_to = self.model.reasoning_effort.is_some();
+        let vllm = self.settings.provider_type == koda_providers::ProviderType::Vllm;
         let response = match provider.chat(&messages, &[], &self.model).await {
+            Ok(mut response) if asked_not_to && vllm => {
+                response.content = response.content.map(|text| after_thinking(&text).into());
+                response
+            }
             // A model that can't stop thinking still reads the page. The
             // refusal may not name the setting: vLLM passes on what the
             // model's own template says.
             Err(e)
-                if self.model.reasoning_effort.is_some()
+                if asked_not_to
                     && ProviderError::of(&e)
                         .is_some_and(|e| e.kind == ProviderErrorKind::Other) =>
             {
@@ -828,11 +830,7 @@ impl PageReader for ModelPageReader {
             );
         }
         let usage = crate::engine::UsageTotals::of_call(provider.as_ref(), &response.usage);
-        let mut text = response.content.unwrap_or_default();
-        if self.model.reasoning_effort.is_some() {
-            text = after_thinking(&text).to_string();
-        }
-        Ok((text, usage))
+        Ok((response.content.unwrap_or_default(), usage))
     }
 
     fn window(&self) -> usize {
@@ -1220,22 +1218,20 @@ mod tests {
         }
     }
 
-    /// A model that thinks although it was asked not to: its thinking isn't
-    /// part of the answer.
+    /// A model on vLLM that thinks although it was asked not to: its thinking
+    /// isn't part of the answer. An answer about the tags stays whole.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_reader_leaves_out_thinking_in_the_reply() {
-        for (reply, answer) in [
-            ("The page says 1.2.\n</think>\n\nv1.2", "v1.2"),
-            ("<think>\nThe page says 1.2.</think>v1.2", "v1.2"),
-            ("v1.2", "v1.2"),
-            (
-                "Thinking ends at `</think>`, always.",
-                "Thinking ends at `</think>`, always.",
-            ),
-            (
-                "It stands between <think> and </think>.",
-                "It stands between <think> and </think>.",
-            ),
+        use koda_providers::ProviderType;
+        const THOUGHT: &str = "The page says 1.2.\n</think>\n\nv1.2";
+        const QUOTE: &str = "It closes with \"</think>\". Set it to false.";
+        const PAIR: &str = "The template adds:\n<think>\n\n</think>\nbefore the reply.";
+        for (provider, reply, answer) in [
+            (ProviderType::Vllm, THOUGHT, "v1.2"),
+            (ProviderType::Vllm, "v1.2", "v1.2"),
+            (ProviderType::Vllm, QUOTE, QUOTE),
+            (ProviderType::Vllm, PAIR, PAIR),
+            (ProviderType::LlamaCpp, THOUGHT, THOUGHT),
         ] {
             let server = koda_test_utils::network::FakeLlmServer::spawn().await;
             server
@@ -1243,8 +1239,7 @@ mod tests {
                     "choices": [{"message": {"content": reply}, "finish_reason": "stop"}]
                 }))
                 .await;
-            let mut config =
-                crate::config::KodaConfig::default_for_testing(koda_providers::ProviderType::Vllm);
+            let mut config = crate::config::KodaConfig::default_for_testing(provider);
             config.base_url = server.url();
             let read = ModelPageReader::new(&config).read("a page".into()).await;
             assert_eq!(read.unwrap().0, answer, "{reply}");
