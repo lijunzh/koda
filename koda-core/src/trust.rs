@@ -699,7 +699,8 @@ const PREFIX_KEY: &str = "Bash-prefix\0";
 /// (`BANNED_PREFIX_SUGGESTIONS`, `codex-rs/core/src/exec_policy.rs`): each
 /// would run any program or script, or (`rm`) remove anything. Codex's
 /// whole list, its Windows shells included (`pwsh` runs on macOS and
-/// Linux too), plus `xargs`.
+/// Linux too), plus `xargs`, and `eval` and `trap`, whose quoted argument is
+/// a script.
 const BANNED_PREFIXES: &[&[&str]] = &[
     &["bash"],
     &["bash", "-c"],
@@ -726,6 +727,8 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["/bin/zsh", "-c"],
     &["/bin/zsh", "-lc"],
     &["env"],
+    &["eval"],
+    &["trap"],
     &["git"],
     &["sudo"],
     &["xargs"],
@@ -792,15 +795,17 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["pwsh", "-f"],
 ];
 
-/// A command's words, when it is one plain command: no `&&`, `|`, `;`,
-/// redirection, substitution or comment, which a prefix can't describe.
+/// A command's words, when it is one plain command whose words are what
+/// they look like: no `&&`, `|`, `;`, redirection, substitution, comment,
+/// wildcard or `~`, which a prefix can't describe.
 ///
-/// As in Codex (`try_parse_word_only_commands_sequence`,
-/// `codex-rs/shell-command/src/bash.rs`), what stands in quotes is text: a
+/// Codex's rule (`try_parse_word_only_commands_sequence`,
+/// `codex-rs/shell-command/src/bash.rs`): what stands in quotes is text, so a
 /// commit message may hold `<`, `;` or a line break. In double quotes a `$`
-/// or a backtick still counts, since the shell expands it there.
+/// or a backtick still counts, since the shell expands it there. Unlike
+/// Codex, `\"` and `\\` may stand in double quotes; `shlex` reads them as the
+/// shell does.
 fn plain_argv(command: &str) -> Option<Vec<String>> {
-    const SYNTAX: &str = "&|;<>`$(){}\n";
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -817,11 +822,7 @@ fn plain_argv(command: &str) -> Option<Vec<String>> {
                     _ => {}
                 }
             },
-            // `\"` and `\'` open no string.
-            '\\' if SYNTAX.contains(chars.next()?) => return None,
-            // A comment's quotes are none, and a line break ends it.
-            '#' => return None,
-            c if SYNTAX.contains(c) => return None,
+            c if "&|;<>`$(){}\n\\#*?[]~^".contains(c) => return None,
             _ => {}
         }
     }
@@ -830,8 +831,8 @@ fn plain_argv(command: &str) -> Option<Vec<String>> {
 
 /// The prefix a yes for the session would allow a command leaving the
 /// sandbox under: its `prefix_rule`, when that is a plain, allowed prefix of
-/// the command (not one of Codex's banned ones). One with a line break in it
-/// isn't offered, as in Codex: the prompt couldn't show it on its line.
+/// the command (not one of Codex's banned ones). One with a word that
+/// needs quotes isn't offered: the prompt shows the words without them.
 pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
     let argv = plain_argv(args.get("command")?.as_str()?)?;
     let rule: Vec<String> = args
@@ -843,7 +844,9 @@ pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
     let words: Vec<&str> = rule.iter().map(String::as_str).collect();
     let banned = BANNED_PREFIXES.contains(&words.as_slice());
     let starts = argv.len() >= rule.len() && argv.iter().zip(&rule).all(|(a, w)| a == w);
-    let shown = rule.iter().all(|w| !w.contains(['\0', '\n', '\r']));
+    let shown = rule
+        .iter()
+        .all(|w| shlex::try_quote(w).is_ok_and(|quoted| quoted == w.as_str()));
     (!rule.is_empty() && !banned && starts && shown).then_some(rule)
 }
 
@@ -1558,6 +1561,12 @@ mod tests {
                 "git commit -m 'one\ntwo'",
                 serde_json::json!(["git", "commit", "-m", "one\ntwo"]),
             ),
+            (
+                "ssh myhost 'cd app && make'",
+                serde_json::json!(["ssh", "myhost", "cd app && make"]),
+            ),
+            ("eval 'a; b'", serde_json::json!(["eval"])),
+            ("trap 'a; b' EXIT", serde_json::json!(["trap"])),
         ] {
             assert_eq!(key(command, rule.clone()), None, "{command} {rule}");
         }
@@ -1705,7 +1714,7 @@ mod tests {
                 r#"git commit -m "say \"hi\"; it's done""#.into(),
                 r#"say "hi"; it's done"#.into(),
             ),
-            (r"git commit -m it\'s".into(), "it's".into()),
+            (r#"git commit -m "a \\ b""#.into(), r"a \ b".into()),
         ] {
             let argv = plain_argv(&command).unwrap_or_else(|| panic!("refused: {command}"));
             assert_eq!(argv[..2], ["git", "commit"], "{command}");
@@ -1717,6 +1726,8 @@ mod tests {
             "git commit -m \"`touch x`\"",
             "git commit -m \"$HOME\"",
             "git commit -m \"\\`x\\`\"",
+            "git commit -m \"\\$x\"",
+            "git commit -m \"one\\\ntwo\"",
             // After the string has ended.
             "git commit -m \"one\"; touch x",
             "git commit -m 'one'\ntouch x",
@@ -1731,6 +1742,13 @@ mod tests {
             "git commit -m one # '\ntouch x #'",
             // ANSI-C quoting ends where plain quotes wouldn't.
             r"git commit -m $'one\''; touch x; echo 'two'",
+            // Words the shell would change: a file named `--force` is one of `*`.
+            "git push origin *",
+            "git add src/?.rs",
+            "git add src/[ab].rs",
+            "git add ~/x",
+            "git reset HEAD^",
+            r"git commit -m it\'s",
             // Not closed.
             "git commit -m 'one",
             "git commit -m \"one",

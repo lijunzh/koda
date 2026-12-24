@@ -63,9 +63,10 @@ A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-
 
 - **A command outside the sandbox:** its prefix, as the prompt shows it. A yes to
   `git commit …` covers every later `git commit`, whatever its message says in quotes. It
-  doesn't cover one joined to other commands (`git add . && git commit …`) or redirected,
-  nor one with `$` or a backtick, unless in single quotes. A prefix that would cover any
-  program (`bash`, `sudo`, `git` alone) isn't offered.
+  doesn't cover one joined to other commands (`git add . && git commit …`), nor one with
+  a redirect, a wildcard, a bracket, `$`, a backtick, `\`, `~`, `^`, `#` or a line break
+  outside quotes. In double quotes, `$` and a backtick ask too. A prefix that would cover
+  any program (`bash`, `sudo`, `git` alone) isn't offered.
 - **A host or a web site:** that host or site.
 - **An edit in the notes vault:** the whole vault, but for its `.git`.
 - **With no sandbox:** that exact command, or that file.
