@@ -63,6 +63,15 @@ function modelsOf(provider: string): Promise<Model[]> {
   );
 }
 
+/** How long More models waits for a local server, so that an address nothing answers at doesn't hold up the rest. */
+const LOCAL_WAIT_MS = 3000;
+
+function modelsInTime(provider: ModelProviderSummary): Promise<Model[]> {
+  const listed = modelsOf(provider.id);
+  if (provider.requiresApiKey) return listed;
+  return Promise.race([listed, new Promise<Model[]>((resolve) => setTimeout(() => resolve([]), LOCAL_WAIT_MS))]);
+}
+
 export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, onOther }: ModelProps) {
   const [models, setModels] = useState<Model[]>([]);
   // Asked again each time the menu opens: a model may have come out since.
@@ -130,8 +139,8 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
       const own = providers.find((p) => p.id === provider);
       // Asked again: `models` keeps what a local server listed before it stopped.
       const [lists, onLocal] = await Promise.all([
-        Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsOf(p.id) }))),
-        own && !own.requiresApiKey && modelsOf(own.id).then((list) => list.length > 0),
+        Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsInTime(p) }))),
+        own && !own.requiresApiKey && modelsInTime(own).then((list) => list.length > 0),
       ]);
       return otherModels({
         lists,

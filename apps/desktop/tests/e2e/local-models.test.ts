@@ -18,6 +18,7 @@ afterEach(async () => {
   if (open && kept !== undefined) await open.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), kept);
   kept = undefined;
   server?.close();
+  server?.closeAllConnections();
   server = undefined;
   await shutDown(open, homes.splice(0));
   open = undefined;
@@ -39,7 +40,9 @@ async function openWith(address: string) {
       '',
     ].join('\n'),
   );
-  open = await openApp(home, { ANTHROPIC_API_KEY: '' });
+  // No provider with a key is asked, whatever this shell exports.
+  const keys = ['ANTHROPIC_API_KEY', ...Object.keys(process.env).filter((name) => name.endsWith('_API_KEY'))];
+  open = await openApp(home, Object.fromEntries(keys.map((name) => [name, ''])));
   const { page } = open;
   await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: 'Model', exact: true });
@@ -82,9 +85,13 @@ describe.skipIf(!koda)('local models', () => {
     await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 15_000 });
   });
 
-  it('says how to start a server when none runs, and copies the command', async () => {
-    const { menu } = await openWith('http://127.0.0.1:9/v1');
-    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 15_000 });
+  it('says how to start a server when none answers, without waiting long, and copies the command', async () => {
+    // Takes the request and never answers, as a machine that is asleep.
+    server = http.createServer(() => {});
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const { menu } = await openWith(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+    // The host gives a provider 10 seconds.
+    await menu.getByText('Local models', { exact: true }).waitFor({ timeout: 7_000 });
     await shot('local-none');
     kept = await open!.app.evaluate(({ clipboard }) => clipboard.readText());
     await menu.getByRole('menuitem', { name: /^llama\.cpp/ }).click();

@@ -927,9 +927,9 @@ impl OpenAiCompatProvider {
     }
 
     /// What a llama.cpp router says of a `model` it hasn't loaded, in its
-    /// model list: the window it will start it with, else the most the model
-    /// takes, as an unloaded model's in LM Studio. That one is an upper
-    /// bound: the server may cut it to what fits in memory.
+    /// model list: the most its window can be, as for an unloaded model in
+    /// LM Studio. Without a `--ctx-size` the server may cut it to what fits
+    /// in memory.
     async fn query_llama_cpp_unloaded(
         &self,
         base: &str,
@@ -1064,24 +1064,22 @@ fn llama_cpp_router_entry<'a>(
     })
 }
 
-/// The window an unloaded model of a llama.cpp router gets: the `--ctx-size`
-/// it will be started with, else the model's own, the most it can be. 0
-/// stands for the model's.
+/// The window an unloaded model of a llama.cpp router gets at most: the
+/// smaller of the `--ctx-size` it will be started with and the entry's
+/// `context_length`. That is the model's own size, or since December 2026
+/// one request's share of `--ctx-size`. 0 stands for no limit of its own.
 fn llama_cpp_unloaded_context(entry: &serde_json::Value) -> Option<usize> {
     let args = entry["status"]["args"].as_array();
     let started_with = args.and_then(|args| {
         let at = args.iter().position(|a| a.as_str() == Some("--ctx-size"))?;
-        args.get(at + 1)?.as_str()?.parse::<usize>().ok()
+        args.get(at + 1)?.as_str()?.parse::<u64>().ok()
     });
-    let own = || {
-        entry["context_length"]
-            .as_u64()
-            .map(|tokens| tokens as usize)
-    };
-    started_with
+    [started_with, entry["context_length"].as_u64()]
+        .into_iter()
+        .flatten()
         .filter(|&tokens| tokens > 0)
-        .or_else(own)
-        .filter(|&tokens| tokens > 0)
+        .min()
+        .map(|tokens| tokens as usize)
 }
 
 /// Whether `id` names a model that turns text into vectors and can't chat.
@@ -1903,6 +1901,8 @@ mod tests {
                 {"id":"org/Loaded-GGUF:Q4","aliases":[],"status":{"value":"loaded","args":["llama","serve"]},"context_length":262144},
                 {"id":"org/Pinned-GGUF:Q4","aliases":["pinned"],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","16384"]},
                  "architecture":{"input_modalities":["text","image"]},"context_length":262144},
+                {"id":"org/Shared-GGUF:Q4","aliases":[],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","16384","--parallel","4"]},
+                 "architecture":{"input_modalities":["text"]},"context_length":4096},
                 {"id":"org/Free-GGUF:Q4","aliases":[],"status":{"value":"unloaded","args":["llama","serve","--ctx-size","0"]},
                  "architecture":{"input_modalities":["text"]},"context_length":131072}
             ]}"#;
@@ -1936,6 +1936,8 @@ mod tests {
                 // Not loaded: the size it will be started with, else its own.
                 ("org/Pinned-GGUF:Q4", Some(16384), Some(true)),
                 ("pinned", Some(16384), Some(true)),
+                // Newer versions give one request's share.
+                ("org/Shared-GGUF:Q4", Some(4096), Some(false)),
                 ("org/Free-GGUF:Q4", Some(131072), Some(false)),
                 ("unknown", None, None),
             ] {
