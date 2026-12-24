@@ -27,6 +27,16 @@ fn reply() -> ResponseTemplate {
 
 /// Run `koda exec` in `home`; return its session id.
 async fn run_koda(server: &FakeLlmServer, home: &Path, extra: &[&str]) -> String {
+    run_koda_with(server, home, extra, &[]).await
+}
+
+/// [`run_koda`] with `env` in its environment.
+async fn run_koda_with(
+    server: &FakeLlmServer,
+    home: &Path,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> String {
     let output = tokio::time::timeout(
         Duration::from_secs(120),
         tokio::process::Command::new(bin("koda"))
@@ -38,6 +48,7 @@ async fn run_koda(server: &FakeLlmServer, home: &Path, extra: &[&str]) -> String
             .arg(home)
             .env("XDG_CONFIG_HOME", home)
             .env_remove("RUST_LOG")
+            .envs(env.iter().copied())
             .kill_on_drop(true)
             .output(),
     )
@@ -100,6 +111,40 @@ async fn a_run_is_logged_under_its_session_and_read_back() {
 
     let warnings = koda_logs(home.path(), &["--session", &first, "--level", "error"]).await;
     assert!(!warnings.contains("model call"), "{warnings}");
+}
+
+/// The user's proxy is logged by Koda's egress proxy, which can't use one
+/// that wants a password, and by the client for the model's requests. Both
+/// name the variable and not the address, wherever in it the password is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxys_password_is_not_logged() {
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |_| reply())
+        .await;
+    for address in [
+        "http://user:log-test-pw@proxy.invalid:3128",
+        "http://user:p@log-test-pw@proxy.invalid:3128",
+        "user:log-test-pw@proxy.invalid:3128",
+        "http://proxy.invalid:3128:user:log-test-pw",
+        "http://user:log-test-pw%40proxy.invalid:3128",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        run_koda_with(&server, home.path(), &[], &[("HTTPS_PROXY", address)]).await;
+        let log = koda_logs(home.path(), &["--backfill", "100000"]).await;
+        for logged_by in ["koda_sandbox::proxy::upstream", "koda_providers"] {
+            assert!(
+                log.lines()
+                    .any(|line| line.contains(logged_by) && line.contains("HTTPS_PROXY")),
+                "{logged_by} didn't log the proxy {address}:\n{log}"
+            );
+        }
+        let leaks: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("log-test-pw"))
+            .collect();
+        assert!(leaks.is_empty(), "{address}: {leaks:#?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
