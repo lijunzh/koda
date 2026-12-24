@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-24
+
 ### Fixed
 
 - **Commands no longer run on when Koda is ended by `kill` or its terminal closes,** as in Claude Code. `koda exec`, `koda serve` and a TUI with its host in its own process (`--no-daemon`, `--oss`, `-c`) were gone at once and left the running command, its jobs and the background commands behind. They now stop their sessions first. `koda exec` then exits 143 after `SIGTERM` and 129 after a closed terminal. Under `nohup`, `koda exec` goes on when the terminal closes, now also with `--oss`. On the shared server a session goes on when a TUI closes, as before. `kill -9` can't be caught, and still leaves them. A job that a command left running also ends when you stop the turn in the moment after that command; nothing had hold of it then, and it outlived the session.
