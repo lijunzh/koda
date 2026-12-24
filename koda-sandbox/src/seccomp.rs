@@ -89,7 +89,7 @@ fn refuse(rules: &mut Rules, call: libc::c_long, when: &[SeccompRule]) {
             libc::SYS_process_vm_writev => Some(540),
             _ => None,
         };
-        for number in own {
+        if let Some(number) = own {
             rules.insert(number, when.to_vec());
             rules.insert(number | X32, when.to_vec());
         }
