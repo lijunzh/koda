@@ -254,28 +254,32 @@ async fn a_client_runs_a_turn_and_eof_ends_the_process() {
     assert!(root.path().join("koda").exists());
 }
 
-/// A client may keep stdin open; SIGTERM still stops the process.
+/// A client may keep stdin open; SIGTERM still stops the process, and so does
+/// a closed terminal, as cleanly: killed by the hangup, it would leave its
+/// sessions' commands running.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_ends_the_process_with_stdin_open() {
-    let root = tempfile::tempdir().unwrap();
-    let mut koda = Served::spawn(root.path());
-    koda.send(
-        1,
-        "initialize",
-        json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
-    )
-    .await;
-    koda.result(1).await;
+async fn sigterm_and_sighup_end_the_process_with_stdin_open() {
+    for signal in ["-TERM", "-HUP"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut koda = Served::spawn(root.path());
+        koda.send(
+            1,
+            "initialize",
+            json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
+        )
+        .await;
+        koda.result(1).await;
 
-    let pid = koda.child.id().unwrap().to_string();
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .unwrap();
-    assert!(sent.success());
-    let status = koda.exits_in_time().await;
-    assert!(status.success(), "{status:?}");
+        let pid = koda.child.id().unwrap().to_string();
+        let sent = std::process::Command::new("kill")
+            .args([signal, &pid])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let status = koda.exits_in_time().await;
+        assert!(status.success(), "{signal}: {status:?}");
+    }
 }
 
 /// `koda serve` alone is the shared server on Koda's socket: a client

@@ -60,10 +60,12 @@ tracing-appender = "0.2"
 # Error handling
 anyhow = { workspace = true }
 
+# What a closed terminal leaves to do (`signals.rs`).
+libc = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
-# The pty tests' terminal (libc) and the debug bundle they unpack (zip).
-libc = { workspace = true }
+# The debug bundle the pty tests unpack.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 koda-core = { workspace = true }
 koda-test-utils = { path = "../koda-test-utils" }

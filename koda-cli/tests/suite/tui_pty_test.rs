@@ -3050,6 +3050,120 @@ fn koda_ends_when_its_terminal_goes_away() {
     assert!(ended, "koda kept running after its terminal closed");
 }
 
+/// `koda` on a pty while the model's command runs in it: `sleep <mark>1` as a
+/// job of `sleep <mark>2`.
+struct Busy {
+    koda: Child,
+    /// Reads the terminal until its sender is dropped, then closes it.
+    terminal: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+    sleeps: String,
+    _server: FakeLlmServer,
+}
+
+impl Busy {
+    /// Start `koda` with `args` and wait for the command.
+    async fn start(home: &Path, args: &[&str], mark: &str) -> Self {
+        let sleeps = format!("sleep {mark}");
+        let server = scripted_model(vec![bash(&format!("{sleeps}1 & {sleeps}2"))]).await;
+        let url = server.url();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_koda"));
+        command.args(args);
+        let flags = [
+            "--mode",
+            "auto",
+            "--provider",
+            "lmstudio",
+            "--base-url",
+            &url,
+        ];
+        let (koda, mut master) = spawn_on_pty_from(command, home, &flags, Some("stub-model"), true);
+        // Reads what koda writes, so it never waits on its terminal, until
+        // the terminal is closed.
+        let (terminal, closed) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            use std::os::fd::AsRawFd;
+            use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+            // SAFETY: `master` is open.
+            unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+            let mut chunk = [0u8; 4096];
+            loop {
+                let gone = match master.read(&mut chunk) {
+                    Ok(1..) => closed.try_recv() == Err(TryRecvError::Disconnected),
+                    _ => {
+                        let wait = closed.recv_timeout(Duration::from_millis(20));
+                        wait == Err(RecvTimeoutError::Disconnected)
+                    }
+                };
+                if gone {
+                    return;
+                }
+            }
+        });
+        let busy = Self {
+            koda,
+            terminal: Some((terminal, reader)),
+            sleeps,
+            _server: server,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !running(&format!("{}1", busy.sleeps)) || !running(&format!("{}2", busy.sleeps)) {
+            assert!(Instant::now() < deadline, "the command never ran");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        busy
+    }
+
+    /// Wait for koda to end, and for its command with it; koda's exit code.
+    fn ends(mut self, how: &str) -> Option<i32> {
+        let ended = exits_within(&mut self.koda, Duration::from_secs(30));
+        if !ended {
+            let _ = self.koda.kill();
+        }
+        let status = self.koda.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while running(&self.sleeps) {
+            if Instant::now() >= deadline {
+                let _ = Command::new("pkill")
+                    .args(["-9", "-f", &self.sleeps])
+                    .status();
+                panic!("{how}: the command ran on after koda");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(ended, "{how}: koda ran on");
+        status.code()
+    }
+
+    fn close_terminal(&mut self) {
+        if let Some((open, reader)) = self.terminal.take() {
+            drop(open);
+            reader.join().unwrap();
+        }
+    }
+}
+
+/// A closed terminal or a `kill` ends the command Koda runs, and its jobs,
+/// with Koda: the TUI with its host in this process, and `koda exec`. The
+/// commands have a session of their own, so nothing else would end them.
+/// (`koda exec` on signals alone is in `headless_interrupt_test.rs`. On the
+/// shared server a command goes on when a TUI closes.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_terminal_or_a_kill_ends_the_running_command() {
+    let home = home();
+    let mut exec = Busy::start(home.path(), &["exec", "go"], "7201").await;
+    exec.close_terminal();
+    assert_eq!(exec.ends("exec, terminal closed"), Some(129));
+
+    let mut tui = Busy::start(home.path(), &["go"], "7202").await;
+    tui.close_terminal();
+    tui.ends("TUI, terminal closed");
+
+    let tui = Busy::start(home.path(), &["go"], "7203").await;
+    // SAFETY: sending a signal to koda.
+    unsafe { libc::kill(tui.koda.id() as i32, libc::SIGTERM) };
+    assert_eq!(tui.ends("TUI, SIGTERM"), Some(143));
+}
+
 /// SIGTERM ends koda even when its terminal takes no more output (nobody
 /// reads it: a stalled SSH session, a hung terminal): putting the terminal
 /// back is tried, not waited on forever.

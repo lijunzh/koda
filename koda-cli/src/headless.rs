@@ -7,8 +7,9 @@
 //! answers itself (`approvalPolicy: never`), starts one turn and reads what
 //! comes back. Koda approves what the mode allows, refuses destructive
 //! actions and anything outside the sandbox, answers a question with nothing
-//! and keeps going at the loop cap. Ctrl+C sends `turn/interrupt`. Exit code
-//! 0 is success, 1 failure.
+//! and keeps going at the loop cap. Ctrl+C, SIGTERM and SIGHUP send
+//! `turn/interrupt`. Exit code 0 is success, 1 failure, 143 and 129 a run
+//! ended by SIGTERM and SIGHUP.
 //!
 //! ## Output
 //!
@@ -43,6 +44,8 @@ use koda_client::{InProcessClient, StartArgs};
 use koda_config::TrustMode;
 use koda_tui::input;
 use koda_tui::protocol_text::{self, Tone};
+
+use crate::signals::{Signals, Stop, Terminal};
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashSet};
@@ -154,7 +157,25 @@ pub async fn run_headless(
             return Err(refused);
         }
     }
-    let opened = open_session(&client, &run, target, fork, fork_cwd).await?;
+    // From here a signal stops the session, and the commands it runs, instead
+    // of killing Koda: one resumed on a goal or on background work may start
+    // some as it opens.
+    let mut signals = Signals::listen().context("couldn't listen for signals")?;
+    // The `--oss` server's own watch would end Koda at once; the run leaves
+    // the server as it returns.
+    koda_oss::signals_taken();
+    let terminal = Terminal::now();
+    let opened = tokio::select! {
+        biased;
+        stop = signals.recv() => {
+            if stop == Stop::Hangup {
+                terminal.let_go();
+            }
+            client.shutdown().await;
+            return Ok(stop.exit_code());
+        }
+        opened = open_session(&client, &run, target, fork, fork_cwd) => opened?,
+    };
     let session_id = opened.id;
     view.session = session_id.clone();
     if let Some(on_session) = on_session {
@@ -180,8 +201,6 @@ pub async fn run_headless(
         view.before_turn(&message);
     }
 
-    // From here a Ctrl+C asks the turn to stop instead of killing Koda.
-    let ctrl_c = CtrlC::listen()?;
     let started = Instant::now();
     if let Err(refused) = refuse_goal(opened.mode) {
         client.shutdown().await;
@@ -201,14 +220,17 @@ pub async fn run_headless(
         }
         None => Some(start_turn(&client, &session_id, &run, user_message, attached).await?),
     };
+    let mut stopped_by = None;
     let completed = TurnLoop {
         requests: client.request_handle(),
         client: &mut client,
         view: &mut view,
         session_id: &session_id,
         output: run.output,
-        ctrl_c,
+        signals,
+        terminal,
         interrupted: false,
+        stopped_by: &mut stopped_by,
         prompt_turn: first_turn.as_ref().map(|turn| turn.id.clone()),
         // The turn a Ctrl+C stops: this run's, then each one the session
         // starts for its goal or its background commands. `None` while
@@ -228,7 +250,11 @@ pub async fn run_headless(
         provider: &provider,
         model: &model,
     };
-    finish_run(client, view, &run, completed, started, label).await
+    let code = finish_run(client, view, &run, completed, started, label).await?;
+    // Ctrl+C ends the turn, and the run with it; SIGTERM and SIGHUP end the
+    // process, which says so, as `claude -p` does: `timeout 60 koda exec …`
+    // isn't a run that finished.
+    Ok(stopped_by.map_or(code, Stop::exit_code))
 }
 
 /// The prompt's text and what follows it: mentioned paths, then images.
@@ -442,16 +468,19 @@ async fn join_goal_turn(
     }
 }
 
-/// The run's wait for its turn to end: what the host sends, and Ctrl+C.
+/// The run's wait for its turn to end: what the host sends, and signals.
 struct TurnLoop<'a> {
     client: &'a mut InProcessClient,
     view: &'a mut View,
     session_id: &'a str,
     output: Output,
-    ctrl_c: CtrlC,
+    signals: Signals,
+    terminal: Terminal,
     requests: koda_client::RequestHandle,
-    /// Whether a Ctrl+C already asked the turn to stop.
+    /// Whether a signal already asked the turn to stop.
     interrupted: bool,
+    /// The signal that ends Koda once the turn has stopped, if one did.
+    stopped_by: &'a mut Option<Stop>,
     /// The turn that has the run's prompt, until it completes. The goal of a
     /// resumed session may have had one that ended before this one started.
     prompt_turn: Option<String>,
@@ -481,8 +510,8 @@ impl TurnLoop<'_> {
                     }
                     None => anyhow::bail!("Koda's host stopped during the turn"),
                 },
-                () = self.ctrl_c.recv(), if !self.interrupted => {
-                    if let Some(done) = self.on_ctrl_c()? {
+                stop = self.signals.recv() => {
+                    if let Some(done) = self.on_signal(stop)? {
                         return Ok(done);
                     }
                 }
@@ -608,8 +637,20 @@ impl TurnLoop<'_> {
         Ok(None)
     }
 
-    /// Ctrl+C: stop the running turn, or the wait between turns.
-    fn on_ctrl_c(&mut self) -> Result<Option<Turn>> {
+    /// Ctrl+C, SIGTERM or SIGHUP: stop the running turn, or the wait between
+    /// turns. The turn's commands stop with it, those in the background with
+    /// the session.
+    fn on_signal(&mut self, stop: Stop) -> Result<Option<Turn>> {
+        if stop == Stop::Hangup {
+            self.terminal.let_go();
+        }
+        if stop != Stop::CtrlC {
+            *self.stopped_by = Some(stop);
+        }
+        // Stopping already: a second signal only changes the exit code.
+        if self.interrupted {
+            return Ok(None);
+        }
         eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
         // Waiting between turns: stop waiting. The background
         // commands stop with the session.
@@ -717,34 +758,6 @@ async fn finish_run(
         Err(e) => {
             eprintln!("Error: {e}");
             Ok(1)
-        }
-    }
-}
-
-/// Ctrl+C, listened for from the moment it is made, so a signal that comes
-/// before the first wait is kept instead of killing the process.
-struct CtrlC {
-    #[cfg(unix)]
-    signal: tokio::signal::unix::Signal,
-}
-
-impl CtrlC {
-    fn listen() -> Result<Self> {
-        Ok(Self {
-            #[cfg(unix)]
-            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-                .context("couldn't listen for Ctrl+C")?,
-        })
-    }
-
-    async fn recv(&mut self) {
-        #[cfg(unix)]
-        {
-            self.signal.recv().await;
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
         }
     }
 }

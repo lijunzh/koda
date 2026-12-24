@@ -23,6 +23,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use std::os::unix::fs::OpenOptionsExt;
@@ -681,6 +682,17 @@ pub fn leave_active() {
     }
 }
 
+/// Set once a signal ends Koda some other way than [`Server`]'s own watch.
+static SIGNALS_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// From here on the caller ends Koda on SIGHUP and SIGTERM, once it has
+/// stopped its session and left the server ([`leave_active`],
+/// [`Server::release`]): the server's own watch, which exits at once, stands
+/// down.
+pub fn signals_taken() {
+    SIGNALS_TAKEN.store(true, Ordering::SeqCst);
+}
+
 impl Server {
     /// The server's OpenAI-compatible address.
     pub fn base_url(&self) -> String {
@@ -696,8 +708,14 @@ impl Server {
     /// Start `model`'s server, or join the one running, and wait until it
     /// answers. `home` is Koda's config directory.
     /// `check_gpu` refuses to start a new server while the GPU is busy
-    /// ([`gpu_busy`]); joining a running one skips it.
-    pub async fn start(model: &OssModel, home: &Path, check_gpu: bool) -> Result<Self> {
+    /// ([`gpu_busy`]); joining a running one skips it. `watch_hangup` is
+    /// false for a Koda started to ignore a closed terminal (`nohup`).
+    pub async fn start(
+        model: &OssModel,
+        home: &Path,
+        check_gpu: bool,
+        watch_hangup: bool,
+    ) -> Result<Self> {
         let binary = find_llama_server()?;
         let local = local_file(model, std::env::var_os("HOME").as_deref().map(Path::new));
         let dir = home.join("oss");
@@ -768,7 +786,7 @@ impl Server {
             dir,
             slug,
         };
-        server.watch_signals();
+        server.watch_signals(watch_hangup);
         if started {
             eprintln!(
                 "--oss: starting llama-server with {} on port {port}{}",
@@ -859,20 +877,31 @@ impl Server {
     /// A closed terminal (SIGHUP) or a `kill` (SIGTERM) ends Koda without
     /// running its destructors, which would leave the server running. While
     /// this Koda uses it, those signals leave the server first, then exit
-    /// as the signal would have.
-    fn watch_signals(&self) {
+    /// as the signal would have, until something else takes them
+    /// ([`signals_taken`]).
+    fn watch_signals(&self, watch_hangup: bool) {
         use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut hangup), Ok(mut terminate)) = (
-            signal(SignalKind::hangup()),
-            signal(SignalKind::terminate()),
-        ) else {
+        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
             return;
         };
+        let mut hangup = match watch_hangup {
+            true => signal(SignalKind::hangup()).ok(),
+            false => None,
+        };
         tokio::spawn(async move {
+            let hung_up = async {
+                match &mut hangup {
+                    Some(hangup) => hangup.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
             let code = tokio::select! {
-                _ = hangup.recv() => 128 + libc::SIGHUP,
+                _ = hung_up => 128 + libc::SIGHUP,
                 _ = terminate.recv() => 128 + libc::SIGTERM,
             };
+            if SIGNALS_TAKEN.load(Ordering::SeqCst) {
+                return;
+            }
             tracing::info!("--oss: signal {}, leaving the server", code - 128);
             leave_active();
             std::process::exit(code);

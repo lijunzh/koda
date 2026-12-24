@@ -1298,7 +1298,13 @@ async fn start_oss_server(
             if let Some(line) = koda_oss::download_notice(model, home.as_deref()) {
                 eprintln!("{line}");
             }
-            let server = koda_oss::Server::start(model, config_dir, *check_gpu).await?;
+            let server = koda_oss::Server::start(
+                model,
+                config_dir,
+                *check_gpu,
+                !crate::signals::hangup_ignored(),
+            )
+            .await?;
             session.base_url = Some(server.base_url());
             // The llama-cpp provider sends `KODA_API_KEY` to the server.
             koda_config::runtime_env::set("KODA_API_KEY", server.api_key());
@@ -1306,7 +1312,10 @@ async fn start_oss_server(
             session.model = None;
             // A signal ends the TUI with an exit that runs no destructors;
             // the server is left first.
-            koda_tui::set_signal_exit_hook(koda_oss::leave_active);
+            koda_tui::set_signal_hooks(koda_tui::SignalHooks {
+                taken: koda_oss::signals_taken,
+                exit: koda_oss::leave_active,
+            });
             oss_server = Some(server);
         }
         session.provider = Some(plan.provider.provider_id().to_string());
@@ -2115,34 +2124,21 @@ async fn start_server(socket: &Path, project_root: &Path, serve: &ServeArgs) -> 
     ready
 }
 
-/// Ctrl-C or, on Unix, SIGTERM: what stops `koda serve`.
+/// Ctrl+C, SIGTERM or a closed terminal: what stops `koda serve`, and its
+/// sessions' commands with it.
 fn stop_signal() -> impl std::future::Future<Output = ()> + Send {
     // The handlers go in now, not when the future is first polled: a signal
     // that comes once the socket is up but before the server waits would
     // otherwise kill the process.
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let term = signal(SignalKind::terminate()).ok();
-        let interrupt = signal(SignalKind::interrupt()).ok();
-        async move {
-            match (term, interrupt) {
-                (Some(mut term), Some(mut interrupt)) => {
-                    tokio::select! {
-                        _ = interrupt.recv() => {}
-                        _ = term.recv() => {}
-                    }
-                }
-                _ => {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
+    let signals = crate::signals::Signals::listen();
+    async move {
+        match signals {
+            Ok(mut signals) => {
+                signals.recv().await;
             }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        async {
-            let _ = tokio::signal::ctrl_c().await;
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
         }
     }
 }
