@@ -55,7 +55,6 @@ use crate::providers::{
     error::{ProviderError, ProviderErrorKind, stream_error_is_final},
     stream_collector::SseCollector,
 };
-use crate::skill_scope::SkillToolScope;
 use crate::tool_dispatch::{
     can_parallelize, execute_tools_parallel, execute_tools_sequential, execute_tools_split_batch,
     has_file_conflict,
@@ -957,8 +956,7 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
 /// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
 /// call let through now runs in, read again for each call. `offered` is the
-/// request's tools, and `skill_scope` the active skill's: a call outside
-/// either waits for [`run_tools`] to refuse it.
+/// request's tools: a call to any other waits for [`run_tools`] to refuse it.
 #[allow(clippy::too_many_arguments)]
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
@@ -966,7 +964,6 @@ async fn collect_stream(
     cancel: &CancellationToken,
     tools: &ToolRegistry,
     offered: &[ToolDefinition],
-    skill_scope: &SkillToolScope,
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
@@ -996,7 +993,7 @@ async fn collect_stream(
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
                 collector
-                    .on_tool_call_ready(sink, tools, offered, skill_scope, &mode, project_root, tc)
+                    .on_tool_call_ready(sink, tools, offered, &mode, project_root, tc)
                     .await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
@@ -1137,16 +1134,13 @@ impl StreamCollector {
     }
 
     /// A single tool call finished streaming (Anthropic content_block_stop).
-    /// If it's offered, in the active skill's scope, read-only and
-    /// auto-approved, execute it now while subsequent tool calls are still
-    /// being streamed.
-    #[allow(clippy::too_many_arguments)]
+    /// If it's offered, read-only and auto-approved, execute it now while
+    /// subsequent tool calls are still being streamed.
     async fn on_tool_call_ready(
         &mut self,
         sink: &dyn EngineSink,
         tools: &ToolRegistry,
         offered: &[ToolDefinition],
-        skill_scope: &SkillToolScope,
         mode: &impl Fn() -> TrustMode,
         project_root: &Path,
         tc: ToolCall,
@@ -1178,7 +1172,6 @@ impl StreamCollector {
             && is_read_only
             && is_auto_approved
             && crate::tool_dispatch::is_offered(&tc.function_name, offered)
-            && skill_scope.check_tool_call(&tc.function_name).is_none()
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
         {
             // Execute eagerly — read-only tools are fast (10–50ms),
@@ -1889,7 +1882,6 @@ struct LoopState {
     repeated_replies: u32,
     stream_retries: u32,
     loop_detector: LoopDetector,
-    skill_scope: SkillToolScope,
 }
 
 impl LoopState {
@@ -1906,7 +1898,6 @@ impl LoopState {
             repeated_replies: 0,
             stream_retries: 0,
             loop_detector: LoopDetector::new(),
-            skill_scope: SkillToolScope::new(),
         }
     }
 }
@@ -2170,11 +2161,9 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     let system_prompt_full = format!("{base_system_prompt}{git_line}");
     let system_message = ChatMessage::text("system", &system_prompt_full);
 
-    // Every step offers the turn's tools, a skill's scope or not: the tool
-    // list leads the request, so a shorter one while a skill is active
-    // would lose the prompt cache for the whole conversation, twice. Codex's
-    // skills name no tools and Claude Code's `allowed-tools` leaves its list
-    // alone. The scope is enforced where a call is dispatched (`run_tools`).
+    // Every step offers the turn's tools: the list leads the request, so one
+    // that changed during a turn would lose the prompt cache for the whole
+    // conversation.
     let tool_defs = tool_defs.to_vec();
 
     let system_hash = short_hash(&system_prompt_full);
@@ -2371,7 +2360,6 @@ async fn read_reply(
         cancel,
         tools,
         &request.tool_defs,
-        &st.skill_scope,
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
@@ -3090,9 +3078,8 @@ async fn compact_after_turn(
 }
 
 /// The reply's tool calls run: those run while it streamed are recorded,
-/// those to a tool that wasn't offered or that the skill scope blocks are
-/// refused, the rest run in parallel or in order; then the skill scope and the
-/// loop guard are updated.
+/// those to a tool that wasn't offered are refused, the rest run in parallel or
+/// in order; then the loop guard is updated.
 async fn run_tools(
     env: &LoopEnv<'_>,
     st: &mut LoopState,
@@ -3103,10 +3090,7 @@ async fn run_tools(
     reply: &Reply,
 ) -> Result<Step> {
     let LoopEnv {
-        tools,
-        tool_defs,
-        sink,
-        ..
+        tool_defs, sink, ..
     } = *env;
     let tool_calls = &reply.tool_calls;
     let eager_results = &reply.eager_results;
@@ -3121,33 +3105,9 @@ async fn run_tools(
         .cloned()
         .collect();
 
-    // Refuse calls to tools the request didn't offer, and calls blocked by the
-    // active skill scope. Each gets an error result recorded without execution.
-    let remaining_tools = refuse_blocked_tools(
-        turn_ctx,
-        tool_defs,
-        &st.skill_scope,
-        remaining_tools,
-        tool_ctx.caller_spawner,
-    )
-    .await?;
+    let remaining_tools = refuse_unoffered_tools(turn_ctx, tool_defs, remaining_tools).await?;
 
-    run_batch(
-        &remaining_tools,
-        &st.skill_scope,
-        turn_ctx,
-        tool_ctx,
-        cmd_rx,
-    )
-    .await?;
-
-    // A refused call activated nothing.
-    let offered: Vec<ToolCall> = tool_calls
-        .iter()
-        .filter(|tc| crate::tool_dispatch::is_offered(&tc.function_name, tool_defs))
-        .cloned()
-        .collect();
-    update_skill_scope(sink, tools, &mut st.skill_scope, &offered);
+    run_batch(&remaining_tools, turn_ctx, tool_ctx, cmd_rx).await?;
 
     // Loop detection: consecutive identical tool calls → feedback or stop.
     // Modeled after Gemini CLI: first detection injects a nudge message,
@@ -3204,38 +3164,29 @@ async fn record_eager_results(
     Ok(eager_ids)
 }
 
-/// Run `calls` in the turn's mode, in parallel or in order; but a command the
-/// skill scope lets through only to read runs in Plan's read-only sandbox,
-/// whatever that mode. The model's order holds between the two kinds. A
-/// question for the user is a group of its own: the calls before it finish
-/// first, and those after it wait for the answer, as Codex's
-/// `request_user_input` takes the reply's tool lock exclusively. Only
-/// [`execute_tools_sequential`] can ask it. Each group runs in the mode it
-/// starts in: a background agent's session may have switched to a stricter one
-/// since the last ([`crate::turn_context::TurnContext::now`]). Calls run one
-/// at a time read it again, each as it starts. No group starts once the turn
-/// is stopped: its calls are answered as stopped.
+/// Run `calls` in the turn's mode, in parallel or in order. A question for the
+/// user is a group of its own: the calls before it finish first, and those
+/// after it wait for the answer, as Codex's `request_user_input` takes the
+/// reply's tool lock exclusively. Only [`execute_tools_sequential`] can ask it.
+/// Each group runs in the mode it starts in: a background agent's session may
+/// have switched to a stricter one since the last
+/// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read it
+/// again, each as it starts. No group starts once the turn is stopped: its
+/// calls are answered as stopped.
 async fn run_batch(
     calls: &[ToolCall],
-    skill_scope: &SkillToolScope,
     turn_ctx: &crate::turn_context::TurnContext<'_>,
     tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
-    let reads_only = |tc: &ToolCall| skill_scope.runs_read_only(&tc.function_name);
     let asks = |tc: &ToolCall| tc.function_name == "AskUser";
     let mut done = 0;
-    for group in calls.chunk_by(|a, b| reads_only(a) == reads_only(b) && !asks(a) && !asks(b)) {
+    for group in calls.chunk_by(|a, b| !asks(a) && !asks(b)) {
         if done > 0 && turn_ctx.cancel.is_cancelled() {
             return crate::tool_dispatch::record_stopped_calls(&calls[done..], turn_ctx).await;
         }
         done += group.len();
-        let mut turn = turn_ctx.now();
-        if reads_only(&group[0]) {
-            // Nothing is stricter, so it follows no other mode.
-            turn.mode = TrustMode::Plan;
-            turn.follows = None;
-        }
+        let turn = turn_ctx.now();
         let tool_ctx = crate::turn_context::ToolExecutionContext {
             turn: &turn,
             ..tool_ctx
@@ -3259,47 +3210,17 @@ async fn run_batch(
     Ok(())
 }
 
-/// The calls that may go on; one to a tool the request didn't offer, or that
-/// the active skill scope blocks, gets an error result recorded without
-/// running. So does a command the scope lets through only to read that Plan
-/// refuses, which would otherwise be told the session is in Plan, or that
-/// stops a background process, which Koda does itself, outside the sandbox.
-async fn refuse_blocked_tools(
+/// The calls that may go on; one to a tool the request didn't offer gets an
+/// error result recorded without running.
+async fn refuse_unoffered_tools(
     turn_ctx: &crate::turn_context::TurnContext<'_>,
     offered: &[ToolDefinition],
-    skill_scope: &SkillToolScope,
     remaining_tools: Vec<ToolCall>,
-    caller_spawner: Option<u32>,
 ) -> Result<Vec<ToolCall>> {
     let mut allowed = Vec::with_capacity(remaining_tools.len());
     for tc in remaining_tools {
-        let name = &tc.function_name;
-        let parsed_args: serde_json::Value =
-            serde_json::from_str(&tc.arguments).unwrap_or_default();
-        // A skill's scope only narrows what the agent has: it can let `Bash`
-        // through to search, but not for an agent that isn't offered it.
-        let refusal = crate::tool_dispatch::refuse_unoffered(name, offered, turn_ctx.tools)
-            .or_else(|| skill_scope.check_tool_call(name))
-            .or_else(|| {
-                // A call with no command to judge is left to the validation
-                // every call gets, which takes `cmd` too.
-                let has_command = ["command", "cmd"]
-                    .iter()
-                    .any(|key| parsed_args[key].is_string());
-                let refused = skill_scope.runs_read_only(name)
-                    && has_command
-                    && (crate::tools::shell::stops_own_background(
-                        &parsed_args,
-                        &turn_ctx.tools.bg_registry,
-                        caller_spawner,
-                    ) || crate::trust::check_tool(
-                        name,
-                        &parsed_args,
-                        TrustMode::Plan,
-                        Some(turn_ctx.project_root),
-                    ) == crate::trust::ToolApproval::Blocked);
-                refused.then(|| crate::skill_scope::READ_ONLY_BASH_REFUSAL.to_string())
-            });
+        let refusal =
+            crate::tool_dispatch::refuse_unoffered(&tc.function_name, offered, turn_ctx.tools);
         let Some(err_msg) = refusal else {
             allowed.push(tc);
             continue;
@@ -3307,7 +3228,7 @@ async fn refuse_blocked_tools(
         turn_ctx.sink.emit(EngineEvent::ToolCallStart {
             id: tc.id.clone(),
             name: tc.function_name.clone(),
-            args: parsed_args,
+            args: serde_json::from_str(&tc.arguments).unwrap_or_default(),
             is_sub_agent: false,
             preview: None,
         });
@@ -3323,45 +3244,6 @@ async fn refuse_blocked_tools(
         .await?;
     }
     Ok(allowed)
-}
-
-// Update skill scope: if any ActivateSkill call was made, check whether
-// the newly activated skill has allowed_tools.
-fn update_skill_scope(
-    sink: &dyn EngineSink,
-    tools: &ToolRegistry,
-    skill_scope: &mut SkillToolScope,
-    tool_calls: &[ToolCall],
-) {
-    let scope_calls: Vec<(String, serde_json::Value)> = tool_calls
-        .iter()
-        .map(|tc| {
-            let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-            (tc.function_name.clone(), args)
-        })
-        .collect();
-    let was_active = skill_scope.is_active();
-    skill_scope.update_from_tool_calls(&scope_calls, &tools.skill_registry, tools.shell_search());
-    // Say so on the `ActivateSkill` call that changed the scope, as
-    // its progress.
-    let skill_call = tool_calls
-        .iter()
-        .rev()
-        .find(|tc| tc.function_name == "ActivateSkill")
-        .map(|tc| tc.id.as_str());
-    let notice = match (was_active, skill_scope.is_active()) {
-        (false, true) => Some("\u{1f512} Skill tool scope activated — tool set restricted"),
-        (true, false) => Some("\u{1f513} Skill tool scope cleared — full tool set restored"),
-        _ => None,
-    };
-    if let Some(message) = notice {
-        sink.emit_from(
-            skill_call,
-            EngineEvent::Info {
-                message: message.into(),
-            },
-        );
-    }
 }
 
 /// Loop detection: consecutive identical tool calls get feedback, then stop.
@@ -3554,7 +3436,6 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
-            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3688,7 +3569,6 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
-            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3731,7 +3611,6 @@ mod tests {
                 &cancel,
                 &tools,
                 &tools.get_definitions(&[], &[]),
-                &SkillToolScope::new(),
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
@@ -3742,35 +3621,14 @@ mod tests {
         }
     }
 
-    /// A call to a tool the request didn't offer, or that the active skill
-    /// doesn't list, never runs early: it is left for [`run_tools`] to refuse.
+    /// A call to a tool the request didn't offer never runs early: it is left
+    /// for [`run_tools`] to refuse.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn collect_stream_leaves_a_call_that_will_be_refused() {
+    async fn collect_stream_leaves_a_tool_that_was_not_offered() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("hello.txt"), "file content").unwrap();
-        let mut tools = tools_with_skills(tmp.path());
-        // (the tool offered, the tool the active skill lists, whether `Read`
-        // runs early)
-        let cases = [
-            ("Read", None, true),
-            ("Glob", None, false),
-            ("Read", Some("Read"), true),
-            ("Read", Some("Glob"), false),
-        ];
-        for (offered, listed, runs) in cases {
-            let case = format!("offered {offered}, the skill lists {listed:?}");
-            let mut scope = SkillToolScope::new();
-            if let Some(listed) = listed {
-                let mut skill = tools.skill_registry.get("scoped").unwrap().clone();
-                skill.meta.allowed_tools = vec![listed.into()];
-                tools.skill_registry.insert(skill);
-                update_skill_scope(
-                    &TestSink::new(),
-                    &tools,
-                    &mut scope,
-                    &[activate("t0", "scoped")],
-                );
-            }
+        let tools = test_tools(tmp.path());
+        for (allowed, runs) in [("Read", true), ("Glob", false)] {
             let tc = ToolCall {
                 id: "tc_read".into(),
                 function_name: "Read".into(),
@@ -3787,15 +3645,18 @@ mod tests {
                 &TestSink::new(),
                 &CancellationToken::new(),
                 &tools,
-                &tools.get_definitions(&[offered.to_string()], &[]),
-                &scope,
+                &tools.get_definitions(&[allowed.to_string()], &[]),
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
             )
             .await;
-            assert_eq!(result.tool_calls.len(), 1, "{case}");
-            assert_eq!(result.eager_results.len(), usize::from(runs), "{case}");
+            assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
+            assert_eq!(
+                result.eager_results.len(),
+                usize::from(runs),
+                "offered {allowed}"
+            );
         }
     }
 
@@ -3878,7 +3739,6 @@ mod tests {
             &cancel,
             &tools,
             &tools.get_definitions(&[], &[]),
-            &SkillToolScope::new(),
             || TrustMode::Auto,
             tmp.path(),
             true,
@@ -3958,253 +3818,5 @@ mod tests {
             "{in_text}"
         );
         assert!(!in_text.contains("reasoning"), "{in_text}");
-    }
-
-    // ── Skill tool scope ─────────────────────────────────────────
-
-    fn activate(id: &str, skill: &str) -> ToolCall {
-        ToolCall {
-            id: id.to_string(),
-            function_name: "ActivateSkill".to_string(),
-            arguments: serde_json::json!({ "skill_name": skill }).to_string(),
-            thought_signature: None,
-        }
-    }
-
-    /// A registry with one skill that limits the tools and one that doesn't.
-    fn tools_with_skills(root: &Path) -> ToolRegistry {
-        use crate::skills::{Skill, SkillMeta, SkillSource};
-        let mut tools = test_tools(root);
-        tools.skill_registry.insert(Skill {
-            meta: SkillMeta {
-                name: "scoped".to_string(),
-                description: "Scoped".to_string(),
-                tags: vec![],
-                when_to_use: None,
-                allowed_tools: vec!["Read".to_string()],
-                user_invocable: true,
-                argument_hint: None,
-                source: SkillSource::BuiltIn,
-                path: None,
-            },
-            content: "scoped content".to_string(),
-        });
-        tools
-            .skill_registry
-            .add_builtin("unscoped", "Unscoped", None, "unscoped content");
-        tools
-    }
-
-    fn notices(sink: &TestSink) -> Vec<String> {
-        sink.events()
-            .into_iter()
-            .filter_map(|event| match event {
-                EngineEvent::Info { message } => Some(message),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn activating_a_scoped_skill_restricts_the_tools_and_says_so() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tools = tools_with_skills(tmp.path());
-        let sink = TestSink::new();
-        let mut scope = SkillToolScope::new();
-
-        update_skill_scope(&sink, &tools, &mut scope, &[activate("t1", "scoped")]);
-        assert!(scope.is_active());
-        assert!(scope.check_tool_call("Write").is_some());
-        let said = notices(&sink);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("tool set restricted"), "{said:?}");
-
-        // A skill without a tool list lifts it again.
-        update_skill_scope(&sink, &tools, &mut scope, &[activate("t2", "unscoped")]);
-        assert!(!scope.is_active());
-        let said = notices(&sink);
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(said[1].contains("full tool set restored"), "{said:?}");
-    }
-
-    #[test]
-    fn calls_that_leave_the_scope_alone_say_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let tools = tools_with_skills(tmp.path());
-        let sink = TestSink::new();
-        let mut scope = SkillToolScope::new();
-        let read = ToolCall {
-            id: "t1".to_string(),
-            function_name: "Read".to_string(),
-            arguments: "not json".to_string(),
-            thought_signature: None,
-        };
-
-        update_skill_scope(
-            &sink,
-            &tools,
-            &mut scope,
-            &[read, activate("t2", "no-such-skill")],
-        );
-        assert!(!scope.is_active());
-        assert!(notices(&sink).is_empty());
-    }
-
-    // ── A batch under a skill that only reads through Bash ──
-
-    /// A sink that acts on each event as it comes, in place of a person.
-    struct OnEvent<F>(F);
-    impl<F: Fn(&EngineEvent) + Send + Sync> EngineSink for OnEvent<F> {
-        fn emit(&self, event: EngineEvent) {
-            (self.0)(&event);
-        }
-    }
-
-    /// Run `[Bash command, Write a.txt, Write b.txt]` under a skill that lists
-    /// `Write` and `Grep`, and `on_event` with each event; gives the results
-    /// as the model reads them, and the project.
-    async fn run_mixed_batch(
-        command: &str,
-        cancel: CancellationToken,
-        follows: Option<&crate::trust::FollowedMode>,
-        on_event: impl Fn(&EngineEvent) + Send + Sync,
-    ) -> (Vec<String>, tempfile::TempDir) {
-        let home = tempfile::tempdir().unwrap();
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path().canonicalize().unwrap();
-        let config = KodaConfig::default_for_testing(crate::config::ProviderType::LMStudio);
-        let db = Database::open(&home.path().join("koda.db")).await.unwrap();
-        let session = db.create_session("koda", &root).await.unwrap();
-        let mut tools = tools_with_skills(&root);
-        tools.set_shell_search(true);
-        let mut skill = tools.skill_registry.get("scoped").unwrap().clone();
-        skill.meta.allowed_tools = vec!["Write".into(), "Grep".into()];
-        tools.skill_registry.insert(skill);
-        let mut scope = SkillToolScope::new();
-        update_skill_scope(
-            &TestSink::new(),
-            &tools,
-            &mut scope,
-            &[activate("t0", "scoped")],
-        );
-
-        let sink = OnEvent(on_event);
-        let cache = crate::sub_agent_cache::SubAgentCache::new();
-        let bg_agents = std::sync::Arc::new(crate::child_agent::ChildAgentRegistry::new());
-        let allows = crate::trust::SessionAllows::default();
-        let mut turn = crate::turn_context::TurnContext::new(
-            &root,
-            &config,
-            &db,
-            &session,
-            &sink,
-            cancel,
-            &cache,
-            &bg_agents,
-            TrustMode::Auto,
-            &tools,
-            &allows,
-        );
-        turn.follows = follows;
-        let call = |id: &str, name: &str, args: serde_json::Value| ToolCall {
-            id: id.into(),
-            function_name: name.into(),
-            arguments: args.to_string(),
-            thought_signature: None,
-        };
-        let write = |id: &str, file: &str| {
-            call(
-                id,
-                "Write",
-                serde_json::json!({"file_path": file, "content": "x"}),
-            )
-        };
-        let calls = [
-            call("bash", "Bash", serde_json::json!({"command": command})),
-            write("a", "a.txt"),
-            write("b", "b.txt"),
-        ];
-        // The reply that made the calls, which their results are read with.
-        let made = serde_json::to_string(&calls).unwrap();
-        let reply = db
-            .insert_message(&session, &Role::Assistant, None, Some(&made), None, None)
-            .await
-            .unwrap();
-        db.mark_message_complete(reply).await.unwrap();
-        let (_tx, mut commands) = mpsc::channel(1);
-        let mut steers = Vec::new();
-        run_batch(
-            &calls,
-            &scope,
-            &turn,
-            crate::turn_context::ToolExecutionContext::new(&turn, None),
-            &mut CommandInbox::new(&mut commands, &mut steers),
-        )
-        .await
-        .unwrap();
-        let results = db.load_all_messages(&session).await.unwrap();
-        let results = results
-            .into_iter()
-            .filter(|message| message.role == Role::Tool)
-            .map(|message| message.content.unwrap_or_default())
-            .collect();
-        (results, project)
-    }
-
-    /// The user stops the turn while the command runs: the edits after it,
-    /// a group of their own, don't start, and each call is answered once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_stop_during_a_read_only_command_starts_no_edit_after_it() {
-        if !crate::sandbox::is_available() {
-            koda_sandbox::skip_test("no kernel sandbox to hold the command");
-            return;
-        }
-        let cancel = CancellationToken::new();
-        let stop = cancel.clone();
-        let (results, project) = run_mixed_batch("sleep 600", cancel, None, move |event| {
-            if matches!(event, EngineEvent::ToolCallStart { id, .. } if id == "bash") {
-                stop.cancel();
-            }
-        })
-        .await;
-        for file in ["a.txt", "b.txt"] {
-            assert!(!project.path().join(file).exists(), "{file} was written");
-        }
-        assert_eq!(results.len(), 3, "one result a call: {results:?}");
-        for result in results {
-            assert!(result.contains("stopped the turn"), "{result}");
-        }
-    }
-
-    /// A background agent's session switches to Plan while the command runs:
-    /// the edits after it are judged in Plan, as each call is in the mode it
-    /// starts in.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_switch_to_plan_during_a_read_only_command_refuses_the_edits_after_it() {
-        if !crate::sandbox::is_available() {
-            koda_sandbox::skip_test("no kernel sandbox to hold the command");
-            return;
-        }
-        let session = crate::trust::new_shared_trust(TrustMode::Auto);
-        let follows = crate::trust::FollowedMode::new(TrustMode::Auto, Some(session.clone()));
-        let (results, project) = run_mixed_batch(
-            "echo read",
-            CancellationToken::new(),
-            Some(&follows),
-            move |event| {
-                if matches!(event, EngineEvent::ToolCallResult { id, .. } if id == "bash") {
-                    crate::trust::set_trust(&session, TrustMode::Plan);
-                }
-            },
-        )
-        .await;
-        for file in ["a.txt", "b.txt"] {
-            assert!(!project.path().join(file).exists(), "{file} was written");
-        }
-        assert_eq!(results.len(), 3, "one result a call: {results:?}");
-        assert!(results[0].contains("read"), "{results:?}");
-        for result in &results[1..] {
-            assert_eq!(result, crate::trust::PLAN_BLOCKED_MESSAGE);
-        }
     }
 }
