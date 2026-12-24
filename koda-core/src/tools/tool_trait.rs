@@ -86,7 +86,6 @@ use crate::providers::ToolDefinition;
 use crate::tools::ToolEffect;
 use async_trait::async_trait;
 use serde_json::Value;
-use std::path::PathBuf;
 
 /// Result returned by every built-in tool's execution path.
 ///
@@ -297,8 +296,8 @@ pub struct ToolExecCtx<'a> {
 /// }
 /// ```
 ///
-/// `mutated_path` and `classify` have safe defaults: tools that
-/// don't override them are treated as mutating with no known file.
+/// `classify` has a safe default: a tool that doesn't override it is
+/// treated as mutating.
 /// That's the same conservative treatment unknown tools get from
 /// today's [`crate::tools::ToolCatalog::classify_call`] (which
 /// returns [`crate::tools::ToolEffect::LocalMutation`] for unknown
@@ -351,14 +350,6 @@ pub trait Tool: Send + Sync {
     /// match — this trait fixes that asymmetry.
     fn classify(&self, _args: &Value) -> ToolEffect {
         ToolEffect::LocalMutation
-    }
-
-    /// The file this call will change, so two calls to one file in a batch
-    /// run in the order the model gave them. `None` is the default for
-    /// read-only tools and for mutating tools whose target can't be read
-    /// from the arguments (e.g. `Bash`).
-    fn mutated_path(&self, _args: &Value) -> Option<PathBuf> {
-        None
     }
 
     /// Execute the tool. The post-execution machinery (last-writer
@@ -552,8 +543,7 @@ mod tests {
         }
     }
 
-    /// Mock mutating tool that declares the file it changes. Verifies the
-    /// `mutated_path` override is wired through.
+    /// Mock mutating tool.
     struct MutatingMockTool;
 
     #[async_trait]
@@ -570,9 +560,6 @@ mod tests {
         }
         fn classify(&self, _args: &Value) -> ToolEffect {
             ToolEffect::LocalMutation
-        }
-        fn mutated_path(&self, args: &Value) -> Option<PathBuf> {
-            args.get("path").and_then(|v| v.as_str()).map(PathBuf::from)
         }
         async fn execute(&self, _ctx: &ToolExecCtx<'_>, _args: &Value) -> ToolResult {
             ToolResult {
@@ -705,25 +692,6 @@ mod tests {
             DefaultClassifyTool.classify(&json!({})),
             ToolEffect::LocalMutation
         );
-    }
-
-    #[test]
-    fn mutated_path_default_is_none() {
-        // The default impl returns None — read-only tools don't need
-        // to override it.
-        assert!(EchoReadTool.mutated_path(&json!({})).is_none());
-    }
-
-    #[test]
-    fn mutated_path_override_picks_up_args() {
-        let t = MutatingMockTool;
-        // Path present → Some
-        let p = t.mutated_path(&json!({"path": "src/main.rs"}));
-        assert_eq!(p, Some(PathBuf::from("src/main.rs")));
-        // No path arg → None (graceful)
-        assert!(t.mutated_path(&json!({})).is_none());
-        // Wrong type → None (graceful)
-        assert!(t.mutated_path(&json!({"path": 42})).is_none());
     }
 
     #[test]

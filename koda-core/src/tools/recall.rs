@@ -266,7 +266,6 @@ mod tests {
             t.classify(&serde_json::json!({})),
             crate::tools::ToolEffect::ReadOnly,
         );
-        assert!(t.mutated_path(&serde_json::json!({})).is_none());
     }
 
     #[test]

@@ -1126,9 +1126,6 @@ impl Tool for WriteTool {
     fn classify(&self, _args: &Value) -> ToolEffect {
         ToolEffect::LocalMutation
     }
-    fn mutated_path(&self, args: &Value) -> Option<std::path::PathBuf> {
-        extract_file_path_arg(args)
-    }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
         let r = write_file_in(&ctx.write_scope(), args, ctx.fs).await;
         crate::tools::wrap_result(r)
@@ -1148,9 +1145,6 @@ impl Tool for EditTool {
     }
     fn classify(&self, _args: &Value) -> ToolEffect {
         ToolEffect::LocalMutation
-    }
-    fn mutated_path(&self, args: &Value) -> Option<std::path::PathBuf> {
-        extract_file_path_arg(args)
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
         let r = edit_file_in(&ctx.write_scope(), args, ctx.read_cache, ctx.fs).await;
@@ -1176,15 +1170,6 @@ impl Tool for ListTool {
         let r = list_files(ctx.project_root, args, ctx.caps.list_entries).await;
         crate::tools::wrap_result(r)
     }
-}
-
-/// Pull `file_path` (or its `path` alias) out of an args object.
-/// Used by `Write`/`Edit`'s `mutated_path`.
-fn extract_file_path_arg(args: &Value) -> Option<std::path::PathBuf> {
-    args.get("file_path")
-        .or_else(|| args.get("path"))
-        .and_then(|v| v.as_str())
-        .map(std::path::PathBuf::from)
 }
 
 #[cfg(test)]
@@ -1989,7 +1974,7 @@ mod tests {
     //
     // These tests live alongside the structs they exercise so any
     // future contributor adding a file-op tool sees the contract
-    // they need to maintain. They cover four classes of bug the
+    // they need to maintain. They cover two classes of bug the
     // trait migration is *supposed* to make impossible:
     //
     //   1. `name()` and `definition().name` drift apart — breaks
@@ -1997,30 +1982,16 @@ mod tests {
     //   2. `classify()` returns the wrong tier — breaks approval
     //      gating (this is what the duplicated `is_mutating_tool`
     //      lists allowed pre-PR).
-    //   3. `mutated_path()` returns `None` for a mutating tool
-    //      — lets two edits to one file run at once.
-    //   4. `mutated_path()` returns `Some` for a read-only
-    //      tool — claims a change it doesn't make.
     // =========================================================
 
     /// All five file-op trait impls plus their expected metadata.
     /// Centralized so the assertions below stay table-driven.
-    fn cohort() -> Vec<(
-        &'static str,
-        Box<dyn crate::tools::Tool>,
-        ToolEffect,
-        bool, // expects a path when args carry `file_path`
-    )> {
+    fn cohort() -> Vec<(&'static str, Box<dyn crate::tools::Tool>, ToolEffect)> {
         vec![
-            ("Read", Box::new(ReadTool), ToolEffect::ReadOnly, false),
-            (
-                "Write",
-                Box::new(WriteTool),
-                ToolEffect::LocalMutation,
-                true,
-            ),
-            ("Edit", Box::new(EditTool), ToolEffect::LocalMutation, true),
-            ("List", Box::new(ListTool), ToolEffect::ReadOnly, false),
+            ("Read", Box::new(ReadTool), ToolEffect::ReadOnly),
+            ("Write", Box::new(WriteTool), ToolEffect::LocalMutation),
+            ("Edit", Box::new(EditTool), ToolEffect::LocalMutation),
+            ("List", Box::new(ListTool), ToolEffect::ReadOnly),
         ]
     }
 
@@ -2028,7 +1999,7 @@ mod tests {
     fn name_matches_definition_for_every_file_op() {
         // Registry lookup is keyed by `name()` and the LLM sees
         // `definition().name`. Drift = silent dispatch failure.
-        for (expected, tool, _, _) in cohort() {
+        for (expected, tool, _) in cohort() {
             assert_eq!(tool.name(), expected);
             assert_eq!(tool.definition().name, expected);
         }
@@ -2039,54 +2010,11 @@ mod tests {
         // Locks the classification each tool was assigned by the
         // pre-#1265 `tools::classify_tool` arms. Any change here
         // is a behavior change — must be intentional.
-        for (name, tool, expected, _) in cohort() {
+        for (name, tool, expected) in cohort() {
             assert_eq!(
                 tool.classify(&serde_json::json!({})),
                 expected,
                 "{name} classified incorrectly",
-            );
-        }
-    }
-
-    #[test]
-    fn mutated_path_only_for_mutating_tools() {
-        // Mutating cohort returns Some(path); read-only cohort returns
-        // None even when `file_path` is present.
-        let args = serde_json::json!({"file_path": "src/main.rs"});
-        for (name, tool, _, expects_path) in cohort() {
-            let actual = tool.mutated_path(&args);
-            assert_eq!(actual.is_some(), expects_path, "{name} mutated path wrong",);
-            if expects_path {
-                assert_eq!(actual, Some(std::path::PathBuf::from("src/main.rs")));
-            }
-        }
-    }
-
-    #[test]
-    fn mutated_path_accepts_path_alias() {
-        // Some older test fixtures and a few prompt examples use `path`
-        // for `file_path`.
-        let args = serde_json::json!({"path": "lib.rs"});
-        assert_eq!(
-            WriteTool.mutated_path(&args),
-            Some(std::path::PathBuf::from("lib.rs")),
-        );
-        assert_eq!(
-            EditTool.mutated_path(&args),
-            Some(std::path::PathBuf::from("lib.rs")),
-        );
-    }
-
-    #[test]
-    fn mutated_path_handles_missing_args_gracefully() {
-        // No path at all — must return None, not panic. (A common
-        // failure mode of "unwrap because args _should_ have it".)
-        for tool in [Box::new(WriteTool) as Box<dyn Tool>, Box::new(EditTool)] {
-            assert!(tool.mutated_path(&serde_json::json!({})).is_none());
-            // Wrong-typed value — also graceful.
-            assert!(
-                tool.mutated_path(&serde_json::json!({"file_path": 42}))
-                    .is_none()
             );
         }
     }

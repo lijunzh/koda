@@ -244,49 +244,111 @@ async fn an_edit_nobody_is_asked_about_starts_with_its_changes() {
     }
 }
 
-/// Edits that run together in one batch still start with their changes,
-/// worked out before any of them ran: by the time a batch reports its calls
-/// the files no longer show what changed.
+/// An edit has its place to itself among a reply's calls: a command before it
+/// sees the files as they were, and a command or a read after it as they are
+/// now. That holds where read-only calls run while the reply still streams, too.
+/// The calls between two edits run together. Each edit starts with its changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn edits_run_together_start_with_their_changes() {
-    let call = |id: &str, path: &str| koda_core::providers::ToolCall {
+async fn an_edit_is_made_in_its_place_among_a_replys_calls() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let call = |id: &str, name: &str, args: serde_json::Value| koda_core::providers::ToolCall {
         id: id.into(),
-        function_name: "Write".into(),
-        arguments: json!({"file_path": path, "content": "x"}).to_string(),
+        function_name: name.into(),
+        arguments: args.to_string(),
         thought_signature: None,
     };
-    let events = run(
-        TrustMode::Auto,
-        vec![
-            MockResponse::ToolCalls(vec![call("w1", "a.txt"), call("w2", "b.txt")]),
+    let bash = |id: &str, command: &str| call(id, "Bash", json!({"command": command}));
+    let write =
+        |id: &str, path: &str| call(id, "Write", json!({"file_path": path, "content": "one\n"}));
+    let first = [
+        // Slow enough to see an edit made too early.
+        bash("before", "sleep 0.3; ls"),
+        write("write a", "a.txt"),
+        call("read", "Read", json!({"file_path": "a.txt"})),
+        bash("between", "cat a.txt"),
+        write("write b", "b.txt"),
+        bash("after", "cat b.txt"),
+    ];
+    let edit = |id: &str, old: &str, new: &str| {
+        let args = json!({"file_path": "a.txt", "old_str": old, "new_str": new});
+        call(id, "Edit", args)
+    };
+    let second = [
+        edit("edit", "one", "two"),
+        edit("edit again", "two", "three"),
+        bash("last", "cat a.txt"),
+    ];
+
+    for reply in [MockResponse::ToolCalls, MockResponse::ToolCallsEager] {
+        let responses = vec![
+            reply(first.to_vec()),
+            reply(second.to_vec()),
             MockResponse::Text("done".into()),
-        ],
-        vec![],
-    )
-    .await;
+        ];
+        let events = run(TrustMode::Auto, responses, vec![]).await;
 
-    // Both start before either ends, as Codex sends each call's begin as it
-    // starts: what they do meanwhile follows their own start.
-    let order: Vec<&str> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ToolCallStart { .. } => Some("start"),
-            EngineEvent::ToolCallResult { .. } => Some("end"),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(order, ["start", "start", "end", "end"]);
+        let order: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ToolCallStart { id, .. } => Some(format!("{id} starts")),
+                EngineEvent::ToolCallResult { id, .. } => Some(format!("{id} ends")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "before starts",
+                "before ends",
+                "write a starts",
+                "write a ends",
+                "read starts",
+                "between starts",
+                "read ends",
+                "between ends",
+                "write b starts",
+                "write b ends",
+                "after starts",
+                "after ends",
+                "edit starts",
+                "edit ends",
+                "edit again starts",
+                "edit again ends",
+                "last starts",
+                "last ends",
+            ]
+        );
+        let output = |of: &str| {
+            events.iter().find_map(|e| match e {
+                EngineEvent::ToolCallResult { id, output, .. } if id == of => Some(output.clone()),
+                _ => None,
+            })
+        };
+        assert!(!output("before").unwrap().contains("a.txt"));
+        for (id, content) in [
+            ("read", "one"),
+            ("between", "one"),
+            ("after", "one"),
+            ("last", "three"),
+        ] {
+            let output = output(id).unwrap();
+            assert!(output.contains(content), "{id}: {output}");
+        }
 
-    for path in ["a.txt", "b.txt"] {
-        let preview = events.iter().find_map(|e| match e {
-            EngineEvent::ToolCallStart {
-                preview: Some(koda_core::preview::DiffPreview::WriteNew(new)),
-                ..
-            } if new.path == path => Some(new.clone()),
-            _ => None,
-        });
-        let new = preview.unwrap_or_else(|| panic!("{path} started without its changes"));
-        assert_eq!(new.content, "x");
+        for path in ["a.txt", "b.txt"] {
+            let preview = events.iter().find_map(|e| match e {
+                EngineEvent::ToolCallStart {
+                    preview: Some(koda_core::preview::DiffPreview::WriteNew(new)),
+                    ..
+                } if new.path == path => Some(new.clone()),
+                _ => None,
+            });
+            let new = preview.unwrap_or_else(|| panic!("{path} started without its changes"));
+            assert_eq!(new.content, "one\n");
+        }
     }
 }
 

@@ -57,7 +57,7 @@ use crate::providers::{
 };
 use crate::tool_dispatch::{
     can_parallelize, execute_tools_parallel, execute_tools_sequential, execute_tools_split_batch,
-    has_file_conflict,
+    runs_alone,
 };
 use crate::tools::ToolRegistry;
 use crate::trust::TrustMode;
@@ -1156,19 +1156,19 @@ impl StreamCollector {
             crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
         );
 
-        // A call after a question waits for the answer, as it does in
-        // [`run_batch`]: a file the user is asked to change first would be
-        // read too soon. Names are made canonical only once the reply is
-        // whole.
-        let after_question = self
-            .tool_calls
-            .iter()
-            .any(|tc| crate::tool_normalize::normalize_tool_name(&tc.function_name) == "AskUser");
+        // A call after a question or an edit waits for it, as it does in
+        // [`run_batch`]: the file would be read too soon. Names are made
+        // canonical only once the reply is whole.
+        let waits = self.tool_calls.iter().any(|tc| {
+            runs_alone(&crate::tool_normalize::normalize_tool_name(
+                &tc.function_name,
+            ))
+        });
 
         // Tools the dispatcher handles itself (sub-agents, `SendMessage`,
         // `AskUser`) have only a stub in the registry, so they wait
         // for the normal dispatch.
-        if !after_question
+        if !waits
             && is_read_only
             && is_auto_approved
             && crate::tool_dispatch::is_offered(&tc.function_name, offered)
@@ -3164,10 +3164,8 @@ async fn record_eager_results(
     Ok(eager_ids)
 }
 
-/// Run `calls` in the turn's mode, in parallel or in order. A question for the
-/// user is a group of its own: the calls before it finish first, and those
-/// after it wait for the answer, as Codex's `request_user_input` takes the
-/// reply's tool lock exclusively. Only [`execute_tools_sequential`] can ask it.
+/// Run `calls` in the turn's mode, in parallel or in order. One that
+/// [`runs_alone`], a question for the user or an edit, is a group of its own.
 /// Each group runs in the mode it starts in: a background agent's session may
 /// have switched to a stricter one since the last
 /// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read it
@@ -3179,9 +3177,9 @@ async fn run_batch(
     tool_ctx: crate::turn_context::ToolExecutionContext<'_>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
-    let asks = |tc: &ToolCall| tc.function_name == "AskUser";
+    let alone = |tc: &ToolCall| runs_alone(&tc.function_name);
     let mut done = 0;
-    for group in calls.chunk_by(|a, b| !asks(a) && !asks(b)) {
+    for group in calls.chunk_by(|a, b| !alone(a) && !alone(b)) {
         if done > 0 && turn_ctx.cancel.is_cancelled() {
             return crate::tool_dispatch::record_stopped_calls(&calls[done..], turn_ctx).await;
         }
@@ -3192,19 +3190,13 @@ async fn run_batch(
             ..tool_ctx
         };
         // Execute the calls — parallelize when possible.
-        if group.len() > 1
-            && can_parallelize(
-                group,
-                turn.mode,
-                turn.project_root,
-                turn.tools.notes_vault().as_deref(),
-            )
-        {
-            execute_tools_parallel(group, tool_ctx).await?;
-        } else if group.len() > 1 && !has_file_conflict(group) {
-            execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;
-        } else {
+        let vault = turn.tools.notes_vault();
+        if group.len() == 1 {
             execute_tools_sequential(group, tool_ctx, cmd_rx).await?;
+        } else if can_parallelize(group, turn.mode, turn.project_root, vault.as_deref()) {
+            execute_tools_parallel(group, tool_ctx).await?;
+        } else {
+            execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;
         }
     }
     Ok(())

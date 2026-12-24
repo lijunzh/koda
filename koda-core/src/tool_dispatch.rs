@@ -144,22 +144,28 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
     )
 }
 
-/// Decide whether a batch of tool calls can run in parallel.
+/// Whether a call to `name` has its place among a reply's calls to itself: the
+/// calls before it finish first, and those after it wait for it. A question for
+/// the user has, and so has an edit: a `cargo test` after it has to see the file
+/// as edited, and a command before it the file as it was. As in Codex, whose
+/// `request_user_input` and `apply_patch` take the reply's tool lock exclusively,
+/// while commands and reads share it.
+pub(crate) fn runs_alone(name: &str) -> bool {
+    matches!(name, "AskUser" | "Write" | "Edit")
+}
+
+/// Whether a batch of tool calls can run in parallel: every call in it
+/// auto-approves under the current trust mode.
 ///
-/// A batch is parallel-eligible iff every call in it (a) auto-approves
-/// under the current trust mode and (b) doesn't conflict with another
-/// call in the batch on the same target file.
-///
-/// The batch must hold no `AskUser` beside other calls: it needs no approval,
-/// so it would count as eligible, and only [`execute_tools_sequential`] can
-/// ask it. The inference loop's `run_batch` gives it a group of its own.
+/// The batch holds no call that [`runs_alone`]. An `AskUser` would count here,
+/// since it needs no approval, and only [`execute_tools_sequential`] can ask it.
 pub(crate) fn can_parallelize(
     tool_calls: &[ToolCall],
     mode: TrustMode,
     project_root: &Path,
     notes_vault: Option<&Path>,
 ) -> bool {
-    let all_approved = !tool_calls.iter().any(|tc| {
+    !tool_calls.iter().any(|tc| {
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
         matches!(
             trust::check_tool_with_vault(
@@ -171,37 +177,6 @@ pub(crate) fn can_parallelize(
             ),
             ToolApproval::NeedsConfirmation | ToolApproval::Blocked
         )
-    });
-
-    if !all_approved {
-        return false;
-    }
-
-    !has_file_conflict(tool_calls)
-}
-
-/// Whether two mutating calls in the batch target the same file. Such a batch
-/// has to run in the order the model gave it, so neither
-/// [`execute_tools_parallel`] nor [`execute_tools_split_batch`] can take it:
-/// concurrent Edits can each read the original file and lose the other's
-/// change, and a split can put a later call first.
-pub(crate) fn has_file_conflict(tool_calls: &[ToolCall]) -> bool {
-    let mut seen = std::collections::HashSet::new();
-    let catalog = crate::tools::ToolCatalog::default_static();
-    tool_calls.iter().any(|tc| {
-        let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        if !catalog.is_mutating_call(&tc.function_name, &args) {
-            return false;
-        }
-        if let Some(path) = catalog
-            .get_tool(&tc.function_name)
-            .and_then(|tool| tool.mutated_path(&args))
-        {
-            // If the path is already in the set, we have a conflict
-            !seen.insert(path.to_string_lossy().into_owned())
-        } else {
-            false
-        }
     })
 }
 
@@ -702,8 +677,8 @@ pub(crate) async fn execute_tools_parallel(
 /// execute remaining tools sequentially.
 ///
 /// This is the key optimization for mixed batches like
-/// `[InvokeAgent, InvokeAgent, Write]` — the two sub-agents run in
-/// parallel while the Write waits for confirmation.
+/// `[InvokeAgent, InvokeAgent, Bash]` with a command that asks to leave the
+/// sandbox: the two sub-agents run in parallel while it waits for a yes.
 pub(crate) async fn execute_tools_split_batch(
     tool_calls: &[ToolCall],
     tx: ToolExecutionContext<'_>,
@@ -1463,16 +1438,6 @@ mod tests {
         ));
     }
 
-    /// A write runs in the sandbox without asking in Auto, so it joins a
-    /// parallel batch; in Plan it's refused, and the batch runs in order.
-    #[test]
-    fn a_write_parallelizes_in_auto_but_not_in_plan() {
-        let calls = vec![make_tool_call("Read"), make_tool_call("Write")];
-        let root = Path::new("/test/project");
-        assert!(can_parallelize(&calls, TrustMode::Auto, root, None));
-        assert!(!can_parallelize(&calls, TrustMode::Plan, root, None));
-    }
-
     #[test]
     fn test_cannot_parallelize_bash() {
         // Dangerous bash command should prevent parallelization
@@ -1554,54 +1519,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cannot_parallelize_same_file_edits() {
-        let calls = vec![
-            ToolCall {
-                id: "t1".to_string(),
-                function_name: "Edit".to_string(),
-                arguments: r#"{"file_path": "src/main.rs"}"#.to_string(),
-                thought_signature: None,
-            },
-            ToolCall {
-                id: "t2".to_string(),
-                function_name: "Edit".to_string(),
-                arguments: r#"{"file_path": "src/main.rs"}"#.to_string(),
-                thought_signature: None,
-            },
-        ];
-        assert!(!can_parallelize(
-            &calls,
-            TrustMode::Auto, // Auto mode would normally allow parallelization
-            Path::new("/test/project"),
-            None,
-        ));
-    }
-
-    #[test]
-    fn test_can_parallelize_different_file_edits() {
-        let calls = vec![
-            ToolCall {
-                id: "t1".to_string(),
-                function_name: "Edit".to_string(),
-                arguments: r#"{"file_path": "src/main.rs"}"#.to_string(),
-                thought_signature: None,
-            },
-            ToolCall {
-                id: "t2".to_string(),
-                function_name: "Edit".to_string(),
-                arguments: r#"{"file_path": "src/lib.rs"}"#.to_string(),
-                thought_signature: None,
-            },
-        ];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project"),
-            None,
-        ));
-    }
-
-    #[test]
     fn test_is_mutating_tool() {
         // Post-#1265 PR-9: classification flows through the catalog
         // (per-call, args-aware). For args-insensitive tools the
@@ -1624,28 +1541,6 @@ mod tests {
         // list since 0.8.0, as Codex has none).
         let echo = serde_json::json!({"command": "echo hello"});
         assert!(cat.is_mutating_call("Bash", &echo));
-    }
-
-    #[test]
-    fn test_mixed_batch_not_fully_parallelizable_in_plan() {
-        let calls = vec![make_tool_call("InvokeAgent"), make_tool_call("Write")];
-        assert!(!can_parallelize(
-            &calls,
-            TrustMode::Plan,
-            Path::new("/test/project"),
-            None,
-        ));
-    }
-
-    #[test]
-    fn test_mixed_batch_fully_parallelizable_in_auto() {
-        let calls = vec![make_tool_call("InvokeAgent"), make_tool_call("Write")];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project"),
-            None,
-        ));
     }
 
     #[test]
