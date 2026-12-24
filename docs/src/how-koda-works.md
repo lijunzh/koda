@@ -13,8 +13,8 @@ When you send a message, Koda:
 2. **Shows the model's reply** as it arrives.
 3. **Runs the tools the model asks for.** Your [mode](./approval.md) decides whether a call
    runs, asks you or is refused. Commands and reads that don't ask run at the same time. An
-   edit waits for the calls before it, and those after it wait for the edit. So does a call
-   to an [MCP tool](./mcp.md) that isn't marked read-only.
+   edit waits for the calls before it, and those after it wait for the edit. The same goes
+   for a call to an [MCP tool](./mcp.md) that isn't marked read-only.
 4. **Sends the results back** and asks the model again.
 
 This repeats until the model replies without calling a tool, which ends the turn. `Esc` stops

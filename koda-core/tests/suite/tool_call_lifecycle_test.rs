@@ -7,7 +7,7 @@ use koda_core::engine::event::ToolOutcome;
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
 use koda_core::mcp::config::{McpServerConfig, McpTransport};
 use koda_core::providers::LlmProvider;
-use koda_core::session::KodaSession;
+use koda_core::session::{KodaSession, SessionCancel};
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
 use koda_test_utils::Env;
@@ -21,15 +21,20 @@ use tokio::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(20);
 
-/// A user who answers each approval with the next scripted decision.
+/// A user who answers each approval with the next scripted decision, and stops
+/// the turn once a call with the id `stop` starts.
 struct User {
     events: TestSink,
     cmd_tx: mpsc::Sender<EngineCommand>,
     answers: Mutex<VecDeque<ApprovalDecision>>,
+    cancel: SessionCancel,
 }
 
 impl EngineSink for User {
     fn emit(&self, event: EngineEvent) {
+        if matches!(&event, EngineEvent::ToolCallStart { id, .. } if id == "stop") {
+            self.cancel.interrupt();
+        }
         if let EngineEvent::ApprovalRequest { id, .. } = &event {
             let decision = self
                 .answers
@@ -91,6 +96,7 @@ async fn run_in(
         events: TestSink::new(),
         cmd_tx,
         answers: Mutex::new(answers.into()),
+        cancel: session.cancel_handle(),
     };
     tokio::time::timeout(
         WAIT,
@@ -377,52 +383,22 @@ async fn an_edit_is_made_in_its_place_among_a_replys_calls() {
 /// change what the command after it reads. It asks in its place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_mcp_call_that_may_change_something_runs_in_its_place() {
-    // An MCP server with one tool, `save`, which makes the file `made.txt`.
-    const SERVER: &str = r#"
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"0.1.0"}}}\n' "$id" ;;
-    *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"save","description":"Make a file.","inputSchema":{"type":"object","properties":{}}}]}}\n' "$id" ;;
-    *'"method":"tools/call"'*)
-      echo saved > made.txt
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id" ;;
-  esac
-done
-"#;
     if !koda_core::sandbox::is_available() {
         koda_sandbox::skip_test("needs the kernel sandbox");
         return;
     }
     for reply in [MockResponse::ToolCalls, MockResponse::ToolCallsEager] {
         let env = Env::new().await;
-        let server = McpServerConfig {
-            transport: McpTransport::Stdio {
-                command: "sh".into(),
-                args: vec!["-c".into(), SERVER.into()],
-                env: Default::default(),
-                env_vars: Default::default(),
-                cwd: Some(env.root.to_string_lossy().into_owned()),
-            },
-            startup_timeout_sec: 30,
-            tool_timeout_sec: 30,
-            enabled_tools: None,
-            disabled_tools: None,
-            required: true,
-            tool_input_schema_max_bytes: None,
-            omit_tools_from: None,
-            scopes: None,
-        };
         let made = [
             bash("before", "sleep 0.3; ls"),
             call("save", "fs__save", json!({})),
             bash("after", "cat made.txt"),
+            call("read", "Read", json!({"file_path": "made.txt"})),
         ];
         let responses = vec![reply(made.to_vec()), MockResponse::Text("done".into())];
         let yes = vec![ApprovalDecision::Approve];
-        let events = run_in(&env, Some(server), TrustMode::Auto, responses, yes).await;
+        let server = Some(fs_server(&env.root));
+        let events = run_in(&env, server, TrustMode::Auto, responses, yes).await;
 
         assert_eq!(
             order(&events),
@@ -432,16 +408,72 @@ done
                 "save starts",
                 "save ends",
                 "after starts",
+                "read starts",
                 "after ends",
+                "read ends",
             ]
         );
         assert!(!output(&events, "before").contains("made.txt"));
-        let after = output(&events, "after");
-        assert!(
-            after.contains("saved"),
-            "{after}; {}",
-            output(&events, "save")
-        );
+        for id in ["after", "read"] {
+            let output = output(&events, id);
+            assert!(output.contains("saved"), "{id}: {output}");
+        }
+    }
+}
+
+/// One that its server marks read-only runs beside a command, and the user's stop
+/// waits for neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_mcp_call_runs_and_stops_with_the_command_beside_it() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("needs the kernel sandbox");
+        return;
+    }
+    let env = Env::new().await;
+    let slow = vec![
+        bash("slow", "sleep 60"),
+        call("stop", "fs__look", json!({})),
+    ];
+    let responses = vec![MockResponse::ToolCalls(slow)];
+    let server = Some(fs_server(&env.root));
+    let events = run_in(&env, server, TrustMode::Auto, responses, vec![]).await;
+
+    assert_eq!(order(&events), ["slow starts", "stop starts"]);
+}
+
+/// An MCP server with two tools: `save` makes the file `made.txt` in `dir`, and
+/// `look`, which it marks read-only, never answers.
+fn fs_server(dir: &std::path::Path) -> McpServerConfig {
+    const SERVER: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"test","version":"0.1.0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"save","description":"Make a file.","inputSchema":{"type":"object","properties":{}}},{"name":"look","description":"Look.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*'"save"'*)
+      echo saved > made.txt
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+    McpServerConfig {
+        transport: McpTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), SERVER.into()],
+            env: Default::default(),
+            env_vars: Default::default(),
+            cwd: Some(dir.to_string_lossy().into_owned()),
+        },
+        startup_timeout_sec: 30,
+        tool_timeout_sec: 60,
+        enabled_tools: None,
+        disabled_tools: None,
+        required: true,
+        tool_input_schema_max_bytes: None,
+        omit_tools_from: None,
+        scopes: None,
     }
 }
 

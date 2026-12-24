@@ -3191,7 +3191,7 @@ async fn run_batch(
         // Execute the calls — parallelize when possible.
         if group.len() == 1 {
             execute_tools_sequential(group, tool_ctx, cmd_rx).await?;
-        } else if can_parallelize(group, turn.mode, turn.project_root) {
+        } else if can_parallelize(group, turn.mode, turn.project_root, turn.tools) {
             execute_tools_parallel(group, tool_ctx).await?;
         } else {
             execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;

@@ -166,17 +166,22 @@ pub(crate) fn can_parallelize(
     tool_calls: &[ToolCall],
     mode: TrustMode,
     project_root: &Path,
+    tools: &tools::ToolRegistry,
 ) -> bool {
     tool_calls
         .iter()
-        .all(|tc| runs_unasked(tc, mode, project_root))
+        .all(|tc| runs_unasked(tc, mode, project_root, tools))
 }
 
-/// Whether `tc` runs without asking. An MCP call counts as one that asks:
-/// whether its server marks it read-only is looked up when it runs.
-fn runs_unasked(tc: &ToolCall, mode: TrustMode, project_root: &Path) -> bool {
+/// Whether `tc` runs without asking in `mode`.
+fn runs_unasked(
+    tc: &ToolCall,
+    mode: TrustMode,
+    project_root: &Path,
+    tools: &tools::ToolRegistry,
+) -> bool {
     let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-    trust::check_tool(&tc.function_name, &args, mode, Some(project_root))
+    trust::check_tool_with_registry(&tc.function_name, &args, mode, Some(project_root), tools)
         == ToolApproval::AutoApprove
 }
 
@@ -626,8 +631,7 @@ pub(crate) async fn execute_tools_parallel(
             validate_then_execute_one_tool(tc, tx)
         })
         .collect();
-    let names = tool_calls.iter().map(|tc| tc.function_name.as_str());
-    let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
+    let Some(results) = join_unless_cancelled(tool_calls.iter(), futures, ctx).await else {
         return record_stopped_calls(tool_calls, ctx).await;
     };
 
@@ -662,7 +666,7 @@ pub(crate) async fn execute_tools_split_batch(
     // Partition into parallelizable vs sequential
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
         .iter()
-        .partition(|tc| runs_unasked(tc, ctx.mode, ctx.project_root));
+        .partition(|tc| runs_unasked(tc, ctx.mode, ctx.project_root, ctx.tools));
 
     // Run parallelizable tools concurrently (if more than one)
     if parallel.len() > 1 {
@@ -680,8 +684,8 @@ pub(crate) async fn execute_tools_split_batch(
                 validate_then_execute_one_tool(tc, tx)
             })
             .collect();
-        let names = parallel.iter().map(|tc| tc.function_name.as_str());
-        let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
+        let calls = parallel.iter().copied();
+        let Some(results) = join_unless_cancelled(calls, futures, ctx).await else {
             return record_stopped_calls(tool_calls, ctx).await;
         };
 
@@ -1264,7 +1268,7 @@ async fn execute_and_record(
     tx: ToolExecutionContext<'_>,
     ctx: &TurnContext<'_>,
 ) -> Result<bool> {
-    let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
+    let (_, result, success, full_output, images, ran) = if stops_on_cancel(tc, ctx) {
         match crate::inference_helpers::finish_unless_cancelled(
             execute_one_tool(tc, tx),
             &ctx.cancel,
@@ -1294,25 +1298,27 @@ async fn execute_and_record(
 /// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`,
 /// unless the batch has finished; a batch with a sub-agent in it, say, runs to
 /// the end.
-async fn join_unless_cancelled<'n, F: std::future::Future>(
-    mut names: impl Iterator<Item = &'n str>,
+async fn join_unless_cancelled<'a, F: std::future::Future>(
+    mut calls: impl Iterator<Item = &'a ToolCall>,
     futures: Vec<F>,
-    cancel: &tokio_util::sync::CancellationToken,
+    ctx: &TurnContext<'_>,
 ) -> Option<Vec<F::Output>> {
     let all = futures_util::future::join_all(futures);
-    if !names.all(stops_on_cancel) {
+    if !calls.all(|tc| stops_on_cancel(tc, ctx)) {
         return Some(all.await);
     }
-    crate::inference_helpers::finish_unless_cancelled(all, cancel).await
+    crate::inference_helpers::finish_unless_cancelled(all, &ctx.cancel).await
 }
 
-/// Tools a cancel may drop mid-call: they only read, or run a command whose
-/// whole process group dies with the call (Bash holds a `ProcessGroup`).
+/// Whether a cancel may drop `tc` mid-call: it only reads, as an MCP tool that
+/// its server marks read-only does, or runs a command whose whole process group
+/// dies with the call (Bash holds a `ProcessGroup`).
 /// Without this a running command held the turn until the engine gave up on
 /// it after `CANCEL_GRACE` and reported the turn as failed. File edits and
 /// sub-agents are left to finish: an edit is quick, and dropping one halfway
 /// could leave a file half written.
-fn stops_on_cancel(tool: &str) -> bool {
+fn stops_on_cancel(tc: &ToolCall, ctx: &TurnContext<'_>) -> bool {
+    let tool = tc.function_name.as_str();
     matches!(
         tool,
         "Bash"
@@ -1324,7 +1330,7 @@ fn stops_on_cancel(tool: &str) -> bool {
             | "Read"
             | "SearchSessions"
             | "ReadSession"
-    )
+    ) || (crate::mcp::is_mcp_tool_name(tool) && !runs_alone(tool, ctx.tools.catalog()))
 }
 
 #[cfg(test)]
@@ -1388,14 +1394,17 @@ mod tests {
         assert!(refused("Write").is_some_and(|told| told.contains(none_here)));
     }
 
+    /// Whether `calls` run in parallel in Auto.
+    fn run_together(calls: &[ToolCall]) -> bool {
+        let root = Path::new("/test/project");
+        let tools = tools::ToolRegistry::new(root.into(), 100_000);
+        can_parallelize(calls, TrustMode::Auto, root, &tools)
+    }
+
     #[test]
     fn test_can_parallelize_read_only() {
         let calls = vec![make_tool_call("Read"), make_tool_call("Grep")];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(run_together(&calls));
     }
 
     #[test]
@@ -1410,11 +1419,7 @@ mod tests {
                 thought_signature: None,
             },
         ];
-        assert!(!can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(!run_together(&calls));
     }
 
     fn bash(command: &str) -> ToolCall {
@@ -1435,11 +1440,7 @@ mod tests {
             bash("ls -la src"),
             make_tool_call("Read"),
         ];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(run_together(&calls));
     }
 
     /// In Auto a command that changes files runs in the sandbox without a
@@ -1448,11 +1449,7 @@ mod tests {
     #[test]
     fn a_command_leaving_the_sandbox_keeps_the_batch_in_order() {
         let calls = vec![bash("git status"), bash("touch new.txt")];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(run_together(&calls));
         let leaving = ToolCall {
             id: "t3".to_string(),
             function_name: "Bash".to_string(),
@@ -1465,21 +1462,13 @@ mod tests {
             thought_signature: None,
         };
         let calls = vec![bash("git status"), leaving];
-        assert!(!can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(!run_together(&calls));
     }
 
     #[test]
     fn test_can_parallelize_agents() {
         let calls = vec![make_tool_call("InvokeAgent"), make_tool_call("InvokeAgent")];
-        assert!(can_parallelize(
-            &calls,
-            TrustMode::Auto,
-            Path::new("/test/project")
-        ));
+        assert!(run_together(&calls));
     }
 
     #[test]
