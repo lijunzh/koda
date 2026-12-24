@@ -97,8 +97,7 @@ pub struct ToolCatalog {
 
     /// Migrated built-in tools (#1265 item 5, PR-4..PR-N), keyed by
     /// name. Each entry implements [`Tool`] and is the authoritative
-    /// source for that tool's classification, mutated path, and
-    /// execution.
+    /// source for that tool's classification and execution.
     ///
     /// Coexists with [`Self::definitions`] during the migration
     /// window: callers that need a definition look it up there

@@ -10,7 +10,8 @@
 //!   → Some run alone, in their place: a question for the user, an edit, an
 //!     MCP call that may change something (`runs_alone`)
 //!   → Of the calls between two of those, the ones that need no approval run in
-//!     parallel, commands included; then the others, one at a time
+//!     parallel, commands included; then the others, one at a time, and with them
+//!     any MCP call
 //!   → Record results in DB + inject into conversation
 //! ```
 //!
@@ -157,8 +158,8 @@ pub(crate) fn runs_alone(name: &str, catalog: &tools::ToolCatalog) -> bool {
             && catalog.is_mutating_call(name, &serde_json::Value::Null))
 }
 
-/// Whether a batch of tool calls can run in parallel: none of them asks or is
-/// refused in `mode`.
+/// Whether a batch of tool calls can run in parallel: each of them
+/// [`runs_beside_others`].
 ///
 /// The batch holds no call that [`runs_alone`]. An `AskUser` would count here,
 /// since it needs no approval, and only [`execute_tools_sequential`] can ask it.
@@ -170,19 +171,27 @@ pub(crate) fn can_parallelize(
 ) -> bool {
     tool_calls
         .iter()
-        .all(|tc| runs_unasked(tc, mode, project_root, tools))
+        .all(|tc| runs_beside_others(tc, mode, project_root, tools))
 }
 
-/// Whether `tc` runs without asking in `mode`.
-fn runs_unasked(
+/// Whether `tc` runs without asking in `mode` and isn't an MCP call. Even one
+/// that its server marks read-only runs after the others: a stop doesn't drop it
+/// ([`stops_on_cancel`]), so it would hold what runs beside it too.
+fn runs_beside_others(
     tc: &ToolCall,
     mode: TrustMode,
     project_root: &Path,
     tools: &tools::ToolRegistry,
 ) -> bool {
     let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-    trust::check_tool_with_registry(&tc.function_name, &args, mode, Some(project_root), tools)
-        == ToolApproval::AutoApprove
+    !crate::mcp::is_mcp_tool_name(&tc.function_name)
+        && trust::check_tool_with_registry(
+            &tc.function_name,
+            &args,
+            mode,
+            Some(project_root),
+            tools,
+        ) == ToolApproval::AutoApprove
 }
 
 /// What a sub-agent is told when it calls `InvokeAgent`, `SpawnAgent` or
@@ -631,7 +640,8 @@ pub(crate) async fn execute_tools_parallel(
             validate_then_execute_one_tool(tc, tx)
         })
         .collect();
-    let Some(results) = join_unless_cancelled(tool_calls.iter(), futures, ctx).await else {
+    let names = tool_calls.iter().map(|tc| tc.function_name.as_str());
+    let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
         return record_stopped_calls(tool_calls, ctx).await;
     };
 
@@ -666,7 +676,7 @@ pub(crate) async fn execute_tools_split_batch(
     // Partition into parallelizable vs sequential
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
         .iter()
-        .partition(|tc| runs_unasked(tc, ctx.mode, ctx.project_root, ctx.tools));
+        .partition(|tc| runs_beside_others(tc, ctx.mode, ctx.project_root, ctx.tools));
 
     // Run parallelizable tools concurrently (if more than one)
     if parallel.len() > 1 {
@@ -684,8 +694,8 @@ pub(crate) async fn execute_tools_split_batch(
                 validate_then_execute_one_tool(tc, tx)
             })
             .collect();
-        let calls = parallel.iter().copied();
-        let Some(results) = join_unless_cancelled(calls, futures, ctx).await else {
+        let names = parallel.iter().map(|tc| tc.function_name.as_str());
+        let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
             return record_stopped_calls(tool_calls, ctx).await;
         };
 
@@ -1268,7 +1278,7 @@ async fn execute_and_record(
     tx: ToolExecutionContext<'_>,
     ctx: &TurnContext<'_>,
 ) -> Result<bool> {
-    let (_, result, success, full_output, images, ran) = if stops_on_cancel(tc, ctx) {
+    let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
         match crate::inference_helpers::finish_unless_cancelled(
             execute_one_tool(tc, tx),
             &ctx.cancel,
@@ -1298,27 +1308,25 @@ async fn execute_and_record(
 /// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`,
 /// unless the batch has finished; a batch with a sub-agent in it, say, runs to
 /// the end.
-async fn join_unless_cancelled<'a, F: std::future::Future>(
-    mut calls: impl Iterator<Item = &'a ToolCall>,
+async fn join_unless_cancelled<'n, F: std::future::Future>(
+    mut names: impl Iterator<Item = &'n str>,
     futures: Vec<F>,
-    ctx: &TurnContext<'_>,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Option<Vec<F::Output>> {
     let all = futures_util::future::join_all(futures);
-    if !calls.all(|tc| stops_on_cancel(tc, ctx)) {
+    if !names.all(stops_on_cancel) {
         return Some(all.await);
     }
-    crate::inference_helpers::finish_unless_cancelled(all, &ctx.cancel).await
+    crate::inference_helpers::finish_unless_cancelled(all, cancel).await
 }
 
-/// Whether a cancel may drop `tc` mid-call: it only reads, as an MCP tool that
-/// its server marks read-only does, or runs a command whose whole process group
-/// dies with the call (Bash holds a `ProcessGroup`).
+/// Tools a cancel may drop mid-call: they only read, or run a command whose
+/// whole process group dies with the call (Bash holds a `ProcessGroup`).
 /// Without this a running command held the turn until the engine gave up on
 /// it after `CANCEL_GRACE` and reported the turn as failed. File edits and
 /// sub-agents are left to finish: an edit is quick, and dropping one halfway
 /// could leave a file half written.
-fn stops_on_cancel(tc: &ToolCall, ctx: &TurnContext<'_>) -> bool {
-    let tool = tc.function_name.as_str();
+fn stops_on_cancel(tool: &str) -> bool {
     matches!(
         tool,
         "Bash"
@@ -1330,7 +1338,7 @@ fn stops_on_cancel(tc: &ToolCall, ctx: &TurnContext<'_>) -> bool {
             | "Read"
             | "SearchSessions"
             | "ReadSession"
-    ) || (crate::mcp::is_mcp_tool_name(tool) && !runs_alone(tool, ctx.tools.catalog()))
+    )
 }
 
 #[cfg(test)]

@@ -33,13 +33,11 @@
 //! legacy free functions called out above (`tools::classify_tool`,
 //! `tools::is_mutating_tool`, `undo::is_mutating_tool`,
 //! `undo::extract_file_path`) are deleted. Per-call classification
-//! and mutated-path resolution flow through this trait via
-//! [`ToolCatalog::classify_call`] /
-//! [`ToolCatalog::get_tool`]\.
+//! flows through this trait via [`ToolCatalog::classify_call`].
 //!
 //! - [`Tool`] — the trait every built-in tool implements. Owns the
-//!   tool's name, schema, classification, mutated path, and
-//!   execution. MCP tools intentionally don't implement this — they
+//!   tool's name, schema, classification and execution.
+//!   MCP tools intentionally don't implement this — they
 //!   route through [`crate::mcp::McpManager`] via a separate dispatch
 //!   path because their schema/behavior is server-defined at runtime.
 //!
@@ -273,7 +271,7 @@ pub struct ToolExecCtx<'a> {
 ///
 /// Each implementor is a unit struct (or near-unit; some tools like
 /// `BashTool` may carry small pre-computed config) that owns its name,
-/// JSON schema, effect classification, mutated path, and execution.
+/// JSON schema, effect classification and execution.
 ///
 /// # Implementing
 ///

@@ -3302,8 +3302,8 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
 
 /// An MCP server with one tool, `wait`, whose calls it never answers,
 /// written to `dir`: its script's path. A turn that calls it doesn't stop
-/// when told to: the engine lets a call that may change something finish.
-/// Auto runs it without asking, as its server says the change stays inside.
+/// when told to, as the engine lets a call that isn't a command or a read
+/// finish.
 fn stuck_tool_server(dir: &std::path::Path) -> String {
     let script = r#"while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -3311,7 +3311,7 @@ fn stuck_tool_server(dir: &std::path::Path) -> String {
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stuck","version":"0.1.0"}}}\n' "$id" ;;
     *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"destructiveHint":false,"openWorldHint":false}}]}}\n' "$id" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
   esac
 done
 "#;
