@@ -517,6 +517,7 @@ async fn a_run_under_nohup_ignores_the_hangup() {
         .arg("--project-root")
         .arg(tmp.path())
         .env("XDG_CONFIG_HOME", tmp.path())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
