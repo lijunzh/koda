@@ -27,6 +27,7 @@
 //!   site is a remote action, which asks in Auto and in Plan.
 
 use crate::providers::ToolDefinition;
+use crate::providers::error::{ProviderError, ProviderErrorKind};
 use anyhow::Result;
 use koda_sandbox::url_guard::{is_safe_ip, is_safe_url};
 use serde_json::{Value, json};
@@ -775,7 +776,7 @@ impl ModelPageReader {
 /// Studio's `allowed_options` off, llama-server's "none disables
 /// reasoning", Ollama's "`none` requests `false`", vLLM's `enable_thinking`
 /// off for the model's template). vLLM refuses it for gpt-oss, which can't
-/// stop thinking; see [`refuses_effort`].
+/// stop thinking; [`ModelPageReader`] then asks without it.
 fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
     use koda_providers::ProviderType;
     matches!(
@@ -784,20 +785,20 @@ fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
     )
 }
 
-/// Whether a server refused a request over its `reasoning_effort`, as vLLM
-/// does with "reasoning_effort='none' is not supported by Harmony".
-fn refuses_effort(error: &anyhow::Error) -> bool {
-    format!("{error:#}").contains("reasoning_effort")
-}
-
 #[async_trait::async_trait]
 impl PageReader for ModelPageReader {
     async fn read(&self, prompt: String) -> Result<(String, crate::engine::UsageTotals)> {
         let provider = crate::providers::create_provider(&self.settings);
         let messages = [crate::providers::ChatMessage::text("user", &prompt)];
         let response = match provider.chat(&messages, &[], &self.model).await {
-            // A model that can't stop thinking still reads the page.
-            Err(e) if self.model.reasoning_effort.is_some() && refuses_effort(&e) => {
+            // A model that can't stop thinking still reads the page. The
+            // refusal may not name the setting: vLLM passes on what the
+            // model's own template says.
+            Err(e)
+                if self.model.reasoning_effort.is_some()
+                    && ProviderError::of(&e)
+                        .is_some_and(|e| e.kind == ProviderErrorKind::Other) =>
+            {
                 let mut model = self.model.clone();
                 model.reasoning_effort = None;
                 provider.chat(&messages, &[], &model).await?
@@ -1199,18 +1200,28 @@ mod tests {
         }
     }
 
-    /// vLLM with gpt-oss refuses `none`: the page is read without it. Any
-    /// other refusal isn't tried again. The error is vLLM 0.35's.
+    /// vLLM refuses `none` for gpt-oss, or with the words of a model's own
+    /// template: the page is read without it. A page that is too long isn't
+    /// sent again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_model_that_cannot_stop_thinking_still_reads() {
         use koda_test_utils::network::ResponseTemplate;
         for (refusal, answer, efforts) in [
             (
-                "reasoning_effort='none' is not supported by Harmony. Supported values are: high, medium, low.",
+                "Harmony does not support reasoning_effort='none'",
                 Some("v1.2"),
                 vec![Some("none"), None],
             ),
-            ("The model `m` does not exist.", None, vec![Some("none")]),
+            (
+                "Unsupported effort: none.",
+                Some("v1.2"),
+                vec![Some("none"), None],
+            ),
+            (
+                "This model's maximum context length is 8192 tokens.",
+                None,
+                vec![Some("none")],
+            ),
         ] {
             let server = koda_test_utils::network::FakeLlmServer::spawn().await;
             server
