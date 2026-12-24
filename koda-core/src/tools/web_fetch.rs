@@ -27,6 +27,7 @@
 //!   site is a remote action, which asks in Auto and in Plan.
 
 use crate::providers::ToolDefinition;
+use crate::providers::error::{ProviderError, ProviderErrorKind};
 use anyhow::Result;
 use koda_sandbox::url_guard::{is_safe_ip, is_safe_url};
 use serde_json::{Value, json};
@@ -756,9 +757,9 @@ impl ModelPageReader {
         // Thinking off, as Claude Code reads a page with Haiku and no
         // thinking. A local server leaves a thinking model thinking unless
         // told otherwise, and Qwen spent the whole 4,096 tokens on it (2-3
-        // minutes, then an empty answer). LM Studio, llama.cpp and Ollama
-        // turn it off for `none`, Codex's lowest effort; elsewhere nothing
-        // is sent, since a server may reject the field.
+        // minutes, then an empty answer). The local servers turn it off for
+        // `none`, Codex's lowest effort, if the model can do without;
+        // elsewhere nothing is sent, since a server may reject the field.
         model.reasoning_effort = reader_thinks_off(config.provider_type).then(|| "none".into());
         model.task_budget = None;
         model.deferred_tools = Vec::new();
@@ -773,14 +774,27 @@ impl ModelPageReader {
 /// Whether the page reader on `provider` asks for thinking off with
 /// `reasoning_effort: "none"`: the local servers known to take it (LM
 /// Studio's `allowed_options` off, llama-server's "none disables
-/// reasoning", Ollama's "`none` requests `false`"). vLLM isn't among them:
-/// it takes `chat_template_kwargs` instead, per model.
+/// reasoning", Ollama's "`none` requests `false`", vLLM's `enable_thinking`
+/// off for the model's template). vLLM refuses it for gpt-oss, which can't
+/// stop thinking; [`ModelPageReader`] then asks without it.
 fn reader_thinks_off(provider: koda_providers::ProviderType) -> bool {
     use koda_providers::ProviderType;
     matches!(
         provider,
-        ProviderType::LMStudio | ProviderType::LlamaCpp | ProviderType::Ollama
+        ProviderType::LMStudio | ProviderType::LlamaCpp | ProviderType::Ollama | ProviderType::Vllm
     )
+}
+
+/// The answer in the reply of a model that vLLM was asked to keep from
+/// thinking. One that always thinks, such as Qwen3's Thinking models, does so
+/// all the same, and vLLM then leaves the thinking in the text. It ends with
+/// `</think>` on a line of its own; the opening tag was in the prompt. Any
+/// other reply stays whole: too much thinking beats half an answer.
+fn after_thinking(reply: &str) -> &str {
+    match reply.split_once("\n</think>\n") {
+        Some((thinking, answer)) if !thinking.contains("<think>") => answer.trim_start(),
+        _ => reply,
+    }
 }
 
 #[async_trait::async_trait]
@@ -788,7 +802,27 @@ impl PageReader for ModelPageReader {
     async fn read(&self, prompt: String) -> Result<(String, crate::engine::UsageTotals)> {
         let provider = crate::providers::create_provider(&self.settings);
         let messages = [crate::providers::ChatMessage::text("user", &prompt)];
-        let response = provider.chat(&messages, &[], &self.model).await?;
+        let asked_not_to = self.model.reasoning_effort.is_some();
+        let vllm = self.settings.provider_type == koda_providers::ProviderType::Vllm;
+        let response = match provider.chat(&messages, &[], &self.model).await {
+            Ok(mut response) if asked_not_to && vllm => {
+                response.content = response.content.map(|text| after_thinking(&text).into());
+                response
+            }
+            // A model that can't stop thinking still reads the page. The
+            // refusal may not name the setting: vLLM passes on what the
+            // model's own template says.
+            Err(e)
+                if asked_not_to
+                    && ProviderError::of(&e)
+                        .is_some_and(|e| e.kind == ProviderErrorKind::Other) =>
+            {
+                let mut model = self.model.clone();
+                model.reasoning_effort = None;
+                provider.chat(&messages, &[], &model).await?
+            }
+            answer => answer?,
+        };
         if response.usage.refusal.is_some() {
             anyhow::bail!(
                 "{}'s safety checks declined to read this page",
@@ -1174,16 +1208,101 @@ mod tests {
             ProviderType::LMStudio,
             ProviderType::LlamaCpp,
             ProviderType::Ollama,
+            ProviderType::Vllm,
         ] {
             assert_eq!(effort(local).as_deref(), Some("none"), "{local}");
         }
         // Elsewhere the session's effort isn't passed on, and nothing replaces it.
-        for other in [
-            ProviderType::Anthropic,
-            ProviderType::OpenAI,
-            ProviderType::Vllm,
-        ] {
+        for other in [ProviderType::Anthropic, ProviderType::OpenAI] {
             assert_eq!(effort(other), None, "{other}");
+        }
+    }
+
+    /// A model on vLLM that thinks although it was asked not to: its thinking
+    /// isn't part of the answer. An answer about the tags stays whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_reader_leaves_out_thinking_in_the_reply() {
+        use koda_providers::ProviderType;
+        const THOUGHT: &str = "The page says 1.2.\n</think>\n\nv1.2";
+        const QUOTE: &str = "It closes with \"</think>\". Set it to false.";
+        const PAIR: &str = "The template adds:\n<think>\n\n</think>\nbefore the reply.";
+        for (provider, reply, answer) in [
+            (ProviderType::Vllm, THOUGHT, "v1.2"),
+            (ProviderType::Vllm, "v1.2", "v1.2"),
+            (ProviderType::Vllm, QUOTE, QUOTE),
+            (ProviderType::Vllm, PAIR, PAIR),
+            (ProviderType::LlamaCpp, THOUGHT, THOUGHT),
+        ] {
+            let server = koda_test_utils::network::FakeLlmServer::spawn().await;
+            server
+                .mount_chat_ok(serde_json::json!({
+                    "choices": [{"message": {"content": reply}, "finish_reason": "stop"}]
+                }))
+                .await;
+            let mut config = crate::config::KodaConfig::default_for_testing(provider);
+            config.base_url = server.url();
+            let read = ModelPageReader::new(&config).read("a page".into()).await;
+            assert_eq!(read.unwrap().0, answer, "{reply}");
+        }
+    }
+
+    /// vLLM refuses `none` for gpt-oss, or with the words of a model's own
+    /// template: the page is read without it. A page that is too long isn't
+    /// sent again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_model_that_cannot_stop_thinking_still_reads() {
+        use koda_test_utils::network::ResponseTemplate;
+        for (refusal, answer, efforts) in [
+            (
+                "Harmony does not support reasoning_effort='none'",
+                Some("v1.2"),
+                vec![Some("none"), None],
+            ),
+            (
+                "Unsupported effort: none.",
+                Some("v1.2"),
+                vec![Some("none"), None],
+            ),
+            (
+                "This model's maximum context length is 8192 tokens.",
+                None,
+                vec![Some("none")],
+            ),
+        ] {
+            let server = koda_test_utils::network::FakeLlmServer::spawn().await;
+            server
+                .mount_fn("POST", r".*/chat/completions$", move |request| {
+                    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                    if body.get("reasoning_effort").is_some() {
+                        ResponseTemplate::new(400).set_body_json(
+                            serde_json::json!({"error": {"message": refusal, "code": 400}}),
+                        )
+                    } else {
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "choices": [{"message": {"content": "v1.2"}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 9, "completion_tokens": 2}
+                        }))
+                    }
+                })
+                .await;
+            let mut config =
+                crate::config::KodaConfig::default_for_testing(koda_providers::ProviderType::Vllm);
+            config.base_url = server.url();
+            let read = ModelPageReader::new(&config).read("a page".into()).await;
+            assert_eq!(
+                read.as_ref().ok().map(|(text, _)| text.as_str()),
+                answer,
+                "{refusal}"
+            );
+            if let Err(e) = read {
+                assert!(format!("{e:#}").contains(refusal), "{e:#}");
+            }
+            let sent = koda_test_utils::openai::chat_requests(&server).await;
+            let sent: Vec<_> = sent
+                .iter()
+                .map(|body| body["reasoning_effort"].as_str())
+                .collect();
+            assert_eq!(sent, efforts, "{refusal}");
         }
     }
 

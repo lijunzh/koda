@@ -831,6 +831,12 @@ impl LlmProvider for OpenAiCompatProvider {
             return Ok(caps);
         }
 
+        // vLLM: GET /v1/models → the entry's max_model_len. Last, since the
+        // servers above have a model list too, without that field.
+        if let Ok(caps) = self.query_vllm_capabilities(model).await {
+            return Ok(caps);
+        }
+
         Ok(super::ModelCapabilities::default())
     }
 }
@@ -991,6 +997,29 @@ impl OpenAiCompatProvider {
             tool_result_images: None,
         })
     }
+
+    /// Query vLLM for the context window it was started with
+    /// (`--max-model-len`, else the model's own), from its model list. oMLX
+    /// gives the same field.
+    async fn query_vllm_capabilities(&self, model: &str) -> Result<super::ModelCapabilities> {
+        let resp = self
+            .with_key(self.client.get(format!("{}/models", self.base_url)))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Ok(super::ModelCapabilities::default());
+        }
+
+        let ctx = vllm_max_model_len(&resp.json().await?, model);
+        if let Some(c) = ctx {
+            tracing::info!("vLLM reports context window: {c} tokens");
+        }
+        Ok(super::ModelCapabilities {
+            context_window: ctx,
+            ..Default::default()
+        })
+    }
 }
 
 /// The context window LM Studio enforces for `model`, from a `/api/v0/models`
@@ -1080,6 +1109,18 @@ fn llama_cpp_unloaded_context(entry: &serde_json::Value) -> Option<usize> {
         .filter(|&tokens| tokens > 0)
         .min()
         .map(|tokens| tokens as usize)
+}
+
+/// `max_model_len` of the entry for `model` in a vLLM model list. Zero is
+/// treated as absent, as in [`llama_cpp_n_ctx`].
+fn vllm_max_model_len(body: &serde_json::Value, model: &str) -> Option<usize> {
+    body["data"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(model))?["max_model_len"]
+        .as_u64()
+        .filter(|&n| n > 0)
+        .map(|n| n as usize)
 }
 
 /// Whether `id` names a model that turns text into vectors and can't chat.
@@ -2066,6 +2107,39 @@ mod tests {
             }
             assert!(why.unwrap().contains("Context size has been exceeded"));
             assert!(cache_full_gate(&provider.base_url).is_some());
+            ct.cancel();
+        }
+
+        /// vLLM has none of the other servers' routes, and gives each model's
+        /// window in its list. A LoRA adapter's entry comes without one.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn vllm_gives_the_window_in_its_model_list() {
+            const MODELS: &str = r#"{"object":"list","data":[
+                {"id":"other","owned_by":"vllm","max_model_len":262144},
+                {"id":"m","owned_by":"vllm","max_model_len":65536},
+                {"id":"adapter","owned_by":"vllm","parent":"m","max_model_len":null},
+                {"id":"no-field","owned_by":"vllm"},
+                {"id":"zero","owned_by":"vllm","max_model_len":0}
+            ]}"#;
+            let list = || Router::new().route("/v1/models", get(|| async { MODELS }));
+            let (provider, ct) = spawn(list()).await;
+            for (model, window) in [
+                ("m", Some(65536)),
+                ("other", Some(262144)),
+                ("adapter", None),
+                ("no-field", None),
+                ("zero", None),
+                ("unknown", None),
+            ] {
+                let caps = provider.model_capabilities(model).await.unwrap();
+                assert_eq!(caps.context_window, window, "{model}");
+            }
+            ct.cancel();
+
+            // A server that answers an earlier probe keeps that answer.
+            let (provider, ct) = spawn(list().route("/props", get(|| async { PROPS }))).await;
+            let caps = provider.model_capabilities("m").await.unwrap();
+            assert_eq!(caps.context_window, Some(32768));
             ct.cancel();
         }
 
