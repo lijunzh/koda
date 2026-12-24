@@ -78,13 +78,16 @@ export function BrowserPane({ sessionId, folder }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'import' | 'manage' | null>(null);
   const place = useRef<HTMLDivElement>(null);
+  // Whether the address is being typed: a page that still loads, or changes
+  // its title, doesn't write its own over it.
+  const typing = useRef(false);
   const shown = Boolean(state?.url);
 
   useEffect(() => {
     let live = true;
     const show = (s: BrowserState) => {
       setState(s);
-      setTyped(s.url);
+      if (!typing.current) setTyped(s.url);
     };
     // A page the session had already comes back as it was left.
     void window.koda.browserOpen(id, { sessionId, folder }).then((was) => {
@@ -137,6 +140,7 @@ export function BrowserPane({ sessionId, folder }: Props) {
   }, [id, shown, ready]);
 
   const go = (text: string) => {
+    typing.current = false;
     setError(null);
     void window.koda.browserGo(id, text).catch((e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')));
   };
@@ -216,7 +220,13 @@ export function BrowserPane({ sessionId, folder }: Props) {
           placeholder="Type a URL"
           value={typed}
           spellCheck={false}
-          onChange={(e) => setTyped(e.target.value)}
+          onChange={(e) => {
+            typing.current = true;
+            setTyped(e.target.value);
+          }}
+          onBlur={() => {
+            typing.current = false;
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) go(typed);
           }}

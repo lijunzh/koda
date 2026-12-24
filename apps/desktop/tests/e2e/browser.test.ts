@@ -33,9 +33,14 @@ type Views = Array<{ title: string; url: string; visible: boolean }>;
 
 describe.skipIf(!koda)('the browser pane', () => {
   it('browses, goes back, refuses a file address, and steps aside for a menu', async () => {
+    const pages: Record<string, string> = {
+      '/': '<title>Page one</title><a href="/two">two</a>',
+      '/two': '<title>Page two</title><p>two</p>',
+      '/busy': '<title>Busy</title><script>let n = 0; setInterval(() => (document.title = `Busy ${++n}`), 50)</script>',
+    };
     site = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(req.url === '/two' ? '<title>Page two</title><p>two</p>' : '<title>Page one</title><a href="/two">two</a>');
+      res.end(pages[req.url ?? '/'] ?? '');
     });
     await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
     const base = `127.0.0.1:${(site.address() as AddressInfo).port}`;
@@ -82,11 +87,18 @@ describe.skipIf(!koda)('the browser pane', () => {
     await pane.getByRole('button', { name: 'Back' }).click();
     await expect.poll(async () => (await views())[0]?.title, { timeout: 15_000 }).toBe('Page one');
 
-    // No file: address from the bar.
+    // No file: address from the bar. What is typed there stays while the page
+    // goes on changing.
+    await address.fill(`${base}/busy`);
+    await address.press('Enter');
+    await expect.poll(async () => (await views())[0]?.title, { timeout: 15_000 }).toMatch(/^Busy \d/);
     await address.fill('file:///etc/passwd');
+    const title = (await views())[0].title;
+    await expect.poll(async () => (await views())[0]?.title).not.toBe(title);
+    expect(await address.inputValue()).toBe('file:///etc/passwd');
     await address.press('Enter');
     await pane.getByText(/type a web address/).waitFor();
-    expect((await views())[0].url).toBe(`http://${base}/`);
+    expect((await views())[0].url).toBe(`http://${base}/busy`);
 
     // A menu over the page: the page steps aside while it is open.
     await page.getByRole('button', { name: 'Browser settings' }).click();
