@@ -3312,11 +3312,16 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
     method: &str,
     notice: &str,
 ) -> (Server, Client, String, (StuckFile, tempfile::TempDir)) {
-    let args = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
-    let server = model(vec![tool_call("c1", "Edit", args)]).await;
+    let agent = json!({"agent_name": "task", "prompt": "Edit it."});
+    let edit = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
+    let server = model_with_agent(
+        vec![tool_call("c1", "InvokeAgent", agent)],
+        vec![tool_call("c2", "Edit", edit)],
+    )
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
-    let pipe = StuckFile::new(dir.path().join("project").join("pipe"));
+    let mut pipe = StuckFile::new(dir.path().join("project").join("pipe"));
     let mut owner = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
     let session = owner.start_session().await;
@@ -3327,11 +3332,8 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
         )
         .await
         .unwrap();
-    // Read once to show the change; then the call is out, and reads again.
-    pipe.answer_once("a\n").await;
-    owner
-        .until(|l| l["method"] == "item/started" && l["params"]["item"]["id"] == "c1")
-        .await;
+    // The call is out, and its agent is stuck.
+    pipe.until_read().await;
 
     other
         .request(method, json!({"sessionId": session}))
@@ -3339,10 +3341,13 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
         .unwrap();
     let heard = owner.until_method(notice).await;
     let at = |what: &dyn Fn(&Value) -> bool| heard.iter().position(what);
-    let ended_at = at(&|l| l["method"] == "turn/completed")
+    let own = |l: &Value| session_of(l) == Some(&session);
+    let ended_at = at(&|l| own(l) && l["method"] == "turn/completed")
         .unwrap_or_else(|| panic!("no turn/completed before {notice}: {heard:?}"));
     let closed_at = at(&|l| {
-        l["method"] == "session/status/changed" && l["params"]["status"]["type"] == "notLoaded"
+        own(l)
+            && l["method"] == "session/status/changed"
+            && l["params"]["status"]["type"] == "notLoaded"
     })
     .unwrap_or_else(|| panic!("never said to be closed: {heard:?}"));
     assert!(

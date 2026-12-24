@@ -55,7 +55,7 @@ use crate::providers::{
     error::{ProviderError, ProviderErrorKind, stream_error_is_final},
     stream_collector::SseCollector,
 };
-use crate::tool_dispatch::{execute_tools_split_batch, runs_alone};
+use crate::tool_dispatch::{execute_tools_split_batch, runs_alone, until_stopped};
 use crate::tools::ToolRegistry;
 use crate::trust::TrustMode;
 use koda_state::db::{Database, Role};
@@ -981,10 +981,11 @@ async fn collect_stream(
             StreamChunk::ThinkingBlock(block) => collector.thinking_blocks.push(block),
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
+                let tool = tc.function_name.clone();
                 let ready =
                     collector.on_tool_call_ready(sink, tools, offered, &mode, project_root, tc);
                 // A stop cuts off the call this may run, and ends the reply above.
-                crate::inference_helpers::finish_unless_cancelled(ready, cancel).await;
+                let _ = until_stopped(&tool, Box::pin(ready), cancel).await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
             StreamChunk::Done(u) => {

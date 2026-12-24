@@ -364,28 +364,34 @@ async fn a_stop_keeps_the_calls_that_had_finished() {
     }
 }
 
-/// No call starts once the turn is stopped: neither the first, when the stop
-/// comes with the end of the reply, nor the one after a call that has ended.
+/// No call starts once the turn is stopped: none of two that would run together,
+/// when the stop comes with the end of the reply, nor the second of two that go
+/// one at a time, when it comes with the first's end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_starts_no_further_call() {
+    let list = |id| call(id, "ListSkills", json!({}));
     // Plan refuses to run a command outside the sandbox.
-    let command = |id| {
+    let refused = |id| {
         let args = json!({"command": "true", "outside_sandbox": true, "reason": "test"});
         call(id, "Bash", args)
     };
     type Stop = fn(&EngineEvent) -> bool;
-    let cases: [(Stop, &[&str]); 2] = [
-        (|e| matches!(e, EngineEvent::TextDone { .. }), &[]),
+    let cases: [([ToolCall; 2], Stop, &[&str]); 2] = [
         (
+            [list("first"), list("second")],
+            |e| matches!(e, EngineEvent::TextDone { .. }),
+            &[],
+        ),
+        (
+            [refused("first"), refused("second")],
             |e| matches!(e, EngineEvent::ToolCallResult { .. }),
             &["first"],
         ),
     ];
-    for (stop, started) in cases {
+    for (calls, stop, started) in cases {
         let env = Env::builder().trust(TrustMode::Plan).build().await;
         env.insert_user_message("go").await;
-        let calls = vec![command("first"), command("second")];
-        let provider = MockProvider::new(vec![MockResponse::ToolCalls(calls)]);
+        let provider = MockProvider::new(vec![MockResponse::ToolCalls(calls.to_vec())]);
 
         let (result, events) = env.run_inference_cancel_on_event(&provider, stop).await;
 
@@ -497,7 +503,8 @@ async fn a_stop_cuts_off_a_call_that_runs_as_the_reply_streams() {
 }
 
 /// A sub-agent stops with the turn by itself, and doesn't hold up the command
-/// beside it.
+/// beside it. So does one that is still being set up, whose server doesn't say
+/// what its model can do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
     if !koda_core::sandbox::is_available() {
@@ -505,40 +512,46 @@ async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
         return;
     }
     let _lock = ENV_MUTEX.lock().await;
-    let mut env = Env::new().await;
-    let server = FakeLlmServer::spawn().await;
-    env.config.base_url = server.url();
-    let agents = env.root.join(".koda/agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    let agent = json!({
-        "name": "waiter",
-        "system_prompt": "You wait.",
-        "allowed_tools": ["Bash"],
-        "trust": "auto",
-        "model": "stub",
-    });
-    std::fs::write(agents.join("waiter.json"), agent.to_string()).unwrap();
-    server
-        .mount_script(vec![MockResponse::ToolCalls(vec![slow("its", "waiting")])])
+    for (signs, cut_off) in [
+        (&["waiting", "busy"][..], &["its", "slow"][..]),
+        (&["busy"], &["slow"]),
+    ] {
+        let mut env = Env::new().await;
+        let server = FakeLlmServer::spawn().await;
+        env.config.base_url = server.url();
+        let runs = signs.contains(&"waiting");
+        if runs {
+            let wait = MockResponse::ToolCalls(vec![slow("its", "waiting")]);
+            server.mount_script(vec![wait]).await;
+        } else {
+            let never = Duration::from_secs(600);
+            server
+                .mount_delayed("GET", "/api/v0/models$", never, json!({}))
+                .await;
+        }
+        let agents = env.root.join(".koda/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let agent = json!({
+            "name": "waiter",
+            "system_prompt": "You wait.",
+            "allowed_tools": ["Bash"],
+            "trust": "auto",
+            "model": "stub",
+        });
+        std::fs::write(agents.join("waiter.json"), agent.to_string()).unwrap();
+        let delegate = json!({"agent_name": "waiter", "prompt": "Wait."});
+        let calls = vec![call("agent", "InvokeAgent", delegate), slow("slow", "busy")];
+
+        let events = stop_once(&env, MockResponse::ToolCalls(calls), |said| {
+            let begun = |e: &EngineEvent| matches!(e, EngineEvent::SubAgentStart { .. });
+            said.iter().any(begun) && signs.iter().all(|sign| env.root.join(sign).exists())
+        })
         .await;
-    let calls = vec![
-        call(
-            "agent",
-            "InvokeAgent",
-            json!({"agent_name": "waiter", "prompt": "Wait."}),
-        ),
-        slow("slow", "busy"),
-    ];
 
-    let events = stop_once(&env, MockResponse::ToolCalls(calls), |_| {
-        ["waiting", "busy"]
-            .iter()
-            .all(|sign| env.root.join(sign).exists())
-    })
-    .await;
-
-    let ended = ended(&events);
-    assert_eq!(ended["agent"].1, "[cancelled by parent]");
-    assert_cut_off(&ended, "its");
-    assert_cut_off(&ended, "slow");
+        let ended = ended(&events);
+        assert_eq!(ended["agent"].1, "[cancelled by parent]");
+        for id in cut_off {
+            assert_cut_off(&ended, id);
+        }
+    }
 }

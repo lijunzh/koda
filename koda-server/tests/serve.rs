@@ -578,12 +578,9 @@ async fn eof_ends_a_turn_that_wont_stop() {
     let args = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
     let server = model(vec![tool_call("c1", "Edit", args)]).await;
     let mut wire = Wire::open(config(&server)).await;
-    let pipe = StuckFile::new(wire.project.join("pipe"));
+    let mut pipe = StuckFile::new(wire.project.join("pipe"));
     let turn = wire.turn("Edit it").await;
-    // Read once to show the change; then the call is out, and reads again.
-    pipe.answer_once("a\n").await;
-    wire.until(|l| l["method"] == "item/started" && l["params"]["item"]["id"] == "c1")
-        .await;
+    pipe.until_read().await;
 
     drop(wire.input.take());
     let mut rest = Vec::new();

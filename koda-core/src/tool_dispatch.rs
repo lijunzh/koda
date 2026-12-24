@@ -615,7 +615,11 @@ pub(crate) async fn execute_tools_split_batch(
             // #1022 B14: validate before executing. The sequential arm
             // does this *before* approval; here every tool is already
             // AutoApproved, so validate-then-execute is the right order.
-            until_stopped(tc, validate_then_execute_one_tool(tc, tx), &ctx.cancel)
+            until_stopped(
+                &tc.function_name,
+                Box::pin(validate_then_execute_one_tool(tc, tx)),
+                &ctx.cancel,
+            )
         });
         let ended = futures_util::future::join_all(running).await;
 
@@ -666,14 +670,33 @@ pub(crate) async fn record_stopped_calls(
 }
 
 /// End a call that started but never ran: the client hears how it ended,
-/// and the model reads `text` as its result.
+/// and the model reads `text` as its result. All of it, however long, where
+/// [`record_tool_result`] cuts it: it can be what the user said.
 async fn record_unrun_call(
     tc: &ToolCall,
     text: &str,
     outcome: ToolOutcome,
     ctx: &TurnContext<'_>,
 ) -> Result<()> {
-    record_tool_result(tc, text, outcome, None, &[], Ran::default(), ctx).await
+    ctx.sink.emit(EngineEvent::ToolCallResult {
+        id: tc.id.clone(),
+        name: tc.function_name.clone(),
+        output: text.to_string(),
+        outcome,
+        exit_code: None,
+        duration_ms: None,
+    });
+    ctx.db
+        .insert_message(
+            ctx.session_id,
+            &Role::Tool,
+            Some(text),
+            None,
+            Some(&tc.id),
+            None,
+        )
+        .await?;
+    Ok(())
 }
 
 /// The turn stopped before `tool_calls[0]`, already started, ran: end it as
@@ -811,7 +834,8 @@ pub(crate) async fn execute_tools_sequential(
         if ctx.cancel.is_cancelled() {
             return record_stopped_after_start(&tool_calls[i..], ctx).await;
         }
-        let ended = until_stopped(tc, execute_one_tool(tc, tx), &ctx.cancel).await;
+        let call = Box::pin(execute_one_tool(tc, tx));
+        let ended = until_stopped(&tc.function_name, call, &ctx.cancel).await;
         record_ended(tc, ended, ctx).await?;
     }
     Ok(())
@@ -1166,19 +1190,22 @@ async fn stricter_mode_after_wait(
     Ok(ControlFlow::Continue(Some(now)))
 }
 
-/// Run `call`, which is `tc`'s, to its end. A stop cuts it off, unless it
-/// [`finishes_on_stop`] or has just finished: `Err` is how long it had run.
+/// Run `call`, one of `tool`, to its end. A stop cuts it off, unless `tool`
+/// [`finishes_on_stop`] or it has just finished: `Err` is how long it had run.
 ///
 /// Each call of a batch goes through this by itself, as each of Codex's does,
 /// so one that has to finish doesn't keep the others running. A call still
 /// running after [`crate::inference::CANCEL_GRACE`] takes the turn down with it,
 /// the results of the batch included.
-async fn until_stopped(
-    tc: &ToolCall,
-    call: impl Future<Output = Finished>,
+///
+/// Boxed: a call is large, and a sub-agent's runs on its parent's stack, inside
+/// the parent's own loop.
+pub(crate) async fn until_stopped<T>(
+    tool: &str,
+    call: std::pin::Pin<Box<impl Future<Output = T>>>,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Result<Finished, Duration> {
-    if finishes_on_stop(&tc.function_name) {
+) -> Result<T, Duration> {
+    if finishes_on_stop(tool) {
         return Ok(call.await);
     }
     let started = std::time::Instant::now();
@@ -1187,15 +1214,18 @@ async fn until_stopped(
         .ok_or_else(|| started.elapsed())
 }
 
-/// Whether a stop leaves a call of `tool` to end by itself. As in Codex, it cuts
-/// any other off where it is: a command dies with its process group, and an MCP
-/// server is told that its answer is no longer waited for.
+/// Whether a stop leaves a call of `tool` to end by itself. It cuts any other
+/// off where it is, as Codex does: a command dies with its process group, and an
+/// MCP server is told that its answer is no longer waited for.
 ///
-/// An edit is done in a moment, and cut off it could be made all the same, with
-/// nobody told. A sub-agent's loop stops with the turn, and then clears up after
-/// itself.
+/// A sub-agent's loop stops with the turn, and then clears up after itself. An
+/// edit, a plan and a goal are stored in a moment: cut off, one could be stored
+/// all the same with nobody told, so Koda lets it finish, where Codex doesn't.
 fn finishes_on_stop(tool: &str) -> bool {
-    matches!(tool, "Write" | "Edit" | "InvokeAgent" | "SpawnAgent")
+    matches!(
+        tool,
+        "InvokeAgent" | "SpawnAgent" | "Write" | "Edit" | "TodoWrite" | "CreateGoal" | "UpdateGoal"
+    )
 }
 
 /// Record how a call that ran ended: with its result, or cut off by the stop.
@@ -1389,6 +1419,40 @@ mod tests {
         // list since 0.8.0, as Codex has none).
         let echo = serde_json::json!({"command": "echo hello"});
         assert!(cat.is_mutating_call("Bash", &echo));
+    }
+
+    /// A stop cuts a call off where it is, but for one that stores something in
+    /// a moment and for a sub-agent, which stops by itself.
+    #[tokio::test]
+    async fn a_stop_cuts_off_all_but_edits_plans_goals_and_sub_agents() {
+        let stopped = tokio_util::sync::CancellationToken::new();
+        stopped.cancel();
+        let finish = [
+            "Write",
+            "Edit",
+            "TodoWrite",
+            "CreateGoal",
+            "UpdateGoal",
+            "InvokeAgent",
+            "SpawnAgent",
+        ];
+        let cut_off = [
+            "Bash",
+            "Monitor",
+            "WriteStdin",
+            "Read",
+            "WebFetch",
+            "ReadMcpResource",
+            "docs__save",
+        ];
+        for (tools, finishes) in [(finish, true), (cut_off, false)] {
+            for tool in tools {
+                // It isn't done when it is first looked at.
+                let call = Box::pin(tokio::task::yield_now());
+                let ended = until_stopped(tool, call, &stopped).await;
+                assert_eq!(ended.is_ok(), finishes, "{tool}");
+            }
+        }
     }
 
     #[test]
