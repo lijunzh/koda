@@ -6,6 +6,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use koda_test_utils::StuckFile;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -103,15 +104,17 @@ impl Served {
     }
 }
 
-/// An MCP server stuck in a tool call as Koda exits is killed with its
-/// session, as Codex kills one's process group: it stops for neither its
-/// input closing nor `SIGTERM`, and nothing would end it once Koda is gone.
+/// An MCP server is killed with its session when that is cut off, as Codex kills
+/// one's process group: here a turn won't stop as Koda exits. The server stops
+/// for neither its input closing nor `SIGTERM`, and nothing would end it once
+/// Koda is gone.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stuck_mcp_server_goes_with_koda() {
+    let edit = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
     let call = json!({"choices": [{"delta": {"tool_calls": [{
         "index": 0, "id": "c1", "type": "function",
-        "function": {"name": "stuck__wait", "arguments": "{}"},
+        "function": {"name": "Edit", "arguments": edit.to_string()},
     }]}}]});
     let end = json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]});
     let body = format!("data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n");
@@ -124,6 +127,7 @@ async fn a_stuck_mcp_server_goes_with_koda() {
         })
         .await;
     let root = tempfile::tempdir().unwrap();
+    let mut pipe = StuckFile::new(root.path().join("pipe"));
     let pid = root.path().join("pid");
     let script = root.path().join("stuck.sh");
     std::fs::write(
@@ -137,7 +141,6 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"stuck","version":"0.1.0"}}}\n' "$id" ;;
     *'"method":"tools/list"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"wait","description":"Wait","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
-    *'"method":"tools/call"'*) echo called > "$1.called"; sleep 600 ;;
   esac
 done
 sleep 600
@@ -176,14 +179,7 @@ sleep 600
         json!({"sessionId": session, "input": input}),
     )
     .await;
-    let deadline = std::time::Instant::now() + WAIT;
-    while !root.path().join("pid.called").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the tool wasn't called"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    pipe.until_read().await;
     drop(koda.stdin.take());
     koda.exits_in_time().await;
 

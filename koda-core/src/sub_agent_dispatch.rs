@@ -449,9 +449,11 @@ pub(crate) async fn prepare(
     // its own provider's answer, as the main session's is asked.
     let mut sub_config = sub_config;
     if !sub_config.inherit_model_facts(parent_config) {
-        // A stopped run does without the answer: its loop ends before a step.
         let asked = Box::pin(sub_config.query_and_apply_capabilities(provider.as_ref()));
-        crate::inference_helpers::finish_unless_cancelled(asked, cancel).await;
+        let answered = crate::inference_helpers::finish_unless_cancelled(asked, cancel).await;
+        if answered.is_none() {
+            return Ok(Setup::Failed(CANCELLED_BY_PARENT.to_string()));
+        }
     }
     let (workspace, effective_root) = match provision_workspace(
         &sub_config,
@@ -1495,7 +1497,8 @@ pub(crate) async fn run_reviewer(
     .await?;
     let prepared = match setup {
         Setup::Ready(prepared) => *prepared,
-        // Only a worktree fails to set up, and the reviewer has none.
+        // Only a worktree fails to set up, and the reviewer has none. Stopped as
+        // it is set up, the review ends as cancelled, whatever this says.
         Setup::Failed(marker) => anyhow::bail!("{marker}"),
     };
     announce_reviewer(db, turn_id, name, &prepared).await;

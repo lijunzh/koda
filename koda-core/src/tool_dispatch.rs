@@ -1445,8 +1445,10 @@ mod tests {
             "ReadMcpResource",
             "docs__save",
         ];
+        let catalog = tools::ToolCatalog::default_static();
         for (tools, finishes) in [(finish, true), (cut_off, false)] {
             for tool in tools {
+                assert!(!finishes || catalog.has_tool(tool), "{tool} is no tool");
                 // It isn't done when it is first looked at.
                 let call = Box::pin(tokio::task::yield_now());
                 let ended = until_stopped(tool, call, &stopped).await;

@@ -504,7 +504,8 @@ async fn a_stop_cuts_off_a_call_that_runs_as_the_reply_streams() {
 
 /// A sub-agent stops with the turn by itself, and doesn't hold up the command
 /// beside it. So does one that is still being set up, whose server doesn't say
-/// what its model can do.
+/// what its model can do: it isn't told that its tools don't fit the small window
+/// Koda guesses for that model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
     if !koda_core::sandbox::is_available() {
@@ -512,9 +513,9 @@ async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
         return;
     }
     let _lock = ENV_MUTEX.lock().await;
-    for (signs, cut_off) in [
-        (&["waiting", "busy"][..], &["its", "slow"][..]),
-        (&["busy"], &["slow"]),
+    for (model, signs, cut_off) in [
+        ("stub", &["waiting", "busy"][..], &["its", "slow"][..]),
+        ("llama-3-8b-instruct", &["busy"], &["slow"]),
     ] {
         let mut env = Env::new().await;
         let server = FakeLlmServer::spawn().await;
@@ -534,9 +535,9 @@ async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
         let agent = json!({
             "name": "waiter",
             "system_prompt": "You wait.",
-            "allowed_tools": ["Bash"],
+            "allowed_tools": [],
             "trust": "auto",
-            "model": "stub",
+            "model": model,
         });
         std::fs::write(agents.join("waiter.json"), agent.to_string()).unwrap();
         let delegate = json!({"agent_name": "waiter", "prompt": "Wait."});

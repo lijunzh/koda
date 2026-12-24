@@ -18,6 +18,7 @@
 //! in the sandbox it started in.
 
 use crate::providers::ToolDefinition;
+use crate::tools::bg_output::Output;
 use crate::tools::bg_process::OutputLookup;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
@@ -172,7 +173,10 @@ impl Tool for WriteStdinTool {
         let closed = output.closed();
         let status = crate::tools::shell::settled_status(ctx.bg_registry, pid, closed).await;
         // Taken last: a call that a stop cuts off leaves it to the next.
-        let output = output.take();
+        let output = Output {
+            closed,
+            ..output.take()
+        };
         out.push_str(&crate::tools::shell::terminal_report(&output, status));
         ToolResult {
             output: out,
