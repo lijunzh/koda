@@ -573,7 +573,6 @@ pub async fn write_file_in(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Overwrite protection: refuse to clobber existing files without explicit opt-in.
-    // Use fs.stat() so the check respects the sandbox boundary.
     let already_exists = fs.stat(&resolved).await.is_ok();
     if already_exists && !overwrite {
         anyhow::bail!(
@@ -778,7 +777,6 @@ pub async fn edit_file_in(
     koda_sandbox::fs::verify_mutation_safe(&resolved, &write_roots(scope))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    // Read through the FileSystem abstraction so the sandbox can gate it.
     let raw_bytes = fs
         .read(&resolved, None)
         .await

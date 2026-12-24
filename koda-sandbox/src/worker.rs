@@ -177,6 +177,21 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// A message that isn't a request is answered, and ends the worker: what
+    /// follows it on the wire can't be trusted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_that_is_no_request_ends_the_worker() {
+        let (mut host, join) = spawn_worker();
+        write_message(&mut host, &"not a request").await.unwrap();
+        let resp: Response = read_message(&mut host).await.unwrap().unwrap();
+        let Response::Error { code, message } = resp else {
+            panic!("{resp:?}");
+        };
+        assert_eq!(code, ErrorCode::Protocol);
+        assert!(message.contains("malformed JSON"), "{message}");
+        assert!(join.await.unwrap().is_err());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn worker_loops_for_multiple_requests() {
         let (mut host, _join) = spawn_worker();

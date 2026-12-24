@@ -1822,8 +1822,8 @@ pub(crate) const NO_TERMINAL_HINT: &str = "A command has no terminal unless it i
 
 /// [`OUTSIDE_SANDBOX_HINT`] where no one can approve: a headless run.
 pub(crate) const NO_WAY_OUT_HINT: &str = "Koda's sandbox may have blocked this command, \
-     and this run can't leave the sandbox: no one is here to approve it. Do without it, \
-     or say which command the user should run themselves.";
+     and this run can't leave the sandbox: no one is here to approve it. If so, do without \
+     it, or say which command the user should run themselves.";
 
 // =============================================================
 // Tool trait implementation (#1265 item 5, PR-6/N).

@@ -6,12 +6,11 @@
 //! the same. What it is good for is a hint to the model, which reads the lines
 //! themselves too.
 
-/// What a refusal reads like: `EPERM`, which Node may give by name alone,
-/// `EACCES`, and `EROFS` for bubblewrap's read-only mounts. In lower case, since
-/// the words come in any: Node and Go write them small.
-const REFUSALS: [&str; 4] = [
+/// What a refusal reads like: `EPERM`, `EACCES`, and `EROFS` for bubblewrap's
+/// read-only mounts. In lower case, since the words come in any: Node and Go
+/// write them small.
+const REFUSALS: [&str; 3] = [
     "operation not permitted",
-    "eperm",
     "permission denied",
     "read-only file system",
 ];
@@ -20,8 +19,10 @@ const REFUSALS: [&str; 4] = [
 #[must_use]
 pub fn refused_lines(output: &str) -> Vec<&str> {
     let refuses = |line: &&str| {
-        let line = line.to_ascii_lowercase();
-        REFUSALS.iter().any(|words| line.contains(words))
+        let small = line.to_ascii_lowercase();
+        // Node may give the name alone (`connect EPERM …`), always in capitals:
+        // small, it is in `SemaphorePermit`.
+        line.contains("EPERM") || REFUSALS.iter().any(|words| small.contains(words))
     };
     output.lines().filter(refuses).collect()
 }
@@ -43,7 +44,7 @@ mod tests {
             ),
             ("open /etc/x: permission denied", true),
             ("cp: cannot create '/etc/x': Read-only file system", true),
-            ("error[E0308]: mismatched types", false),
+            ("error[E0425]: cannot find type `SemaphorePermit`", false),
             ("", false),
         ] {
             let found = refused_lines(line);

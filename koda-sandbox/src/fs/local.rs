@@ -13,11 +13,8 @@
 //!
 //! ## Why not just use `std::fs` synchronously?
 //!
-//! The trait has to be `async` for the `SandboxedFileSystem` impl
-//! (which round-trips to a worker over IPC). If `LocalFileSystem` used
-//! sync `std::fs`, the trait would either need two flavors or each call
-//! would block the runtime thread. Using `tokio::fs` keeps both impls
-//! shape-compatible.
+//! The trait has to be `async`: a write may round-trip to a worker. With
+//! sync `std::fs` each call would block the runtime thread.
 //!
 //! ## Why `spawn_blocking` for glob/grep?
 //!
