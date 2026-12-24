@@ -186,6 +186,9 @@ impl TestTui {
         };
         let (looped, driver) = tokio::join!(self.ctx.run_event_loop(&cmd_tx, &mut cmd_rx), script);
         drop(keys);
+        // As `koda` ends: until the host has stopped, the session is open in
+        // it, and the next TUI couldn't open it.
+        self.ctx.client.shutdown().await;
         looped.unwrap();
         driver
     }
