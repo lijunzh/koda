@@ -67,7 +67,8 @@ A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-
 - **Commands joined** by `&&`, `||`, `;`, `|` or a line break, outside the sandbox: each
   command in it, up to five. The prompt lists them. One with `…` covers whatever starts
   that way, one without only that exact command. A later joined command runs without
-  asking when each of its commands is covered.
+  asking when each of its commands is covered. `s` doesn't show when an entry is longer
+  than 56 characters or has other than ASCII ones, which the prompt might not show whole.
 - **A host or a web site:** that host or site.
 - **An edit in the notes vault:** the whole vault, but for its `.git`.
 - **With no sandbox:** that exact command, or that file.

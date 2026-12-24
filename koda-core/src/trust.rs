@@ -695,7 +695,7 @@ const EXACT_KEY: &str = "Bash-exact\0";
 /// (`BANNED_PREFIX_SUGGESTIONS`, `codex-rs/core/src/exec_policy.rs`): each
 /// would run any program or script, or (`rm`) remove anything. Codex's
 /// whole list, its Windows shells included (`pwsh` runs on macOS and
-/// Linux too), plus `xargs`.
+/// Linux too), plus `xargs`, `csh` and `tcsh`.
 const BANNED_PREFIXES: &[&[&str]] = &[
     &["bash"],
     &["bash", "-c"],
@@ -721,6 +721,8 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["/bin/zsh"],
     &["/bin/zsh", "-c"],
     &["/bin/zsh", "-lc"],
+    &["csh"],
+    &["tcsh"],
     &["env"],
     &["git"],
     &["sudo"],
@@ -833,7 +835,6 @@ const NOT_PLAIN: &[&str] = &[
     "set",
     "shopt",
     "source",
-    "test",
     "then",
     "time",
     "trap",
@@ -904,15 +905,19 @@ fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Vec<String>>
         let Some(first) = words.first() else {
             continue; // a blank line, or nothing after the last `;`
         };
+        // `test -v 'a[$(…)]'` runs what is in the brackets.
         let sets_variable = first.contains('=')
-            || (first == "printf" && words.get(1).is_some_and(|word| word.starts_with("-v")));
+            || (matches!(first.as_str(), "printf" | "test")
+                && words.iter().any(|word| word.starts_with("-v")));
         if sets_variable || NOT_PLAIN.contains(&first.as_str()) {
             return None;
         }
         commands.push(words);
     }
     if commands.len() > 1 {
-        commands.retain(|words| words[..] != ["cd", &*project_root.to_string_lossy()]);
+        commands.retain(|words| {
+            !matches!(&words[..], [cd, dir] if cd == "cd" && project_root.join(dir) == project_root)
+        });
         if commands
             .iter()
             .any(|words| CHANGES_FOLDER.contains(&words[0].as_str()))
@@ -979,8 +984,9 @@ fn is_dangerous_in_itself(args: &serde_json::Value) -> bool {
     resolve_tool_effect("Bash", &inside) == ToolEffect::Destructive
 }
 
-/// The longest entry a prompt has room for on a row of 80 columns.
-const MAX_SHOWN: usize = 72;
+/// The longest entry a prompt has room for on a row of 80 columns, behind
+/// the other keys.
+const MAX_SHOWN: usize = 56;
 
 /// How many commands one yes covers at most, as in Claude Code.
 const MAX_SESSION_COMMANDS: usize = 5;
@@ -993,7 +999,7 @@ const COMMIT_PREFIXES: &[[&str; 2]] = &[["git", "add"], ["git", "commit"]];
 /// `None` when it has to ask every time.
 ///
 /// The model names a prefix in `prefix_rule`, which has to fit a command in
-/// it and not be one of [`BANNED_PREFIXES`]. A command dangerous in itself
+/// it and not be one of `BANNED_PREFIXES`. A command dangerous in itself
 /// isn't offered, nor an entry the prompt has no room for. In a joined command every
 /// command gets an entry of its own, as in Claude Code, so that one yes is
 /// enough: the prefix where it fits, `git add` and `git commit` by theirs,
@@ -1024,14 +1030,21 @@ pub fn session_commands(
             .any(|prefix| argv.iter().take(2).eq(prefix))
         {
             SessionCommand::Prefix(argv.into_iter().take(2).collect())
-        } else if argv[0] != "git" && is_banned(&argv[..1]) {
-            // `… | python3` runs whatever comes before it.
+        } else if argv
+            .iter()
+            .any(|word| word != "git" && is_banned(&[word.to_ascii_lowercase()]))
+        {
+            // `… | timeout 30 python3` runs whatever comes before it.
             return None;
         } else {
             SessionCommand::Exact(argv)
         };
-        let shown = entry.shown();
-        if shown.chars().any(char::is_control) || shown.chars().count() > MAX_SHOWN {
+        // Other than ASCII can be wider than it counts, or not show at all.
+        let (SessionCommand::Prefix(words) | SessionCommand::Exact(words)) = &entry;
+        let plain = |c: char| c == ' ' || c.is_ascii_graphic();
+        if !words.iter().all(|word| word.chars().all(plain))
+            || entry.shown().chars().count() > MAX_SHOWN
+        {
             return None;
         }
         if !covered.contains(&entry) {
@@ -1952,6 +1965,7 @@ mod tests {
             "printf -v PATH /x; git commit",
             "printf -vPATH /x; git commit",
             ". ./env; git commit",
+            "test -v 'a[$(touch x)]'; git commit",
             "cd /elsewhere && git commit",
             "cd sub; git commit",
             "git add x && pushd sub && git commit",
@@ -1974,6 +1988,8 @@ mod tests {
             (r#"a "b\"; c" d"#, vec![vec!["a", r#"b"; c"#, "d"]]),
             // To the project, where it runs already: no change.
             ("cd /p && a", vec![vec!["a"]]),
+            ("cd /p/; cd . && a", vec![vec!["a"]]),
+            ("test -f a && b", vec![vec!["test", "-f", "a"], vec!["b"]]),
         ] {
             assert_eq!(
                 plain_commands(command, Path::new("/p")).unwrap_or_default(),
@@ -2033,11 +2049,14 @@ mod tests {
                 None,
             ),
             ("cat a | /usr/bin/python3", &["/usr/bin/python3"], None),
+            ("cat a | timeout 30 python3", &["cat"], None),
+            ("cat a | SH", &["cat"], None),
             // It would ask again all the same.
             ("git add a; /bin/rm -rf build", &["git", "add"], None),
             // No room on a row, or it would show as something else.
             (&too_long, commit, None),
             ("git commit; git tag 'a\tb'", commit, None),
+            ("git commit; git tag '\u{202e}b'", commit, None),
             (
                 "cd /home/user/project && git commit -m one",
                 commit,
