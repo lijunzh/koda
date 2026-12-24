@@ -9,6 +9,18 @@ Bug reports, fixes and ideas are welcome.
   request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
   before you build it, so it can be talked through first.
 
+## Where to start
+
+Issues marked [`good first
+issue`](https://github.com/lijunzh/koda/labels/good%20first%20issue) or [`help
+wanted`](https://github.com/lijunzh/koda/labels/help%20wanted) are open to
+anyone. Say on the issue that you're taking it, so nobody does it twice. For
+anything larger than a small fix, say there how you'd go about it before you
+write it. Koda has one maintainer, so an answer can take a week or two.
+
+**A security problem** goes to a private report, not an issue:
+[SECURITY.md](SECURITY.md) says how.
+
 ## Build and test
 
 ```bash
