@@ -415,10 +415,10 @@ async fn an_mcp_call_that_may_change_something_runs_in_its_place() {
     }
 }
 
-/// One that its server marks read-only has no place of its own: the commands
-/// around it run together, and it runs after them.
+/// One that its server marks read-only runs at the same time as the commands
+/// around it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_read_only_mcp_call_leaves_the_commands_around_it_together() {
+async fn a_read_only_mcp_call_runs_beside_the_commands_around_it() {
     if !koda_core::sandbox::is_available() {
         koda_sandbox::skip_test("needs the kernel sandbox");
         return;
@@ -438,11 +438,11 @@ async fn a_read_only_mcp_call_leaves_the_commands_around_it_together() {
             order(&events),
             [
                 "first starts",
+                "look starts",
                 "second starts",
                 "first ends",
-                "second ends",
-                "look starts",
                 "look ends",
+                "second ends",
             ]
         );
     }

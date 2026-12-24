@@ -406,6 +406,7 @@ pub(crate) async fn prepare(
     network: Network,
     parent_cache: Option<crate::tools::FileReadCache>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
+    cancel: &CancellationToken,
 ) -> Result<Setup> {
     let is_fork = matches!(persona, Persona::Fork);
     let (sub_config, max_turns, isolation) =
@@ -448,9 +449,11 @@ pub(crate) async fn prepare(
     // its own provider's answer, as the main session's is asked.
     let mut sub_config = sub_config;
     if !sub_config.inherit_model_facts(parent_config) {
-        sub_config
-            .query_and_apply_capabilities(provider.as_ref())
-            .await;
+        let asked = Box::pin(sub_config.query_and_apply_capabilities(provider.as_ref()));
+        let answered = crate::inference_helpers::finish_unless_cancelled(asked, cancel).await;
+        if answered.is_none() {
+            return Ok(Setup::Failed(CANCELLED_BY_PARENT.to_string()));
+        }
     }
     let (workspace, effective_root) = match provision_workspace(
         &sub_config,
@@ -1180,6 +1183,7 @@ fn run_sub_agent<'a>(
             network,
             parent_cache,
             mcp,
+            &cancel,
         )
         .await?;
         let Prepared {
@@ -1488,11 +1492,13 @@ pub(crate) async fn run_reviewer(
         Network::of(parent_tools),
         Some(parent_tools.file_read_cache()),
         parent_tools.mcp_manager(),
+        &cancel,
     )
     .await?;
     let prepared = match setup {
         Setup::Ready(prepared) => *prepared,
-        // Only a worktree fails to set up, and the reviewer has none.
+        // Only a worktree fails to set up, and the reviewer has none. Stopped as
+        // it is set up, the review ends as cancelled, whatever this says.
         Setup::Failed(marker) => anyhow::bail!("{marker}"),
     };
     announce_reviewer(db, turn_id, name, &prepared).await;

@@ -70,10 +70,12 @@ impl EngineSink for User {
 /// Auto); the user rejects it saying to rename the file instead. A
 /// dispatcher that ran the call anyway would delete the file, and one that
 /// treated the answer as a bare rejection would send "User rejected this
-/// action." without the feedback.
+/// action." without the feedback. All of it comes through, also where a tool's
+/// output of that length would be cut.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
-    const FEEDBACK: &str = "rename it to keep-me.bak instead of deleting it";
+    let why = "rename it to keep-me.bak instead of deleting it";
+    let feedback = format!("{why}{}, please", ", as I said before".repeat(1_000));
     let env = Env::new().await;
     std::fs::write(env.root.join("keep-me.txt"), "precious").unwrap();
 
@@ -106,7 +108,7 @@ async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
         events: TestSink::new(),
         cmd_tx,
         decision: ApprovalDecision::RejectWithFeedback {
-            feedback: FEEDBACK.into(),
+            feedback: feedback.clone(),
         },
         prompts: Mutex::new(Vec::new()),
     };
@@ -140,7 +142,7 @@ async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
     );
     let result = results[0].content.as_deref().unwrap_or_default();
     assert!(
-        result.contains("rejected") && result.contains(FEEDBACK),
+        result.contains("rejected") && result.contains(&feedback),
         "the rm call's result should say the user rejected it, with the feedback: {result:?}"
     );
     let outcome = user.events.events().into_iter().find_map(|e| match e {

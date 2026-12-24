@@ -55,10 +55,7 @@ use crate::providers::{
     error::{ProviderError, ProviderErrorKind, stream_error_is_final},
     stream_collector::SseCollector,
 };
-use crate::tool_dispatch::{
-    can_parallelize, execute_tools_parallel, execute_tools_sequential, execute_tools_split_batch,
-    runs_alone,
-};
+use crate::tool_dispatch::{execute_tools_split_batch, runs_alone, until_stopped};
 use crate::tools::ToolRegistry;
 use crate::trust::TrustMode;
 use koda_state::db::{Database, Role};
@@ -139,18 +136,10 @@ impl TurnState<'_> {
     }
 }
 
-/// Result of collecting a streamed LLM response.
-/// A tool run during streaming: its call id, output, success, full output
-/// and images.
-type EagerResult = (
-    String,
-    String,
-    bool,
-    Option<String>,
-    Vec<crate::providers::ImageData>,
-    crate::tool_dispatch::Ran,
-);
+/// A tool run during streaming.
+type EagerResult = crate::tool_dispatch::Finished;
 
+/// Result of collecting a streamed LLM response.
 struct StreamResult {
     /// Accumulated text content from the response.
     text: String,
@@ -992,9 +981,11 @@ async fn collect_stream(
             StreamChunk::ThinkingBlock(block) => collector.thinking_blocks.push(block),
             StreamChunk::ThinkingDelta(delta) => collector.on_thinking_delta(sink, delta),
             StreamChunk::ToolCallReady(tc) => {
-                collector
-                    .on_tool_call_ready(sink, tools, offered, &mode, project_root, tc)
-                    .await;
+                let tool = tc.function_name.clone();
+                let ready =
+                    collector.on_tool_call_ready(sink, tools, offered, &mode, project_root, tc);
+                // A stop cuts off the call this may run, and ends the reply above.
+                let _ = until_stopped(&tool, Box::pin(ready), cancel).await;
             }
             StreamChunk::ToolCalls(tcs) => collector.on_tool_calls(sink, tcs),
             StreamChunk::Done(u) => {
@@ -1394,7 +1385,7 @@ pub enum TurnOutcome {
 }
 
 /// How long a cancelled turn gets to stop before it's dropped. Not everything
-/// a turn awaits listens for the cancel: a running Bash command doesn't.
+/// a turn awaits listens for the cancel: an edit is left to finish.
 pub const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the `turn end` line reports, gathered as the loop runs.
@@ -3179,7 +3170,7 @@ async fn run_batch(
     let alone = |tc: &ToolCall| runs_alone(&tc.function_name, turn_ctx.tools.catalog());
     let mut done = 0;
     for group in calls.chunk_by(|a, b| !alone(a) && !alone(b)) {
-        if done > 0 && turn_ctx.cancel.is_cancelled() {
+        if turn_ctx.cancel.is_cancelled() {
             return crate::tool_dispatch::record_stopped_calls(&calls[done..], turn_ctx).await;
         }
         done += group.len();
@@ -3189,13 +3180,7 @@ async fn run_batch(
             ..tool_ctx
         };
         // Execute the calls — parallelize when possible.
-        if group.len() == 1 {
-            execute_tools_sequential(group, tool_ctx, cmd_rx).await?;
-        } else if can_parallelize(group, turn.mode, turn.project_root, turn.tools) {
-            execute_tools_parallel(group, tool_ctx).await?;
-        } else {
-            execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;
-        }
+        execute_tools_split_batch(group, tool_ctx, cmd_rx).await?;
     }
     Ok(())
 }

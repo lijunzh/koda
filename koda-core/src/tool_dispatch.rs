@@ -1,4 +1,4 @@
-//! Tool execution dispatch — sequential, parallel, and split-batch.
+//! Tool execution dispatch — in parallel, and one at a time.
 //!
 //! Routes tool calls from the inference loop to execution, handling
 //! approval flow, parallelization, and result recording.
@@ -10,8 +10,8 @@
 //!   → Some run alone, in their place: a question for the user, an edit, an
 //!     MCP call that may change something (`runs_alone`)
 //!   → Of the calls between two of those, the ones that need no approval run in
-//!     parallel, commands included; then the others, one at a time, and with them
-//!     any MCP call
+//!     parallel, commands included; then the others, one at a time
+//!   → A stop cuts off each running call by itself (`until_stopped`)
 //!   → Record results in DB + inject into conversation
 //! ```
 //!
@@ -44,9 +44,10 @@ use koda_state::session_store::SessionStore;
 use anyhow::Result;
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::time::Duration;
 
-/// Post-execution recording: emit result event and persist to DB. Called after every successful tool execution regardless
-/// of execution strategy (parallel, split-batch, or sequential).
+/// Record how a call ended: emit its result event and persist what the model
+/// reads.
 ///
 /// Takes `&TurnContext` (not `ToolExecutionContext`) because spawner
 /// identity is irrelevant to recording — only the per-turn ambient
@@ -54,7 +55,7 @@ use std::path::Path;
 pub(crate) async fn record_tool_result(
     tc: &ToolCall,
     result: &str,
-    success: bool,
+    outcome: impl Into<ToolOutcome>,
     full_output: Option<&str>,
     images: &[crate::providers::ImageData],
     ran: Ran,
@@ -72,7 +73,7 @@ pub(crate) async fn record_tool_result(
         id: tc.id.clone(),
         name: tc.function_name.clone(),
         output: result.to_string(),
-        outcome: success.into(),
+        outcome: outcome.into(),
         exit_code: ran.exit_code,
         duration_ms: ran.duration_ms,
     });
@@ -158,41 +159,16 @@ pub(crate) fn runs_alone(name: &str, catalog: &tools::ToolCatalog) -> bool {
             && catalog.is_mutating_call(name, &serde_json::Value::Null))
 }
 
-/// Whether a batch of tool calls can run in parallel: each of them
-/// [`runs_beside_others`].
-///
-/// The batch holds no call that [`runs_alone`]. An `AskUser` would count here,
-/// since it needs no approval, and only [`execute_tools_sequential`] can ask it.
-pub(crate) fn can_parallelize(
-    tool_calls: &[ToolCall],
-    mode: TrustMode,
-    project_root: &Path,
-    tools: &tools::ToolRegistry,
-) -> bool {
-    tool_calls
-        .iter()
-        .all(|tc| runs_beside_others(tc, mode, project_root, tools))
-}
-
-/// Whether `tc` runs without asking in `mode` and isn't an MCP call. Codex runs
-/// one that its server marks read-only beside commands. Here it runs after them:
-/// a stop doesn't drop it ([`stops_on_cancel`]), so it would hold what runs
-/// beside it too.
-fn runs_beside_others(
+/// Whether `tc` runs without asking in `mode`. Such calls run at the same time.
+fn runs_unasked(
     tc: &ToolCall,
     mode: TrustMode,
     project_root: &Path,
     tools: &tools::ToolRegistry,
 ) -> bool {
     let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-    !crate::mcp::is_mcp_tool_name(&tc.function_name)
-        && trust::check_tool_with_registry(
-            &tc.function_name,
-            &args,
-            mode,
-            Some(project_root),
-            tools,
-        ) == ToolApproval::AutoApprove
+    trust::check_tool_with_registry(&tc.function_name, &args, mode, Some(project_root), tools)
+        == ToolApproval::AutoApprove
 }
 
 /// What a sub-agent is told when it calls `InvokeAgent`, `SpawnAgent` or
@@ -280,6 +256,16 @@ type CallResult = (
     bool,
     Option<String>,
     Vec<crate::providers::ImageData>,
+);
+
+/// A call that ran to its end: its id, what it came to, and how it ran.
+pub(crate) type Finished = (
+    String,
+    String,
+    bool,
+    Option<String>,
+    Vec<crate::providers::ImageData>,
+    Ran,
 );
 
 /// An `InvokeAgent` call that runs blocking: the sub-agent's report.
@@ -489,17 +475,7 @@ async fn run_registry_tool(
 /// Execute a single tool call, returning (tool_call_id, result_output,
 /// success, full output, images, how it ran).
 #[tracing::instrument(skip_all, fields(tool = %tc.function_name))]
-pub(crate) async fn execute_one_tool(
-    tc: &ToolCall,
-    tx: ToolExecutionContext<'_>,
-) -> (
-    String,
-    String,
-    bool,
-    Option<String>,
-    Vec<crate::providers::ImageData>,
-    Ran,
-) {
+pub(crate) async fn execute_one_tool(tc: &ToolCall, tx: ToolExecutionContext<'_>) -> Finished {
     let started = std::time::Instant::now();
     let ran = |exit_code: Option<i32>| Ran {
         exit_code,
@@ -554,23 +530,13 @@ pub(crate) async fn execute_one_tool(
 
 /// Pre-flight validate a tool call, then execute it.
 ///
-/// Used by the parallel + split-batch arms (#1022 B14). The sequential
+/// Used by the parallel arm (#1022 B14). The sequential
 /// arm keeps its own pre-execute validation step because it runs *before*
 /// approval prompting — we don't want to bother the user with a
-/// confirmation that's guaranteed to fail. Parallel/split-batch only
-/// reach this point when every tool was already classified `AutoApprove`,
+/// confirmation that's guaranteed to fail. The parallel arm only
+/// reaches this point when every tool was already classified `AutoApprove`,
 /// so validate-then-execute is the right order.
-async fn validate_then_execute_one_tool(
-    tc: &ToolCall,
-    tx: ToolExecutionContext<'_>,
-) -> (
-    String,
-    String,
-    bool,
-    Option<String>,
-    Vec<crate::providers::ImageData>,
-    Ran,
-) {
+async fn validate_then_execute_one_tool(tc: &ToolCall, tx: ToolExecutionContext<'_>) -> Finished {
     let TurnContext {
         project_root,
         tools,
@@ -617,57 +583,16 @@ fn announce<'a>(tool_calls: impl Iterator<Item = &'a ToolCall>, ctx: &TurnContex
     }
 }
 
-/// Run multiple tool calls concurrently and store results.
-pub(crate) async fn execute_tools_parallel(
-    tool_calls: &[ToolCall],
-    tx: ToolExecutionContext<'_>,
-) -> Result<()> {
-    let ctx = tx.turn;
-    let count = tool_calls.len();
-    ctx.sink.emit(EngineEvent::Info {
-        message: format!("Running {count} tools in parallel..."),
-    });
-
-    announce(tool_calls.iter(), ctx);
-
-    // Launch all tool calls concurrently
-    let futures: Vec<_> = tool_calls
-        .iter()
-        .map(|tc| {
-            // #1022 B14: validate before executing. The sequential arm
-            // does this *before* approval; here every tool is already
-            // AutoApproved (see `can_parallelize`) so validate-then-execute
-            // is the right order.
-            validate_then_execute_one_tool(tc, tx)
-        })
-        .collect();
-    let names = tool_calls.iter().map(|tc| tc.function_name.as_str());
-    let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
-        return record_stopped_calls(tool_calls, ctx).await;
-    };
-
-    // Each ends in the order the model gave them.
-    for (i, (_, result, success, full_output, images, ran)) in results.into_iter().enumerate() {
-        record_tool_result(
-            &tool_calls[i],
-            &result,
-            success,
-            full_output.as_deref(),
-            &images,
-            ran,
-            ctx,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// Split a mixed batch: run parallelizable tools concurrently, then
-/// execute remaining tools sequentially.
+/// Split a batch: run parallelizable tools concurrently, then execute
+/// remaining tools sequentially.
 ///
 /// This is the key optimization for mixed batches like
 /// `[InvokeAgent, InvokeAgent, Bash]` with a command that asks to leave the
 /// sandbox: the two sub-agents run in parallel, and then the command asks.
+///
+/// A batch of several calls holds none that [`runs_alone`]. An `AskUser` would
+/// count as parallelizable, since it needs no approval, and only
+/// [`execute_tools_sequential`] can ask it.
 pub(crate) async fn execute_tools_split_batch(
     tool_calls: &[ToolCall],
     tx: ToolExecutionContext<'_>,
@@ -677,7 +602,7 @@ pub(crate) async fn execute_tools_split_batch(
     // Partition into parallelizable vs sequential
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
         .iter()
-        .partition(|tc| runs_beside_others(tc, ctx.mode, ctx.project_root, ctx.tools));
+        .partition(|tc| runs_unasked(tc, ctx.mode, ctx.project_root, ctx.tools));
 
     // Run parallelizable tools concurrently (if more than one)
     if parallel.len() > 1 {
@@ -686,31 +611,21 @@ pub(crate) async fn execute_tools_split_batch(
         });
 
         announce(parallel.iter().copied(), ctx);
-        let futures: Vec<_> = parallel
-            .iter()
-            .map(|tc| {
-                // #1022 B14: validate before executing. Same reasoning
-                // as `execute_tools_parallel` — every tool here is
-                // already AutoApproved.
-                validate_then_execute_one_tool(tc, tx)
-            })
-            .collect();
-        let names = parallel.iter().map(|tc| tc.function_name.as_str());
-        let Some(results) = join_unless_cancelled(names, futures, &ctx.cancel).await else {
-            return record_stopped_calls(tool_calls, ctx).await;
-        };
-
-        for (j, (_, result, success, full_output, images, ran)) in results.into_iter().enumerate() {
-            record_tool_result(
-                parallel[j],
-                &result,
-                success,
-                full_output.as_deref(),
-                &images,
-                ran,
-                ctx,
+        let running = parallel.iter().map(|tc| {
+            // #1022 B14: validate before executing. The sequential arm
+            // does this *before* approval; here every tool is already
+            // AutoApproved, so validate-then-execute is the right order.
+            until_stopped(
+                &tc.function_name,
+                Box::pin(validate_then_execute_one_tool(tc, tx)),
+                &ctx.cancel,
             )
-            .await?;
+        });
+        let ended = futures_util::future::join_all(running).await;
+
+        // Each ends in the order the model gave them.
+        for (tc, ended) in parallel.iter().zip(ended) {
+            record_ended(tc, ended, ctx).await?;
         }
     } else {
         // 0–1 parallelizable tools — just run sequentially
@@ -755,7 +670,8 @@ pub(crate) async fn record_stopped_calls(
 }
 
 /// End a call that started but never ran: the client hears how it ended,
-/// and the model reads `text` as its result.
+/// and the model reads `text` as its result. All of it, however long, where
+/// [`record_tool_result`] cuts it: it can be what the user said.
 async fn record_unrun_call(
     tc: &ToolCall,
     text: &str,
@@ -783,8 +699,8 @@ async fn record_unrun_call(
     Ok(())
 }
 
-/// The turn stopped while `tool_calls[0]`, already started, waited or ran:
-/// end it as cancelled and answer the rest.
+/// The turn stopped before `tool_calls[0]`, already started, ran: end it as
+/// cancelled and answer the rest.
 async fn record_stopped_after_start(tool_calls: &[ToolCall], ctx: &TurnContext<'_>) -> Result<()> {
     if let Some((started, rest)) = tool_calls.split_first() {
         record_unrun_call(started, STOPPED_TOOL_RESULT, ToolOutcome::Cancelled, ctx).await?;
@@ -882,9 +798,6 @@ pub(crate) async fn execute_tools_sequential(
         };
         // Check for interrupt before each tool
         if ctx.cancel.is_cancelled() {
-            ctx.sink.emit(EngineEvent::Warn {
-                message: "Interrupted".into(),
-            });
             return record_stopped_calls(&tool_calls[i..], ctx).await;
         }
 
@@ -916,9 +829,14 @@ pub(crate) async fn execute_tools_sequential(
             ControlFlow::Continue(None) => tx,
         };
         let tx = if asked { tx.confirmed() } else { tx };
-        if !execute_and_record(tc, tx, ctx).await? {
+        // The stop may have come while the call was checked. An edit would be
+        // made all the same: once it runs, it is left to finish.
+        if ctx.cancel.is_cancelled() {
             return record_stopped_after_start(&tool_calls[i..], ctx).await;
         }
+        let call = Box::pin(execute_one_tool(tc, tx));
+        let ended = until_stopped(&tc.function_name, call, &ctx.cancel).await;
+        record_ended(tc, ended, ctx).await?;
     }
     Ok(())
 }
@@ -1272,74 +1190,70 @@ async fn stricter_mode_after_wait(
     Ok(ControlFlow::Continue(Some(now)))
 }
 
-/// Run an admitted call and answer it. `false` when the turn stopped while
-/// it ran.
-async fn execute_and_record(
-    tc: &ToolCall,
-    tx: ToolExecutionContext<'_>,
-    ctx: &TurnContext<'_>,
-) -> Result<bool> {
-    let (_, result, success, full_output, images, ran) = if stops_on_cancel(&tc.function_name) {
-        match crate::inference_helpers::finish_unless_cancelled(
-            execute_one_tool(tc, tx),
-            &ctx.cancel,
-        )
-        .await
-        {
-            Some(outcome) => outcome,
-            None => return Ok(false),
-        }
-    } else {
-        execute_one_tool(tc, tx).await
-    };
-    record_tool_result(
-        tc,
-        &result,
-        success,
-        full_output.as_deref(),
-        &images,
-        ran,
-        ctx,
-    )
-    .await?;
-    Ok(true)
-}
-
-/// Wait for a parallel batch. When every call in it is one a cancel may
-/// drop ([`stops_on_cancel`]), a cancel drops the batch and returns `None`,
-/// unless the batch has finished; a batch with a sub-agent in it, say, runs to
-/// the end.
-async fn join_unless_cancelled<'n, F: std::future::Future>(
-    mut names: impl Iterator<Item = &'n str>,
-    futures: Vec<F>,
+/// Run `call`, one of `tool`, to its end. A stop cuts it off, unless `tool`
+/// [`finishes_on_stop`] or it has just finished: `Err` is how long it had run.
+///
+/// Each call of a batch goes through this by itself, as each of Codex's does,
+/// so one that has to finish doesn't keep the others running. A call still
+/// running after [`crate::inference::CANCEL_GRACE`] takes the turn down with it,
+/// the results of the batch included.
+///
+/// Boxed: a call is large, and a sub-agent's runs on its parent's stack, inside
+/// the parent's own loop.
+pub(crate) async fn until_stopped<T>(
+    tool: &str,
+    call: std::pin::Pin<Box<impl Future<Output = T>>>,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Option<Vec<F::Output>> {
-    let all = futures_util::future::join_all(futures);
-    if !names.all(stops_on_cancel) {
-        return Some(all.await);
+) -> Result<T, Duration> {
+    if finishes_on_stop(tool) {
+        return Ok(call.await);
     }
-    crate::inference_helpers::finish_unless_cancelled(all, cancel).await
+    let started = std::time::Instant::now();
+    crate::inference_helpers::finish_unless_cancelled(call, cancel)
+        .await
+        .ok_or_else(|| started.elapsed())
 }
 
-/// Tools a cancel may drop mid-call: they only read, or run a command whose
-/// whole process group dies with the call (Bash holds a `ProcessGroup`).
-/// Without this a running command held the turn until the engine gave up on
-/// it after `CANCEL_GRACE` and reported the turn as failed. File edits and
-/// sub-agents are left to finish: an edit is quick, and dropping one halfway
-/// could leave a file half written.
-fn stops_on_cancel(tool: &str) -> bool {
+/// Whether a stop leaves a call of `tool` to end by itself. It cuts any other
+/// off where it is, as Codex does: a command dies with its process group, and an
+/// MCP server is told that its answer is no longer waited for.
+///
+/// A sub-agent's loop stops with the turn, and then clears up after itself. An
+/// edit, a plan and a goal are stored in a moment: cut off, one could be stored
+/// all the same with nobody told, so Koda lets it finish, where Codex doesn't.
+fn finishes_on_stop(tool: &str) -> bool {
     matches!(
         tool,
-        "Bash"
-            | "WebFetch"
-            | "WebSearch"
-            | "Grep"
-            | "Glob"
-            | "List"
-            | "Read"
-            | "SearchSessions"
-            | "ReadSession"
+        "InvokeAgent" | "SpawnAgent" | "Write" | "Edit" | "TodoWrite" | "CreateGoal" | "UpdateGoal"
     )
+}
+
+/// Record how a call that ran ended: with its result, or cut off by the stop.
+/// The model is told that it had begun, as Codex tells it "aborted by user after
+/// 3.2s" and that such a call may have partially executed.
+async fn record_ended(
+    tc: &ToolCall,
+    ended: Result<Finished, Duration>,
+    ctx: &TurnContext<'_>,
+) -> Result<()> {
+    match ended {
+        Ok((_, result, success, full_output, images, ran)) => {
+            let full_output = full_output.as_deref();
+            record_tool_result(tc, &result, success, full_output, &images, ran, ctx).await
+        }
+        Err(ran_for) => {
+            let read = format!(
+                "The user stopped the turn while this ran, after {:.1}s. It may have done part \
+                 of its work.",
+                ran_for.as_secs_f32().max(0.1)
+            );
+            let ran = Ran {
+                exit_code: None,
+                duration_ms: Some(u64::try_from(ran_for.as_millis()).unwrap_or(u64::MAX)),
+            };
+            record_tool_result(tc, &read, ToolOutcome::Cancelled, None, &[], ran, ctx).await
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1407,7 +1321,9 @@ mod tests {
     fn run_together(calls: &[ToolCall]) -> bool {
         let root = Path::new("/test/project");
         let tools = tools::ToolRegistry::new(root.into(), 100_000);
-        can_parallelize(calls, TrustMode::Auto, root, &tools)
+        calls
+            .iter()
+            .all(|tc| runs_unasked(tc, TrustMode::Auto, root, &tools))
     }
 
     #[test]
@@ -1503,6 +1419,42 @@ mod tests {
         // list since 0.8.0, as Codex has none).
         let echo = serde_json::json!({"command": "echo hello"});
         assert!(cat.is_mutating_call("Bash", &echo));
+    }
+
+    /// A stop cuts a call off where it is, but for one that stores something in
+    /// a moment and for a sub-agent, which stops by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_cuts_off_all_but_edits_plans_goals_and_sub_agents() {
+        let stopped = tokio_util::sync::CancellationToken::new();
+        stopped.cancel();
+        let finish = [
+            "Write",
+            "Edit",
+            "TodoWrite",
+            "CreateGoal",
+            "UpdateGoal",
+            "InvokeAgent",
+            "SpawnAgent",
+        ];
+        let cut_off = [
+            "Bash",
+            "Monitor",
+            "WriteStdin",
+            "Read",
+            "WebFetch",
+            "ReadMcpResource",
+            "docs__save",
+        ];
+        let catalog = tools::ToolCatalog::default_static();
+        for (tools, finishes) in [(finish, true), (cut_off, false)] {
+            for tool in tools {
+                assert!(!finishes || catalog.has_tool(tool), "{tool} is no tool");
+                // It isn't done when it is first looked at.
+                let call = Box::pin(tokio::task::yield_now());
+                let ended = until_stopped(tool, call, &stopped).await;
+                assert_eq!(ended.is_ok(), finishes, "{tool}");
+            }
+        }
     }
 
     #[test]

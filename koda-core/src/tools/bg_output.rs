@@ -196,6 +196,12 @@ impl BgOutput {
     /// Wait `wait`, or until the command closes its end, then take the output
     /// not yet read.
     pub async fn read(&self, wait: Duration) -> Output {
+        self.wait(wait).await;
+        self.take()
+    }
+
+    /// Wait `wait`, or until the command closes its end.
+    pub async fn wait(&self, wait: Duration) {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let changed = self.changed.notified();
@@ -206,7 +212,6 @@ impl BgOutput {
                 break;
             }
         }
-        self.take()
     }
 
     /// The last `lines` lines of everything it printed, from at most its

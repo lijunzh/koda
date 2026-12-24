@@ -18,6 +18,7 @@
 //! in the sandbox it started in.
 
 use crate::providers::ToolDefinition;
+use crate::tools::bg_output::Output;
 use crate::tools::bg_process::OutputLookup;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
@@ -168,8 +169,14 @@ impl Tool for WriteStdinTool {
                  Bash{{tty: true}} to type into it"
             ));
         }
-        let output = output.read(wait_for(args)).await;
-        let status = crate::tools::shell::settled_status(ctx.bg_registry, pid, output.closed).await;
+        output.wait(wait_for(args)).await;
+        let closed = output.closed();
+        let status = crate::tools::shell::settled_status(ctx.bg_registry, pid, closed).await;
+        // Taken last: a call that a stop cuts off leaves it to the next.
+        let output = Output {
+            closed,
+            ..output.take()
+        };
         out.push_str(&crate::tools::shell::terminal_report(&output, status));
         ToolResult {
             output: out,
@@ -226,6 +233,38 @@ mod tests {
             wait_for(&json!({"pid": 1, "yield_time_ms": 900_000})),
             Duration::from_millis(300_000)
         );
+    }
+
+    /// A read that a stop cuts off while it waits for the command to exit takes
+    /// nothing: the next one gets the output.
+    #[tokio::test]
+    async fn a_read_that_is_cut_off_leaves_the_output() {
+        let tools = crate::tools::ToolRegistry::new(std::env::temp_dir(), 100_000);
+        let mut command = tokio::process::Command::new("sleep");
+        let child = command
+            .arg("600")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        // It has closed its output and runs on.
+        let output = crate::tools::bg_output::BgOutput::new(1);
+        output.drain(&b"last words\n"[..]).unwrap();
+        output.wait(Duration::from_secs(30)).await;
+        assert!(output.closed());
+        let bg = &tools.bg_registry;
+        bg.insert(pid, "sleep 600".into(), child, None);
+        bg.set_output(pid, output);
+
+        let args = json!({ "pid": pid }).to_string();
+        {
+            let cut_off = std::pin::pin!(tools.execute("WriteStdin", &args, None, None));
+            assert!(futures_util::poll!(cut_off).is_pending());
+        }
+        let read = tools.execute("WriteStdin", &args, None, None).await;
+
+        assert!(read.output.contains("last words"), "{}", read.output);
     }
 
     #[test]
