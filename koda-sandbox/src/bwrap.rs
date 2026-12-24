@@ -67,10 +67,11 @@ const STAGE2_PROXY_REWRITE_KEYS: &str =
 /// The namespaces every command gets, whatever its network, as in Codex.
 ///
 /// Without a PID namespace of its own a command can signal any process of
-/// the user's. The user namespace, which bwrap makes unasked only when it
+/// the user's, and without an IPC namespace read and remove their System V
+/// shared memory. The user namespace, which bwrap makes unasked only when it
 /// isn't root, keeps it from reading their environment where the host's
 /// `/proc` has to stay ([`can_mount_proc`]).
-const NAMESPACES: [&str; 2] = ["--unshare-user", "--unshare-pid"];
+const NAMESPACES: [&str; 3] = ["--unshare-user", "--unshare-pid", "--unshare-ipc"];
 
 /// Build a `bwrap` Command for the given command + project root.
 ///
@@ -97,7 +98,7 @@ pub fn build_command(
     }
     apply_policy_overlay(&mut cmd, policy)?;
     apply_koda_protection(&mut cmd, project_root, policy);
-    apply_server_socket_masks(&mut cmd, &home);
+    apply_socket_masks(&mut cmd, &home);
     // A network namespace of its own with no bridge out: loopback only.
     if policy.net.offline {
         cmd.args(["--unshare-net"]);
@@ -157,7 +158,7 @@ pub fn build_command_with_proxy(
     }
     apply_policy_overlay(&mut cmd, policy)?;
     apply_koda_protection(&mut cmd, project_root, policy);
-    apply_server_socket_masks(&mut cmd, &home);
+    apply_socket_masks(&mut cmd, &home);
 
     // #1228: scrub the LLM-bound shell's env down to the allowlist BEFORE
     // we add the STAGE2_* control vars below — env_clear() inside scrub()
@@ -258,31 +259,38 @@ fn apply_credential_denies(cmd: &mut Command, home: &str, project_root: &Path) {
     }
 }
 
-/// Close Koda's shared server to the command ([`crate::server_socket`]), as
-/// Codex's `append_daemon_socket_masks` closes its daemon: an empty folder
-/// nobody may enter over its folder, and `/dev/null` over a socket
-/// somewhere else. Applied last, so no other mount reopens them.
+/// Close Koda's shared server and the user's `screen` and `tmux` sessions to
+/// the command ([`crate::server_socket`]), as Codex's
+/// `append_daemon_socket_masks` closes its daemon: an empty folder nobody may
+/// enter over each folder, and `/dev/null` over a socket somewhere else.
+/// Applied last, so no other mount reopens them.
 ///
-/// A mask needs something to cover, and a server may start while the command
-/// runs, so the folder is made first wherever Koda keeps its own files.
-fn apply_server_socket_masks(cmd: &mut Command, home: &str) {
+/// A mask needs something to cover, and a server or a session may start while
+/// the command runs. So Koda's own folder is made first, wherever it keeps its
+/// files, and the one `tmux` would make.
+fn apply_socket_masks(cmd: &mut Command, home: &str) {
+    use crate::server_socket::{folders, sessions, sockets, tmux_folder};
     use std::os::unix::fs::DirBuilderExt;
-    for folder in crate::server_socket::folders(home) {
+    for folder in folders(home).into_iter().chain([tmux_folder()]) {
         if folder.parent().is_some_and(Path::is_dir) {
             let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
         }
-        if folder.is_dir() {
-            cmd.args(["--perms", "000", "--tmpfs"]).arg(&folder);
-            cmd.arg("--remount-ro").arg(&folder);
-        }
     }
-    for socket in crate::server_socket::sockets() {
-        let inside = crate::server_socket::folders(home)
-            .iter()
-            .any(|folder| socket.starts_with(folder));
-        if !inside && socket.exists() {
-            cmd.args(["--ro-bind", "/dev/null"]).arg(&socket);
+    let mut closed: Vec<PathBuf> = Vec::new();
+    let paths = folders(home).into_iter().chain(sockets());
+    for path in paths.chain(sessions(home)) {
+        if closed.iter().any(|above| path.starts_with(above)) {
+            continue;
         }
+        if path.is_dir() {
+            cmd.args(["--perms", "000", "--tmpfs"]).arg(&path);
+            cmd.arg("--remount-ro").arg(&path);
+        } else if path.exists() {
+            cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
+        } else {
+            continue;
+        }
+        closed.push(path);
     }
 }
 
@@ -593,8 +601,8 @@ fn is_shared_temp_root(root: &Path) -> bool {
         .any(|dir| dir == root || dir.canonicalize().is_ok_and(|dir| dir == canonical))
 }
 
-/// The folders between one of `writable` and Koda's server folder or socket,
-/// outermost first. Bound over themselves, as mount points, they can't be
+/// The folders between one of `writable` and a path [`apply_socket_masks`]
+/// closes, outermost first. Bound over themselves, as mount points, they can't be
 /// renamed: a command in a project that holds Koda's folder could otherwise
 /// move it, and the next command's mask would cover a path with nothing in
 /// it. Codex has no such folders, since its daemon's is in `/tmp` itself.
@@ -604,10 +612,11 @@ fn server_folder_pins(writable: &[PathBuf], home: &str) -> Vec<PathBuf> {
         .filter_map(|root| root.canonicalize().ok())
         .collect();
     let mut pins = std::collections::BTreeSet::new();
-    for path in crate::server_socket::folders(home)
+    let closed = crate::server_socket::folders(home)
         .into_iter()
         .chain(crate::server_socket::sockets())
-    {
+        .chain(crate::server_socket::sessions(home));
+    for path in closed {
         for folder in path.ancestors().skip(1) {
             let inside = |root: &PathBuf| folder != root && folder.starts_with(root);
             if folder.is_dir() && roots.iter().any(inside) {
@@ -640,7 +649,10 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     for pin in server_folder_pins(&writable, &home) {
         cmd.arg("--bind").arg(&pin).arg(&pin);
     }
-    cmd.args(NAMESPACES).args(["--dev", "/dev"]);
+    // As in Codex: bwrap run by root would leave the command the capabilities
+    // to undo its mounts.
+    cmd.args(NAMESPACES)
+        .args(["--cap-drop", "ALL", "--dev", "/dev"]);
     if can_mount_proc() {
         cmd.args(["--proc", "/proc"]);
     }
@@ -965,6 +977,14 @@ mod tests {
         assert!(
             args.iter().any(|a| a == "--unshare-pid"),
             "--unshare-pid missing"
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-ipc"),
+            "--unshare-ipc missing"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == ["--cap-drop", "ALL"]),
+            "--cap-drop ALL missing"
         );
 
         // Koda's shared server stays closed behind the proxy too.

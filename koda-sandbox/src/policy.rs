@@ -76,8 +76,7 @@ pub struct FsPolicy {
     /// The terminal Koda opened for this one command (`Bash` with `tty`):
     /// the command may read, write and control it, and `/dev/tty`, which is
     /// that terminal for it. Only this device: other terminals, the user's
-    /// own among them, stay closed. Codex opens every terminal device on
-    /// macOS. Set per command, never from config.
+    /// own among them, stay closed. Set per command, never from config.
     pub terminal: Option<std::path::PathBuf>,
 }
 

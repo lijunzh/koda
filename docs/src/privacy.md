@@ -36,7 +36,7 @@ in `config.toml`, without API keys. The desktop app has a folder of its own,
 archived one until you bring it back. Its lines in the log go within ten days. **Settings > API
 keys** in the desktop app deletes a single key.
 
-For the rest, close the desktop app and every Koda window, which would start the server again. Run
+For the rest, close the desktop app and every Koda window, or they start the server again. Run
 `koda serve --stop`, then what you need of these. There is no copy elsewhere, so they can't be
 undone:
 
@@ -46,7 +46,8 @@ undone:
 | The log | `rm ~/.config/koda/db/logs_1.db*` |
 | Log files, if you had them written to `logs` | `rm -r ~/.config/koda/logs` |
 | Summaries of past sessions, if you turned them on | `rm ~/.config/koda/db/memories_1.db*` |
-| What you typed in the TUI | `rm ~/.config/koda/history.jsonl` |
+| What you typed, in the TUI and the app | `rm ~/.config/koda/history.jsonl` |
+| Images you pasted into the app | `rm -r "$TMPDIR/koda-app-pasted"` |
 | Reports that `/feedback` saved | `rm -r ~/.config/koda/feedback` |
 | Sign-ins to MCP servers | `rm -r ~/.config/koda/mcp_oauth` |
 | The desktop app's settings and saved cookies | `rm -r ~/Library/"Application Support"/Koda` |
