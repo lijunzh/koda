@@ -722,7 +722,9 @@ const BANNED_PREFIXES: &[&[&str]] = &[
     &["/bin/zsh", "-c"],
     &["/bin/zsh", "-lc"],
     &["csh"],
+    &["csh", "-c"],
     &["tcsh"],
+    &["tcsh", "-c"],
     &["env"],
     &["git"],
     &["sudo"],
@@ -959,20 +961,20 @@ impl SessionCommand {
 }
 
 /// Whether `prefix` is too broad to allow ([`BANNED_PREFIXES`]), however its
-/// program is written: `/usr/bin/python3.12` is `python`.
+/// program is written: `/usr/bin/python3.12` and `PYTHON` are `python`.
 fn is_banned(prefix: &[String]) -> bool {
     let Some((program, rest)) = prefix.split_first() else {
         return true;
     };
     let name = program.rsplit('/').next().unwrap_or(program);
     let unversioned = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    [program, name, unversioned].iter().any(|program| {
-        BANNED_PREFIXES.iter().any(|banned| {
-            banned.split_first()
-                == Some((
-                    program,
-                    &rest.iter().map(String::as_str).collect::<Vec<_>>()[..],
-                ))
+    BANNED_PREFIXES.iter().any(|banned| {
+        banned.split_first().is_some_and(|(first, others)| {
+            // Whatever its case: macOS finds `SH` too.
+            [program, name, unversioned]
+                .iter()
+                .any(|program| first.eq_ignore_ascii_case(program))
+                && rest == others
         })
     })
 }
@@ -1030,10 +1032,11 @@ pub fn session_commands(
             .any(|prefix| argv.iter().take(2).eq(prefix))
         {
             SessionCommand::Prefix(argv.into_iter().take(2).collect())
-        } else if argv
-            .iter()
-            .any(|word| word != "git" && is_banned(&[word.to_ascii_lowercase()]))
-        {
+        } else if argv.iter().enumerate().any(|(at, word)| {
+            // `git rm a` and `go vet ./cmd` name no program there.
+            let argument = at > 0 && ["rm", "./cmd", "cmd", "env"].contains(&word.as_str());
+            word != "git" && !argument && is_banned(std::slice::from_ref(word))
+        }) {
             // `… | timeout 30 python3` runs whatever comes before it.
             return None;
         } else {
@@ -1794,6 +1797,11 @@ mod tests {
                 serde_json::json!(["powershell", "-File"]),
             ),
             ("cmd /c dir", serde_json::json!(["cmd", "/c"])),
+            ("Rscript x.R", serde_json::json!(["Rscript"])),
+            (
+                "/usr/bin/PYTHON3 x.py",
+                serde_json::json!(["/usr/bin/PYTHON3"]),
+            ),
         ] {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
@@ -2051,6 +2059,12 @@ mod tests {
             ("cat a | /usr/bin/python3", &["/usr/bin/python3"], None),
             ("cat a | timeout 30 python3", &["cat"], None),
             ("cat a | SH", &["cat"], None),
+            ("SH -c 'a; b'", &["SH", "-c"], None),
+            (
+                "git rm a.rs && git commit -m one",
+                commit,
+                Some(vec!["git rm a.rs", "git commit …"]),
+            ),
             // It would ask again all the same.
             ("git add a; /bin/rm -rf build", &["git", "add"], None),
             // No room on a row, or it would show as something else.
