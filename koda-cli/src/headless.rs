@@ -67,6 +67,8 @@ pub enum Output {
 pub struct Run {
     /// The prompt.
     pub prompt: String,
+    /// What was piped in beside it, sent after it as a `<stdin>` block.
+    pub piped: Option<String>,
     /// Images `--image` attached, read already.
     pub images: Vec<input::ImageData>,
     /// What goes to stdout.
@@ -196,7 +198,7 @@ pub async fn run_headless(
         || (!ignores_goal && goals_on(&client).await && goal_is_active(&client, &session_id).await);
     let first_turn = match goal {
         Some(objective) => {
-            set_goal(&client, &session_id, objective).await?;
+            set_goal(&client, &session_id, &with_piped(objective, &run)).await?;
             None
         }
         None => Some(start_turn(&client, &session_id, &run, user_message, attached).await?),
@@ -233,10 +235,11 @@ pub async fn run_headless(
 
 /// The prompt's text and what follows it: mentioned paths, then images.
 /// `@path` mentions go to the host, which reads them; dragged-in images are
-/// loaded here.
+/// loaded here. Neither is looked for in what was piped in: an `@name` in a
+/// diff or a log is no wish to attach a file.
 fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
     let processed = input::process_input(&run.prompt);
-    let user_message = processed.prompt.clone();
+    let user_message = with_piped(&processed.prompt, run);
     let attached: Vec<UserInput> = processed
         .mentions
         .iter()
@@ -250,6 +253,16 @@ fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
         )
         .collect();
     (user_message, attached)
+}
+
+/// `text` with what was piped in after it, as `codex exec` puts it
+/// (`prompt_with_stdin_context`).
+fn with_piped(text: &str, run: &Run) -> String {
+    let Some(piped) = &run.piped else {
+        return text.to_string();
+    };
+    let end = if piped.ends_with('\n') { "" } else { "\n" };
+    format!("{text}\n\n<stdin>\n{piped}{end}</stdin>")
 }
 
 /// The session the run works in: a fork, a resumed one, or a new one.

@@ -22,7 +22,7 @@ const AFTER_HELP: &str = "Examples:
   koda \"fix the failing test\"        Start one with a first prompt
   koda resume --last                 Continue the most recent session
   koda exec \"explain this codebase\"  Run one prompt and print the reply
-  git diff | koda exec               Read the prompt from stdin
+  git diff | koda exec \"review this\"  Send what is piped in with the prompt
 
 Documentation: https://lijunzh.github.io/koda/";
 
@@ -511,6 +511,9 @@ struct ExecArgs {
     flags: ConfigFlags,
 
     /// Prompt to run; `-` or none reads it from stdin.
+    ///
+    /// Beside a prompt, what is piped in goes with it as a `<stdin>` block.
+    /// Close the pipe to start the turn.
     #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
 
@@ -2189,25 +2192,27 @@ fn parse_context_window(raw: &str) -> std::result::Result<u64, String> {
     }
 }
 
-/// `koda exec`'s run: its prompt, from the argument or stdin, its images,
-/// and output.
+/// `koda exec`'s run: its prompt, from the argument or stdin or both, its
+/// images, and output.
 fn exec_run(
     prompt: Option<String>,
     json: bool,
     json_deltas: bool,
     output: ExecOutput,
 ) -> Result<headless::Run> {
-    let prompt = match prompt.as_deref() {
-        Some("-") => read_stdin()?,
-        Some(prompt) => prompt.to_string(),
-        None if !atty_is_terminal() => read_stdin()?,
-        None => String::new(),
+    let (prompt, piped) = match prompt.as_deref() {
+        Some("-") => (read_stdin()?, None),
+        Some(prompt) if !prompt.trim().is_empty() => (prompt.to_string(), read_piped()?),
+        Some(_) => (String::new(), None),
+        None if !atty_is_terminal() => (read_stdin()?, None),
+        None => (String::new(), None),
     };
     if prompt.trim().is_empty() {
         anyhow::bail!("koda exec needs a prompt: as an argument, or on stdin");
     }
     Ok(headless::Run {
         prompt,
+        piped,
         images: koda_tui::input::load_images(&output.images)?,
         output: if json {
             headless::Output::Events {
@@ -2233,6 +2238,7 @@ fn exec_run(
 fn exec_fork_only(json: bool) -> headless::Run {
     headless::Run {
         prompt: String::new(),
+        piped: None,
         images: Vec::new(),
         output: if json {
             headless::Output::Events { deltas: false }
@@ -2260,6 +2266,24 @@ fn read_stdin() -> Result<String> {
         .read_to_string(&mut input)
         .context("Failed to read from stdin")?;
     Ok(input.trim().to_string())
+}
+
+/// What is piped in beside a prompt on the command line, to go with it, as
+/// `codex exec` takes it (its `OptionalAppend`); `None` on a terminal, or when
+/// nothing comes. It is read to its end, however long that takes, since
+/// starting without it would drop it: whoever started Koda with a pipe and
+/// left it open reads why it waits.
+fn read_piped() -> Result<Option<String>> {
+    use std::io::Read;
+    if atty_is_terminal() {
+        return Ok(None);
+    }
+    eprintln!("Reading additional input from stdin. Close stdin to start the turn.");
+    let mut piped = String::new();
+    std::io::stdin()
+        .read_to_string(&mut piped)
+        .context("Failed to read from stdin")?;
+    Ok(Some(piped).filter(|piped| !piped.trim().is_empty()))
 }
 
 /// Check if stdin is a terminal (not piped).
