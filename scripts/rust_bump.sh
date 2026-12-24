@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 
 pinned=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
 latest=${LATEST:-$(curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml |
-  awk '/^\[pkg\.rustc\]/ { f = 1; next } f && /^version = / { print; exit }' |
+  awk '/^\[pkg\.rustc\]/ { f = 1; next } f && /^version = / { print; f = 0 }' |
   sed -E 's/^version = "([0-9]+\.[0-9]+\.[0-9]+).*/\1/')}
 
 if ! [[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

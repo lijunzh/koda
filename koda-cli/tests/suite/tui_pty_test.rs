@@ -1560,7 +1560,8 @@ async fn steering_text_reaches_the_next_call_of_the_turn() {
     let read = tool_calls(&[("Read", json!({"file_path": "notes.md"}))]);
     let server = scripted_model(vec![read]).await;
     // The model's reply waits at the gate until Koda has taken the steering
-    // text: text sent after the reply would miss the turn's next call.
+    // text, which the TUI then shows: text sent after the reply would miss
+    // the turn's next call.
     let gate = server.gate("first prompt").await;
     let home = home();
     std::fs::write(home.path().join("notes.md"), "alpha line\n").unwrap();

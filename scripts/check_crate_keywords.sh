@@ -30,7 +30,7 @@ for manifest in $(git ls-files 'Cargo.toml' '*/Cargo.toml'); do
             echo "::error file=$manifest::keyword \"$keyword\" has ${#keyword} characters; crates.io allows at most 20."
             status=1
         fi
-        if ! printf '%s' "$keyword" | LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_+-]*$'; then
+        if ! LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_+-]*$' <<< "$keyword"; then
             echo "::error file=$manifest::keyword \"$keyword\" must start with a letter or digit and use only letters, digits, _, - and +."
             status=1
         fi

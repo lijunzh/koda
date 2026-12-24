@@ -8,7 +8,7 @@
 # still run and report, as `audit` does, so `CI required` sees them pass.
 # Every other event (main, nightly, a release) always runs them.
 #
-# The manual's other pages count: tests compare most of them with the code.
+# The manual's other pages count: tests compare many of them with the code.
 set -euo pipefail
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
@@ -23,7 +23,8 @@ if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
   exit 1
 fi
 changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD)
-rust=$(printf '%s\n' "$changed" | grep -vE '^(apps/desktop/.*|docs/src/desktop-[a-z]+\.md|CHANGELOG\.md|README\.md)$' || true)
+# grep exits with 1 when nothing is left, and with 2 on an error.
+rust=$(printf '%s\n' "$changed" | grep -vE '^(apps/desktop/.*|docs/src/desktop-[a-z]+\.md|CHANGELOG\.md|README\.md)$' || [ $? -eq 1 ])
 if [ -n "$changed" ] && [ -z "$rust" ]; then
   echo "::notice title=Rust skipped::Nothing a Rust build or test reads changed; main and the nightly run test the workspace."
   echo "run=false" >> "$out"
