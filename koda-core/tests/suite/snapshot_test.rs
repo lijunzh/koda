@@ -208,7 +208,7 @@ fn provider_metadata_all() {
         (
             ProviderType::LlamaCpp,
             "llama-cpp",
-            "http://localhost:8080/v1",
+            "http://localhost:9931/v1",
             "auto-detect",
             "KODA_API_KEY",
             false,

@@ -2048,7 +2048,12 @@ mod tests {
 
     #[test]
     fn test_provider_from_url_llama_cpp() {
-        for url in ["http://localhost:8080/v1", "http://127.0.0.1:8080/v1"] {
+        for url in [
+            "http://localhost:9931/v1",
+            "http://127.0.0.1:9931/v1",
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:8080/v1",
+        ] {
             assert_eq!(ProviderType::from_url(url), ProviderType::LlamaCpp, "{url}");
         }
         // Other localhost ports keep the LM Studio default.

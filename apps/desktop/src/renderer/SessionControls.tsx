@@ -11,7 +11,7 @@ import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen
 import { call } from './bridge';
 import type { ControlsState } from './controls';
 import { type Entry, MenuButton } from './Menu';
-import { effortName, menuModels, modelName } from './models';
+import { effortName, LOCAL_MODELS_PAGE, menuModels, modelName, otherModels } from './models';
 
 export type Mode = 'auto' | 'plan';
 
@@ -127,21 +127,14 @@ export function ModelMenu({ provider, model, alias, effort, onModel, onEffort, o
     entries: async () => {
       const providers = (await call('modelProvider/list', {})).data as ModelProviderSummary[];
       const usable = providers.filter((p) => p.id !== provider && (p.hasApiKey || !p.requiresApiKey));
-      const lists = await Promise.all(usable.map(async (p) => ({ p, models: await modelsOf(p.id) })));
-      return lists
-        .filter((l) => l.models.length)
-        .flatMap((l): Entry[] => [
-          { type: 'heading', label: l.p.name },
-          ...l.models.map(
-            (m): Entry => ({
-              type: 'item',
-              id: `${l.p.id}/${m.alias ?? m.id}`,
-              label: modelName(m),
-              detail: m.alias && !m.displayName ? m.id : undefined,
-              onPick: () => onOther(l.p.id, m.alias ?? m.id),
-            }),
-          ),
-        ]);
+      const lists = await Promise.all(usable.map(async (p) => ({ provider: p, models: await modelsOf(p.id) })));
+      return otherModels({
+        lists,
+        onLocal: models.length > 0 && providers.some((p) => p.id === provider && !p.requiresApiKey),
+        onPick: onOther,
+        onCopy: (command) => void navigator.clipboard.writeText(command).catch(() => {}),
+        onManual: () => window.open(LOCAL_MODELS_PAGE),
+      });
     },
   });
   return (

@@ -183,7 +183,7 @@ impl ProviderType {
             },
             Self::LlamaCpp => ProviderMeta {
                 name: "llama-cpp",
-                url: "http://localhost:8080/v1",
+                url: "http://localhost:9931/v1",
                 model: "auto-detect",
                 env_key: "KODA_API_KEY",
                 api_key: false,
@@ -277,7 +277,16 @@ impl ProviderType {
             Self::Ollama
         } else if url.contains("localhost:8000") || url.contains("127.0.0.1:8000") {
             Self::Vllm
-        } else if url.contains("localhost:8080") || url.contains("127.0.0.1:8080") {
+        // llama.cpp's port, and the one its older versions took.
+        } else if [
+            "localhost:9931",
+            "127.0.0.1:9931",
+            "localhost:8080",
+            "127.0.0.1:8080",
+        ]
+        .iter()
+        .any(|host| url.contains(host))
+        {
             Self::LlamaCpp
         } else if url.contains("localhost") || url.contains("127.0.0.1") {
             Self::LMStudio

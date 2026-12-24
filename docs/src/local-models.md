@@ -36,18 +36,25 @@ To use LM Studio or Ollama instead: `koda --oss --local-provider lm-studio`, or 
 Start the server with a large context window, then point Koda at it:
 
 ```bash
-llama-server -m model.gguf --jinja -c 131072 -ngl 999 --port 8080
+llama-server -m model.gguf --jinja -c 131072 -ngl 999
 koda --provider llama-cpp
 ```
 
 | Server | Provider | Address Koda tries |
 |---|---|---|
-| llama.cpp's `llama-server` | `llama-cpp` | `http://localhost:8080/v1` |
+| llama.cpp's `llama-server` | `llama-cpp` | `http://localhost:9931/v1` |
 | LM Studio | `lm-studio` | `http://localhost:1234/v1` |
 | Ollama | `ollama` | `http://localhost:11434/v1` |
 | vLLM | `vllm` | `http://localhost:8000/v1` |
 
-For another address, add [`--base-url`](./providers.md#any-openai-compatible-server).
+For another address, add [`--base-url`](./providers.md#any-openai-compatible-server), or save it in
+`config.toml`. llama.cpp before October 2026 listens on 8080: start it with `--port 9931`.
+
+**In the desktop app,** the models of every server that runs are in the model menu under **More
+models**. If none runs, the menu has the commands that start one.
+
+**`llama serve`** without a model offers every model llama.cpp has downloaded, and loads one when you
+use it.
 
 **Give it enough context.** Koda's prompt and tools take about 12,000 tokens before your first
 message. Use at least 16,384, and 65,536 or more for real work. `llama-server`'s default of 4,096

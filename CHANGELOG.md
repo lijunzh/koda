@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop app says how to start a local model.** With no local server running, **More models** in the model menu had nothing about local models. It now has the commands that start LM Studio, Ollama and llama.cpp, to copy, and a link to the manual.
+
+### Fixed
+
+- **Koda finds llama.cpp at its new port.** Since October 2026 `llama-server` and `llama serve` listen on 9931, and Koda still looked at 8080. For a server on 8080, start it with `--port 9931` or set `base_url` under `[model_providers.llama-cpp]`.
+- **The model lists use the address in `config.toml`.** The app's **More models**, and `/provider` in the TUI, asked a provider other than the default one at its usual address, whatever `[model_providers.<id>] base_url` said. A session started there did use it.
+- **Embedding models are no longer offered as chat models,** as LM Studio, Ollama and OpenAI list them, nor taken as the first model of a local server.
+- **Koda reads the context window of a model behind `llama serve`,** or a `llama-server` started without a model. It assumed 128,000 tokens. For a model that isn't loaded yet, it takes the size the server will start it with, else the model's own.
+
 ## [0.9.6] - 2026-12-24
 
 ### Fixed

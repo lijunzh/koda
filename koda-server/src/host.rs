@@ -648,7 +648,12 @@ impl Host {
                 return;
             }
             ClientRequest::ModelList { params, .. } => {
-                let answer = crate::settings::list_models(&self.context.config, params).await;
+                let answer = crate::settings::list_models(
+                    &self.context.config,
+                    &self.saved_endpoints(),
+                    params,
+                )
+                .await;
                 let _ = reply.send(answer.and_then(to_json));
                 return;
             }
@@ -791,6 +796,7 @@ impl Host {
             ClientRequest::ModelProviderList { .. } => {
                 let _ = reply.send(to_json(crate::settings::list_providers(
                     &self.context.config,
+                    &self.saved_endpoints(),
                 )));
                 return;
             }
@@ -1081,6 +1087,16 @@ impl Host {
     /// worktrees its sessions use.
     fn koda_home(&self) -> Option<&Path> {
         self.context.config.koda_home.as_deref()
+    }
+
+    /// The endpoints the config file gives providers, as it is now; none if
+    /// it can't be read, which starting a session reports.
+    fn saved_endpoints(
+        &self,
+    ) -> std::collections::BTreeMap<String, koda_protocol::config::ModelProviderConfigValue> {
+        crate::config_file::load(&self.context.config_file)
+            .map(|loaded| crate::config_file::values(&loaded).model_providers)
+            .unwrap_or_default()
     }
 
     /// The agent an open session runs.
