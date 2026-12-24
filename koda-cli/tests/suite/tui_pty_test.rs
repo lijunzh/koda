@@ -2562,13 +2562,19 @@ async fn plan_chosen_while_archived_holds_in_a_session_opened_elsewhere() {
     );
     second.wait_for_screen("AUTO");
 
+    let replies = |tui: &Tui| tui.screen().matches("All done.").count();
+    let before = [&first, &second].map(replies);
     first.submit("only look around");
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("Read-only session"), "{sent}");
-    for tui in [&first, &second] {
+    // Both windows show the turn, and take `/exit` once it has ended there.
+    for (tui, before) in [&first, &second].into_iter().zip(before) {
         tui.wait_for_screen("PLAN");
+        tui.wait_for_screen_that(
+            |screen| screen.matches("All done.").count() > before && !screen.contains(BUSY_PROMPT),
+            "finish the turn",
+        );
     }
-    first.wait_for_screen_without(BUSY_PROMPT);
     for tui in [&mut first, &mut second] {
         tui.type_text("/exit\r");
         assert!(tui.exits());

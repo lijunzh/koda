@@ -1044,8 +1044,9 @@ async fn back_from_a_side_conversation_the_main_session_keeps_its_mode() {
                 driver.key(shift_tab());
                 driver.wait_for_screen("PLAN").await;
             }
-            driver.submit("/side what now").await;
-            driver.wait_for_screen("Side answer.").await;
+            driver
+                .submit_and_finish("/side what now", "Side answer.")
+                .await;
             go(&driver);
             driver
                 .wait_for_screen("The main session's turn has ended")
@@ -1651,6 +1652,8 @@ async fn review_lists_findings_and_the_next_prompt_carries_them() {
             driver.wait_for_screen("Review of current changes").await;
             driver.wait_for_screen("[P1] Off by one in the loop").await;
             driver.wait_for_screen("It drops data.").await;
+            // A prompt sent before the review's turn has ended is refused.
+            driver.wait_for_screen_without(BUSY_PROMPT).await;
 
             driver.submit_and_finish("fix the P1", "All done.").await;
             let sent = driver.model_call(3).await;
@@ -1698,9 +1701,11 @@ async fn ctrl_c_back_to_a_running_turn_follows_it_at_once() {
         driver.submit("first prompt").await;
         driver.model_call(1).await;
         driver.wait_for_screen(BUSY_PROMPT).await;
-        driver.submit("/side what now").await;
-        driver.wait_for_screen("Side answer.").await;
-        driver.wait_for_screen("Ask a side question").await;
+        // Until its turn has ended, a moment after the answer shows, Ctrl+C
+        // stops that turn.
+        driver
+            .submit_and_finish("/side what now", "Side answer.")
+            .await;
 
         driver.key(ctrl('c'));
         driver.wait_for_screen("Back in the main session").await;
