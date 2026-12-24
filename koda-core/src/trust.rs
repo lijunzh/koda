@@ -793,17 +793,45 @@ const BANNED_PREFIXES: &[&[&str]] = &[
 ];
 
 /// A command's words, when it is one plain command: no `&&`, `|`, `;`,
-/// redirection or substitution, which a prefix can't describe.
+/// redirection, substitution or comment, which a prefix can't describe.
+///
+/// As in Codex (`try_parse_word_only_commands_sequence`,
+/// `codex-rs/shell-command/src/bash.rs`), what stands in quotes is text: a
+/// commit message may hold `<`, `;` or a line break. In double quotes a `$`
+/// or a backtick still counts, since the shell expands it there.
 fn plain_argv(command: &str) -> Option<Vec<String>> {
-    if command.chars().any(|c| "&|;<>`$(){}\n".contains(c)) {
-        return None;
+    const SYNTAX: &str = "&|;<>`$(){}\n";
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                chars.find(|&c| c == '\'')?;
+            }
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    '$' | '`' => return None,
+                    // `\"` doesn't end the string. An escaped `$`, backtick
+                    // or line break is refused like a bare one.
+                    '\\' if matches!(chars.next()?, '$' | '`' | '\n') => return None,
+                    _ => {}
+                }
+            },
+            // `\"` and `\'` open no string.
+            '\\' if SYNTAX.contains(chars.next()?) => return None,
+            // A comment's quotes are none, and a line break ends it.
+            '#' => return None,
+            c if SYNTAX.contains(c) => return None,
+            _ => {}
+        }
     }
     shlex::split(command).filter(|words| !words.is_empty())
 }
 
 /// The prefix a yes for the session would allow a command leaving the
 /// sandbox under: its `prefix_rule`, when that is a plain, allowed prefix of
-/// the command (not one of Codex's banned ones).
+/// the command (not one of Codex's banned ones). One with a line break in it
+/// isn't offered, as in Codex: the prompt couldn't show it on its line.
 pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
     let argv = plain_argv(args.get("command")?.as_str()?)?;
     let rule: Vec<String> = args
@@ -815,8 +843,8 @@ pub fn session_prefix(args: &serde_json::Value) -> Option<Vec<String>> {
     let words: Vec<&str> = rule.iter().map(String::as_str).collect();
     let banned = BANNED_PREFIXES.contains(&words.as_slice());
     let starts = argv.len() >= rule.len() && argv.iter().zip(&rule).all(|(a, w)| a == w);
-    (!rule.is_empty() && !banned && starts && rule.iter().all(|w| !w.contains('\0')))
-        .then_some(rule)
+    let shown = rule.iter().all(|w| !w.contains(['\0', '\n', '\r']));
+    (!rule.is_empty() && !banned && starts && shown).then_some(rule)
 }
 
 /// The session key a command asking to leave the sandbox may be allowed
@@ -1526,6 +1554,10 @@ mod tests {
             ("git commit -m one && rm -rf /", commit.clone()),
             ("git commit -m \"$(cat msg)\"", commit.clone()),
             ("git commit -m one", serde_json::json!("git commit")),
+            (
+                "git commit -m 'one\ntwo'",
+                serde_json::json!(["git", "commit", "-m", "one\ntwo"]),
+            ),
         ] {
             assert_eq!(key(command, rule.clone()), None, "{command} {rule}");
         }
@@ -1611,6 +1643,9 @@ mod tests {
         }
         assert!(covers("git commit -m two"));
         assert!(covers("git commit --amend --no-edit"));
+        let trailer = crate::git::COMMIT_TRAILER;
+        assert!(covers(&format!("git commit -m \"Fix it\n\n{trailer}\"")));
+        assert!(covers("git commit -m 'Drop the rm -rf / step; it > all'"));
         assert!(covers("git push origin feature"));
         assert!(
             !covers("git push --force origin main"),
@@ -1645,6 +1680,63 @@ mod tests {
             ),
             "a prefix is for commands that leave the sandbox"
         );
+    }
+
+    /// Shell syntax in quotes is text, so a commit message may hold it, as
+    /// Koda's own co-author line does. Outside them it isn't, however the
+    /// quotes are arranged to hide it.
+    #[test]
+    fn a_plain_command_may_quote_what_the_shell_would_act_on() {
+        let trailer = crate::git::COMMIT_TRAILER;
+        for (command, last) in [
+            (
+                format!("git commit -m \"Fix it\n\n{trailer}\""),
+                format!("Fix it\n\n{trailer}"),
+            ),
+            (
+                format!("git commit -m 'Fix it' -m '{trailer}'"),
+                trailer.to_string(),
+            ),
+            (
+                "git commit -m 'a && b; (c) | {d} > $e `f` #1'".into(),
+                "a && b; (c) | {d} > $e `f` #1".into(),
+            ),
+            (
+                r#"git commit -m "say \"hi\"; it's done""#.into(),
+                r#"say "hi"; it's done"#.into(),
+            ),
+            (r"git commit -m it\'s".into(), "it's".into()),
+        ] {
+            let argv = plain_argv(&command).unwrap_or_else(|| panic!("refused: {command}"));
+            assert_eq!(argv[..2], ["git", "commit"], "{command}");
+            assert_eq!(argv.last(), Some(&last), "{command}");
+        }
+        for command in [
+            // Expanded in double quotes, or refused though escaped.
+            "git commit -m \"$(touch x)\"",
+            "git commit -m \"`touch x`\"",
+            "git commit -m \"$HOME\"",
+            "git commit -m \"\\`x\\`\"",
+            // After the string has ended.
+            "git commit -m \"one\"; touch x",
+            "git commit -m 'one'\ntouch x",
+            "git commit -m 'one' > x",
+            // A backslash ends no single-quoted string.
+            r"git commit -m 'one\'; touch x; echo 'two'",
+            // An escaped quote opens no string.
+            r#"git commit -m \"; touch x; echo \""#,
+            r"git commit -m \'; touch x; echo \'",
+            r#"git commit -m "one\\"; touch x; echo "two""#,
+            // Nor does a quote in a comment.
+            "git commit -m one # '\ntouch x #'",
+            // ANSI-C quoting ends where plain quotes wouldn't.
+            r"git commit -m $'one\''; touch x; echo 'two'",
+            // Not closed.
+            "git commit -m 'one",
+            "git commit -m \"one",
+        ] {
+            assert_eq!(plain_argv(command), None, "{command}");
+        }
     }
 
     fn key(tool: &str, args: serde_json::Value, root: &Path) -> Option<String> {

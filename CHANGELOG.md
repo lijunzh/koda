@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **"This session" on a `git commit` covers the commits after it,** as in Codex. For a command outside the sandbox, Koda offered `[s]` only when it held no `<`, `;`, `&`, bracket or line break, not even in quotes. Its own co-author line has a `<`, so every commit asked. What stands in quotes is now read as text, for any command: a yes to `ssh myhost …` also covers `ssh myhost 'cd app && make'`. A `$` or a backtick in double quotes still asks, since the shell acts on it there, and so does a commit joined to other commands (`git add . && git commit …`). A command with a `#` outside quotes, a comment to the shell, now asks as well.
+
 ## [0.9.5] - 2026-12-24
 
 ### Fixed
