@@ -5,6 +5,7 @@
 // Code shows its own. It replaces the bar that sat above the conversation.
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { ContextBreakdown, GitInfo } from '../protocol/types.gen';
+import { BackgroundCard, type Task } from './BackgroundTasks';
 import { call } from './bridge';
 import { autoCompactChoices, contextRows, lastCompactedAt, shownPath, tokenCount, untilAutoCompact, updatedAgo, usedPercent } from './context';
 import type { ControlsState } from './controls';
@@ -13,7 +14,6 @@ import { treeLabel, type WorkingTreeState } from './workingTree';
 import { environmentRows, type EnvironmentRow } from './environment';
 import { BranchIcon, ChevronDownIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
-import { Background } from './SessionExtras';
 import { folderName } from './sessions';
 import type { TranscriptState } from './transcript';
 
@@ -29,6 +29,8 @@ interface Props {
   working: WorkingTreeState;
   /** Open the Changes pane. */
   onChanges(): void;
+  /** Open a running task where its work shows, or Background tasks for what finished. */
+  onTask(task: Task | null): void;
   /** An archived session isn't open: nothing here acts on it. */
   archived?: boolean;
   /** Over the conversation, as Claude's panel is while the side panel is open. */
@@ -49,6 +51,7 @@ export function SessionDetails({
   diffs,
   working,
   onChanges,
+  onTask,
   archived,
   floating,
   instructionFile,
@@ -184,13 +187,7 @@ export function SessionDetails({
         )}
       </section>
 
-      {!archived && (
-        <section className="card background-card">
-          <h2>Background</h2>
-          <Background sessionId={sessionId} />
-        </section>
-      )}
-
+      {!archived && <BackgroundCard sessionId={sessionId} onTask={onTask} />}
     </aside>
   );
 }

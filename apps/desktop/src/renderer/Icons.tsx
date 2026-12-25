@@ -226,6 +226,12 @@ export const ChevronRightIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M6.5 3.5 11 8l-4.5 4.5" />
   </Icon>
 );
+/** Stop: a filled square. */
+export const StopIcon = ({ size = 16 }: { size?: number }) => (
+  <Icon size={size}>
+    <rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor" stroke="none" />
+  </Icon>
+);
 /** Three dots in a row: more actions. 12 pixels across, as Claude's on a session. */
 export const MoreIcon = () => (
   <Icon>

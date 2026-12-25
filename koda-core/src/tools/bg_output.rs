@@ -232,6 +232,25 @@ impl BgOutput {
         all[all.len().saturating_sub(lines)..].join("\n")
     }
 
+    /// The end of everything it printed, from at most its last `bytes`
+    /// bytes, as plain text, and whether anything before that is left out.
+    /// Reading it takes nothing from what `WriteStdin` hands to the model.
+    pub fn tail(&self, bytes: usize) -> (String, bool) {
+        let state = self.state.lock().unwrap();
+        let printed = state.all.head.len() + state.all.omitted + state.all.tail.len();
+        let raw = state.all.last_bytes(bytes);
+        drop(state);
+        let cut = raw.len() < printed;
+        // A cut can fall inside a character: leave the rest of it out.
+        let rest_of_one = raw.iter().take_while(|b| cut && **b & 0xC0 == 0x80);
+        let text = plain_text(&raw[rest_of_one.count()..]);
+        match text.split_once('\n') {
+            // A cut start is a partial line; leave it out, unless it is all there is.
+            Some((_, rest)) if cut && !rest.is_empty() => (rest.to_string(), true),
+            _ => (text, cut),
+        }
+    }
+
     /// Everything kept of what it printed, with the marker where bytes were
     /// left out: for tests and failure messages.
     pub fn transcript(&self) -> String {
@@ -322,6 +341,28 @@ mod tests {
         // A cut start is a partial line and is left out.
         assert_eq!(output.last_lines(20, 10), "line 30");
         assert_eq!(BgOutput::new(1).last_lines(20, 4_096), "");
+    }
+
+    #[test]
+    fn the_tail_says_what_it_leaves_out_and_leaves_the_unread_alone() {
+        let output = BgOutput::new(1);
+        assert_eq!(output.tail(100), (String::new(), false));
+        output.push(b"one\ntwo\nthree\n");
+        // (at most, what is read, whether the start is left out)
+        for (bytes, text, cut) in [
+            (100, "one\ntwo\nthree\n", false),
+            (8, "three\n", true),
+            (3, "ee\n", true),
+        ] {
+            assert_eq!(output.tail(bytes), (text.to_string(), cut), "{bytes}");
+        }
+        assert_eq!(output.take().bytes, b"one\ntwo\nthree\n", "still unread");
+        let accents = BgOutput::new(1);
+        accents.push("éé".as_bytes());
+        assert_eq!(accents.tail(3), ("é".to_string(), true));
+        // What the buffer itself dropped counts as left out.
+        output.push(&vec![b'x'; MAX_OUTPUT_BYTES * 2]);
+        assert!(output.tail(MAX_OUTPUT_BYTES * 4).1);
     }
 
     #[tokio::test]

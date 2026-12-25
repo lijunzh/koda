@@ -28,7 +28,7 @@ import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
 import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
-import { BackgroundTasks, ClearFinished, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
+import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
 import { type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
@@ -272,6 +272,13 @@ export function SessionView({
   }, [selected.id, transcript]);
   // The sub-agent open in its pane, from Background tasks.
   const openAgent = (task: Task) => updatePanel((p) => ({ ...p, agent: task, side: withPane(p.side, 'agent'), shown: true }));
+  // A task picked in the Activity panel: an agent's session in its pane, a
+  // command open in Background tasks.
+  const openTask = (task: Task | null) => {
+    if (task?.kind === 'agent' && task.sessionId) return openAgent(task);
+    showTask(selected.id, task);
+    updatePanel((p) => ({ ...p, side: withPane(p.side, 'background'), shown: true }));
+  };
   const running = transcript ? runningTurn(transcript) : undefined;
   // The prompts listed to rewind to are the turns' as they were: a turn
   // starting or going closes the list, so a pick takes out what it said.
@@ -425,6 +432,7 @@ export function SessionView({
         diffs={diffs}
         working={working}
         onChanges={showChanges}
+        onTask={openTask}
         archived={archived}
         floating={floating}
         instructionFile={instructionFile}

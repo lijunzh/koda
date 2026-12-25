@@ -139,6 +139,11 @@ impl MonitorWatch {
         }
     }
 
+    /// The end of what it printed to stderr ([`BgOutput::tail`]).
+    pub fn stderr_tail(&self, bytes: usize) -> (String, bool) {
+        self.stderr.tail(bytes)
+    }
+
     /// Whether its deadline has passed, `started` being when it began.
     pub fn past_deadline(&self, started: Instant) -> bool {
         started.elapsed() >= self.deadline
