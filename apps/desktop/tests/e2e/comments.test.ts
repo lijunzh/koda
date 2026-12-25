@@ -278,6 +278,9 @@ describe.skipIf(!koda)('comments', () => {
     await prompt.press('Enter');
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
+    // The card takes room, so the reply scrolls away: back to it, and clear of
+    // the edge, where a drag scrolls by itself.
+    await reply.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await drag(page, reply, '214 tests');
     await button(page).click();
     await note(page).fill('Which ones?');
