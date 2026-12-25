@@ -52,6 +52,14 @@ function keepUnsaved(of: string, unsaved: Unsaved | null) {
 /** The file's text as the box holds it: a text box has no `\r\n`. */
 const inBox = (text: string | null) => (text ?? '').replaceAll('\r\n', '\n');
 
+/** The text not saved yet; none, and forgotten, when the file says just that by now. */
+function unsavedOver(of: string, now: string | null): Unsaved | undefined {
+  const kept = unsavedTexts()[of];
+  if (kept?.text !== inBox(now)) return kept;
+  keepUnsaved(of, null);
+  return undefined;
+}
+
 const changedOnDisk = (file: string) => `${file} changed on disk since you wrote this. Saving replaces what it says now.`;
 
 const message = (e: Error) => e.message.replace(/^.*refused: /, '');
@@ -72,12 +80,13 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
   useEffect(() => {
     let live = true;
     setFound(null);
+    setText('');
     setStatus(null);
     window.koda.instructions({ sessionId, scope }).then(
       (file) => {
         if (!live) return;
         setFound(file);
-        const kept = unsavedTexts()[of];
+        const kept = unsavedOver(of, file.text);
         setText(kept?.text ?? inBox(file.text));
         setBase(kept ? kept.base : file.text);
         if (kept) setStatus("Your text from before is back. It isn't saved yet.");
@@ -99,7 +108,8 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
     setStatus(null);
     const asFile = next === inBox(found.text);
     if (asFile) setBase(found.text);
-    keepUnsaved(of, asFile ? null : { text: next, base });
+    // During a save, what the file said is on its way out.
+    keepUnsaved(of, asFile && !saving ? null : { text: next, base });
   };
   const editable = found !== null && found.readOnly === null;
   const shownScope = useRef(scope);
@@ -118,7 +128,12 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
         if (!saved) {
           // What it says now is what the next save replaces.
           const now = await window.koda.instructions({ sessionId, scope });
-          if (shownScope.current === scope) setFound(now);
+          const kept = unsavedOver(of, now.text);
+          if (shownScope.current !== scope) return;
+          setFound(now);
+          if (!kept) setBase(now.text);
+          // The warning is where the question was.
+          setLeaving(null);
           return;
         }
         // Typed while it was being written: that isn't saved yet.
@@ -153,7 +168,10 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
       }
       if (e.key === 's' && e.metaKey) {
         e.preventDefault();
-        save();
+        if (e.repeat) return;
+        // The question hides the warning: that first, then a save.
+        if (leaving) setLeaving(null);
+        if (!leaving || !stale) save();
       }
     };
     window.addEventListener('keydown', onKey);

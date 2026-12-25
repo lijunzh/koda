@@ -90,6 +90,30 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
     await save.click();
     await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
     expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Kept.\r\n');
+    // Changed under the open window: Cmd+S from the question about leaving
+    // is refused and says why, held or not, and only the next one replaces it.
+    await text.fill('Mine.\n');
+    writeFileSync(path.join(project, 'AGENTS.md'), 'Third hand.\n');
+    await page.keyboard.press('Escape');
+    await window.getByRole('button', { name: 'Keep editing' }).waitFor();
+    await page.keyboard.down('Meta');
+    await page.keyboard.down('s');
+    await warning.waitFor();
+    await page.keyboard.down('s');
+    await page.keyboard.up('s');
+    await page.keyboard.press('Escape');
+    await window.getByRole('button', { name: 'Keep editing' }).waitFor();
+    await page.keyboard.press('s');
+    await warning.waitFor();
+    expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Third hand.\n');
+    await page.keyboard.press('s');
+    await page.keyboard.up('Meta');
+    await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
+    expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Mine.\n');
+    await text.fill('Kept.\n');
+    await save.click();
+    await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
+
     // Cleared but there still: nothing to draft.
     await text.fill('');
     expect(await window.getByRole('button', { name: 'Draft for me' }).count()).toBe(0);

@@ -289,6 +289,8 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
             placeholder={options.length ? 'Something else' : 'Type your answer'}
             value={other}
             onFocus={() => setMarked(options.length)}
+            // Left empty, it is no answer for Cmd+Enter to take.
+            onBlur={() => !other.trim() && setMarked(0)}
             onChange={(e) => setOther(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) answer(other.trim());
