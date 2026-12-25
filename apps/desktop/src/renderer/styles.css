@@ -1824,6 +1824,8 @@ textarea {
   opacity: 1;
 }
 .copy {
+  /* Not part of what it is beside: a selection across it leaves it out */
+  user-select: none;
   background: none;
   color: var(--muted);
   font-size: 12px;

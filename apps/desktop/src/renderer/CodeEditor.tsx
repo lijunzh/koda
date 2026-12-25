@@ -114,6 +114,8 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange, commentBox }: 
   // The same editor, for what is drawn over it; and what it is told of selections and edits.
   const [editor, setEditor] = useState<EditorView | null>(null);
   const heard = useRef<(() => void) | null>(null);
+  // The file the editor holds: while another opens, still the one before.
+  const [held, setHeld] = useState<string | null>(null);
   const changed = useRef(onChange);
   changed.current = onChange;
   const parts = useRef({ language: new Compartment(), wrap: new Compartment(), tabs: new Compartment() });
@@ -169,6 +171,7 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange, commentBox }: 
         ],
       }),
     );
+    setHeld(path);
     let current = true;
     void languageFor(path)
       ?.load()
@@ -201,7 +204,7 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange, commentBox }: 
   return (
     <>
       <div ref={host} className="files-text" data-testid="code-editor" />
-      {editor && commentBox && <FileComments key={path} editor={editor} heard={heard} path={path} box={commentBox} />}
+      {editor && commentBox && held === path && <FileComments key={path} editor={editor} heard={heard} path={path} box={commentBox} />}
     </>
   );
 }

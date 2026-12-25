@@ -29,6 +29,8 @@ async function session(replies: Reply[]) {
   writeFileSync(path.join(project, 'src', 'count.ts'), 'const one = 1;\nconst two = 2;\nconst three = 3;\n');
   writeFileSync(path.join(project, 'other.txt'), 'other\n');
   writeFileSync(path.join(project, 'long.txt'), LONG);
+  writeFileSync(path.join(project, 'many.ts'), MANY);
+  writeFileSync(path.join(project, 'few.ts'), 'if (a) {\n}\n');
   model = await scriptedModel(replies);
   useModel(home, model);
   open = await openApp(home);
@@ -50,10 +52,17 @@ async function session(replies: Reply[]) {
 /** 400 lines, one of them told apart far down. */
 const LONG = Array.from({ length: 400 }, (_, i) => (i === 299 ? 'the deep one\n' : `row ${i + 1}\n`)).join('');
 
+/** Ten functions, whose last lines are all the same. */
+const MANY = Array.from({ length: 10 }, (_, i) => `function f${i}() {\n  return ${i};\n}\n`).join('');
+
 const button = (page: Page) => page.getByRole('button', { name: 'Comment', exact: true });
 const note = (page: Page) => page.getByRole('textbox', { name: 'Comment on the selected words' });
 const chips = (page: Page) => page.getByTestId('comments').getByRole('listitem');
 const lines = (page: Page) => page.getByTestId('code-editor').locator('.cm-line');
+
+/** How many stretches of the conversations are marked as commented on. */
+const markedNow = (page: Page) =>
+  page.evaluate(() => (CSS as unknown as { highlights: Map<string, { size: number }> }).highlights.get('koda-comment')?.size ?? 0);
 
 /** Drag over the start of `line` in the Files pane's editor. */
 async function dragLine(page: Page, line: Locator) {
@@ -106,36 +115,33 @@ const REPLY = 'All 214 tests pass.\n\n- **Fix:** it takes the zone.\n- **Left:**
 describe.skipIf(!koda)('comments', () => {
   it('collects comments on a reply in the prompt box and sends them with what is typed', async () => {
     const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Done.' }]);
-    const button = page.getByRole('button', { name: 'Comment', exact: true });
-    const note = page.getByRole('textbox', { name: 'Comment on the selected words' });
-    const chips = page.getByTestId('comments').getByRole('listitem');
 
     await drag(page, reply, '214 tests');
-    await button.click();
-    await note.fill('Which ones?');
-    await note.press('Enter');
-    expect(await chips.allTextContents()).toEqual(['Which ones?214 tests']);
+    await button(page).click();
+    await note(page).fill('Which ones?');
+    await note(page).press('Enter');
+    expect(await chips(page).allTextContents()).toEqual(['Which ones?214 tests']);
     expect(await prompt.evaluate((el) => el === document.activeElement)).toBe(true);
 
     // Across two items, and a file's name, which is a button. A click elsewhere keeps the comment.
     await drag(page, reply, 'takes the zone', 'for the rest');
-    await button.click();
-    await note.fill('And these?');
+    await button(page).click();
+    await note(page).fill('And these?');
     await prompt.click();
-    await expect.poll(() => chips.count()).toBe(2);
-    expect(await note.count()).toBe(0);
+    await expect.poll(() => chips(page).count()).toBe(2);
+    expect(await note(page).count()).toBe(0);
 
     // Esc drops what was written, and an edit of one that waits.
     await drag(page, reply, 'pass');
-    await button.click();
-    await note.fill('Not this');
-    await note.press('Escape');
-    expect(await chips.count()).toBe(2);
-    await chips.first().getByRole('button', { name: /Which ones/ }).click();
-    expect(await note.inputValue()).toBe('Which ones?');
-    await note.fill('Which of them?');
-    await note.press('Enter');
-    expect(await chips.first().textContent()).toBe('Which of them?214 tests');
+    await button(page).click();
+    await note(page).fill('Not this');
+    await note(page).press('Escape');
+    expect(await chips(page).count()).toBe(2);
+    await chips(page).first().getByRole('button', { name: /Which ones/ }).click();
+    expect(await note(page).inputValue()).toBe('Which ones?');
+    await note(page).fill('Which of them?');
+    await note(page).press('Enter');
+    expect(await chips(page).first().textContent()).toBe('Which of them?214 tests');
 
     await prompt.fill('Then stop.');
     await prompt.press('Enter');
@@ -143,7 +149,7 @@ describe.skipIf(!koda)('comments', () => {
     expect(asked(model)).toBe(
       '> 214 tests\n\nWhich of them?\n\n> takes the zone.\n> Left: see src/count.ts for the rest\n\nAnd these?\n\nThen stop.',
     );
-    expect(await chips.count()).toBe(0);
+    expect(await chips(page).count()).toBe(0);
     const sent = page.getByTestId('user-message').last();
     expect(await sent.locator('blockquote').first().textContent()).toBe('214 tests');
     expect(await sent.locator('p').allTextContents()).toEqual(['Which of them?', 'And these?\n\nThen stop.']);
@@ -157,24 +163,20 @@ describe.skipIf(!koda)('comments', () => {
     await prompt.press('Enter');
     const second = page.getByTestId('agent-message').filter({ hasText: 'Second answer.' });
     await second.waitFor({ timeout: 30_000 });
-    const button = page.getByRole('button', { name: 'Comment', exact: true });
     await drag(page, page.getByTestId('transcript'), '214 tests', 'Second answer');
     // The button would come with the frame after the selection settles.
     const selected = () => page.evaluate(() => new Promise<string>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(getSelection()!.toString())))));
     expect(await selected()).toContain('Second answer');
-    expect(await button.count()).toBe(0);
+    expect(await button(page).count()).toBe(0);
     // A drag from selected text would carry the text along: clear it first.
     await prompt.click();
     await drag(page, reply, '214 tests');
-    await button.waitFor();
+    await button(page).waitFor();
     expect(await selected()).toBe('214 tests');
   });
 
   it('comments on lines of a file, and goes back to the file to edit one', async () => {
     const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Done.' }]);
-    const button = page.getByRole('button', { name: 'Comment', exact: true });
-    const note = page.getByRole('textbox', { name: 'Comment on the selected words' });
-    const chips = page.getByTestId('comments').getByRole('listitem');
     await reply.getByRole('button', { name: 'src/count.ts' }).click();
     const editor = page.getByTestId('code-editor');
     const line = editor.locator('.cm-line');
@@ -185,18 +187,18 @@ describe.skipIf(!koda)('comments', () => {
     await page.mouse.down();
     await page.mouse.move(third.x + 60, third.y + 8, { steps: 5 });
     await page.mouse.up();
-    await button.click();
-    await note.fill('Why both?');
-    await note.press('Enter');
-    expect(await chips.allTextContents()).toEqual(['Why both?src/count.ts:2-3']);
+    await button(page).click();
+    await note(page).fill('Why both?');
+    await note(page).press('Enter');
+    expect(await chips(page).allTextContents()).toEqual(['Why both?src/count.ts:2-3']);
     await expect.poll(() => editor.locator('.cm-commented').allTextContents().then((t) => t.join('\n'))).toBe('const two = 2;\nconst three = 3;');
 
     // Another file is open: a click on the comment brings its own back.
     await page.getByTitle('other.txt').click();
     await expect.poll(() => line.first().textContent()).toBe('other');
-    await chips.first().getByRole('button', { name: /Why both/ }).click();
-    await expect.poll(() => note.inputValue(), { timeout: 15_000 }).toBe('Why both?');
-    await note.fill('Why both of these?');
+    await chips(page).first().getByRole('button', { name: /Why both/ }).click();
+    await expect.poll(() => note(page).inputValue(), { timeout: 15_000 }).toBe('Why both?');
+    await note(page).fill('Why both of these?');
     await prompt.fill('Tell me.');
     await prompt.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
@@ -211,14 +213,26 @@ describe.skipIf(!koda)('comments', () => {
     await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
     await page.getByTestId('working').waitFor({ timeout: 30_000 });
 
+    // Queued for after the turn, and taken back to edit with ↑.
+    await drag(page, reply, 'the zone');
+    await button(page).click();
+    await note(page).fill('Later');
+    await note(page).press('Enter');
+    await prompt.press('Meta+Enter');
+    await page.getByTestId('queued').getByText('Later').waitFor();
+    expect(await chips(page).count()).toBe(0);
+    await prompt.press('ArrowUp');
+    expect(await chips(page).allTextContents()).toEqual(['Laterthe zone']);
+    await chips(page).getByRole('button', { name: 'Remove this comment' }).click();
+    expect(await chips(page).count()).toBe(0);
+
     // A command typed in the box isn't sent with it, nor run.
     await prompt.fill('/context');
     await prompt.press('Escape');
     await drag(page, reply, '214 tests');
-    await page.getByRole('button', { name: 'Comment', exact: true }).click();
-    const note = page.getByRole('textbox', { name: 'Comment on the selected words' });
-    await note.fill('Which ones?');
-    await note.press('Meta+Enter');
+    await button(page).click();
+    await note(page).fill('Which ones?');
+    await note(page).press('Meta+Enter');
     await page.getByTestId('steers-waiting').getByText('Which ones?').waitFor({ timeout: 30_000 });
     expect(await prompt.inputValue()).toBe('/context');
     expect(await page.getByTestId('comments').count()).toBe(0);
@@ -330,5 +344,81 @@ describe.skipIf(!koda)('comments', () => {
     await chips(page).first().getByRole('button', { name: /Why two/ }).click();
     await expect.poll(() => note(files).inputValue().catch(() => ''), { timeout: 30_000 }).toBe('Why two?');
     expect(files.isClosed()).toBe(false);
+  });
+
+  it('keeps a comment on the line it was on, among lines that are the same', async () => {
+    const { page, prompt, reply, model, project } = await session([{ text: 'See `many.ts` and `few.ts`.' }, { text: 'Done.' }]);
+    const show = async (file: string, first: string) => {
+      await reply.getByRole('button', { name: file }).click();
+      await expect.poll(() => lines(page).first().textContent(), { timeout: 30_000 }).toBe(first);
+    };
+    await show('many.ts', 'function f0() {');
+    // Line 12, the end of `f3`: one character, so a double click selects it.
+    const brace = (await lines(page).nth(11).boundingBox())!;
+    await page.mouse.dblclick(brace.x + 9, brace.y + 8);
+    await button(page).click();
+    await note(page).fill('Why?');
+    await note(page).press('Enter');
+    expect(await chips(page).allTextContents()).toEqual(['Why?many.ts:12']);
+
+    await show('few.ts', 'if (a) {');
+    await show('many.ts', 'function f0() {');
+    const commented = page.getByTestId('code-editor').locator('.cm-commented');
+    await expect.poll(() => commented.allTextContents()).toEqual(['}']);
+    expect(await chips(page).allTextContents()).toEqual(['Why?many.ts:12']);
+
+    writeFileSync(path.join(project, 'many.ts'), `// 1\n// 2\n// 3\n// 4\n// 5\n// 6\n${MANY}`);
+    await expect.poll(() => chips(page).allTextContents(), { timeout: 30_000 }).toEqual(['Why?many.ts:18']);
+    await prompt.press('Enter');
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
+    expect(asked(model)).toBe('many.ts:18\n> }\n\nWhy?');
+  });
+
+  it('marks the words while their comment waits, in each session, and brings them back into view', async () => {
+    // Each its own: a reply that repeats itself is stopped.
+    const paragraphs = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}, on ${'abcdefghij'[i % 10]}${i * 7919}.\n\n`).join('');
+    const long = `Intro words.\n\n\`\`\`\nconst a = 1;\n\`\`\`\n\nAfter it.\n\n${paragraphs}The end.`;
+    const { page, reply } = await session([{ text: long }, { text: 'Second session.' }]);
+    const transcript = page.getByTestId('transcript');
+    await transcript.hover();
+    await page.mouse.wheel(0, -10_000);
+    await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+    // Across a code block, whose Copy button isn't part of what it says.
+    await drag(page, reply, 'words', 'After');
+    await button(page).click();
+    await note(page).fill('First');
+    await note(page).press('Enter');
+    expect(await chips(page).first().textContent()).toMatch(/^Firstwords\.\s+const a = 1;\s+After$/);
+    expect(await markedNow(page)).toBe(1);
+
+    await transcript.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await chips(page).first().getByRole('button', { name: /First/ }).click();
+    await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBeLessThan(300);
+    await note(page).press('Enter');
+
+    // Another session, with a comment of its own, and back.
+    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByTestId('agent-message').first().waitFor({ state: 'detached', timeout: 30_000 });
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Other');
+    await prompt.press('Enter');
+    const second = page.getByTestId('agent-message').filter({ hasText: 'Second session.' });
+    await second.waitFor({ timeout: 30_000 });
+    expect(await markedNow(page)).toBe(0);
+    const listed = (name: string) => page.getByRole('navigation', { name: 'Sessions' }).getByText(name, { exact: true });
+    await listed('Go').click();
+    await expect.poll(() => markedNow(page), { timeout: 30_000 }).toBe(1);
+    expect(await chips(page).count()).toBe(1);
+
+    // Side by side: a comment opened in one adds the one being written in the other.
+    await listed('Other').click({ modifiers: ['Alt'] });
+    await second.waitFor({ timeout: 30_000 });
+    await drag(page, second, 'Second');
+    await button(page).click();
+    await note(page).fill('Theirs');
+    await page.getByTestId('comments').getByRole('button', { name: /First/ }).click();
+    await expect.poll(() => chips(page).count()).toBe(2);
+    expect(await note(page).inputValue()).toBe('First');
+    expect(await markedNow(page)).toBe(1);
   });
 });

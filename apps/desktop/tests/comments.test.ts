@@ -15,13 +15,14 @@ import {
   quotesIn,
   removeComment,
   type Selected,
+  spotIn,
   startComment,
   whereOf,
 } from '../src/renderer/comments';
 import { type Draft, draftOf, EMPTY_DRAFT, withQueuedBack } from '../src/renderer/drafts';
 import { promptOf, type TurnView } from '../src/renderer/transcript';
 
-const on = (quote: string, more: Partial<Selected> = {}): Selected => ({ item: 'm1', start: 0, end: quote.length, anchor: quote, quote, ...more });
+const on = (quote: string, more: Partial<Selected> = {}): Selected => ({ item: 'm1', start: 0, end: quote.length, anchor: quote, before: '', after: '', quote, ...more });
 const comment = (quote: string, note: string, more: Partial<Comment> = {}): Comment => ({ ...on(quote), id: quote, note, ...more });
 const EMPTY: Commented = { comments: [], commenting: null };
 const write = <T extends Commented>(box: T, note: string): T => ({ ...box, commenting: { ...box.commenting!, note } });
@@ -111,18 +112,30 @@ describe('where a comment is', () => {
   it('says the lines it has moved to, for the file it is on', () => {
     const c = comment('b', 'Why?', { path: 'a.ts', lines: [2, 2] });
     const box: Commented = { comments: [c, { ...c, id: 'other', path: 'b.ts' }], commenting: null };
-    const to = (n: number) => () => ({ start: n, end: n + 1, lines: [n, n] as [number, number] });
+    const to = (n: number) => () => ({ ...spotIn('x'.repeat(20), n, n + 1), lines: [n, n] as [number, number] });
     expect(followComments(box, 'a.ts', to(5)).comments.map(whereOf)).toEqual(['a.ts:5', 'b.ts:2']);
     expect(followComments(box, 'a.ts', () => null)).toBe(box);
-    const same = () => ({ start: c.start, end: c.end, lines: c.lines });
+    const same = () => c;
     expect(followComments(box, 'a.ts', same)).toBe(box);
   });
 
-  it('follows its words as the text around them changes, to the nearest that are the same', () => {
-    const at = (text: string, start: number) => locate(text, { start, end: start + 3, anchor: 'abc' });
-    expect(at('--abc--', 2)).toEqual({ start: 2, end: 5 });
-    expect(at('abc------abc', 7)).toEqual({ start: 9, end: 12 });
-    expect(at('abc------abc', 2)).toEqual({ start: 0, end: 3 });
-    expect(at('gone', 0)).toBeNull();
+  it('follows its words as the text around them changes, told from the same words elsewhere by what is around them', () => {
+    const block = (name: string) => `function ${name}() {\n  return ${name.length};\n}\n`;
+    const file = ['one', 'three', 'eleven'].map(block).join('');
+    const brace = file.indexOf('}', file.indexOf('three'));
+    const c = spotIn(file, brace, brace + 1);
+    const found = (text: string) => locate(text, c)?.start;
+    expect(found(file)).toBe(brace);
+    // Moved down by a new function, whose own brace is now nearer, or at the old place.
+    expect(found(block('two') + file)).toBe(brace + block('two').length);
+    const pad = `${' '.repeat(brace)}}\n`;
+    expect(found(pad + file)).toBe(brace + pad.length);
+    // Gone, or only in places that aren't it.
+    expect(found('nothing')).toBeUndefined();
+    expect(found('{}\n{}\n')).toBeUndefined();
+    // The only place there is.
+    expect(locate('--abc', spotIn('abc and more', 0, 3))).toEqual({ start: 2, end: 5 });
+    // Alike: the nearest.
+    expect(locate('abc--abc', { start: 6, end: 9, anchor: 'abc', before: '', after: '' })).toEqual({ start: 5, end: 8 });
   });
 });

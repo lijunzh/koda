@@ -20,10 +20,12 @@ export interface Comment {
   path?: string;
   /** The file's lines, first and last. */
   lines?: [number, number];
-  /** Where the words were in the reply's or the file's text, and that text. */
+  /** Where the words were in the reply's or the file's text, that text, and what was around it. */
   start: number;
   end: number;
   anchor: string;
+  before: string;
+  after: string;
   /** The words as the message quotes them. */
   quote: string;
   /** What the user wrote about them. */
@@ -79,11 +81,12 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
 export function followComments<T extends Commented>(
   box: T,
   path: string,
-  moved: (c: Comment) => Pick<Comment, 'start' | 'end' | 'lines'> | null,
+  moved: (c: Comment) => (Spot & Pick<Comment, 'lines'>) | null,
 ): T {
   const follow = (c: Comment): Comment => {
     const at = c.path === path ? moved(c) : null;
-    return !at || (at.start === c.start && at.lines?.join() === c.lines?.join()) ? c : { ...c, ...at };
+    const same = at && at.start === c.start && at.before === c.before && at.after === c.after && at.lines?.join() === c.lines?.join();
+    return !at || same ? c : { ...c, ...at };
   };
   const comments = box.comments.map(follow);
   const commenting = box.commenting && follow(box.commenting);
@@ -181,15 +184,46 @@ export function shownQuote(text: string): string {
   return text.replace(/^> ?/gm, '');
 }
 
+/** How much of the text around a comment's words tells them from the same words elsewhere, on each side. */
+const AROUND = 200;
+
+/** Where words are in a text: the place, the words, and what is around them. */
+export type Spot = Pick<Comment, 'start' | 'end' | 'anchor' | 'before' | 'after'>;
+
+/** The words from `start` to `end` of `text`, as a comment remembers them. */
+export function spotIn(text: string, start: number, end: number): Spot {
+  return { start, end, anchor: text.slice(start, end), before: text.slice(Math.max(0, start - AROUND), start), after: text.slice(end, end + AROUND) };
+}
+
+/** How many characters around the words at `start` are as they were: what touches them counts first. */
+function alike(text: string, start: number, c: Spot): number {
+  const end = start + c.anchor.length;
+  let before = 0;
+  while (before < c.before.length && before < start && text[start - 1 - before] === c.before[c.before.length - 1 - before]) before++;
+  let after = 0;
+  while (after < c.after.length && text[end + after] === c.after[after]) after++;
+  return before + after;
+}
+
 /**
- * Where a comment's words are in `text` now: where they were, or the nearest
- * place that has the same words after the text changed; null if none has.
+ * Where a comment's words are in `text` now that it may have changed: of the
+ * places with the same words, the one whose surroundings are most as they
+ * were, and of those alike the nearest. Null when the words are gone, or
+ * are in several places and none has half of what was around them.
  */
-export function locate(text: string, c: Pick<Comment, 'start' | 'end' | 'anchor'>): { start: number; end: number } | null {
+export function locate(text: string, c: Spot): { start: number; end: number } | null {
   if (!c.anchor) return null;
-  if (text.slice(c.start, c.end) === c.anchor) return { start: c.start, end: c.end };
-  const before = text.lastIndexOf(c.anchor, c.start);
-  const after = text.indexOf(c.anchor, c.start);
-  const start = before < 0 ? after : after < 0 || c.start - before <= after - c.start ? before : after;
-  return start < 0 ? null : { start, end: start + c.anchor.length };
+  let best = -1;
+  let score = -1;
+  let places = 0;
+  for (let at = text.indexOf(c.anchor); at >= 0; at = text.indexOf(c.anchor, at + 1)) {
+    places++;
+    const same = alike(text, at, c);
+    if (same > score || (same === score && Math.abs(at - c.start) < Math.abs(best - c.start))) {
+      best = at;
+      score = same;
+    }
+  }
+  if (!places || (places > 1 && score * 2 < c.before.length + c.after.length)) return null;
+  return { start: best, end: best + c.anchor.length };
 }

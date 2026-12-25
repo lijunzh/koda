@@ -59,7 +59,8 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 
 Koda gets each one as the words you selected, then your comment; one on a file starts with
-its path and lines, and quotes at most the first 60. A paragraph you type with `> ` before
+its path and lines, and quotes at most the first 60, or only the words you chose when the
+lines are very long. A paragraph you type with `> ` before
 each line is a quote too.
 
 ### Attaching files and images

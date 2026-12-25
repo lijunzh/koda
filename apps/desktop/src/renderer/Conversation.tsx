@@ -179,7 +179,6 @@ export function Conversation({ transcript, view, at, newSince, after, commentBox
         version={transcript}
         onJump={jumped}
       />
-      {commentBox && <ReplyComments key={commentBox} scroller={scroller} version={transcript} box={commentBox} onJump={jumped} />}
       <div
       className="transcript"
       ref={scroller}
@@ -213,6 +212,8 @@ export function Conversation({ transcript, view, at, newSince, after, commentBox
       ))}
       {after && <div className="after-turns">{after}</div>}
       </div>
+      {/* After the conversation, so it is there to mark as this is first drawn. */}
+      {commentBox && <ReplyComments key={commentBox} scroller={scroller} version={transcript} box={commentBox} onJump={jumped} />}
     </>
   );
 }

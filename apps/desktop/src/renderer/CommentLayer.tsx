@@ -12,7 +12,7 @@ import { EditorView } from '@codemirror/view';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { setMarks } from './CodeEditor';
-import { added, type Comment, editComment, fileQuote, followComments, locate, removeComment, type Selected, startComment, whereOf } from './comments';
+import { added, type Comment, editComment, fileQuote, followComments, locate, removeComment, type Selected, spotIn, startComment, whereOf } from './comments';
 import { sendComments, useDraft } from './drafts';
 import { CloseIcon } from './Icons';
 
@@ -41,12 +41,18 @@ function putBy(el: HTMLElement, words: Place, pane: Place, atEnd: boolean) {
 
 interface OverProps {
   doc: Document;
+  /** The session whose prompt box the comments wait in. */
+  box: string;
   /** Where the words are now, and the pane they are in; null keeps the last place. */
   place(): { words: Place; pane: Place } | null;
 }
 
+/** Whether a press is on session `box`'s own button, box or waiting comments: another pane's are elsewhere. */
+const isOurs = (e: PointerEvent, box: string) =>
+  (e.target as Element | null)?.closest?.('[data-comment-ui]')?.getAttribute('data-comment-ui') === box;
+
 /** The button beside a selection. */
-function CommentButton({ doc, place, onClick }: OverProps & { onClick(): void }) {
+function CommentButton({ doc, box, place, onClick }: OverProps & { onClick(): void }) {
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const at = place();
@@ -56,7 +62,7 @@ function CommentButton({ doc, place, onClick }: OverProps & { onClick(): void })
     <button
       ref={button}
       className="comment-button"
-      data-comment-ui
+      data-comment-ui={box}
       // The selection stays, and the keyboard where it was, until the box opens.
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -76,12 +82,12 @@ interface BoxProps extends OverProps {
 }
 
 /** The box a comment is written in. */
-function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) {
-  const box = useRef<HTMLDivElement>(null);
+function CommentBox({ doc, box, place, comment, onNote, onClose, onSend }: BoxProps) {
+  const frame = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const at = place();
-    if (at && box.current) putBy(box.current, at.words, at.pane, false);
+    if (at && frame.current) putBy(frame.current, at.words, at.pane, false);
   });
   useEffect(() => {
     const el = field.current;
@@ -97,7 +103,7 @@ function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) 
     let away = false;
     const down = (e: PointerEvent) => {
       // The waiting comments open and remove their own.
-      away = !(e.target as Element | null)?.closest?.('[data-comment-ui]');
+      away = !isOurs(e, box);
     };
     const up = () => {
       if (away) setTimeout(() => close.current(true, 'click'));
@@ -111,9 +117,9 @@ function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) 
       doc.removeEventListener('pointerup', up, true);
       doc.removeEventListener('pointercancel', up, true);
     };
-  }, [doc]);
+  }, [doc, box]);
   return createPortal(
-    <div ref={box} className="comment-box" data-comment-ui data-testid="comment-box" role="group" aria-label="Comment">
+    <div ref={frame} className="comment-box" data-comment-ui={box} data-testid="comment-box" role="group" aria-label="Comment">
       <textarea
         ref={field}
         rows={2}
@@ -155,7 +161,7 @@ export function CommentChips({ box, onFile }: { box: string; onFile?(): void }) 
   const [draft, edit] = useDraft(box);
   if (!draft.comments.length) return null;
   return (
-    <ul className="comment-chips" data-comment-ui data-testid="comments" aria-label="Comments that go with your message">
+    <ul className="comment-chips" data-comment-ui={box} data-testid="comments" aria-label="Comments that go with your message">
       {draft.comments.map((c) => (
         <li key={c.id} className="comment-chip">
           <button
@@ -228,7 +234,7 @@ function selectedIn(root: HTMLElement): Selected | null {
     if (node === last.node) end = text.length + last.at;
     text += node.data;
   }
-  return { item: reply.dataset.commentOn!, start, end, anchor: text.slice(start, end), quote };
+  return { item: reply.dataset.commentOn!, ...spotIn(text, start, end), quote };
 }
 
 /** Where `on`'s words are in the conversation now; null when it doesn't show them. */
@@ -298,7 +304,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
       asked = view.requestAnimationFrame(() => setSelected(pressed ? null : selectedIn(root)));
     };
     const down = (e: PointerEvent) => {
-      if ((e.target as Element | null)?.closest?.('[data-comment-ui]')) return;
+      if (isOurs(e, box)) return;
       pressed = true;
       setSelected(null);
     };
@@ -324,7 +330,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
       root.removeEventListener('scroll', moved);
       resized.disconnect();
     };
-  }, [scroller]);
+  }, [scroller, box]);
 
   // Mark the words, found again as the conversation is drawn again.
   useLayoutEffect(() => {
@@ -370,6 +376,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
     return (
       <CommentBox
         doc={doc}
+        box={box}
         place={place(open)}
         comment={open}
         onNote={(note) => edit((d) => (d.commenting ? { ...d, commenting: { ...d.commenting, note } } : d))}
@@ -388,6 +395,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
   return (
     <CommentButton
       doc={doc}
+      box={box}
       place={place(selected)}
       onClick={() => {
         doc.getSelection()?.removeAllRanges();
@@ -416,8 +424,8 @@ function selectedLines(editor: EditorView, path: string): Selected | null {
   const last = doc.lineAt(main.to);
   // A selection that ends where a line begins doesn't hold that line.
   const to = main.to === last.from && last.number > from.number ? doc.line(last.number - 1) : last;
-  const anchor = doc.sliceString(from.from, to.to);
-  return { path, lines: [from.number, to.number], start: from.from, end: to.to, anchor, quote: fileQuote(anchor, chosen) };
+  const spot = spotIn(doc.toString(), from.from, to.to);
+  return { path, lines: [from.number, to.number], ...spot, quote: fileQuote(spot.anchor, chosen) };
 }
 
 interface FileProps {
@@ -462,7 +470,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
       });
     };
     const down = (e: PointerEvent) => {
-      if ((e.target as Element | null)?.closest?.('[data-comment-ui]')) return;
+      if (isOurs(e, box)) return;
       pressed = true;
       setSelected(null);
     };
@@ -488,7 +496,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
       doc.removeEventListener('pointercancel', up, true);
       editor.scrollDOM.removeEventListener('scroll', moved);
     };
-  }, [editor, heard, path]);
+  }, [editor, heard, path, box]);
 
   // The file changed around the lines: the comments say where they are now.
   useEffect(() => {
@@ -497,7 +505,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
     edit((d) =>
       followComments(d, path, (c) => {
         const at = locate(now, c);
-        return at && { ...at, lines: [doc.lineAt(at.start).number, doc.lineAt(at.end).number] };
+        return at && { ...spotIn(now, at.start, at.end), lines: [doc.lineAt(at.start).number, doc.lineAt(at.end).number] };
       }),
     );
   }, [editor, path, text, edit]);
@@ -530,7 +538,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
   useEffect(() => {
     if (!open) return;
     const view = editor.dom.ownerDocument.defaultView!;
-    // After the editor has the file's text, which it gets as this is first drawn.
+    // Once the editor has drawn the file it was just given.
     const asked = view.requestAnimationFrame(() => {
       const { start } = spot(open);
       const at = editor.coordsAtPos(start);
@@ -561,6 +569,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
     return (
       <CommentBox
         doc={doc}
+        box={box}
         place={place(open)}
         comment={open}
         onNote={(note) => edit((d) => (d.commenting ? { ...d, commenting: { ...d.commenting, note } } : d))}
@@ -579,6 +588,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
   return (
     <CommentButton
       doc={doc}
+      box={box}
       place={place(selected)}
       onClick={() => {
         const { main } = editor.state.selection;
