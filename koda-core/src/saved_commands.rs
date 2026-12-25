@@ -131,6 +131,93 @@ pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
     Some(main().unwrap_or_else(|| root.to_path_buf()))
 }
 
+/// Whether `git` in `folder` goes by more than the settings no sandboxed
+/// command can write, so that no lasting yes may cover it: they take in
+/// another file, there is an old list of remotes, or the repository has others
+/// inside it (submodules), whose own settings name programs that a `fetch`, a
+/// `pull` or an `add` runs. Read from the files; what can't be read counts.
+pub(crate) fn git_goes_further(folder: &Path) -> bool {
+    let own = || {
+        let folder = folder.canonicalize().ok()?;
+        let root = folder.ancestors().find(|at| at.join(".git").exists())?;
+        let git = root.join(".git");
+        // A worktree's own folder, where its index is.
+        let own = if git.is_dir() {
+            git
+        } else {
+            let file = std::fs::read_to_string(&git).ok()?;
+            root.join(file.strip_prefix("gitdir:")?.trim())
+        };
+        let common = match std::fs::read_to_string(own.join("commondir")) {
+            Ok(at) => own.join(at.trim()),
+            Err(_) => own.clone(),
+        };
+        let settings = std::fs::read_to_string(common.join("config")).unwrap_or_default();
+        let includes = settings
+            .lines()
+            .any(|line| line.trim_start().to_lowercase().starts_with("[include"));
+        let old_remotes = ["remotes", "branches"].iter().any(|name| {
+            std::fs::read_dir(common.join(name)).is_ok_and(|mut entries| entries.next().is_some())
+        });
+        let others = root.join(".gitmodules").symlink_metadata().is_ok()
+            || match std::fs::read(own.join("index")) {
+                Ok(index) => holds_repositories(&index).unwrap_or(true),
+                // Nothing was ever added.
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            };
+        Some(includes || old_remotes || others)
+    };
+    own().unwrap_or(true)
+}
+
+/// Whether git's `index` lists another repository (a submodule): an entry of
+/// mode 160000. `None` for one that can't be read, such as a split index.
+fn holds_repositories(index: &[u8]) -> Option<bool> {
+    let number = |at: usize| -> Option<usize> {
+        let bytes = index.get(at..at + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?) as usize)
+    };
+    if index.get(..4)? != b"DIRC" {
+        return None;
+    }
+    let (version, entries) = (number(4)?, number(8)?);
+    let mut at = 12;
+    for _ in 0..entries {
+        // Ten numbers, the object's name (20 bytes), and the flags.
+        let start = at;
+        let mode = number(at + 24)?;
+        match mode {
+            0o160000 => return Some(true),
+            0o100644 | 0o100755 | 0o120000 | 0o040000 => {}
+            _ => return None,
+        }
+        let flags = index.get(at + 60..at + 62)?;
+        let extended = flags[0] & 0x40 != 0;
+        at += if extended { 64 } else { 62 };
+        if version == 4 {
+            // How much of the last path to drop, then the rest of this one.
+            while index.get(at)? & 0x80 != 0 {
+                at += 1;
+            }
+            at += 1;
+        }
+        at += index.get(at..)?.iter().position(|byte| *byte == 0)?;
+        at += 1;
+        if version < 4 {
+            at = start + (at - start).next_multiple_of(8);
+        }
+    }
+    // What follows, but for the sum at the end: a name, a size and that much.
+    // An index split in two (`link`) keeps the other entries elsewhere.
+    while at + 20 < index.len() {
+        if index.get(at..at + 4)? == b"link" {
+            return None;
+        }
+        at += 8 + number(at + 4)?;
+    }
+    (at + 20 == index.len()).then_some(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +293,40 @@ mod tests {
         assert_eq!(repository_of(&repo.join("src/bare/refs")), None);
         assert_eq!(repository_of(&repo.join(".git")), None);
         assert_eq!(repository_of(&repo.join("src")), Some(repo.clone()));
+
+        // What git goes by besides its own settings.
+        std::fs::write(repo.join("file"), "x").unwrap();
+        git(&repo, &["add", "file"]);
+        assert!(!git_goes_further(&repo));
+        assert!(!git_goes_further(&top.join("tree")));
+        assert!(git_goes_further(&top), "no repository");
+        for version in ["2", "3", "4"] {
+            git(&repo, &["update-index", "--index-version", version]);
+            assert!(!git_goes_further(&repo.join("src")), "{version}");
+        }
+        let other = repo.join("src/other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        assert!(!git_goes_further(&repo), "not in the index yet");
+        for version in ["2", "4"] {
+            git(&repo, &["add", "file", "src/other"]);
+            git(&repo, &["update-index", "--index-version", version]);
+            assert!(git_goes_further(&repo), "{version}");
+            git(&repo, &["rm", "-q", "-f", "--cached", "src/other"]);
+            assert!(!git_goes_further(&repo), "{version}");
+        }
+        std::fs::write(repo.join(".gitmodules"), "").unwrap();
+        assert!(git_goes_further(&repo));
+        std::fs::remove_file(repo.join(".gitmodules")).unwrap();
+        std::fs::create_dir_all(repo.join(".git/remotes")).unwrap();
+        std::fs::write(repo.join(".git/remotes/origin"), "URL: x").unwrap();
+        assert!(git_goes_further(&repo));
+        std::fs::remove_dir_all(repo.join(".git/remotes")).unwrap();
+        git(&repo, &["config", "include.path", "../x"]);
+        assert!(git_goes_further(&repo));
+        git(&repo, &["config", "--unset", "include.path"]);
+        assert!(!git_goes_further(&repo));
 
         assert!(!has_remote(&repo, "origin"));
         git(

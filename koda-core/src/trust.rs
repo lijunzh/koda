@@ -1155,6 +1155,10 @@ fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
     {
         return None;
     }
+    // `a &>/dev/null b` is `a &` and then `b` to some shells.
+    if koda_command::bash_safety::strip_quoted_strings(command).contains("&>") {
+        return None;
+    }
     // `2>&1` and `2>/dev/null` write nothing.
     let command = koda_command::bash_safety::strip_redirections(command);
     let (folder, rest) = match leading_cd(&command, project_root) {
@@ -1171,6 +1175,9 @@ fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
     let in_project = resolve_through_links(&folder) == resolve_through_links(project_root);
     // Outside a repository git goes by one a command could make there.
     let git = commands.iter().any(|argv| argv[0] == "git");
+    if git && crate::saved_commands::git_goes_further(&folder) {
+        return None;
+    }
     (repository.is_some() || in_project && !git).then_some(Placed {
         repository,
         commands,
@@ -2219,6 +2226,8 @@ mod tests {
             "cd b && git push",
             "git push",
             "cd a && git push --force",
+            "cd a && git commit -m x &>/dev/null python3 x.py",
+            "cd a && gh pr comment 1 -dR x/y",
             "cd a && git push https://x.example/a.git",
             "cd a && git worktree remove ../b",
             "cd a && git push && git add x",

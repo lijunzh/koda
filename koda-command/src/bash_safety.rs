@@ -696,6 +696,7 @@ fn defines_recursive_function(unquoted: &str) -> bool {
 /// assert_eq!(classify_bash_command("git -C . push --force"), ToolEffect::Destructive);
 /// ```
 pub fn classify_bash_command(command: &str) -> ToolEffect {
+    let command = without_continuations(command);
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return ToolEffect::LocalMutation;
@@ -1249,6 +1250,29 @@ pub(crate) fn segment_tokens(segment: &str) -> Option<Vec<String>> {
     shlex::split(seg)
 }
 
+/// `command` with each line it continues with a `\` put on one line, as the
+/// shell reads it: `a && \⏎ sudo b` starts no word before `sudo`.
+pub(crate) fn without_continuations(command: &str) -> std::borrow::Cow<'_, str> {
+    if !command.contains("\\\n") {
+        return command.into();
+    }
+    let lexed = lex(command);
+    let mut out = String::with_capacity(command.len());
+    let mut chars = lexed.iter().peekable();
+    while let Some(&(_, c, kind)) = chars.next() {
+        // In single quotes and a quoted heredoc both stay.
+        let continues = c == '\\' && kind == Lex::Escaped;
+        if continues && chars.next_if(|&&(_, next, _)| next == '\n').is_some() {
+            continue;
+        }
+        out.push(c);
+        if continues && let Some(&(_, next, _)) = chars.next() {
+            out.push(next);
+        }
+    }
+    out.into()
+}
+
 /// Whether a command given as its words is one [`DANGER_CHECKS`] names.
 pub(crate) fn is_dangerous(tokens: &[String]) -> bool {
     DANGER_CHECKS.iter().any(|check| check.matches(tokens))
@@ -1570,7 +1594,11 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             '"' => in_dq = true,
             '#' if match out.last() {
                 None | Some((_, _, Lex::Heredoc)) => true,
-                Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
+                // Only what the shell takes for blank: after a carriage
+                // return it is part of a word.
+                Some(&(_, prev, kind)) => {
+                    kind == Lex::Code && WORD_BREAKS.contains(prev) && prev != '\r'
+                }
             } =>
             {
                 while i < chars.len() && chars[i].1 != '\n' {
@@ -2245,6 +2273,22 @@ mod tests {
                 ToolEffect::Destructive,
                 "`{cmd}` runs a forced rm",
             );
+        }
+    }
+
+    /// A `\` at a line's end joins the lines, and a carriage return is part of
+    /// a word: neither hides what comes after.
+    #[test]
+    fn a_continued_line_hides_nothing() {
+        for cmd in [
+            "ls && \\\n  git push --force origin main",
+            "ls | \\\n  sudo tee x",
+            "ls \r#; sudo touch x",
+        ] {
+            assert_eq!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
+        }
+        for cmd in ["echo 'a \\\n sudo b'", "ls \\\n -la"] {
+            assert_ne!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
         }
     }
 

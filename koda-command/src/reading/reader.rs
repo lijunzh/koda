@@ -14,6 +14,9 @@ use crate::bash_safety::{
 /// How deep a command inside a command is followed (`sh -c "ssh h 'sh -c …'"`).
 const MAX_DEPTH: usize = 6;
 
+/// The longest name a variable is worked out for, in bytes.
+const MAX_NAME: usize = 4_096;
+
 /// Between a name and the machine it is on, in a finding's list.
 pub(super) const IN_PLACE: char = '\u{1f}';
 
@@ -140,6 +143,12 @@ impl Reader {
     }
 
     fn cannot_see(&mut self, what: String) {
+        // Something without a name is still something.
+        let what = if what.trim().is_empty() {
+            phrase("a part Koda can't read")
+        } else {
+            what
+        };
         push_new(&mut self.unseen, what);
     }
 
@@ -173,7 +182,8 @@ impl Reader {
                 .flat_map(|word| self.expanded_once(word))
                 .take(64)
                 .collect();
-            if next == words {
+            // Each doubling the last: nobody reads that name.
+            if next == words || next.iter().any(|word| word.len() > MAX_NAME) {
                 break;
             }
             words = next;
@@ -250,7 +260,9 @@ impl Reader {
             self.cannot_see(phrase("a command nested too deep"));
             return;
         }
-        let (rest, bodies) = safety::without_heredocs(command);
+        let command = safety::without_continuations(command);
+        let (rest, bodies) = safety::without_heredocs(&command);
+        let rest = without_comments(&rest);
         // Before `$((…))` is taken out of it.
         self.note_arithmetic(&rest);
         let split = split_substitutions(&rest);
@@ -272,10 +284,19 @@ impl Reader {
             return;
         };
         for command in &inner {
+            // Where a `case a in a)` ends depends on the shell.
+            if command.trim_start().starts_with("case ") && !command.contains("esac") {
+                self.cannot_see(phrase("a `case` inside brackets"));
+            }
             self.subshell(command, depth + 1);
         }
         if !inner.is_empty() && safety::runs_substitution(&outer) {
             self.cannot_see(phrase("what another command in it prints"));
+        }
+        // Some shells take `a &> f b` as `a > f b`, and some as `a &` and then
+        // `> f b`: both are read.
+        if let Some(apart) = with_amp_apart(&outer) {
+            self.subshell(&apart, depth + 1);
         }
         let outer = without_clobbers(&outer);
         let levels = self.scope.levels.len();
@@ -503,7 +524,10 @@ impl Reader {
         }
         let declares = ["export", "local", "declare", "readonly", "typeset"];
         let named = match words.split_first() {
-            Some((first, rest)) if declares.contains(&first.as_str()) => rest,
+            Some((first, rest)) if declares.contains(&first.as_str()) => {
+                let options = rest.iter().take_while(|word| word.starts_with('-')).count();
+                &rest[options..]
+            }
             _ => &words[..],
         };
         if named.is_empty() || !named.iter().all(|word| is_assignment(word)) {
@@ -527,6 +551,7 @@ impl Reader {
     fn set(&mut self, name: &str, values: Vec<String>) {
         let sure = !values.is_empty()
             && !self.unsure.contains(name)
+            && values.iter().all(|value| value.len() <= MAX_NAME)
             && matches!(self.around.0, Between::Break | Between::And)
             && matches!(self.around.1, Between::Break | Between::And);
         if !sure {
@@ -1183,6 +1208,35 @@ fn display_name(words: &[String]) -> String {
         name.push_str(part);
     }
     name
+}
+
+/// `command` without its comments: what they hold isn't run.
+fn without_comments(command: &str) -> String {
+    safety::lex(command)
+        .into_iter()
+        .filter(|(_, _, kind)| *kind != Lex::Comment)
+        .map(|(_, c, _)| c)
+        .collect()
+}
+
+/// `command` with each `&>` as `& >`, when it has one.
+fn with_amp_apart(command: &str) -> Option<String> {
+    let lexed = safety::lex(command);
+    let mut out = String::with_capacity(command.len() + 1);
+    let mut found = false;
+    for (k, &(_, c, kind)) in lexed.iter().enumerate() {
+        out.push(c);
+        let next = lexed.get(k + 1).map(|&(_, c, kind)| (c, kind));
+        let before = k.checked_sub(1).map(|k| lexed[k].1);
+        if (c, kind) == ('&', Lex::Code)
+            && next == Some(('>', Lex::Code))
+            && !matches!(before, Some('&' | '>' | '<'))
+        {
+            out.push(' ');
+            found = true;
+        }
+    }
+    found.then_some(out)
 }
 
 /// `command` with each `>|`, which writes as `>` does, written so: the `|` in

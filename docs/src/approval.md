@@ -107,7 +107,9 @@ marked answer; where Koda found something that can do harm, none is marked.
 
 **The yes belongs to the repository the command works in:** the project's, or the one it
 changes to first, as in `cd ~/code/app && git push`. Its worktrees count as the same
-repository. Outside a repository, only `s` is offered, and nothing for `git`.
+repository. Outside a repository, only `s` is offered, and nothing for `git`. In one with
+submodules, or whose git settings include another file, `git` asks each time: what they name
+can run programs.
 
 `a` keeps the commands in your own config file, never in the project:
 
@@ -119,8 +121,8 @@ repository. Outside a repository, only `s` is offered, and nothing for `git`.
 
 The desktop app lists them under **Settings > Permissions**, where you can remove one; Koda
 then asks again at once, in open sessions too. A command kept there always leaves the
-sandbox in that repository, with your full access. A kept `git commit` also runs the
-repository's hooks there, and a kept `cargo test` its code.
+sandbox in that repository, with your full access. A kept `git commit`, `push`, `pull` or
+`fetch` also runs the repository's hooks there, and a kept `cargo test` its code.
 
 **These ask every time:** whatever Koda marks with ⚠, destructive commands, MCP tools, and
 edits of `.git`, `.koda/agents` or `.koda/skills`. So does a command outside the sandbox

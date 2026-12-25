@@ -1,6 +1,6 @@
 //! What a program does with its arguments.
 
-use super::options::{Known, known, parse};
+use super::options::{Known, known, parse, written_out};
 use super::{Finding, phrase, quoted};
 use crate::bash_safety::{self as safety, long_option_is};
 
@@ -388,15 +388,37 @@ fn file_program(name: &str, args: &Args<'_>) -> Option<Act> {
                 "--info-script",
                 "--new-volume-script",
             ];
-            let first = args.at(0).trim_start_matches('-');
+            // `tar tzf a` is `tar -tzf a`.
+            let mut list = args.0.to_vec();
+            if let Some(first) = list.first_mut().filter(|first| !first.starts_with('-')) {
+                first.insert(0, '-');
+            }
+            let longs = [
+                "list",
+                "file=",
+                "verbose",
+                "gzip",
+                "zstd",
+                "xz",
+                "bzip2",
+                "exclude=",
+                "strip-components=",
+                "numeric-owner",
+            ];
+            let parsed = parse(&list, "f", "", &longs);
+            let lists = parsed.has(&["-t", "--list"])
+                && parsed
+                    .options
+                    .iter()
+                    .all(|(name, _)| match name.strip_prefix("--") {
+                        Some(long) => longs.iter().any(|l| l.trim_end_matches('=') == long),
+                        None => "-tfvzjJa".contains(name.trim_start_matches('-')),
+                    });
             if let Some(option) = runs.iter().find(|option| args.long(option)) {
                 Act::unseen(format!("{name} {option}"))
             } else if args.short('I') || args.short('F') {
                 Act::unseen(name)
-            } else if !first.starts_with('-')
-                && first.contains('t')
-                && !first.contains(['x', 'c', 'r', 'u'])
-            {
+            } else if lists {
                 Act::reads()
             } else {
                 only(F::ChangesFiles)
@@ -587,9 +609,10 @@ fn awk(name: &str, args: &[String]) -> Act {
 /// Whether an `awk` program only prints. Its strings are left out first; then
 /// a `>` or `|` after a `print` is a file or a command it writes to.
 fn awk_only_prints(program: &str) -> bool {
-    // In a program with a `/`, a quote can stand in a pattern and a pattern
-    // can hold a `;`, so nothing is left out and nothing taken apart.
-    if program.contains('/') {
+    // In a program with a `/` or a `#`, a quote can stand in a pattern or a
+    // comment, and a pattern can hold a `;`: nothing is left out then, and
+    // nothing taken apart.
+    if program.contains(['/', '#']) {
         return !["system", "getline", "@", "|&"]
             .iter()
             .any(|w| program.contains(w))
@@ -621,7 +644,8 @@ fn awk_only_prints(program: &str) -> bool {
     {
         return false;
     }
-    code.split([';', '}', '{', '\n']).all(|statement| {
+    // Not at a line break: `print a,` goes on after it.
+    code.split([';', '}', '{']).all(|statement| {
         statement
             .split_once("print")
             .is_none_or(|(_, rest)| !rest.contains(['>', '|']))
@@ -843,11 +867,15 @@ fn git(all: &[String]) -> Act {
     }
     if named("--output")
         && [
-            "diff",
-            "log",
-            "show",
             "archive",
+            "diff",
+            "diff-files",
+            "diff-index",
+            "diff-tree",
             "format-patch",
+            "log",
+            "range-diff",
+            "show",
             "whatchanged",
         ]
         .contains(&sub)
@@ -1029,7 +1057,13 @@ fn git_checkout(args: &Args<'_>) -> Act {
 
 /// Where `git push` goes, and whether it is forced.
 fn git_push(all: &[String]) -> Act {
-    let push = parse(&all[1..], "o", "", &["push-option=", "repo="]);
+    let longs = [
+        "push-option=",
+        "receive-pack=",
+        "recurse-submodules=",
+        "repo=",
+    ];
+    let push = parse(&written_out(&all[1..], &longs), "o", "", &longs);
     let place = push
         .operands
         .first()
@@ -1173,7 +1207,11 @@ fn gh(args: &[String]) -> Act {
 /// The host a web address or `user@host:path` names.
 fn host_of(address: &str) -> String {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let place = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
+    // What a program makes of a `\` differs.
+    if rest.contains('\\') {
+        return phrase("an address that can be read in two ways");
+    }
+    let place = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host = place.rsplit('@').next().unwrap_or(place);
     match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),

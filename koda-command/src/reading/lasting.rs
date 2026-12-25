@@ -162,7 +162,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("pip", &["install"]),
     ("pip3", &["install"]),
     ("brew", &["install", "upgrade"]),
-    ("gh", &["issue", "pr", "release", "run", "workflow"]),
+    ("gh", &["issue", "pr", "run"]),
     ("make", &[]),
     ("just", &[]),
     ("pytest", &[]),
@@ -254,12 +254,16 @@ fn leads_elsewhere(program: &str, word: &str) -> bool {
             || place.split('/').any(|part| part == "..")
             || place.contains("://")
     };
+    // `-kC`: one of a few, the last with its value.
+    let clustered = |c: char| word.starts_with('-') && !word.starts_with("--") && word.contains(c);
+    let long = word.split('=').next().unwrap_or(word);
     out(word)
         || out(value)
         || attached("-C")
+        || program == "make" && clustered('C')
+        || program == "gh" && clustered('R')
         // `-I/usr`, `-f../b`: an option with its value attached.
         || (word.starts_with('-') && word.contains('/'))
-        || program == "gh" && attached("-R")
         || [
             "--config",
             "--cwd",
@@ -272,5 +276,10 @@ fn leads_elsewhere(program: &str, word: &str) -> bool {
             "--target-dir",
         ]
         .iter()
-        .any(|option| word.starts_with(option))
+        .any(|option| {
+            // Cut short too, as `make` and `npm` take it; `cargo`'s
+            // `--target` is another option.
+            word.starts_with(option)
+                || long.len() > 3 && option.starts_with(long) && long != "--target"
+        })
 }

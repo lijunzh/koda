@@ -43,6 +43,30 @@ impl Parsed {
     }
 }
 
+/// `args` with each long option that is cut short written out, as `git` reads
+/// it: `--rep` is `--repo`. Not for a program that may take it for another.
+pub(super) fn written_out(args: &[String], longs: &[&str]) -> Vec<String> {
+    args.iter()
+        .map(|arg| {
+            let (name, value) = match arg.split_once('=') {
+                Some((name, _)) => (name, arg.get(name.len()..).unwrap_or_default()),
+                None => (arg.as_str(), ""),
+            };
+            let Some(long) = name.strip_prefix("--").filter(|long| long.len() > 1) else {
+                return arg.clone();
+            };
+            let known = longs.iter().map(|known| known.trim_end_matches('='));
+            match known.clone().find(|known| *known == long).or_else(|| {
+                let mut known = known;
+                known.find(|known| known.starts_with(long))
+            }) {
+                Some(known) => format!("--{known}{value}"),
+                None => arg.clone(),
+            }
+        })
+        .collect()
+}
+
 /// Take `args` apart, going by which options take a value.
 pub(super) fn parse(args: &[String], values: &str, attached: &str, longs: &[&str]) -> Parsed {
     let mut out = Parsed::default();
@@ -53,14 +77,19 @@ pub(super) fn parse(args: &[String], values: &str, attached: &str, longs: &[&str
             break;
         }
         if let Some(long) = word.strip_prefix("--") {
-            let (name, value) = match long.split_once('=') {
+            let (given, mut value) = match long.split_once('=') {
                 Some((name, value)) => (name, Some(value.to_string())),
-                None if longs.contains(&long) => (long, None),
-                None if longs.iter().any(|l| l.strip_suffix('=') == Some(long)) => {
-                    (long, words.next().cloned())
-                }
                 None => (long, None),
             };
+            let bare = |known: &&&str| known.trim_end_matches('=') == given;
+            let known = longs
+                .iter()
+                .find(|known| **known == given)
+                .or_else(|| longs.iter().find(bare));
+            let name = known.map_or(given, |known| known.trim_end_matches('='));
+            if value.is_none() && known.is_some_and(|known| known.ends_with('=')) {
+                value = words.next().cloned();
+            }
             out.options.push((format!("--{name}"), value));
             continue;
         }
