@@ -163,6 +163,8 @@ describe.skipIf(!koda)('comments', () => {
     await prompt.press('Enter');
     const second = page.getByTestId('agent-message').filter({ hasText: 'Second answer.' });
     await second.waitFor({ timeout: 30_000 });
+    // The turn's end can still move the reply.
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
     await drag(page, page.getByTestId('transcript'), '214 tests', 'Second answer');
     // The button would come with the frame after the selection settles.
     const selected = () => page.evaluate(() => new Promise<string>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(getSelection()!.toString())))));
