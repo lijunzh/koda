@@ -636,7 +636,7 @@ async fn resume_stored(
         choice.provider = stored.provider;
         choice.base_url = choice.base_url.take().or(stored.base_url);
         choice.model = choice.model.take().or(stored.model);
-    } else if choice.provider == stored.provider {
+    } else if choice.provider == stored.provider && choice.base_url.is_some() {
         // Named with a new address: the provider's default model isn't what
         // the session ran on.
         choice.model = choice.model.take().or(stored.model);

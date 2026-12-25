@@ -147,10 +147,10 @@ pub(crate) fn check_moved(
         return Ok(());
     }
     Err(invalid(format!(
-        "this session runs on {provider}, and this address isn't known as {provider}'s. To send \
-         your {provider} key there, go on in a copy that names both: koda fork <id> --provider \
-         {provider} --base-url <address>. For a server of your own, name its kind instead, such \
-         as --provider llama-cpp, and the model"
+        "this session runs on {provider}, and this address isn't known as {provider}'s. Go on in \
+         a copy that names the provider, too. To send your {provider} key there: koda fork <id> \
+         --provider {provider} --base-url <address>. For a server of your own, name its kind \
+         there instead, such as --provider llama-cpp, and the model"
     )))
 }
 

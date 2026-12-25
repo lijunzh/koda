@@ -847,7 +847,9 @@ pub struct SessionForkParams {
     /// `modelProvider`, and as `session/resume` does without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// The model: an id or an alias, as `session/start` takes it.
+    /// The model: an id or an alias, as `session/start` takes it. Without
+    /// one, the source's if `modelProvider` isn't given, or is the source's
+    /// own and comes with a `baseUrl`; else the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The folder the copy works in, as `session/start` takes it; the copy

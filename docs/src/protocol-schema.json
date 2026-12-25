@@ -4663,7 +4663,7 @@
           "type": "boolean"
         },
         "model": {
-          "description": "The model: an id or an alias, as `session/start` takes it.",
+          "description": "The model: an id or an alias, as `session/start` takes it. Without\none, the source's if `modelProvider` isn't given, or is the source's\nown and comes with a `baseUrl`; else the provider's default.",
           "type": [
             "string",
             "null"
