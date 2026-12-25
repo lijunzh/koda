@@ -275,8 +275,19 @@ describe.skipIf(!koda)('comments', () => {
     await reply.getByRole('button', { name: 'long.txt' }).click();
     await lines(page).filter({ hasText: /^row 1$/ }).waitFor({ timeout: 30_000 });
     const deep = lines(page).filter({ hasText: 'the deep one' });
-    await page.getByTestId('code-editor').locator('.cm-scroller').evaluate((el) => (el.scrollTop = (el.scrollHeight * 299) / 400 - 100));
-    await deep.waitFor({ timeout: 30_000 });
+    // The editor guesses its height until it has measured a line, so the
+    // line can be drawn and still out of sight: scroll until it isn't.
+    const scroller = page.getByTestId('code-editor').locator('.cm-scroller');
+    await expect
+      .poll(
+        async () => {
+          await scroller.evaluate((el) => (el.scrollTop = (el.scrollHeight * 299) / 400 - 100));
+          const [line, pane] = [await deep.boundingBox({ timeout: 1000 }).catch(() => null), (await scroller.boundingBox())!];
+          return Boolean(line && line.y > pane.y && line.y + line.height < pane.y + pane.height);
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     await dragLine(page, deep);
     await button(page).click();
     await note(page).fill('Why?');
