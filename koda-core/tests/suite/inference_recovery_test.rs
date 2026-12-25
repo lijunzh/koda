@@ -360,18 +360,25 @@ async fn test_overflow_with_stated_limit_adopts_it_and_retries() {
 
 /// vLLM refuses a reply limit above its window. The conversation fits, so the
 /// request goes out again by the window it stated, with nothing compacted.
-/// Refused at that window too, the turn ends with the server's words.
+/// Refused again, whatever the reason, the turn ends with the server's words
+/// and the history as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_reply_limit_teaches_the_window_and_retries() {
-    let refusal = || {
-        MockResponse::Http {
+    let refusal = |message: &str| MockResponse::Http {
         status: 400,
-        body: r#"{"error":{"message":"max_tokens=32768 cannot be greater than max_model_len=20000. Please request fewer output tokens. (parameter=max_tokens, value=32768)","type":"BadRequestError","param":"max_tokens","code":400}}"#.into(),
-    }
+        body: format!(r#"{{"error":{{"message":"{message}","code":400}}}}"#),
     };
-    for (second, recovers) in [
-        (MockResponse::Text("hello".into()), true),
-        (refusal(), false),
+    const SMALL: &str = "max_tokens=32768 cannot be greater than max_model_len=20000.";
+    // Another replica behind the same address.
+    const SMALLER: &str = "max_tokens=20000 cannot be greater than max_model_len=18000.";
+    // vLLM 0.31, which adds the reply asked for to the prompt.
+    const TOTAL: &str = "This model's maximum context length is 20000 tokens. However, you \
+        requested 20000 output tokens and your prompt contains at least 1 input tokens.";
+    for (second, ends_with) in [
+        (MockResponse::Text("hello".into()), None),
+        (refusal(SMALL), Some(SMALL)),
+        (refusal(SMALLER), Some(SMALLER)),
+        (refusal(TOTAL), Some(TOTAL)),
     ] {
         let env = Env::builder().max_context_tokens(128_000).build().await;
         for (role, text) in [
@@ -383,15 +390,14 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
         ] {
             env.insert_message(&role, text).await;
         }
-        let provider = MockProvider::new(vec![refusal(), second]);
+        let more = MockResponse::Text("must not be requested".into());
+        let provider = MockProvider::new(vec![refusal(SMALL), second, more]);
 
         let (result, events) = env.run_inference_result(&provider).await;
-        match result {
-            Ok(()) => assert!(recovers),
-            Err(e) => {
-                assert!(!recovers, "{e:#}");
-                assert!(format!("{e:#}").contains("max_model_len=20000"), "{e:#}");
-            }
+        match (&result, ends_with) {
+            (Ok(()), None) => {}
+            (Err(e), Some(why)) => assert!(format!("{e:#}").contains(why), "{e:#}"),
+            _ => panic!("{ends_with:?}: {result:?}"),
         }
         let windows: Vec<_> = provider
             .recorded_settings()
@@ -401,10 +407,12 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
         assert_eq!(windows[1..], [20_000], "one retry, by the stated window");
         let calls = provider.recorded_calls();
         assert_eq!(calls[0].len(), calls[1].len(), "nothing compacted");
-        let learned = events
-            .iter()
-            .filter(|e| matches!(e, EngineEvent::ContextWindowChanged { tokens: 20_000 }));
-        assert_eq!(learned.count(), 1, "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::ContextWindowChanged { tokens: 20_000 })),
+            "{events:?}"
+        );
     }
 }
 

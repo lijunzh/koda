@@ -46,7 +46,7 @@ pub struct ProviderError {
     pub kind: ProviderErrorKind,
     /// The wait the server asked for, if it named one.
     pub retry_after: Option<Duration>,
-    /// The model's window, if an overflow error stated it.
+    /// The model's window, if the refusal of a request stated it.
     pub context_limit: Option<usize>,
     message: String,
 }
@@ -189,7 +189,7 @@ fn is_image_rejection(body: &str) -> bool {
         || (body.contains("multimodal") && denied)
 }
 
-/// The server's context window, when its overflow error states one:
+/// The server's context window, when its refusal of a request states one:
 /// - llama.cpp: `{"error":{"type":"exceed_context_size_error","n_ctx":4096,…}}`
 /// - OpenAI and vLLM: "This model's maximum context length is 8192 tokens."
 /// - vLLM, for the reply asked for: "…cannot be greater than max_model_len=8192."

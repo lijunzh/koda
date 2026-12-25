@@ -88,7 +88,7 @@ struct TurnState<'a> {
     iteration: u32,
     config: &'a KodaConfig,
     /// Context window for this iteration: `config.max_context_tokens`, or
-    /// the server's real limit once an overflow error has stated it.
+    /// the server's real limit once a refused request has stated it.
     max_context_tokens: usize,
     /// How far the provider's last count ran above our estimate of that
     /// request. Zero until a provider reports, and again after a compaction,
@@ -1868,9 +1868,12 @@ struct LoopState {
     /// Hard cap is configurable per-agent; user can extend it interactively.
     hard_cap: u32,
     /// The server's real context window, once a refused request states it
-    /// (`context_limit_from_error`). Replaces `config.max_context_tokens`
-    /// for the rest of the turn.
+    /// (`ProviderError::context_limit`). Replaces
+    /// `config.max_context_tokens` for the rest of the turn.
     learned_context: Option<usize>,
+    /// The request going out is asked again for a shorter reply. Refused
+    /// too, it ends the turn.
+    shorter_reply: bool,
     iteration: u32,
     made_tool_calls: bool,
     last_system_hash: Option<String>,
@@ -1887,6 +1890,7 @@ impl LoopState {
         Self {
             hard_cap,
             learned_context: None,
+            shorter_reply: false,
             iteration: 0,
             made_tool_calls: false,
             last_system_hash: None,
@@ -2231,7 +2235,10 @@ async fn open_stream(
 
     // Handle cancellation during rate limit retries
     match stream_result {
-        Ok(Some(c)) => Ok(Step::Go(c)),
+        Ok(Some(c)) => {
+            st.shorter_reply = false;
+            Ok(Step::Go(c))
+        }
         Ok(None) => {
             sink.emit(EngineEvent::SpinnerStop);
             sink.emit(EngineEvent::Warn {
@@ -2262,7 +2269,10 @@ async fn recover_from_stream_error(
     match ProviderError::kind_of(&e) {
         kind @ (ProviderErrorKind::ContextOverflow | ProviderErrorKind::ReplyLimit) => {
             let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
-            if let Some(limit) = stated {
+            // Not for a reply limit: the server hasn't looked at the prompt.
+            if kind == ProviderErrorKind::ContextOverflow
+                && let Some(limit) = stated
+            {
                 let floor =
                     estimate_subagent_preflight(system_prompt_full, active_tool_defs, "", limit);
                 if floor.is_over_budget() {
@@ -2282,12 +2292,18 @@ async fn recover_from_stream_error(
                 sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
                 st.learned_context = Some(limit);
             }
+            // vLLM 0.31 counts the reply asked for on top of the prompt, so
+            // compacting wouldn't help: the history stays as it is.
+            if std::mem::take(&mut st.shorter_reply) {
+                return Err(e).context("LLM inference failed");
+            }
             if kind == ProviderErrorKind::ReplyLimit {
-                // The next step asks for a reply that fits. It compacts only
-                // if the conversation is too long for the window too.
+                // Start the step again by the new window: with a shorter
+                // reply, and the usual check of the conversation's size.
                 let Some(limit) = learned else {
                     return Err(e).context("LLM inference failed");
                 };
+                st.shorter_reply = true;
                 sink.emit(EngineEvent::SpinnerStop);
                 sink.emit(EngineEvent::Warn {
                     message: learned_window_message(limit, turn.max_context_tokens),

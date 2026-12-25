@@ -1928,7 +1928,7 @@ impl SessionTask {
         for reply in interrupts {
             let _ = reply.send(to_json(TurnInterruptResponse {}));
         }
-        // A window the server stated in an overflow error holds for the
+        // A window the server stated when it refused a request holds for the
         // session's next turns too.
         if let Some(tokens) = self.sink.take_learned_window() {
             self.config.max_context_tokens = tokens;
