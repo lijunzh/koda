@@ -1,8 +1,8 @@
 //! Which commands a yes to "every command that starts so" covers.
 //!
 //! The words after an allowed start are free, and some of them change what
-//! the command is: `git fetch --upload-pack=…` runs a program, `git push
-//! <address>` goes to another place, `make -C ../b` works in another folder.
+//! the command is: `git fetch --upload-pack=…` runs a program, a `git push`
+//! to an address goes to another place, `make -C ../b` works in another folder.
 //! And some programs run whatever they are given: `timeout`, `ssh`, `find`,
 //! `docker run`. So only the commands named here can be allowed by their
 //! start: a few of `git`'s with options from a list, and the usual ones that

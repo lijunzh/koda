@@ -1,16 +1,16 @@
 //! What a command does, for the person asked to approve it.
 //!
 //! An approval prompt has the model's own words for a command, and those can
-//! leave something out. [`read`] looks at the command itself: which programs
+//! leave something out. `read` looks at the command itself: which programs
 //! it runs, what it deletes, whether it uses `sudo`, pushes or posts, and
-//! what it runs that can't be looked into. [`sent_back`] finds the parts of a
+//! what it runs that can't be looked into. `sent_back` finds the parts of a
 //! command that only read, so that a request to leave the sandbox can be cut
 //! down to what has to leave it.
 //!
 //! It reads text, as [`crate::bash_safety`] does and with the same lexer: a
 //! help for the person, not a boundary. So it never says that a command is
 //! safe. It says what it found, and a program or an option it doesn't know is
-//! named as one ([`Reading::unseen`]) rather than passed over.
+//! named as one (`Reading::unseen`) rather than passed over.
 
 pub mod lasting;
 mod options;
@@ -374,7 +374,7 @@ const MAX_CARRIED: usize = 2;
 
 /// What to do inside the sandbox instead, for a command that asks to leave
 /// it with parts that needn't: when nothing in it needs to, or when more than
-/// [`MAX_CARRIED`] of its parts only read. `None` when it can be asked about
+/// `MAX_CARRIED` of its parts only read. `None` when it can be asked about
 /// as it is.
 ///
 /// A wrong answer costs the model a step and lets nothing out: the parts it

@@ -1310,7 +1310,7 @@ fn own_prefix(argv: &[String]) -> Option<Vec<String>> {
 ///
 /// The model may name a prefix in `prefix_rule`, which has to fit a command
 /// in it and not be one of `BANNED_PREFIXES`; without one, Koda uses its own
-/// ([`own_prefix`]). A command that always asks isn't offered, nor an entry
+/// (`own_prefix`). A command that always asks isn't offered, nor an entry
 /// the prompt has no room for. In a joined command every command gets an
 /// entry of its own, as in Claude Code, so that one yes is enough: the prefix
 /// where it fits, `git add` and `git commit` by theirs, and any other word
