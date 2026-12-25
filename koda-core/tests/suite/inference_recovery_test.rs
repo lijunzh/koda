@@ -347,6 +347,8 @@ async fn test_overflow_with_stated_limit_adopts_it_and_retries() {
         _ => None,
     });
     assert_eq!(last_max, Some(32_768));
+    let retry = provider.recorded_settings().pop().unwrap();
+    assert_eq!(retry.max_context_tokens, 32_768, "the retry goes by it too");
 
     let last = env
         .db
@@ -354,6 +356,56 @@ async fn test_overflow_with_stated_limit_adopts_it_and_retries() {
         .await
         .unwrap();
     assert!(last.contains("recovered after compaction"), "{last}");
+}
+
+/// vLLM refuses a reply limit above its window. The conversation fits, so the
+/// request goes out again by the window it stated, with nothing compacted.
+/// Refused at that window too, the turn ends with the server's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_reply_limit_teaches_the_window_and_retries() {
+    let refusal = || {
+        MockResponse::Http {
+        status: 400,
+        body: r#"{"error":{"message":"max_tokens=32768 cannot be greater than max_model_len=20000. Please request fewer output tokens. (parameter=max_tokens, value=32768)","type":"BadRequestError","param":"max_tokens","code":400}}"#.into(),
+    }
+    };
+    for (second, recovers) in [
+        (MockResponse::Text("hello".into()), true),
+        (refusal(), false),
+    ] {
+        let env = Env::builder().max_context_tokens(128_000).build().await;
+        for (role, text) in [
+            (Role::User, "first question"),
+            (Role::Assistant, "first answer"),
+            (Role::User, "second question"),
+            (Role::Assistant, "second answer"),
+            (Role::User, "third question"),
+        ] {
+            env.insert_message(&role, text).await;
+        }
+        let provider = MockProvider::new(vec![refusal(), second]);
+
+        let (result, events) = env.run_inference_result(&provider).await;
+        match result {
+            Ok(()) => assert!(recovers),
+            Err(e) => {
+                assert!(!recovers, "{e:#}");
+                assert!(format!("{e:#}").contains("max_model_len=20000"), "{e:#}");
+            }
+        }
+        let windows: Vec<_> = provider
+            .recorded_settings()
+            .iter()
+            .map(|s| s.max_context_tokens)
+            .collect();
+        assert_eq!(windows[1..], [20_000], "one retry, by the stated window");
+        let calls = provider.recorded_calls();
+        assert_eq!(calls[0].len(), calls[1].len(), "nothing compacted");
+        let learned = events
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::ContextWindowChanged { tokens: 20_000 }));
+        assert_eq!(learned.count(), 1, "{events:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

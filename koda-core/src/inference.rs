@@ -114,16 +114,22 @@ impl TurnState<'_> {
     /// overflow's retry included, as Codex compacts and retries on the
     /// turn's context: the config's, the MCP tools a model with tool search
     /// finds on demand, and the turn's budget for a Claude model that paces
-    /// itself. Built at each call: a compaction restarts the countdown.
+    /// itself, and the window the server stated during the turn, if any.
+    /// Built at each call: a compaction restarts the countdown.
     fn call_settings(&self) -> std::borrow::Cow<'_, crate::config::ModelSettings> {
         let budget = self.own_budget.filter(|_| self.paces_itself);
-        if budget.is_none() && self.deferred_tools.is_empty() {
-            return std::borrow::Cow::Borrowed(&self.config.model_settings);
+        let settings = &self.config.model_settings;
+        if budget.is_none()
+            && self.deferred_tools.is_empty()
+            && self.max_context_tokens == settings.max_context_tokens
+        {
+            return std::borrow::Cow::Borrowed(settings);
         }
         std::borrow::Cow::Owned(crate::config::ModelSettings {
+            max_context_tokens: self.max_context_tokens,
             task_budget: budget.map(crate::budget::TurnBudget::task_budget),
             deferred_tools: self.deferred_tools.to_vec(),
-            ..self.config.model_settings.clone()
+            ..settings.clone()
         })
     }
 
@@ -801,13 +807,7 @@ async fn try_overflow_recovery(
     // one to the DB fire-and-forget, and a second write raced the
     // compaction transaction below ("database is locked").
     let learned_note = learned_context
-        .map(|n| {
-            format!(
-                " The server's context window is {n} tokens, not the {} Koda assumed; \
-                 using {n} from now on.",
-                turn.max_context_tokens
-            )
-        })
+        .map(|n| format!(" {}", learned_window_message(n, turn.max_context_tokens)))
         .unwrap_or_default();
     // Compact and re-measure against the limit the server stated, if any.
     let turn = &TurnState {
@@ -918,6 +918,14 @@ async fn try_overflow_recovery(
         _ = turn.cancel.cancelled() => return Ok(None),
     };
     Ok(Some((collector, messages)))
+}
+
+/// The notice when a refused request states the server's window.
+fn learned_window_message(stated: usize, assumed: usize) -> String {
+    format!(
+        "The server's context window is {stated} tokens, not the {assumed} Koda assumed; \
+         using {stated} from now on."
+    )
 }
 
 /// The notice when the server's window can't hold Koda's own prompt.
@@ -1859,7 +1867,7 @@ struct LoopEnv<'a> {
 struct LoopState {
     /// Hard cap is configurable per-agent; user can extend it interactively.
     hard_cap: u32,
-    /// The server's real context window, once an overflow error states it
+    /// The server's real context window, once a refused request states it
     /// (`context_limit_from_error`). Replaces `config.max_context_tokens`
     /// for the rest of the turn.
     learned_context: Option<usize>,
@@ -2235,8 +2243,9 @@ async fn open_stream(
     }
 }
 
-/// A model call that failed: recovered once from a context overflow, else
-/// the turn ends with the error.
+/// A model call that failed: recovered once from a context overflow, or from
+/// asking for a longer reply than the window holds, else the turn ends with
+/// the error.
 async fn recover_from_stream_error(
     env: &LoopEnv<'_>,
     st: &mut LoopState,
@@ -2251,7 +2260,7 @@ async fn recover_from_stream_error(
     // Graceful recovery: if the provider returns a context-overflow error,
     // compact and retry once before giving up.
     match ProviderError::kind_of(&e) {
-        ProviderErrorKind::ContextOverflow => {
+        kind @ (ProviderErrorKind::ContextOverflow | ProviderErrorKind::ReplyLimit) => {
             let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
             if let Some(limit) = stated {
                 let floor =
@@ -2272,6 +2281,18 @@ async fn recover_from_stream_error(
             if let Some(limit) = learned {
                 sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
                 st.learned_context = Some(limit);
+            }
+            if kind == ProviderErrorKind::ReplyLimit {
+                // The next step asks for a reply that fits. It compacts only
+                // if the conversation is too long for the window too.
+                let Some(limit) = learned else {
+                    return Err(e).context("LLM inference failed");
+                };
+                sink.emit(EngineEvent::SpinnerStop);
+                sink.emit(EngineEvent::Warn {
+                    message: learned_window_message(limit, turn.max_context_tokens),
+                });
+                return Ok(Step::Again);
             }
             match try_overflow_recovery(turn, e, learned).await? {
                 Some((rx, _updated)) => Ok(Step::Go(rx)),
