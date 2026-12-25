@@ -33,17 +33,32 @@ It doesn't protect against:
 
 | | In Auto | In Plan |
 |---|---|---|
-| **Write the project** | Yes, but not `.git`, `.koda/agents` or `.koda/skills` | No |
+| **Write the project** | Yes, but not `.git`, `.koda/agents` or `.koda/skills`, nor hooks and settings of [repositories in it](#what-a-command-can-do) | No |
 | **Write `/tmp` and `$TMPDIR`** | Yes | Yes |
+| **Change credentials** such as `~/.ssh` and `~/.gitconfig` | No, not even in a session on your home folder. On Linux a command there can make a file that is missing | No |
 | **Write anywhere else** | No. Your [notes vault](./approval.md#the-notes-vault) once you allow it for the session | No |
 | **Read files** | All but Koda's keys, sign-ins and server socket | The same |
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
-Five things follow that you may notice:
+Six things follow that you may notice:
 
 - **Git commits ask.** `git status`, `diff` and `log` run; `add`, `commit` and
   `checkout` write to `.git`, so the model asks to run them outside.
+- **In a repository further down, less is closed on macOS.** If you open a folder that
+  holds repositories, commits in them run there. Only their hooks and settings are closed,
+  since git runs what they name outside the sandbox: `git config`, `git remote add`,
+  `git init` and `git clone` ask. On Linux all of their `.git` is closed, and commits ask.
+  - **Deleting one asks,** too, also as part of a folder above it, such as a build folder
+    with fetched sources. Inside the sandbox `rm` removes the rest and leaves its `.git`,
+    or on macOS the hooks and settings in it.
+  - **On macOS a command can't move one,** nor a folder that holds one, but for a session
+    on your home folder.
+  - **The limits:** Koda looks for 300 of them, up to three folders down. On macOS hooks
+    and settings are closed beyond that, too, unless the path is very long, but a command
+    can move the repository.
+  - **Some files git trusts stay open,** such as a worktree's `.git` file. Open the
+    repository itself to close all of its `.git`.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
 - **Commands can't use `tmux` and `screen`,** and so don't reach your sessions. The model

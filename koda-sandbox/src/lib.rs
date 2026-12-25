@@ -54,6 +54,8 @@ pub mod env;
 pub mod fs;
 pub mod ipc;
 pub mod monitor;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod nested_git;
 pub mod path_defense;
 pub mod policy;
 pub mod policy_check;
@@ -81,7 +83,7 @@ pub use policy::{
     DomainPattern, FsPolicy, MitmConfig, NetPolicy, PathPattern, ResourceLimits, SandboxPolicy,
     TrustPreference,
 };
-pub use policy_check::{is_fully_denied, is_koda_config};
+pub use policy_check::{is_credential_in, is_fully_denied, is_koda_config};
 pub use proxy::{
     BuiltInProxy, BuiltInSocks5Proxy, DEFAULT_NO_PROXY, Filter, HostAsker, NetworkProtocol,
     ProxyHandle, Socks5Server, ca_bundle_for_policy, is_valid_host, proxy_env_vars,

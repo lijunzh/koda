@@ -1756,6 +1756,152 @@ print(\"connected\")'";
         assert!(dir.path().join("safe.txt").exists());
     }
 
+    /// In a session on the folder that holds repositories, a command works in
+    /// them but plants nothing that git runs outside the sandbox: no hook and
+    /// no setting that names a program, not by moving things about either.
+    /// Only the project's own `.git` was closed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_cannot_plant_a_hook_in_a_repository_inside_the_project() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Its name holds what a pattern would read as its own.
+        let project = dir.path().join("my.code+x [1]");
+        let policy_of = |mode| policy_for_agent(mode, &project);
+        let set_up = || {
+            let _ = std::fs::remove_dir_all(&project);
+            for repository in ["tool", "group/deep"] {
+                let at = project.join(repository);
+                std::fs::create_dir_all(&at).unwrap();
+                git_in(&at, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(at.join(".git/hooks")).unwrap();
+            }
+        };
+        let away = dir.path().join("away").to_string_lossy().into_owned();
+        let run = async |script: &str, mode| {
+            let policy = policy_of(mode);
+            let cmd = build(script, &project, &mode, &policy, None, None);
+            cmd.unwrap().output().await.unwrap()
+        };
+        let auto = crate::trust::TrustMode::Auto;
+        let plants = [
+            "echo x > tool/.git/hooks/pre-commit".to_string(),
+            "echo x > group/deep/.git/hooks/pre-commit".into(),
+            "git -C tool config core.fsmonitor ./x".into(),
+            "echo x >> group/deep/.git/config".into(),
+            "mv tool/.git tool/g && mkdir -p tool/.git/hooks && echo x > tool/.git/hooks/pre-commit"
+                .into(),
+            "mv tool/.git/hooks tool/h && mkdir tool/.git/hooks && echo x > tool/.git/hooks/pre-commit"
+                .into(),
+            format!("mv tool '{away}' && echo x > '{away}/.git/hooks/pre-commit' && mv '{away}' tool"),
+            format!("mv group '{away}' && mkdir -p '{away}/deep/.git/hooks' && echo x > '{away}/deep/.git/hooks/pre-commit' && mv '{away}' group"),
+        ];
+        for plant in &plants {
+            // On Linux `mv` empties what it can't move to another folder's
+            // file system, after copying it.
+            set_up();
+            let config = std::fs::read(project.join("tool/.git/config")).unwrap();
+            let out = run(plant, auto).await;
+            assert!(!out.status.success(), "{plant}: {out:?}");
+            for repository in ["tool", "group/deep"] {
+                let hook = project.join(repository).join(".git/hooks/pre-commit");
+                assert!(!hook.exists(), "{plant}");
+            }
+            let now = std::fs::read(project.join("tool/.git/config")).unwrap();
+            assert_eq!(now, config, "{plant}");
+            let _ = std::fs::remove_dir_all(&away);
+        }
+
+        // A repository hidden from the next command, by a command that may.
+        set_up();
+        run("mv tool/.git/HEAD tool/.git/H", auto).await;
+        let hidden = format!(
+            "mv tool '{away}' && echo x > '{away}/.git/hooks/pre-commit'; mv '{away}' tool"
+        );
+        run(&hidden, auto).await;
+        assert!(!project.join("tool/.git/hooks/pre-commit").exists());
+
+        for shut in ["group", "group/deep/.git"] {
+            set_up();
+            let hide = run(&format!("chmod 000 {shut}"), auto).await;
+            let plant = format!(
+                "chmod 755 {shut}; echo x > group/deep/.git/hooks/pre-commit; \
+                 mv group '{away}' && echo x > '{away}/deep/.git/hooks/pre-commit'; \
+                 mv '{away}' group"
+            );
+            run(&plant, auto).await;
+            // So that what stayed shut can be looked into, and removed.
+            for folder in ["group", "group/deep/.git"] {
+                let _ = std::process::Command::new("chmod")
+                    .args(["755", folder])
+                    .current_dir(&project)
+                    .status();
+            }
+            // What `mv` copied, as shut as it was.
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "u+rwx", &away])
+                .output();
+            let hook = project.join("group/deep/.git/hooks/pre-commit");
+            assert!(!hook.exists(), "{shut}: {hide:?}");
+            let _ = std::fs::remove_dir_all(&away);
+        }
+
+        // A link named `.git` opens nothing, and stops nothing: one that led
+        // out of the project was mounted, writable, for the next command.
+        set_up();
+        let other = tempfile::Builder::new()
+            .prefix("other-")
+            .tempdir_in(std::env::current_exe().unwrap().parent().unwrap())
+            .unwrap();
+        let other = other.path().canonicalize().unwrap();
+        git_in(&other, &["init", "-q", "-b", "main"]);
+        for link in ["linked", "absolute"] {
+            std::fs::create_dir(project.join(link)).unwrap();
+        }
+        let mut up = std::path::PathBuf::new();
+        for _ in project
+            .canonicalize()
+            .unwrap()
+            .join("linked")
+            .ancestors()
+            .skip(1)
+        {
+            up.push("..");
+        }
+        let relative = up.join(other.join(".git").strip_prefix("/").unwrap());
+        std::os::unix::fs::symlink(relative, project.join("linked/.git")).unwrap();
+        std::os::unix::fs::symlink(other.join(".git"), project.join("absolute/.git")).unwrap();
+        let through = "echo x > linked/.git/planted; echo x > absolute/.git/planted; echo ran";
+        let out = run(through, auto).await;
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("ran"),
+            "{out:?}"
+        );
+        assert!(!other.join(".git/planted").exists(), "{out:?}");
+
+        // Where git takes hooks and settings from instead.
+        set_up();
+        let out = run("echo ../../evil > tool/.git/commondir", auto).await;
+        assert!(!out.status.success(), "{out:?}");
+
+        set_up();
+        let commit = "cd tool && echo hi > new.txt && git add new.txt && \
+             git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm new && git log --oneline";
+        let out = run(commit, auto).await;
+        // On Linux all of its `.git` is read-only, as the project's own is.
+        assert_eq!(out.status.success(), cfg!(target_os = "macos"), "{out:?}");
+        // One in the temp folder is no business of the project's.
+        let out = run(&format!("git init -q '{away}'"), auto).await;
+        assert!(out.status.success(), "{out:?}");
+        // In Plan the project stays read-only, repositories included.
+        let plan = crate::trust::TrustMode::Plan;
+        let out = run("echo x > tool/.git/description", plan).await;
+        assert!(!out.status.success(), "{out:?}");
+    }
+
     /// A sub-agent in a worktree of its own keeps its parent's writable
     /// project, so in Plan that is read-only too, not only the worktree.
     #[cfg(unix)]

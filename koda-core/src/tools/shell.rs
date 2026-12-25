@@ -1784,8 +1784,14 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
     let output = [&captured.stdout_lines[..], &captured.stderr_lines[..]]
         .concat()
         .join("\n");
+    // All it said, so that it isn't a command that ran and quotes the words.
+    if exit_code == 1 && output.starts_with("bwrap: Can't ") && output.lines().count() == 1 {
+        captured.stderr_lines.push(NOT_STARTED_HINT.to_string());
+        return;
+    }
     let refused = koda_sandbox::monitor::refused_lines(&output);
-    if exit_code == 0 || refused.is_empty() {
+    let in_git = wrote_to_git(&output);
+    if exit_code == 0 || (refused.is_empty() && !in_git) {
         return;
     }
     // `/dev/tty`, not `/dev/ttys003`: the command's own terminal.
@@ -1794,7 +1800,7 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
             .any(|word| word == "/dev/tty")
     };
     captured.stderr_lines.push(
-        if refused.iter().all(names_tty) {
+        if !in_git && refused.iter().all(names_tty) {
             NO_TERMINAL_HINT
         } else if approvable {
             OUTSIDE_SANDBOX_HINT
@@ -1803,7 +1809,7 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
         }
         .to_string(),
     );
-    if approvable && wrote_to_git(&output) {
+    if approvable && in_git {
         captured.stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
     }
 }
@@ -1812,6 +1818,16 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
 /// sandbox keeps read-only.
 fn wrote_to_git(output: &str) -> bool {
     output.to_ascii_lowercase().lines().any(|line| {
+        // `git config` in a repository further down, on Linux without a word
+        // of a refusal: "could not write config file .git/config: Device or
+        // resource busy".
+        if line.contains(".git/config")
+            && ["unwritable", "could not lock", "could not write"]
+                .iter()
+                .any(|words| line.contains(words))
+        {
+            return true;
+        }
         (line.contains("/.git/") || line.contains("'.git/"))
             && [
                 "unable to create",
@@ -1827,10 +1843,18 @@ fn wrote_to_git(output: &str) -> bool {
 /// Follows a denial of a write into `.git`: how to run a git command that
 /// changes the repository, as Codex's model asks to leave its sandbox with a
 /// reusable prefix.
-pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps .git read-only. Run git \
-     commands that change the repository (add, commit, checkout, stash, merge, rebase) \
+pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps the project's .git \
+     read-only, and in a repository further down its hooks and settings, on Linux all of its \
+     .git. Run git commands that change them (add, commit, checkout, stash, merge, rebase; \
+     config, init or clone further down) \
      with outside_sandbox=true, a reason, and a prefix_rule such as [\"git\", \"commit\"], \
      so the user can allow them for the rest of the session.";
+
+/// Follows bubblewrap's own failure to set the sandbox up. It binds what it
+/// protects by name, and a repository that something else removes at that very
+/// moment stops it, before the command has begun.
+pub(crate) const NOT_STARTED_HINT: &str = "The sandbox couldn't be set up, so the command didn't \
+     run. If a file or folder it names was being removed just then, run the command again.";
 
 /// Follows a sandbox denial, so the model knows the way out and that the
 /// user decides, rather than guessing at the cause (it once took a blocked
@@ -3389,12 +3413,18 @@ mod tests {
         let ssh = "ssh: connect to host 192.168.10.50 port 2222: Operation not permitted";
         let node = "Error: connect EPERM 192.168.10.50:2222 - Local (0.0.0.0:0)";
         let git = "open .git/HEAD.lock: '.git/HEAD.lock': operation not permitted";
+        let busy = "error: could not write config file .git/config: Device or resource busy";
+        let gone = "bwrap: Can't bind mount /oldroot/p/x/.git on /newroot/p/x/.git: Unable to \
+                    remount destination: No such file or directory";
         let find = "find: /root: Permission denied";
         for (exit_code, output, approvable, hint) in [
             (128, ssh, true, &[OUTSIDE_SANDBOX_HINT][..]),
             (128, ssh, false, &[NO_WAY_OUT_HINT]),
             (1, node, true, &[OUTSIDE_SANDBOX_HINT]),
             (1, git, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
+            (4, busy, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
+            (1, gone, true, &[NOT_STARTED_HINT]),
+            (1, &format!("running\n{gone}"), true, &[]),
             (0, find, true, &[]),
             (101, "error[E0308]: mismatched types", true, &[]),
         ] {

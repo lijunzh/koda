@@ -90,6 +90,17 @@ pub fn is_koda_config(path: &Path) -> bool {
     })
 }
 
+/// Whether `path`, taken as resolved, is one of the user's credentials that a
+/// session on `root` holds, or in one: the sandbox keeps commands from changing
+/// it there. In a session on the credential's own folder it is the project.
+pub fn is_credential_in(path: &Path, root: &Path) -> bool {
+    resolve_home_dir().is_some_and(|home| {
+        crate::defaults::credentials_below(&home, root)
+            .iter()
+            .any(|credential| credential.holds(path))
+    })
+}
+
 /// Whether `path` is in Koda's folder under the config folder `config`.
 fn in_koda_folder(path: &Path, config: &Path) -> bool {
     let inside = |koda: &Path| {

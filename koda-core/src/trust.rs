@@ -514,24 +514,34 @@ pub(crate) fn edit_target(
         return EditTarget::AsksEveryTime;
     }
     let root = resolve_through_links(project_root);
+    // So do credentials where the project holds them, as the sandbox keeps
+    // commands from changing them there. In a session on `~/.ssh` itself they
+    // are the project.
+    if koda_sandbox::is_credential_in(&resolved, &root) {
+        return EditTarget::AsksEveryTime;
+    }
     // What the kernel sandbox keeps read-only inside the project asks too,
     // as Codex's patches do for `.git` and `.codex`: git runs hooks and
     // `config` programs outside the sandbox, and agents and skills decide
     // what the next session runs.
-    let protected = std::iter::once(".git")
-        .chain(
-            koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
-                .iter()
-                .copied(),
-        )
-        .any(|rel| resolved.starts_with(root.join(rel)));
+    // In a repository further down the sandbox closes only its hooks and
+    // `config`; a file tool has no business in the rest either.
+    let in_git_of = |folder: &Path| {
+        resolved
+            .strip_prefix(folder)
+            .is_ok_and(|below| below.iter().any(|name| name.eq_ignore_ascii_case(".git")))
+    };
+    let protected = in_git_of(&root)
+        || koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
+            .iter()
+            .any(|rel| resolved.starts_with(root.join(rel)));
     if protected {
         return EditTarget::AsksEveryTime;
     }
     if let Some(vault) = vault_holding(&resolved, &root, notes_vault) {
         // The vault's `.git` is the project `.git`'s case: hooks and config
         // programs run outside the sandbox, so it asks every time.
-        return if resolved.starts_with(vault.join(".git")) {
+        return if in_git_of(&vault) {
             EditTarget::AsksEveryTime
         } else {
             EditTarget::NotesVault(vault)
@@ -1570,6 +1580,10 @@ mod tests {
             ".git/hooks/pre-commit",
             ".git/config",
             ".git",
+            // A repository inside the project.
+            "group/tool/.git/hooks/pre-commit",
+            "tool/.git/config",
+            "tool/.GIT/config",
             ".koda/agents/reviewer.json",
             ".koda/skills/x/SKILL.md",
         ] {
@@ -1593,6 +1607,28 @@ mod tests {
             check_tool("Write", &args, TrustMode::Auto, Some(root)),
             ToolApproval::AutoApprove,
         );
+    }
+
+    /// In a session on the home folder an edit of a credential asks, as the
+    /// sandbox keeps commands from changing it. A session on the credential's
+    /// own folder works there.
+    #[test]
+    fn an_edit_of_a_credential_in_the_project_asks() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let cases = [
+            ("", ".ssh/authorized_keys", ToolApproval::NeedsConfirmation),
+            ("", ".config/gh/hosts.yml", ToolApproval::NeedsConfirmation),
+            ("", ".netrc", ToolApproval::NeedsConfirmation),
+            ("", ".gitconfig", ToolApproval::NeedsConfirmation),
+            ("", ".sshrc", ToolApproval::AutoApprove),
+            ("", "notes.txt", ToolApproval::AutoApprove),
+            (".ssh", "config", ToolApproval::AutoApprove),
+        ];
+        for (project, path, expected) in cases {
+            let args = serde_json::json!({ "path": path });
+            let approval = check_tool("Write", &args, TrustMode::Auto, Some(&home.join(project)));
+            assert_eq!(approval, expected, "~/{project}: {path}");
+        }
     }
 
     #[test]
