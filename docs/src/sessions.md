@@ -18,6 +18,7 @@ TUI there are `/resume`, `/fork`, `/archive`, `/rename` and `/new`
 
 - **A resumed session keeps its model and mode,** whatever you used last. `--mode` and
   `--model` change them.
+- **`--last` skips sub-agents' sessions.** Open one by its ID.
 - **If the last turn was interrupted,** Koda says so. Type `continue` to pick it up.
 - **A session's name** is the start of your first message until you `/rename` it.
 

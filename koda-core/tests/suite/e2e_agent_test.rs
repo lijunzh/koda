@@ -1112,7 +1112,9 @@ async fn invoke_agent_without_agent_name_is_rejected_with_actionable_error() {
 
 /// A sub-agent's session stores the context of its run, as a Codex
 /// sub-agent's thread records its own: its own model and the trust it
-/// was clamped to, under the parent's `InvokeAgent` call.
+/// was clamped to, under the parent's `InvokeAgent` call. The session
+/// itself stores where it ran, which resuming it by its id goes back to:
+/// its history went to the default provider instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_session_stores_its_own_context() {
     let _lock = ENV_MUTEX.lock().await;
@@ -1177,6 +1179,13 @@ async fn a_sub_agent_session_stores_its_own_context() {
     assert_eq!(context.model, "sub-model");
     assert_eq!(context.trust_mode, "plan");
     assert!(context.system_prompt_sha256.is_some());
+
+    let sessions = env.db.list_sessions(10, &env.root).await.unwrap();
+    let stored = sessions.into_iter().find(|s| s.id == child).unwrap();
+    let provider = env.config.provider_type.to_string();
+    assert_eq!(stored.provider, Some(provider));
+    assert_eq!(stored.base_url, Some(server.url()));
+    assert_eq!(stored.model.as_deref(), Some("sub-model"));
 }
 
 /// Two sub-agents from one batch of tool calls run at the same time, and

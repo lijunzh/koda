@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--last` no longer opens a sub-agent's session.** With `koda resume`, `koda fork` and `koda exec resume`, a sub-agent that ended last was taken for your latest session, and your prompt went to it.
+- **A sub-agent's session opened by its ID keeps its provider.** It stored none, so its history went to your default provider. One from before this version still does: give `koda exec resume` its `--provider`, too.
+
 ## [0.9.8] - 2026-12-24
 
 ### Fixed

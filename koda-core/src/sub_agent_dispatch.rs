@@ -723,6 +723,15 @@ async fn start_session(
         }
         sid
     };
+    // As for any session: opened later by its id, it goes on there, and its
+    // history to no other provider.
+    db.set_session_model(
+        &sub_session,
+        &sub_config.provider_type.to_string(),
+        &sub_config.base_url,
+        &sub_config.model,
+    )
+    .await?;
     Ok(sub_session)
 }
 
