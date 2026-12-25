@@ -109,7 +109,8 @@ describe('the message', () => {
     expect(typed('> https://evil.example\nWhy?')).toEqual([['> https://evil.example', false], ['Why?', true]]);
     expect(typed('said:\n> one\n>\n> two\nand\n\nmore')).toEqual([['said:', true], ['> one\n>\n> two', false], ['and\n\nmore', true]]);
     expect(typed('> one\n\n> two')).toEqual([['> one', false], ['> two', false]]);
-    expect(typed('see http://localhost:80\n> x')[0]).toEqual(['see http://localhost:80', true]);
+    for (const own of ['see http://localhost:80', 'at 10:30']) expect(typed(`${own}\n> x`)[0], own).toEqual([own, true]);
+    for (const where of ['Makefile:3', 'my notes.md:3-4']) expect(typed(`${where}\n> x`), where).toEqual([[`${where}\n> x`, false]]);
     // A line that only looks like a place, in a sentence of the user's, stays theirs.
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
@@ -144,7 +145,9 @@ describe('where a comment is', () => {
       ['both', `// top\n${file}// foot\n`, [10, 12], [11, 13]],
       ['its own block went', file.replace(block('three'), ''), expects, null],
       ['the line itself changed', file.replace("'three', () => {\n  const a = make();\n  expect(a)", "'three', () => {\n  const a = make();\n  expect(b)"), expects, null],
-      ['one of its lines changed', file.replace("test('three'", "test('3'"), [9, 11], null],
+      ['its first line changed', file.replace("test('three'", "test('3'"), [9, 11], null],
+      ['a line in its middle changed', file.replace("three', () => {\n  const a", "three', () => {\n  const b"), [9, 11], null],
+      ['two blocks swapped', ['one', 'three', 'two', 'four'].map(block).join(''), expects, null],
       ['everything went', '', end, null],
     ];
     for (const [what, now, lines, want] of cases) expect(followLines(file, now, lines), what).toEqual(want);
@@ -153,9 +156,12 @@ describe('where a comment is', () => {
   it('would rather find none than a line that only reads the same', () => {
     expect(followLines('if (a) {\n}\n', 'function b() {\n  return 1;\n}\n', [2, 2])).toBeNull();
     expect(followLines('id\n', 'const width = 3;\n', [1, 1])).toBeNull();
-    // Enough of a line to tell by itself, or beside one that was beside it.
+    const two = (a: string, b: string) => `function ${a}() {\n  return JSON.parse(input);\n}\n\nfunction ${b}() {\n  return JSON.parse(input);\n}\n`;
+    expect(followLines(two('user', 'team'), two('team', 'user'), [2, 2])).toBeNull();
+    // The end of a function, whose lines above are new.
+    expect(followLines(`${two('user', 'team')}// end\n`, two('user', 'team').replace('JSON', 'XML') + '// end\n', [3, 3])).toBeNull();
+    // Enough of a line to tell by itself.
     expect(followLines('a\nconst total = 2;\nb\n', 'c\nd\nconst total = 2;\ne\n', [2, 2])).toEqual([3, 3]);
-    expect(followLines('x\n{\n}\ny\n', 'z\nw\n{\n}\nv\n', [3, 3])).toEqual([4, 4]);
   });
 
   it('gives up on texts too long to compare, unless the change is elsewhere', () => {
@@ -173,6 +179,7 @@ describe('where a comment is', () => {
     const box: Commented = { comments: [c, onLines('b.ts', file, end)], commenting: null };
     expect(followAll(box, 'a.ts', file)).toBe(box);
     expect(followAll(box, 'a.ts', `// top\n${file}`).comments.map(whereOf)).toEqual(['a.ts:13', 'b.ts:12']);
+    expect(whereOf(followAll({ comments: [], commenting: c }, 'a.ts', `// top\n${file}`).commenting!)).toBe('a.ts:13');
   });
 
   it('is sent on the lines the file has by then, read once; a file that is gone says so', async () => {

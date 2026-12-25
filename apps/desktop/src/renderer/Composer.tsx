@@ -197,6 +197,7 @@ export function Composer({
   };
 
   const readFile = (path: string) => fileText(sessionId, path);
+  const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
   /** The comments to send, the one being written with them. As the box holds them now: one may have come from Files, or since this was drawn. */
   const takeComments = () => {
@@ -214,7 +215,10 @@ export function Composer({
     setError(null);
     const held = alone ? { attachments: [], mentions: [] } : attach.clear();
     try {
-      const input = [...commentInput(await placed(comments, readFile)), ...own];
+      // After the message before it, whose files may still be being read.
+      const reading = lastRead.current.then(() => placed(comments, readFile));
+      lastRead.current = reading;
+      const input = [...commentInput(await reading), ...own];
       if (running) {
         try {
           const id = steerId(running.id);
@@ -231,7 +235,8 @@ export function Composer({
       await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
     } catch (e) {
       if (!alone) {
-        setText(prompt);
+        // In front of what was typed since.
+        setText((draft) => withDropped([prompt], draft));
         attach.restore(held);
       }
       edit((d) => ({ ...d, comments: [...comments, ...d.comments] }));

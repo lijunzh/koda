@@ -157,7 +157,13 @@ export function labelOf(comments: readonly Comment[], text: string): string {
 }
 
 /** The line over a quote that says where it is from; Changes' comments can be on a removed line. */
-const WHERE = /^\S.*:\d+(-\d+)?( \((removed line|changed since)\))?$/;
+const WHERE = /^(\S.*):\d+(-\d+)?( \((removed line|changed since)\))?$/;
+
+/** Whether `line` is a file and its lines, and not words of the user's that end alike ("at 10:30", a web address). */
+function isWhere(line: string): boolean {
+  const path = WHERE.exec(line)?.[1];
+  return path !== undefined && !path.includes('://') && (/[./]/.test(path) || !/\s/.test(path));
+}
 
 /**
  * `text` as quotes, each with the line over it that says where it is from,
@@ -185,8 +191,7 @@ export function quotesIn(text: string): Array<{ quote: boolean; text: string }> 
       own.push(...lines.slice(i, end));
     } else {
       const over = own.at(-1) ?? '';
-      // Not a web address of the user's, which can end as a line's place does.
-      const where = WHERE.test(over) && !over.includes('://') && !own.at(-2) ? [own.pop()!] : [];
+      const where = isWhere(over) && !own.at(-2) ? [own.pop()!] : [];
       flush(false);
       out.push({ quote: true, text: [...where, ...lines.slice(i, end)].join('\n') });
     }

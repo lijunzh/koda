@@ -59,8 +59,9 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 
 Koda gets each one as the words you selected, then your comment. One on a file starts
-with its path and lines: the ones they are when the message goes, or, if the file has
-changed them, the ones they were, marked "changed since". It quotes at most the first 60,
+with its path and lines, as they are in the file when the message goes. If those lines
+changed, or can't be told from others like them, it has the ones they were, marked
+"changed since". It quotes at most the first 60,
 or only the words you chose when the lines are very long. Lines you type with `> ` in front
 are a quote too.
 

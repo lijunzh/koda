@@ -22,6 +22,7 @@
 // are each session's own: the pane drawn again shows them as they were,
 // and a save waiting on auto save goes once, whether or not a pane is drawn.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { draftOf } from './drafts';
 import { keptBySession } from './kept';
 import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
@@ -140,12 +141,13 @@ function cancelSave(sessionId: string) {
 }
 
 /**
- * The text of `path` in session `sessionId`'s folder: what is on disk, or
- * the edits to it that Files hasn't saved yet. Its lines end as the editor's do.
+ * The text on disk of `path` in session `sessionId`'s folder, which is what
+ * Koda reads: edits that auto save holds are written first. Its lines end as
+ * the editor's do.
  */
 export async function fileText(sessionId: string, path: string): Promise<string> {
-  const { file, saved } = keptFiles.get(sessionId);
-  const text = file?.path === path && saved !== 'saved' ? file.text : (await window.koda.fileRead({ sessionId, path })).text;
+  if (keptFiles.get(sessionId).file?.path === path) await flushSave(sessionId, loadFilesPrefs(localStorage).autoSave);
+  const { text } = await window.koda.fileRead({ sessionId, path });
   return text.replace(/\r\n?/g, '\n');
 }
 
@@ -321,7 +323,9 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
 
   // Asked from elsewhere, as the Environment card's Instructions.
   useEffect(() => {
-    if (openPath) void open(openPath.path);
+    // Not when a comment opened from the prompt box brought the pane up: its file is the one to show.
+    const commented = draftOf(sessionId).commenting;
+    if (openPath && !(commented && 'path' in commented)) void open(openPath.path);
     // `open` reads only the session, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPath]);

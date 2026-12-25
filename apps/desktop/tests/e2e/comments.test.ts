@@ -369,6 +369,14 @@ describe.skipIf(!koda)('comments', () => {
     await expect.poll(() => commented.allTextContents()).toEqual(['}']);
     expect(await chips(page).allTextContents()).toEqual(['Why?many.ts:12']);
 
+    // Files closed after a link opened another file: the comment's own comes, not that one.
+    await show('few.ts', 'if (a) {');
+    await page.getByTestId('side-panel').getByRole('button', { name: 'Close Files' }).click();
+    await chips(page).first().getByRole('button', { name: /Why/ }).click();
+    await note(page).waitFor({ timeout: 30_000 });
+    expect(await lines(page).first().textContent()).toBe('function f0() {');
+    await note(page).press('Enter');
+
     writeFileSync(path.join(project, 'many.ts'), `// 1\n// 2\n// 3\n// 4\n// 5\n// 6\n${MANY}`);
     await expect.poll(() => chips(page).allTextContents(), { timeout: 30_000 }).toEqual(['Why?many.ts:18']);
     await prompt.press('Enter');

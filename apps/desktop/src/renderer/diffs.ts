@@ -5,6 +5,7 @@
 // it, as the protocol says of `turn/diff/updated`.
 import type { FileUpdateChange, UserInput } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
+import { promptParts } from './comments';
 import type { TurnView } from './transcript';
 
 export interface DiffLine {
@@ -128,7 +129,7 @@ export function reviewInput(comments: readonly LineComment[]): UserInput[] {
     const quote = `${where}\n> ${c.text.trim()}`;
     return [
       { type: 'text', text: i ? quote : `Comments on your changes:\n\n${quote}` },
-      { type: 'text', text: c.comment.trim(), typed: true },
+      ...promptParts(c.comment.trim()),
     ];
   });
 }
