@@ -1308,9 +1308,10 @@ mod tests {
 
         let (answer, asked) = read(100).await;
         assert!(answer.contains("without the addresses"), "{answer}");
+        assert!(answer.contains("use curl"), "{answer}");
         assert!(!answer.contains("were not read"), "{answer}");
         assert!(!asked.contains("x.dev/aaa"), "an address was kept");
-        for kept in ["store 99", "logo", "closed on Friday"] {
+        for kept in ["[store 99]", "logo", "closed on Friday"] {
             assert!(asked.contains(kept), "{kept} is gone");
         }
     }

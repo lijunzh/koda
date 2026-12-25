@@ -887,16 +887,17 @@ async fn an_agent_runs_at_its_own_address() {
         format!("[model_providers.{provider}]\nbase_url = \"{url}\"\n")
     };
     let only_address = address("lm-studio");
-    let same = format!("model_provider = \"lm-studio\"\n{only_address}");
+    let same = format!("model_provider = \"lm-studio\"\nmodel = \"m\"\n{only_address}");
     let other = format!(
         "model_provider = \"vllm\"\nmodel = \"m\"\n{}",
         address("vllm")
     );
     let for_run = format!("model_providers.lm-studio.base_url={}", saved.url());
-    let cases: [(&str, &[&str], &FakeLlmServer, &str); 7] = [
+    let cases: [(&str, &[&str], &FakeLlmServer, &str); 8] = [
         (&only_address, &[], &own, "own-model"),
         (&same, &[], &own, "own-model"),
         (&only_address, &["--model", "m"], &own, "m"),
+        (&same, &["-c", "model=x"], &own, "x"),
         (
             &only_address,
             &["--provider", "lm-studio"],

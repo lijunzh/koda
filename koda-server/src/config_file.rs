@@ -124,22 +124,38 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
     }
 }
 
-/// The addresses sessions use for providers that name none: the ones the file
-/// gives them, with the one the agent's own file names for its provider over
-/// that, and `-c` over both. The file's won over the agent's once, and the
-/// prompt went to another server than the agent names.
-pub(crate) fn endpoints(
+/// `file` with the address the agent's own file names, if it does, for its
+/// provider in this run, as if `-c` gave it: it wins over the one saved in the
+/// config file, and saving a choice leaves that one alone. A `-c` of the user's
+/// wins over the agent's. The saved address won once, and the prompt went to
+/// another server than the agent names.
+pub(crate) fn with_agents_address(
+    file: ConfigFile,
     loaded: &Loaded,
     host: &KodaConfig,
-) -> std::collections::BTreeMap<String, ModelProviderConfigValue> {
-    let mut endpoints = values(loaded).model_providers;
-    let provider = host.provider_type.to_string();
-    let for_run = format!("model_providers.{provider}.base_url");
-    if host.agent_base_url && loaded.flag_value(&for_run).is_none() {
-        let own = endpoints.entry(provider).or_default();
-        own.base_url = Some(host.base_url.clone());
+) -> ConfigFile {
+    let key = base_url_key(&host.provider_type.to_string());
+    if !host.agent_base_url || loaded.flag_value(&key).is_some() {
+        return file;
     }
-    endpoints
+    file.with_more_overrides(vec![koda_config::Override::new(key, host.base_url.clone())])
+}
+
+/// The model the agent's file names, where a session on `provider` runs at the
+/// address it names ([`with_agents_address`]) and `-c` gives no model: one
+/// saved for another address isn't what that server has.
+pub(crate) fn agents_model(loaded: &Loaded, host: &KodaConfig, provider: &str) -> Option<String> {
+    let at = loaded.flag_value(&base_url_key(provider))?.as_str()?;
+    let agents = host.agent_base_url
+        && host.agent_model
+        && provider == host.provider_type.to_string()
+        && at == host.base_url
+        && loaded.flag_value("model").is_none();
+    agents.then(|| host.model.clone())
+}
+
+fn base_url_key(provider: &str) -> String {
+    format!("model_providers.{provider}.base_url")
 }
 
 /// The mode the file gives a new session, if any.

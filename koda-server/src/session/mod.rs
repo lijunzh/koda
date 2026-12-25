@@ -667,10 +667,15 @@ async fn apply_choice(
     let resumed = resume.is_some();
     let saved = crate::config_file::values(loaded);
     if !resumed {
+        let named = choice.model.is_some() || choice.base_url.is_some();
         choice = crate::settings::with_saved(choice, &saved);
+        let provider = config.provider_type.to_string();
+        let provider = choice.provider.as_ref().unwrap_or(&provider);
+        if !named && let Some(model) = crate::config_file::agents_model(loaded, config, provider) {
+            choice.model = Some(model);
+        }
     }
-    let endpoints = crate::config_file::endpoints(loaded, config);
-    let alias = crate::settings::apply_start(config, &choice, &endpoints).await?;
+    let alias = crate::settings::apply_start(config, &choice, &saved.model_providers).await?;
     crate::settings::detect_model(config).await;
     // The file's effort, window, retries and timeouts, now that the
     // provider is known, before the provider is asked for its window.
