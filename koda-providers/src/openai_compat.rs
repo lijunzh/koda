@@ -91,6 +91,11 @@ pub struct OpenAiCompatProvider {
 /// runaway reasoning, at 38K, 78K and 90K.
 pub const LOCAL_REPLY_TOKEN_CAP: u32 = 32_768;
 
+/// The smallest context window Koda is said to work with. Less is a guess
+/// for a server that reports none (4,096 for an unknown Llama), which must
+/// not cut the replies.
+const SMALLEST_WINDOW: usize = 16_384;
+
 /// The JSON key an OpenAI-compatible server uses for a model's reasoning.
 ///
 /// Servers disagree: llama-server, LM Studio and DeepSeek use
@@ -159,6 +164,17 @@ impl OpenAiCompatProvider {
     pub fn with_default_max_tokens(mut self, cap: u32) -> Self {
         self.default_max_tokens = Some(cap);
         self
+    }
+
+    /// The reply cap to send: the one in the settings, else the provider's
+    /// default, no larger than the model's window. vLLM refuses a request
+    /// that asks for more.
+    fn reply_cap(&self, settings: &crate::ModelSettings) -> Option<u32> {
+        settings.max_tokens.or_else(|| {
+            let window = settings.max_context_tokens.max(SMALLEST_WINDOW);
+            let window = u32::try_from(window).unwrap_or(u32::MAX);
+            self.default_max_tokens.map(|cap| cap.min(window))
+        })
     }
 
     fn reasoning_field(&self) -> ReasoningField {
@@ -667,7 +683,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = request.max_tokens.or(self.default_max_tokens);
+        request.max_tokens = self.reply_cap(settings);
 
         let mut req = self
             .client
@@ -747,7 +763,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = request.max_tokens.or(self.default_max_tokens);
+        request.max_tokens = self.reply_cap(settings);
 
         let mut req = self
             .client

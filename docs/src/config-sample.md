@@ -29,7 +29,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # model_input_modalities = ["text", "image"]
 
 # The most tokens one reply may use. Unset: the model's default; 32,768 for a
-# local server.
+# local server, or its context window if that is smaller.
 # model_max_output_tokens = 32768
 
 # Sampling temperature, 0.0 to 2.0. Unset: the model's default.
