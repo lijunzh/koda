@@ -1784,6 +1784,10 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
     let output = [&captured.stdout_lines[..], &captured.stderr_lines[..]]
         .concat()
         .join("\n");
+    if exit_code != 0 && output.lines().any(|line| line.starts_with("bwrap: Can't ")) {
+        captured.stderr_lines.push(NOT_STARTED_HINT.to_string());
+        return;
+    }
     let refused = koda_sandbox::monitor::refused_lines(&output);
     let in_git = wrote_to_git(&output);
     if exit_code == 0 || (refused.is_empty() && !in_git) {
@@ -1844,6 +1848,12 @@ pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps the project's .gi
      config, init or clone further down) \
      with outside_sandbox=true, a reason, and a prefix_rule such as [\"git\", \"commit\"], \
      so the user can allow them for the rest of the session.";
+
+/// Follows bubblewrap's own failure to set the sandbox up. It binds what it
+/// protects by name, and a repository that something else removes at that very
+/// moment stops it, before the command has begun.
+pub(crate) const NOT_STARTED_HINT: &str = "The sandbox couldn't be set up, so the command didn't \
+     run. If a file or folder it names was being removed just then, run the command again.";
 
 /// Follows a sandbox denial, so the model knows the way out and that the
 /// user decides, rather than guessing at the cause (it once took a blocked
@@ -3403,6 +3413,8 @@ mod tests {
         let node = "Error: connect EPERM 192.168.10.50:2222 - Local (0.0.0.0:0)";
         let git = "open .git/HEAD.lock: '.git/HEAD.lock': operation not permitted";
         let busy = "error: could not write config file .git/config: Device or resource busy";
+        let gone = "bwrap: Can't bind mount /oldroot/p/x/.git on /newroot/p/x/.git: Unable to \
+                    remount destination: No such file or directory";
         let find = "find: /root: Permission denied";
         for (exit_code, output, approvable, hint) in [
             (128, ssh, true, &[OUTSIDE_SANDBOX_HINT][..]),
@@ -3410,6 +3422,7 @@ mod tests {
             (1, node, true, &[OUTSIDE_SANDBOX_HINT]),
             (1, git, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
             (4, busy, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
+            (1, gone, true, &[NOT_STARTED_HINT]),
             (0, find, true, &[]),
             (101, "error[E0308]: mismatched types", true, &[]),
         ] {

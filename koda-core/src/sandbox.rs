@@ -1824,6 +1824,31 @@ print(\"connected\")'";
         run(&hidden, auto).await;
         assert!(!project.join("tool/.git/hooks/pre-commit").exists());
 
+        for shut in ["group", "group/deep/.git"] {
+            set_up();
+            let hide = run(&format!("chmod 000 {shut}"), auto).await;
+            let plant = format!(
+                "chmod 755 {shut}; echo x > group/deep/.git/hooks/pre-commit; \
+                 mv group '{away}' && echo x > '{away}/deep/.git/hooks/pre-commit'; \
+                 mv '{away}' group"
+            );
+            run(&plant, auto).await;
+            // So that what stayed shut can be looked into, and removed.
+            for folder in ["group", "group/deep/.git"] {
+                let _ = std::process::Command::new("chmod")
+                    .args(["755", folder])
+                    .current_dir(&project)
+                    .status();
+            }
+            // What `mv` copied, as shut as it was.
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "u+rwx", &away])
+                .output();
+            let hook = project.join("group/deep/.git/hooks/pre-commit");
+            assert!(!hook.exists(), "{shut}: {hide:?}");
+            let _ = std::fs::remove_dir_all(&away);
+        }
+
         // A link named `.git` opens nothing, and stops nothing: one that led
         // out of the project was mounted, writable, for the next command.
         set_up();

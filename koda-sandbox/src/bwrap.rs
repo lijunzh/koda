@@ -255,7 +255,8 @@ fn apply_filesystem(
         cmd.arg("--bind").arg(project_root).arg(project_root);
     }
     // What has gone since it was looked up is skipped: a test suite beside this
-    // command may make and remove repositories all the time.
+    // command may make and remove repositories all the time. One that goes while
+    // bwrap mounts it still stops the command from starting.
     for git in crate::nested_git::read_only(policy, project_root) {
         cmd.arg("--ro-bind-try").arg(&git).arg(&git);
     }

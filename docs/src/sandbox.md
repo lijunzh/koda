@@ -48,10 +48,15 @@ Six things follow that you may notice:
 - **In a repository further down, less is closed on macOS.** If you open a folder that
   holds repositories, commits in them run there. Only their hooks and settings are closed,
   since git runs what they name outside the sandbox: `git config`, `git remote add`,
-  `git init` and `git clone` ask, and a command can't move such a repository. On Linux all
-  of their `.git` is closed and commits ask, in up to 300 repositories, three folders down.
-  Some files git trusts stay open there, such as a worktree's `.git` file: open the
-  repository itself to close all of its `.git`.
+  `git init` and `git clone` ask. On Linux all of their `.git` is closed, and commits ask.
+  - **Deleting one asks,** too, also as part of a folder above it, such as a build folder
+    with fetched sources. Inside the sandbox `rm` removes the rest and leaves its `.git`,
+    or on macOS the hooks and settings in it.
+  - **On macOS a command can't move one,** nor a folder that holds one.
+  - **The limits:** Koda looks for 300 of them, up to three folders down. On macOS hooks
+    and settings are closed beyond that, too, unless the path is very long.
+  - **Some files git trusts stay open** on macOS, such as a worktree's `.git` file. Open
+    the repository itself to close all of its `.git`.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
 - **Commands can't use `tmux` and `screen`,** and so don't reach your sessions. The model
