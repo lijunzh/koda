@@ -119,6 +119,9 @@ struct BgEntry {
     started_at: Instant,
     /// The same, by the clock, for clients.
     started_wall: std::time::SystemTime,
+    /// When it went to the background, which `limit` counts from: later than
+    /// its start for one moved there ([`BgRegistry::insert_moved`]).
+    background_since: Instant,
     /// Current status. Only [`BgRegistry::reap`] and the kill-paths
     /// transition this away from `Running`.
     status: BgProcessStatus,
@@ -150,6 +153,10 @@ struct BgEntry {
     /// The time limit stopped it. Unlike a stop by the user or Koda, the
     /// model is told, so it can start the command again with more time.
     timed_out: bool,
+    /// It moved here from the foreground ([`BgRegistry::insert_moved`]).
+    moved: bool,
+    /// When the reaper saw the leader gone.
+    leader_exited_at: Option<Instant>,
     /// Left running by a foreground call ([`BgRegistry::adopt`]), not
     /// started in the background: tracked and stopped like the rest, but no
     /// turn waits for it or is started by it.
@@ -193,6 +200,13 @@ pub fn exit_notice(exits: &[BgExit]) -> String {
             Some(lines) => text.push_str(&format!("Its last lines:\n{lines}\n")),
             None => {}
         }
+        if exit.left_running {
+            text.push_str(&format!(
+                "It left processes running (process group {0}), which stop when the session \
+                 ends. To stop them now: Bash{{command: \"kill {0}\"}}\n",
+                exit.pid
+            ));
+        }
         text.push_str("</background_command_exited>\n");
     }
     text
@@ -225,6 +239,8 @@ pub struct BgExit {
     pub last_lines: Option<String>,
     /// The time limit that stopped it, if that's what ended it.
     pub limit: Option<Duration>,
+    /// Processes it started still run, in the group of its process id.
+    pub left_running: bool,
 }
 
 /// The longest a background command may run in a session with a time limit,
@@ -293,31 +309,38 @@ impl BgRegistry {
         spawner: Option<u32>,
         terminal: Option<Arc<Terminal>>,
     ) -> u32 {
-        self.inner.lock().unwrap().insert(
-            pid,
-            BgEntry {
-                command,
-                description: None,
-                child: Some(child),
-                leader_code: None,
-                started_at: Instant::now(),
-                started_wall: std::time::SystemTime::now(),
-                status: BgProcessStatus::Running,
-                spawner,
-                members: Vec::new(),
-                loopback_socket: None,
-                terminal,
-                output: None,
-                exited_at: None,
-                reported: false,
-                limit: None,
-                monitor: None,
-                timed_out: false,
-                adopted: false,
-            },
-        );
+        let entry = BgEntry {
+            terminal,
+            ..BgEntry::of(command, Some(child), spawner)
+        };
+        self.inner.lock().unwrap().insert(pid, entry);
         self.agents.changes().notify();
         pid
+    }
+
+    /// Register a foreground command that has run for `ran`, all the time its
+    /// call had, and goes on in the background. From here on it is as if it
+    /// had been started there, but for its start.
+    pub fn insert_moved(
+        &self,
+        pid: u32,
+        command: String,
+        child: Child,
+        spawner: Option<u32>,
+        ran: Duration,
+        output: Arc<BgOutput>,
+    ) {
+        // Complete as it goes in, so an exit noticed at once has its output.
+        let mut entry = BgEntry::of(command, Some(child), spawner);
+        entry.moved = true;
+        entry.output = Some(output);
+        entry.started_at = entry
+            .started_at
+            .checked_sub(ran)
+            .unwrap_or(entry.started_at);
+        entry.started_wall -= ran;
+        self.inner.lock().unwrap().insert(pid, entry);
+        self.agents.changes().notify();
     }
 
     /// Take over the process group a foreground call left running: its
@@ -329,29 +352,11 @@ impl BgRegistry {
     /// doesn't and `claude -p` waits only for its background tasks. It stops
     /// when the session ends.
     pub fn adopt(&self, group: u32, command: String, spawner: Option<u32>) -> u32 {
-        self.inner.lock().unwrap().insert(
-            group,
-            BgEntry {
-                command,
-                description: None,
-                child: None,
-                leader_code: None,
-                started_at: Instant::now(),
-                started_wall: std::time::SystemTime::now(),
-                status: BgProcessStatus::Running,
-                spawner,
-                members: Vec::new(),
-                loopback_socket: None,
-                terminal: None,
-                output: None,
-                exited_at: None,
-                reported: false,
-                limit: None,
-                monitor: None,
-                timed_out: false,
-                adopted: true,
-            },
-        );
+        let entry = BgEntry {
+            adopted: true,
+            ..BgEntry::of(command, None, spawner)
+        };
+        self.inner.lock().unwrap().insert(group, entry);
         self.agents.changes().notify();
         group
     }
@@ -450,7 +455,7 @@ impl BgRegistry {
             }
             if entry
                 .limit
-                .is_some_and(|limit| entry.started_at.elapsed() >= limit)
+                .is_some_and(|limit| entry.background_since.elapsed() >= limit)
             {
                 if let Err(e) = kill_command(*group, entry.child.as_mut(), entry.terminal.is_some())
                 {
@@ -474,6 +479,7 @@ impl BgRegistry {
                     }
                 }
             }
+            entry.leader_exited_at.get_or_insert_with(Instant::now);
             // The leader is gone; the group lives on while anything in it does.
             if !koda_sandbox::process_group::group_alive(*group) {
                 let code = entry.leader_code.filter(|c| *c >= 0);
@@ -635,6 +641,44 @@ pub enum OutputLookup {
 }
 
 impl BgEntry {
+    /// A command running in the background from now on.
+    fn of(command: String, child: Option<Child>, spawner: Option<u32>) -> Self {
+        Self {
+            command,
+            description: None,
+            child,
+            leader_code: None,
+            started_at: Instant::now(),
+            started_wall: std::time::SystemTime::now(),
+            background_since: Instant::now(),
+            status: BgProcessStatus::Running,
+            spawner,
+            members: Vec::new(),
+            loopback_socket: None,
+            terminal: None,
+            output: None,
+            exited_at: None,
+            reported: false,
+            limit: None,
+            monitor: None,
+            timed_out: false,
+            moved: false,
+            leader_exited_at: None,
+            adopted: false,
+        }
+    }
+
+    /// Whether this command, moved from the foreground, has exited and left
+    /// processes running: what a foreground call says it adopted, and not
+    /// what the model was told to wait for.
+    fn left_running(&self) -> bool {
+        self.moved
+            && self.status == BgProcessStatus::Running
+            && self
+                .leader_exited_at
+                .is_some_and(|at| at.elapsed() >= OUTPUT_GRACE)
+    }
+
     /// Whether its exit can be reported: all its output has arrived, or
     /// [`OUTPUT_GRACE`] has passed since the group was gone.
     fn settled(&self) -> bool {
@@ -698,7 +742,15 @@ impl BgRegistry {
                 !entry.reported && entry.spawner.is_none() && entry.monitor.is_none()
             })
             .filter_map(|(pid, entry)| {
+                let left_running = entry.left_running();
                 let code = match entry.status {
+                    BgProcessStatus::Running if left_running => {
+                        // What it left is tracked from here on as the rest a
+                        // foreground call leaves.
+                        entry.adopted = true;
+                        entry.limit = None;
+                        entry.leader_code.filter(|c| *c >= 0)
+                    }
                     BgProcessStatus::Running => return None,
                     BgProcessStatus::Exited { .. } if !entry.settled() => return None,
                     BgProcessStatus::Killed if !entry.timed_out => {
@@ -719,6 +771,7 @@ impl BgRegistry {
                         .as_ref()
                         .map(|output| output.last_lines(NOTICE_TAIL_LINES, NOTICE_TAIL_BYTES)),
                     limit: entry.limit.filter(|_| entry.timed_out),
+                    left_running,
                 })
             })
             .collect();
@@ -743,6 +796,7 @@ impl BgRegistry {
                 && !entry.adopted
                 && entry.monitor.is_none()
                 && ((matches!(entry.status, BgProcessStatus::Exited { .. }) && entry.settled())
+                    || entry.left_running()
                     || entry.timed_out)
         })
     }
@@ -794,8 +848,8 @@ impl BgRegistry {
                         {
                             tracing::warn!("BgRegistry: stopping monitor {pid}: {e}");
                         }
-                        entry.status = BgProcessStatus::Killed;
                         watch.end = Some(end);
+                        entry.status = BgProcessStatus::Killed;
                     }
                 }
                 // Until the last of its output has arrived.
@@ -925,6 +979,23 @@ impl BgRegistry {
             .output
             .as_ref()
             .map(|output| output.transcript())
+    }
+
+    /// How `pid` ended, freshly reaped, where its status doesn't say: stopped
+    /// at its time limit, or moved from the foreground and exited, with
+    /// processes it started still running.
+    pub fn ending(&self, pid: u32) -> Option<String> {
+        self.reap();
+        let guard = self.inner.lock().unwrap();
+        let entry = guard.get(&pid)?;
+        if entry.timed_out {
+            return Some("stopped at its time limit".into());
+        }
+        let code = entry.leader_code.filter(|code| *code >= 0);
+        entry.left_running().then(|| {
+            let code = code.map_or(String::new(), |code| format!(" with code {code}"));
+            format!("exited{code}; processes it started still run")
+        })
     }
 
     /// The status of background process `pid`, freshly reaped.
@@ -1287,6 +1358,53 @@ mod tests {
         reg.set_limit(long, Duration::from_secs(24 * 60 * 60));
         let capped = reg.inner.lock().unwrap().get(&long).unwrap().limit;
         assert_eq!(capped, Some(MAX_BACKGROUND_LIMIT), "at most two hours");
+    }
+
+    /// What a moved command leaves running doesn't hold back its exit: the
+    /// model is told, and nothing waits for the rest, as after a foreground
+    /// call.
+    #[tokio::test]
+    async fn a_moved_command_that_leaves_a_process_running_has_exited() {
+        let reg = BgRegistry::new();
+        let (pid, child) = spawn_script("sleep 300 & exit 4");
+        let ran = Duration::from_secs(1);
+        reg.insert_moved(
+            pid,
+            "serve & test".into(),
+            child,
+            None,
+            ran,
+            BgOutput::new(1),
+        );
+        assert!(reg.any_running());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !reg.has_exits() {
+            assert!(Instant::now() < deadline, "its exit was never told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let exits = reg.take_exits();
+        assert_eq!(exits[0].code, Some(4));
+        let notice = exit_notice(&exits);
+        assert!(notice.contains(&format!("process group {pid}")), "{notice}");
+        assert_eq!(reg.snapshot()[0].status, BgProcessStatus::Running);
+        assert!(!reg.any_running() && !reg.has_exits());
+        reg.kill(pid);
+        assert!(reg.take_exits().is_empty(), "told once");
+    }
+
+    /// Its time in the foreground is part of how long it ran, and not of the
+    /// limit it has in the background.
+    #[tokio::test]
+    async fn a_moved_commands_limit_counts_from_the_move() {
+        let reg = BgRegistry::new();
+        let (pid, child) = spawn_script("sleep 300");
+        let ran = Duration::from_secs(600);
+        reg.insert_moved(pid, "build".into(), child, None, ran, BgOutput::new(0));
+        reg.set_limit(pid, Duration::from_secs(60));
+        let snapshot = reg.snapshot().remove(0);
+        assert_eq!(snapshot.status, BgProcessStatus::Running);
+        assert!(snapshot.age >= ran, "{:?}", snapshot.age);
+        assert!(snapshot.started.elapsed().unwrap() >= ran);
     }
 
     /// What a foreground call left running is tracked, but nothing waits

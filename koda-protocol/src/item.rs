@@ -102,7 +102,7 @@ pub enum Item {
         /// The exit code of the command a `Bash` call ran, on
         /// completion, as Codex's `commandExecution` item has its
         /// `exitCode`. Absent for other tools and for a command that never
-        /// exited (it timed out, was stopped or went to the background).
+        /// exited (it was stopped or went to the background).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
         /// How long the tool ran, in milliseconds, on completion, not

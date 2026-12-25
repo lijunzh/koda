@@ -767,6 +767,16 @@ export function turnRows(turn: TurnView, view: View): Row[] {
           groupRunning = false;
           rows.push(group);
         }
+        const moved = movedAfter(item);
+        if (moved !== null) {
+          // Still running, in the background: a row of its own says so.
+          if (group.calls.length) closeGroup();
+          else rows.pop();
+          group = null;
+          const label = `${commandName(item) ?? 'A command'} · moved to the background after ${moved}`;
+          rows.push({ kind: 'lookups', key: `lookups-${item.id}`, label, failed: 0, calls: [item], children: {}, edits: [] });
+          continue;
+        }
         const g = group as Extract<Row, { kind: 'lookups' }>;
         g.calls.push(item);
         const kids = children(item.id);
@@ -856,21 +866,43 @@ export interface OutputLine {
   stderr: boolean;
 }
 
+/** What the shell tool says first of a command that reached its time limit (`moved_message` in `shell.rs`). */
+const MOVED = /^Command did not complete within its (\d+)s timeout\b.* was moved to the background/;
+
+/** How long a command ran before it was moved to the background; null when it wasn't. */
+export function movedAfter(call: ToolCall): string | null {
+  const moved = call.tool === 'Bash' && call.status === 'completed' ? MOVED.exec(call.output ?? '') : null;
+  if (!moved) return null;
+  const secs = Number(moved[1]);
+  return secs % 60 ? workedFor(secs * 1000) : `${secs / 60}m`;
+}
+
 /**
  * What a command printed, from the result Koda's shell tool writes for the
  * model (`Exit code: 0 | stdout: 9 lines | …`, a `--- stdout (9 lines) ---`
  * header over each stream), as koda-tui's `command_output` reads it. `null`
  * for any other text.
  */
-export function commandOutput(output: string): { code: number; lines: OutputLine[] } | null {
+export function commandOutput(output: string): { code: number | null; lines: OutputLine[] } | null {
+  // One that went on in the background has no code yet, and what comes before
+  // its output is said to the model.
+  if (MOVED.test(output)) {
+    const printed = output.search(/^--- (stdout|stderr)/m);
+    return { code: null, lines: printed < 0 ? [] : printedLines(output.slice(printed).split('\n')) };
+  }
   const rows = output.split('\n');
   const first = rows[0]?.startsWith('Exit code: ') ? rows[0].slice('Exit code: '.length) : null;
   if (first === null) return null;
   const code = Number.parseInt(first.split(' |')[0].trim(), 10);
   if (Number.isNaN(code)) return null;
+  return { code, lines: printedLines(rows.slice(1)) };
+}
+
+/** The lines a command printed, without the headers and notes the shell tool puts between them. */
+function printedLines(rows: string[]): OutputLine[] {
   const lines: OutputLine[] = [];
   let stderr = false;
-  for (const row of rows.slice(1)) {
+  for (const row of rows) {
     const header = /^--- (stdout|stderr)(?: \(.*\))? ---$/.exec(row);
     if (header) {
       stderr = header[1] === 'stderr';
@@ -888,7 +920,7 @@ export function commandOutput(output: string): { code: number; lines: OutputLine
     lines.push({ text: row, stderr });
   }
   while (lines.length && lines.at(-1)!.text === '') lines.pop();
-  return { code, lines };
+  return lines;
 }
 
 /** Lines shown folded: the first and, when the call failed, the last. */
@@ -917,13 +949,30 @@ export function shownOutput(call: ToolCall, full: boolean): { lines: OutputLine[
   return { lines, hidden, exitCode };
 }
 
-/** What a running turn is on, in the TUI's status-line words. */
-export function statusLine(turn: TurnView): string {
+/** What a command does, in the model's words, on one line; null when it didn't say. */
+export function commandName(call: ToolCall): string | null {
+  const said = (call.arguments as { description?: unknown } | null)?.description;
+  return (typeof said === 'string' && said.trim().replace(/\s+/g, ' ')) || null;
+}
+
+/** The item a running turn is on. */
+function liveItem(turn: TurnView): ItemView | undefined {
   // A review's calls are the turn's own work (Codex forwards them flat):
   // shown as top-level calls, after the review's marker.
   const reviews = new Set(turn.items.filter((item) => item.type === 'enteredReviewMode').map((item) => item.id));
   const top = turn.items.filter((item) => !item.parentItemId || reviews.has(item.parentItemId));
-  const live = [...top].reverse().find((item) => !item.completedAtMs && item.type !== 'userMessage');
+  return [...top].reverse().find((item) => !item.completedAtMs && item.type !== 'userMessage');
+}
+
+/** When the command a running turn is on started, if it is on one. */
+export function commandStartedAt(turn: TurnView): number | null {
+  const live = liveItem(turn);
+  return (live?.type === 'toolCall' && live.tool === 'Bash' && live.startedAtMs) || null;
+}
+
+/** What a running turn is on, in the TUI's status-line words; a command by its name. */
+export function statusLine(turn: TurnView): string {
+  const live = liveItem(turn);
   if (!live) return 'Working…';
   if (live.type === 'reasoning') return 'Thinking…';
   if (live.type === 'agentMessage') return 'Writing…';
@@ -938,7 +987,7 @@ export function statusLine(turn: TurnView): string {
   if (live.tool === 'Read' && base(args.file_path)) return `Reading ${base(args.file_path)}`;
   if ((live.tool === 'Edit' || live.tool === 'Write') && base(args.file_path)) return `Editing ${base(args.file_path)}`;
   if (live.tool === 'InvokeAgent' && typeof args.agent_name === 'string') return `Waiting on ${args.agent_name}`;
-  if (live.tool === 'Bash') return 'Running a command';
+  if (live.tool === 'Bash') return commandName(live) ?? 'Running a command';
   if (live.tool === WRAP_UP) return 'Wrapping up';
   return `Running ${live.tool}`;
 }

@@ -52,6 +52,11 @@ export function without(pending: readonly Pending[], id: number | string): reado
   return pending.filter((p) => p.id !== id);
 }
 
+/** Whether `request` is asked before its call runs; a host is asked about while the command that reaches for it runs. */
+export function asksBeforeCall(request: Pending): boolean {
+  return request.method === 'item/toolCall/requestApproval' && !request.params.networkApprovalContext;
+}
+
 /** The requests of session `sessionId`. */
 export function forSession(pending: readonly Pending[], sessionId: string): Pending[] {
   return pending.filter((p) => p.params.sessionId === sessionId);

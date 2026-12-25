@@ -2,6 +2,7 @@
 // types generated from Koda's protocol schema.
 import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session, SessionForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
+import type { PullRequestAnswer } from '../main/pull-requests';
 import type { ServerStatus } from '../main/server';
 import type { BrowserState, Viewport } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
@@ -30,6 +31,8 @@ interface KodaBridge {
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
   workingTreeDiff(target: { sessionId: string }): Promise<GitDiffToRemoteResponse>;
+  /** A pull request on github.com, by its address, as `gh` reads it. */
+  pullRequest(url: string): Promise<PullRequestAnswer>;
   pickFiles(): Promise<Attachment[]>;
   droppedFiles(files: File[]): Promise<Attachment[]>;
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;

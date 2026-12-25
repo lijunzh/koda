@@ -226,6 +226,33 @@ export const ChevronRightIcon = ({ size = 18 }: { size?: number }) => (
     <path d="M6.5 3.5 11 8l-4.5 4.5" />
   </Icon>
 );
+/** A pull request: a branch drawn into another. */
+export const PullRequestIcon = () => (
+  <Icon>
+    <circle cx="4.5" cy="4" r="1.5" />
+    <circle cx="4.5" cy="12" r="1.5" />
+    <circle cx="11.5" cy="12" r="1.5" />
+    <path d="M4.5 5.5v5M11.5 10.5v-4a2 2 0 0 0-2-2h-2M9 3 7.5 4.5 9 6" />
+  </Icon>
+);
+/** Done, or passed. */
+export const CheckIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M3.5 8.5 6.5 11.5 12.5 5" strokeWidth="2" />
+  </Icon>
+);
+/** Failed. */
+export const CrossIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" strokeWidth="2" />
+  </Icon>
+);
+/** An arrow out of the app: it opens in the browser. */
+export const OpenOutIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M6 4h6v6M12 4 4.5 11.5" />
+  </Icon>
+);
 /** Stop: a filled square. */
 export const StopIcon = ({ size = 16 }: { size?: number }) => (
   <Icon size={size}>

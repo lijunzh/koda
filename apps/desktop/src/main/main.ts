@@ -65,6 +65,7 @@ import { attention, NO_ATTENTION, notification } from './attention';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
 import { findKoda, type RunningTurns } from './server';
+import { type PullRequestDeps, readPullRequest } from './pull-requests';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
@@ -430,6 +431,19 @@ async function main() {
   };
   ipcMain.handle('koda:startReview', guarded((sessionId: unknown, arg: unknown) => startReview(reviewDeps, sessionId, arg)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
+  // The pull requests a session opened: `gh` from the login shell's PATH, never asking anything itself.
+  const pullRequestDeps: PullRequestDeps = {
+    gh: (args) =>
+      new Promise((resolve) =>
+        execFile(
+          'gh',
+          args,
+          { env: { ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }, timeout: 20_000 },
+          (error, stdout, stderr) => resolve({ stdout, stderr, code: error ? (error.code ?? null) : 0 }),
+        ),
+      ),
+  };
+  ipcMain.handle('koda:pullRequest', guarded((url: unknown) => readPullRequest(pullRequestDeps, url)));
   // Files attached to a prompt: picked, dropped, pasted or found by `@`.
   const pasteFolder = path.join(tmpdir(), 'koda-app-pasted');
   const attachmentDeps: AttachmentDeps = {

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Session } from '../src/protocol/types.gen';
 import {
   commandOutput,
+  commandStartedAt,
   fromSession,
   goalHeldText,
   goalVerdictText,
@@ -221,6 +222,35 @@ describe('rows', () => {
 
 describe('events', () => {
   const session = { id: S, turns: [] } as unknown as Session;
+
+  it('names the command a turn is on, in the words the model gave it, with its start', () => {
+    const run = (args: object) => call('Bash', { status: 'inProgress', startedAtMs: 20, arguments: args });
+    const on = (item: object) => turn([item], { status: 'inProgress' });
+    const named = on(run({ command: 'cargo test', description: ' Run the\n whole test suite ' }));
+    expect(statusLine(named)).toBe('Run the whole test suite');
+    expect(commandStartedAt(named)).toBe(20);
+    expect(statusLine(on(run({ command: 'cargo test' })))).toBe('Running a command');
+    expect(commandStartedAt(on(call('Read', { status: 'inProgress', startedAtMs: 20 })))).toBeNull();
+  });
+
+  it('gives a command moved to the background a row of its own', () => {
+    const said = 'Command did not complete within its 600s timeout (the most a foreground command gets; 900s was asked for) and was moved to the background, where it goes on.\n  PID:     7';
+    const moved = (output: string, args: object = { description: 'Run all tests' }) =>
+      call('Bash', { effect: 'localMutation', output, arguments: args });
+    const printed = moved(`${said}\n\nIts output so far:\n\n--- stdout (1 lines) ---\nhalf way`);
+    const rows = turnRows(turn([bash('make', []), printed, bash('ls', [])]), 'normal');
+    expect(rows.map((row) => row.kind === 'lookups' && row.label)).toEqual([
+      'Ran 1 command',
+      'Run all tests · moved to the background after 10m',
+      'Ran 1 command',
+    ]);
+    expect(turnRows(turn([moved(said.replace('600s', '90s'), {})]), 'normal')).toMatchObject([
+      { label: 'A command · moved to the background after 1m 30s' },
+    ]);
+    // Opened, it shows what the command printed, not what the model was told.
+    expect(shownOutput(printed as never, true)).toMatchObject({ lines: [{ text: 'half way' }], exitCode: null });
+    expect(shownOutput(moved(said) as never, true).lines).toEqual([]);
+  });
 
   it('streams a turn from its start to its end', () => {
     let state = fromSession(session);

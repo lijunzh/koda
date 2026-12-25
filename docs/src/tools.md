@@ -43,6 +43,13 @@ It reads the output when it needs it, and is told when the command exits; if the
 is idle, that starts a turn. `/stop` stops them all, and they stop when the session
 closes.
 
+A command that isn't done when its time is up moves to the background by itself and goes
+on there. That is after two minutes, unless the model gives it longer, up to ten; the time
+it waits for you to [allow a host](./sandbox.md#reaching-a-host) doesn't count. In
+[`koda exec`](./headless.md), it gets the time limit of a background command from then on,
+or what is left of the time the model asked for if that is longer. A sub-agent has to wait
+for such a command itself, since it stops when the sub-agent is done.
+
 The output is kept in memory, never in a file. Past a megabyte, the middle is left out.
 The [desktop app](./desktop-conversation.md) shows the end of it, live, while the session
 is open.

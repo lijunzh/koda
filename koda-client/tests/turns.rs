@@ -5872,6 +5872,38 @@ async fn an_unlisted_host_asks_and_the_answer_decides() {
     }
 }
 
+/// The time a command waits for the user to allow a host isn't its own: past
+/// its limit it is still in the foreground, and has its result there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_waits_for_its_host_to_be_allowed_past_its_time_limit() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("no sandbox, so no proxy");
+        return;
+    }
+    let port = local_site("network-ok").await;
+    let command = format!("curl -s -p --noproxy '' -x \"$HTTPS_PROXY\" http://127.0.0.1:{port}/");
+    let args = json!({ "command": command, "timeout": 10 });
+    let server = model(vec![tool_call("call_1", "Bash", args), text("Done.")]).await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.write_config(&[("sandbox.allow_local_binding", json!(true))])
+        .await
+        .unwrap();
+    koda.switch_to_new_session().await;
+    koda.turn("Fetch the page").await;
+    let request = koda.request().await;
+    let ServerRequest::ToolCallApproval { id, .. } = &request else {
+        panic!("expected an approval, got {request:?}");
+    };
+    // Longer than the whole limit.
+    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+    assert_eq!(chat_requests(&server).await.len(), 1, "it moved away");
+    koda.answer(id, json!({ "decision": "accept" })).await;
+    koda.until("turn/completed").await;
+    let told = chat_requests(&server).await[1]["messages"].to_string();
+    assert!(told.contains("network-ok"), "{told}");
+    koda.client.shutdown().await;
+}
+
 /// A session resumed without a folder opens in its own, as Codex's
 /// `thread/resume` falls back to the thread's stored cwd, not in the host's:
 /// a client that resumes by id alone (the desktop app) gets the session where

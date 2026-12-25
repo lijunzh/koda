@@ -175,6 +175,11 @@ pub struct ToolExecCtx<'a> {
     /// Whether Bash commands get the shell functions of [`crate::shell_search::prelude`](fn@crate::shell_search::prelude).
     pub shell_search: bool,
 
+    /// How many questions about a host are open for this command
+    /// ([`crate::network_approval::CallRegistration::asking`]): its time limit
+    /// stands still while there are any. `None` for a call that can't ask.
+    pub asking: Option<tokio::sync::watch::Receiver<usize>>,
+
     /// The most tokens a goal may use (`max_goal_token_budget`).
     pub max_goal_token_budget: Option<i64>,
 
@@ -481,6 +486,7 @@ impl<'a> ToolExecCtx<'a> {
             takes_images: false,
             takes_pdfs: false,
             shell_search: false,
+            asking: None,
             max_goal_token_budget: None,
             sink: None,
             caller_spawner: None,
@@ -639,6 +645,7 @@ mod tests {
             takes_images: false,
             takes_pdfs: false,
             shell_search: false,
+            asking: None,
             max_goal_token_budget: None,
             web_searcher: None,
             page_reader: None,
@@ -647,7 +654,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn execute_returns_result_through_trait() {
         let tool = EchoReadTool;
         let cache: crate::tools::FileReadCache = Arc::new(Mutex::new(HashMap::new()));
@@ -714,7 +721,7 @@ mod tests {
         assert_eq!(tools[2].name(), "DefaultClassify");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dyn_dispatch_executes_correct_tool() {
         // Trait-object dispatch is the production code path — verify
         // it works for both tool variants. This is the single most

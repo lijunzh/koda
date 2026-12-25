@@ -191,8 +191,24 @@ pub struct ToolResult {
     /// The exit code of the command a `Bash` call ran, for the
     /// client's command card, as Codex's `commandExecution` item has its
     /// `exitCode`. `None` for other tools and for a command that never
-    /// exited (it timed out, was stopped or went to the background).
+    /// exited (it was stopped or went to the background).
     pub exit_code: Option<i32>,
+}
+
+/// Run a command registered as `running` to its result; a no to a host it
+/// reaches for stops it (dropping it kills its processes), as Codex cancels
+/// the execution.
+async fn watch_network(
+    running: &crate::network_approval::CallRegistration,
+    work: impl std::future::Future<Output = ToolResult>,
+) -> ToolResult {
+    running.watch(work).await.unwrap_or_else(|told| ToolResult {
+        output: told,
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
+    })
 }
 
 /// Convert a `Result<String>` (the legacy free-function return shape)
@@ -1071,6 +1087,9 @@ impl ToolRegistry {
             (Some(db), Some(sid)) => Some((db, sid)),
             _ => None,
         };
+        let running = proxy_port
+            .filter(|_| !policy.net.offline)
+            .and_then(|_| self.register_network(name, args, call.sink));
         let ctx = tool_trait::ToolExecCtx {
             project_root: &self.project_root,
             notes_vault: notes_vault.as_deref(),
@@ -1097,52 +1116,38 @@ impl ToolRegistry {
             takes_images: self.takes_images(),
             takes_pdfs: self.takes_pdfs(),
             shell_search: self.shell_search(),
+            asking: running.as_ref().map(|running| running.asking()),
         };
-        let result = self.run_with_network_watch(tool, &ctx, name, args).await;
+        let result = match &running {
+            Some(running) => watch_network(running, tool.execute(&ctx, args)).await,
+            None => tool.execute(&ctx, args).await,
+        };
         self.record_call(name, args, &ctx, &result).await;
         Some(result)
     }
 
-    /// Run `tool`. A sandboxed command reaches the network through the proxy,
-    /// which asks about an unlisted host while it runs.
-    async fn run_with_network_watch(
+    /// Note a sandboxed command that is about to run, which reaches the
+    /// network through the proxy: the proxy asks about an unlisted host for
+    /// the one command running.
+    /// Every sandboxed process counts, so a question isn't put to
+    /// one command when another may have made the connection; an
+    /// offline one can't reach the proxy.
+    fn register_network(
         &self,
-        tool: &dyn Tool,
-        ctx: &ToolExecCtx<'_>,
         name: &str,
         args: &Value,
-    ) -> ToolResult {
-        // A sandboxed command reaches the network through the proxy,
-        // which asks about an unlisted host for the one command running;
-        // a no stops the command (dropping it kills its processes), as
-        // Codex cancels the execution.
-        // Every sandboxed process counts, so a question isn't put to
-        // one command when another may have made the connection; an
-        // offline one can't reach the proxy.
+        sink: Option<(&dyn crate::engine::EngineSink, &str)>,
+    ) -> Option<crate::network_approval::CallRegistration> {
         let sandboxed = match name {
             "Bash" => !shell::wants_outside_sandbox(args),
             "Monitor" => true,
             _ => false,
         };
-        let running = (sandboxed && ctx.proxy_port.is_some() && !ctx.sandbox_policy.net.offline)
-            .then(|| {
-                let command = args.get("command").and_then(Value::as_str).unwrap_or("");
-                let call_id = ctx.sink.map_or("", |(_, id)| id);
-                self.network.register(call_id, command)
-            });
-        match &running {
-            Some(running) => running
-                .watch(tool.execute(ctx, args))
-                .await
-                .unwrap_or_else(|told| ToolResult {
-                    output: told,
-                    success: false,
-                    full_output: None,
-                    images: Vec::new(),
-                    exit_code: None,
-                }),
-            None => tool.execute(ctx, args).await,
-        }
+        sandboxed.then(|| {
+            let command = args.get("command").and_then(Value::as_str).unwrap_or("");
+            self.network
+                .register(sink.map_or("", |(_, id)| id), command)
+        })
     }
 
     /// Registry-level recording after a call: who last wrote a file, and the

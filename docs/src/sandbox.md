@@ -127,7 +127,9 @@ over SSH don't get through; the model asks to run such a command outside.
 
 A command can reach a server that Koda started in the background, so "start the dev
 server, then curl it" works. Every other port on `localhost` is closed. So is your own
-network or VPN, even for a host you allowed. This setting opens it to those, by name and
+network or VPN, even for a host you allowed. On Linux, a server in a command that moved
+to the background [at its time limit](./tools.md#background-commands) can't be reached
+either. This setting opens it to those, by name and
 not by IP address:
 
 ```toml

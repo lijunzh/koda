@@ -553,13 +553,13 @@ async fn bash_command_timeout() {
     let env = Env::new().await;
     env.insert_user_message("run a slow command").await;
 
-    // timeout is set in the tool args; the shell tool enforces it.
+    // timeout is set in the tool args: the call returns then, and the command goes on.
     let provider = MockProvider::new(vec![
         MockResponse::tool_call(
             "Bash",
             serde_json::json!({"command": "sleep 300", "timeout": 2}),
         ),
-        MockResponse::Text("It timed out.".into()),
+        MockResponse::Text("It goes on in the background.".into()),
     ]);
     let events = env.run_inference(&provider).await;
 
@@ -567,11 +567,8 @@ async fn bash_command_timeout() {
     assert!(output.is_some());
     let output = output.unwrap();
     assert!(
-        output.contains("timed out")
-            || output.contains("timeout")
-            || output.contains("Timeout")
-            || output.contains("killed"),
-        "should mention timeout: {output}"
+        output.contains("was moved to the background"),
+        "it wasn't left running: {output}"
     );
 }
 
