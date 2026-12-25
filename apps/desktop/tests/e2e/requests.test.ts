@@ -46,13 +46,20 @@ describe.skipIf(!koda)('requests', () => {
     const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Removed it.' }], 'Remove the notes');
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
-    expect(await card.textContent()).toContain('rm -f notes.txt');
+    // The delete is named up front; the command is behind a click.
+    expect(await card.textContent()).toContain("Deletes notes.txt. Koda can't bring that back");
+    expect(await card.textContent()).not.toContain('rm -f notes.txt');
+    await card.getByRole('button', { name: 'Show the command' }).click();
+    expect(await card.getByTestId('approval-command').textContent()).toContain('rm -f notes.txt');
+    // Nothing is marked, so Cmd+Enter doesn't delete.
+    await page.keyboard.press('Meta+Enter');
+    expect(await card.count()).toBe(1);
     expect(await page.getByTestId('working').textContent()).toContain('Waiting for your approval');
     // The list's mark comes with the server's notice of the session's status, on its own.
     await expect.poll(() => page.getByRole('navigation').textContent(), { timeout: 30_000 }).toContain('needs you');
     expect(existsSync(notes)).toBe(true);
 
-    await card.getByRole('button', { name: 'Yes', exact: true }).click();
+    await card.getByRole('button', { name: /Yes, delete/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(false);
     expect(await page.getByTestId('request').count()).toBe(0);
@@ -79,13 +86,13 @@ describe.skipIf(!koda)('requests', () => {
     // it lets the turn finish in view.
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
-    expect(await card.textContent()).toContain('rm -f notes.txt');
-    await card.getByRole('button', { name: 'Yes', exact: true }).click();
+    expect(await card.textContent()).toContain('Deletes notes.txt');
+    await card.getByRole('button', { name: /Yes, delete/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(false);
   });
 
-  it("saves a network host for good with Yes, and don't ask again", async () => {
+  it('saves a network host for good with Yes, always', async () => {
     // `.example` never resolves: the proxy asks, and once allowed the
     // connection fails without leaving the machine.
     const { page, notes } = await turn(
@@ -95,7 +102,7 @@ describe.skipIf(!koda)('requests', () => {
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
     expect(await card.textContent()).toContain('saved.example');
-    await card.getByRole('button', { name: "Yes, and don't ask again for saved.example" }).click();
+    await card.getByRole('button', { name: /Yes, always/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Fetched.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('request').count()).toBe(0);
     const config = path.join(path.dirname(path.dirname(notes)), 'koda', 'config.toml');
@@ -106,9 +113,9 @@ describe.skipIf(!koda)('requests', () => {
     const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Understood.' }], 'Remove the notes');
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
-    await card.getByRole('button', { name: /tell Koda what to do instead/ }).click();
-    await card.getByRole('textbox', { name: 'What Koda should do instead' }).fill('Move it to old/ instead');
-    await card.getByRole('button', { name: 'Send' }).click();
+    const instead = card.getByRole('textbox', { name: 'What Koda should do instead' });
+    await instead.fill('Move it to old/ instead');
+    await instead.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Understood.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(true);
     expect(model!.bodies().at(-1)).toContain('Move it to old/ instead');
@@ -131,11 +138,10 @@ describe.skipIf(!koda)('requests', () => {
     await find.press('Escape');
     await expect.poll(() => find.count()).toBe(0);
     expect(await card.count()).toBe(1);
-    // "No, and tell Koda what to do instead": Esc goes back to the choices,
-    // and a second one, with the box gone and focus on nothing, stops.
-    await card.getByRole('button', { name: /tell Koda what to do instead/ }).click();
+    // "Tell Koda what to do instead": Esc leaves the box, and a second one,
+    // with focus on nothing, stops.
     await card.getByRole('textbox', { name: 'What Koda should do instead' }).press('Escape');
-    await card.getByRole('button', { name: 'Yes', exact: true }).waitFor();
+    await card.getByRole('button', { name: /Yes, delete/ }).waitFor();
     expect(await card.count()).toBe(1);
     await page.keyboard.press('Escape');
     await expect.poll(() => card.count(), { timeout: 30_000 }).toBe(0);

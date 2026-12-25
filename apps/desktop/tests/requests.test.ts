@@ -1,7 +1,8 @@
 // What the server waits on the user for, and the answers the main process lets through.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { elicitationEscape, formContent, formFields, forSession, networkAnswers, sessionGrant, withRequests, without } from '../src/renderer/requests';
+import { readAllowedCommands, removeAllowedCommand } from '../src/main/allowed-commands';
+import { approvalQuestion, elicitationEscape, formContent, formFields, forSession, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -46,59 +47,86 @@ describe('requests', () => {
   });
 });
 
-describe("a network request's answers, as Claude Code words them", () => {
-  const network = (extra: Record<string, unknown>) =>
-    ({
-      sessionId: 's1',
-      turnId: 't1',
-      itemId: 'c1',
-      tool: 'Bash',
-      detail: 'x',
-      allowForSession: true,
-      networkApprovalContext: { host: 'github.com', protocol: 'https' },
-      ...extra,
-    }) as unknown as Parameters<typeof networkAnswers>[0];
-  const amendments = [
-    { host: 'github.com', action: 'allow' },
-    { host: 'github.com', action: 'deny' },
-  ];
+describe('an approval', () => {
+  type Params = Parameters<typeof approvalQuestion>[0];
+  const asks = (extra: Partial<Params>) =>
+    approvalQuestion({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', effect: 'Destructive', allowForSession: false, ...extra } as Params);
+  const labels = (extra: Partial<Params>) => asks(extra).answers.map((answer) => answer.label);
+  const reading = (tone: 'warning' | 'clear', extra = {}) => ({ lines: [{ tone, text: 'x' }], steps: ['x'], yes: 'Yes, run it', ...extra });
 
-  it("lets Yes cover the session and saves the host on don't ask again", () => {
-    const answers = networkAnswers(network({ proposedNetworkPolicyAmendments: amendments }));
-    expect(answers?.host).toBe('github.com');
-    expect(answers?.yes).toEqual({ decision: 'acceptForSession' });
-    expect(answers?.always).toEqual({
-      decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: { host: 'github.com', action: 'allow' } } },
-    });
+  it("asks the model's question, or says what it is about", () => {
+    expect(asks({ command: 'git push', question: 'Push it?', reason: 'The sandbox blocks SSH' })).toMatchObject({ question: 'Push it?', why: 'The sandbox blocks SSH' });
+    expect(asks({ command: 'git push', outsideSandbox: true }).question).toBe('Run this outside the sandbox?');
+    expect(asks({ command: 'rm -f a' }).question).toBe('Run this command?');
+    expect(asks({ tool: 'Edit', detail: 'Edit file: a' }).question).toBe('Edit file: a');
   });
 
-  it('is none without a proposed allow, or for another request', () => {
-    expect(networkAnswers(network({}))).toBeNull();
-    expect(networkAnswers(network({ proposedNetworkPolicyAmendments: [{ host: 'github.com', action: 'deny' }] }))).toBeNull();
-    expect(networkAnswers(network({ networkApprovalContext: undefined, proposedNetworkPolicyAmendments: amendments }))).toBeNull();
+  it('marks no answer where Koda found a danger, and names the delete', () => {
+    expect(asks({ command: 'diskutil list', reading: reading('clear') }).marked).toBe(0);
+    const danger = asks({ command: 'rm -rf a', reading: reading('warning', { yes: 'Yes, delete' }) });
+    expect(danger.marked).toBe(-1);
+    expect(danger.answers.map((answer) => answer.label)).toEqual(['Yes, delete', 'No']);
+  });
+
+  it('offers to leave out sudo first, as feedback', () => {
+    const [first] = asks({ command: 'ls; sudo true', reading: reading('warning', { leaveOut: 'sudo' }) }).answers;
+    expect(first.label).toBe('Leave out sudo');
+    expect(first.response).toEqual({ decision: { declineWithFeedback: { feedback: expect.stringContaining('sudo') } } });
+  });
+
+  it('says what a yes that lasts covers, and where', () => {
+    const { answers } = asks({
+      command: 'git commit -m x && git push',
+      allowForSession: true,
+      sessionCommands: ['git commit …', 'git push'],
+      repository: '/Users/me/repo/koda',
+    });
+    expect(answers.map((answer) => answer.label)).toEqual(['Yes', "Yes, and don't ask again this session", "Yes, and don't ask again in koda", 'No']);
+    expect(answers[1].description).toBe('For `git commit …` and `git push`. A forced push still asks');
+    expect(answers[2].response).toEqual({ decision: 'acceptForRepository' });
+    expect(labels({ tool: 'Edit', allowForSession: true, grantRoot: '/notes' })).toHaveLength(3);
+    expect(asks({ tool: 'Edit', allowForSession: true, grantRoot: '/notes' }).answers[1].description).toContain('`/notes`');
+  });
+
+  it('asks about a host for the session or for good', () => {
+    const host = {
+      allowForSession: true,
+      networkApprovalContext: { host: 'github.com', protocol: 'https' as const },
+      proposedNetworkPolicyAmendments: [
+        { host: 'github.com', action: 'allow' as const },
+        { host: 'github.com', action: 'deny' as const },
+      ],
+    };
+    const { question, answers } = asks(host);
+    expect(question).toContain('github.com');
+    expect(answers.map((answer) => answer.response)).toEqual([
+      { decision: 'acceptForSession' },
+      { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: { host: 'github.com', action: 'allow' } } } },
+      { decision: 'decline' },
+    ]);
+    expect(labels({ ...host, proposedNetworkPolicyAmendments: [] })).toEqual(['Yes, for this session', 'No']);
   });
 });
 
-describe('the session grant', () => {
-  const approval = (extra: Record<string, unknown>) =>
-    ({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', ...extra }) as unknown as Parameters<typeof sessionGrant>[0];
-  const label = (extra: Record<string, unknown>) => {
-    const g = sessionGrant(approval(extra));
-    return `${g.before}${(g.code ?? []).map((name) => `\`${name}\``).join(', ')}${g.after}`;
-  };
-
-  it("names a network request's host for the rest of the session, as the TUI does", () => {
-    expect(label({ networkApprovalContext: { host: 'github.com', protocol: 'https' } })).toBe('`github.com` this session');
-  });
-
-  it('names a command prefix or the notes vault', () => {
-    expect(label({ sessionCommands: ['git push …'] })).toBe('`git push …`');
-    expect(label({ sessionCommands: ['git add …', 'git commit …'] })).toBe('`git add …`, `git commit …`');
-    expect(label({ grantRoot: '/notes' })).toBe('edits in `/notes`');
-  });
-
-  it('says "this session" as words, not code, when there is nothing to name', () => {
-    expect(sessionGrant(approval({}))).toEqual({ before: 'this session', after: '' });
+describe('the commands allowed in a repository', () => {
+  it('lists them and forgets one, and the table with the last', async () => {
+    let commands: Record<string, string[]> | null = { '/r/b': ['make'], '/r/a.b': ['git push', 'git commit *'] };
+    const deps = {
+      request: async (method: string, params: unknown) => {
+        if (method === 'config/read') return { config: { sandbox: { commands } } };
+        const [edit] = (params as { edits: Array<{ keyPath: string; value: typeof commands }> }).edits;
+        expect(edit.keyPath).toBe('sandbox.commands');
+        commands = edit.value;
+        return {};
+      },
+    };
+    expect((await readAllowedCommands(deps)).map((one) => one.command)).toEqual(['git commit *', 'git push', 'make']);
+    await removeAllowedCommand(deps, { repository: '/r/a.b', command: 'git push' });
+    expect(commands).toEqual({ '/r/b': ['make'], '/r/a.b': ['git commit *'] });
+    await removeAllowedCommand(deps, { repository: '/r/b', command: 'make' });
+    expect(await removeAllowedCommand(deps, { repository: '/r/a.b', command: 'git commit *' })).toEqual([]);
+    expect(commands).toBeNull();
+    await expect(removeAllowedCommand(deps, 'git push')).rejects.toThrow(/refused/);
   });
 });
 
@@ -114,6 +142,7 @@ describe('answers', () => {
 
   it('refuses one that does not', () => {
     expect(answerRefusal(approval(false), { decision: 'acceptForSession' })).toMatch(/for the session/);
+    expect(answerRefusal(approval(true), { decision: 'acceptForRepository' })).toMatch(/for the repository/);
     expect(answerRefusal(approval(false), { decision: 'approve' })).toMatch(/not a decision/);
     expect(answerRefusal(approval(false), {})).toMatch(/not a decision/);
     expect(answerRefusal(undefined, { decision: 'accept' })).toMatch(/no such request/);

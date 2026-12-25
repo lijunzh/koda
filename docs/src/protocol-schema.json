@@ -101,7 +101,7 @@
       "type": "object"
     },
     "ApprovalDecision": {
-      "description": "Yes or no to a tool call, as Codex answers a command or file-change\napproval: `\"accept\"`, `\"acceptForSession\"`, `\"decline\"`, `\"cancel\"`, or\nKoda's own `{\"declineWithFeedback\": {\"feedback\": \"...\"}}`, or for a\nnetwork request Codex's `{\"applyNetworkPolicyAmendment\":\n{\"networkPolicyAmendment\": {\"host\": \"...\", \"action\": \"allow\"}}}`, which\nsaves the host for good. Codex's `acceptWithExecpolicyAmendment` isn't\ntaken: a command's yes for the session covers its prefix instead.",
+      "description": "Yes or no to a tool call, as Codex answers a command or file-change\napproval: `\"accept\"`, `\"acceptForSession\"`, `\"decline\"`, `\"cancel\"`, or\nKoda's own `{\"declineWithFeedback\": {\"feedback\": \"...\"}}`, or for a\nnetwork request Codex's `{\"applyNetworkPolicyAmendment\":\n{\"networkPolicyAmendment\": {\"host\": \"...\", \"action\": \"allow\"}}}`, which\nsaves the host for good. In place of Codex's\n`acceptWithExecpolicyAmendment`, which holds in every project, Koda's own\n`\"acceptForRepository\"` keeps a command's yes for one repository, as\nClaude Code does.",
       "oneOf": [
         {
           "const": "accept",
@@ -111,6 +111,11 @@
         {
           "const": "acceptForSession",
           "description": "Run it, and the same command or file again this session; only when\nthe request says `allowForSession`.",
+          "type": "string"
+        },
+        {
+          "const": "acceptForRepository",
+          "description": "Run it, and never ask again for its `sessionCommands` in the\nrequest's `repository`; only when the request names one.",
           "type": "string"
         },
         {
@@ -936,6 +941,78 @@
         "processId"
       ],
       "type": "object"
+    },
+    "CommandReading": {
+      "description": "What Koda found by reading a command. Names stand in backticks.",
+      "properties": {
+        "leaveOut": {
+          "description": "What it could be asked for again without: `sudo`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lines": {
+          "description": "What it does, dangers first.",
+          "items": {
+            "$ref": "#/$defs/CommandReadingLine"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "description": "The command, a statement each.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "yes": {
+          "description": "What the answer that runs it says: `Yes, delete`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lines",
+        "steps",
+        "yes"
+      ],
+      "type": "object"
+    },
+    "CommandReadingLine": {
+      "description": "One line of a [`CommandReading`].",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/CommandReadingTone"
+        }
+      },
+      "required": [
+        "tone",
+        "text"
+      ],
+      "type": "object"
+    },
+    "CommandReadingTone": {
+      "description": "How a [`CommandReadingLine`] is meant.",
+      "oneOf": [
+        {
+          "const": "warning",
+          "description": "A danger: shown so that nobody has to open anything to see it.",
+          "type": "string"
+        },
+        {
+          "const": "plain",
+          "description": "What it does.",
+          "type": "string"
+        },
+        {
+          "const": "clear",
+          "description": "Nothing was found that changes anything.",
+          "type": "string"
+        }
+      ]
     },
     "CompactionStatus": {
       "description": "Where a compaction stands.",
@@ -4191,6 +4268,16 @@
             "null"
           ]
         },
+        "commands": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "`[sandbox.commands]`: a repository's folder to the commands that\nleave the sandbox there without asking: `git push`, or\n`git commit *` for every command that starts so.",
+          "type": "object"
+        },
         "network": {
           "$ref": "#/$defs/SandboxNetworkConfigValue",
           "description": "`[sandbox.network]`: which hosts sandboxed commands reach."
@@ -6381,6 +6468,24 @@
           },
           "type": "array"
         },
+        "question": {
+          "description": "What the user is asked, in the model's words, for a command that asks\nto leave the sandbox: Codex's `justification`, a short question. Not\nchecked against the command, which `reading` is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandReading"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What Koda found by reading the command itself, to show beside the\nmodel's words. Koda's own: Claude Code shows a line of its checks'."
+        },
         "reason": {
           "description": "Why the model wants the command run, when it said, as Codex's\n`reason`.",
           "type": [
@@ -6388,8 +6493,15 @@
             "null"
           ]
         },
+        "repository": {
+          "description": "The repository `acceptForRepository` keeps the `sessionCommands` for,\nby its folder: later sessions don't ask there either. Absent when\nthat answer isn't offered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionCommands": {
-          "description": "What `acceptForSession` covers for a command leaving the sandbox, one\nentry for each command joined in it, ready to show: a prefix\n(`git commit …`) or one command word for word (`git status --short`).\nKoda's own: Codex proposes an exec-policy amendment it writes to a\nfile, while Koda's yes lasts the session.",
+          "description": "What `acceptForSession` covers for a command leaving the sandbox, one\nentry for each command joined in it, ready to show: a prefix\n(`git commit …`) or one command word for word (`git status --short`).\n`acceptForRepository` covers the same. Koda's own: Codex proposes an\nexec-policy amendment for every project.",
           "items": {
             "type": "string"
           },

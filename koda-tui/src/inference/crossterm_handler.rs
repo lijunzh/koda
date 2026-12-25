@@ -208,6 +208,7 @@ async fn handle_inference_key_inline(
             prompt_mode,
             pending_approval_id,
             textarea,
+            scroll_buffer,
             cmd_tx,
         )
         .await;
@@ -316,17 +317,19 @@ async fn handle_panel_key(
     false
 }
 
-/// Y/S/A/N/F hotkeys of an approval dialog.
+/// Y/S/A/C/N/F hotkeys of an approval dialog.
 async fn handle_approval_key(
     key: crossterm::event::KeyEvent,
     menu: &mut MenuContent,
     prompt_mode: &mut PromptMode,
     pending_approval_id: &mut Option<RequestId>,
     textarea: &mut crate::composer::textarea::TextArea,
+    scroll_buffer: &mut ScrollBuffer,
     cmd_tx: &mpsc::Sender<TurnCommand>,
 ) {
     let MenuContent::Approval {
         id,
+        about,
         allow_for_session,
         always,
         background,
@@ -351,6 +354,18 @@ async fn handle_approval_key(
                 .map(|amendment| ApprovalDecision::ApplyNetworkPolicyAmendment {
                     network_policy_amendment: amendment,
                 })
+        }
+        // These commands for good, in this repository.
+        KeyCode::Char('a') | KeyCode::Char('A')
+            if about
+                .as_ref()
+                .is_some_and(|about| about.repository.is_some()) =>
+        {
+            Some(ApprovalDecision::AcceptForRepository)
+        }
+        KeyCode::Char('c') | KeyCode::Char('C') => {
+            scroll_buffer.push_lines(about.as_mut().map(|a| a.print()).unwrap_or_default());
+            None
         }
         KeyCode::Char('n') | KeyCode::Char('N') => Some(ApprovalDecision::Decline),
         KeyCode::Char('f') | KeyCode::Char('F') if !background => {

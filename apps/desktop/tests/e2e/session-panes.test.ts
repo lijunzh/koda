@@ -287,7 +287,7 @@ describe.skipIf(!koda)('each session’s panes', () => {
     const done = page.getByTestId('agent-message').filter({ hasText: 'Changed the greeting.' });
     const asked = page.getByTestId('request');
     await expect.poll(async () => (await done.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
-    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    if (await asked.count()) await asked.getByRole('button', { name: /^. ?Yes|^Yes/ }).click();
     await done.waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
 

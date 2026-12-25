@@ -154,6 +154,9 @@ contextBridge.exposeInMainWorld('koda', {
   networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
   /** Forget a host; resolves with the hosts left. */
   removeNetworkHost: (host: string) => ipcRenderer.invoke('koda:removeNetworkHost', host),
+  // The commands that leave the sandbox without asking, by repository; forget one.
+  allowedCommands: () => ipcRenderer.invoke('koda:allowedCommands'),
+  removeAllowedCommand: (allowed: { repository: string; command: string }) => ipcRenderer.invoke('koda:removeAllowedCommand', allowed),
   /** Show a session's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),

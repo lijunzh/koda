@@ -862,6 +862,22 @@ mod tests {
     }
 
     /// A network approval's "don't ask again" saves the host as one key of
+    /// "Don't ask again in this repository" keeps the commands beside what is
+    /// there, each once, and every session in the process goes by them.
+    #[test]
+    fn allowed_commands_are_kept_by_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[sandbox.commands]\n\"/r/b.c\" = [\"make\"]\n").unwrap();
+        let file = ConfigFile::new(&path);
+        let rules = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        save_commands(&file, "/r/a.b", rules(&["git push", "git commit *"])).unwrap();
+        save_commands(&file, "/r/a.b", rules(&["git push", "git fetch *"])).unwrap();
+        let kept = load(&file).unwrap().config.sandbox.commands;
+        assert_eq!(kept["/r/a.b"], ["git push", "git commit *", "git fetch *"]);
+        assert_eq!(kept["/r/b.c"], ["make"]);
+    }
+
     /// `[sandbox.network.domains]` (its dots kept), next to what was there,
     /// and every session in the process takes it.
     #[tokio::test]

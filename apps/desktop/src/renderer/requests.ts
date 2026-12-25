@@ -62,41 +62,102 @@ export function forSession(pending: readonly Pending[], sessionId: string): Pend
   return pending.filter((p) => p.params.sessionId === sessionId);
 }
 
-/**
- * A network request's answers, as Claude Code words them: "Yes" lets the
- * host through for the rest of the session, and "Yes, and don't ask again"
- * saves it for good, Codex's `applyNetworkPolicyAmendment` with the allow
- * the request proposes. Null for any other request, or one that proposes
- * no allow.
- */
-export function networkAnswers(params: ToolCallApprovalParams): {
-  host: string;
-  yes: ToolCallApprovalResponse;
-  always: ToolCallApprovalResponse;
-} | null {
-  const host = params.networkApprovalContext?.host;
-  const allow = (params.proposedNetworkPolicyAmendments ?? []).find((a) => a.action === 'allow' && a.host === host);
-  if (!host || !allow) return null;
-  return {
-    host,
-    yes: { decision: params.allowForSession ? 'acceptForSession' : 'accept' },
-    always: { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: allow } } },
-  };
+/** The last part of a folder's path, as a person names it. */
+export function folderName(path: string): string {
+  return path.split('/').filter(Boolean).pop() ?? path;
+}
+
+/** `names` as code in a sentence: `` `a`, `b` and `c` ``. */
+function listed(names: readonly string[]): string {
+  const code = names.map((name) => `\`${name}\``);
+  return code.length < 2 ? code.join('') : `${code.slice(0, -1).join(', ')} and ${code[code.length - 1]}`;
+}
+
+/** An answer to an approval: what it is, and what it does. Names stand in backticks. */
+export interface ApprovalAnswer {
+  label: string;
+  description: string;
+  response: ToolCallApprovalResponse;
 }
 
 /**
- * What "Yes, and don't ask again for …" covers, in three parts around the
- * names shown as code: a network request's host for the rest of the
- * session (as the TUI's "[s] github.com this session"), the prefix of a
- * command (of each, when several are joined), the notes vault an edit is in (Codex's grant root), or else the same call
- * for the session.
+ * What an approval asks, and its answers in order. `marked` is the one
+ * Cmd+Enter takes: the first, or none where Koda found a danger in the
+ * command, which is then only approved on purpose.
+ *
+ * A network request is about its host, and a yes to it covers the session:
+ * for one connection only, a command that opens several would ask for each.
  */
-export function sessionGrant(params: ToolCallApprovalParams): { before: string; code?: string[]; after: string } {
+export function approvalQuestion(params: ToolCallApprovalParams): {
+  question: string;
+  why?: string;
+  answers: ApprovalAnswer[];
+  marked: number;
+} {
+  const no: ApprovalAnswer = {
+    label: 'No',
+    description: `${params.agent ? params.agent.name : 'Koda'} goes on without it`,
+    response: { decision: 'decline' },
+  };
   const host = params.networkApprovalContext?.host;
-  if (host) return { before: '', code: [host], after: ' this session' };
-  if (params.sessionCommands?.length) return { before: '', code: params.sessionCommands, after: '' };
-  if (params.grantRoot) return { before: 'edits in ', code: [params.grantRoot], after: '' };
-  return { before: 'this session', after: '' };
+  if (host) {
+    const allow = (params.proposedNetworkPolicyAmendments ?? []).find((a) => a.action === 'allow' && a.host === host);
+    const answers: ApprovalAnswer[] = [
+      {
+        label: params.allowForSession ? 'Yes, for this session' : 'Yes',
+        description: params.allowForSession ? 'Any command can reach it until the session ends' : 'This once',
+        response: { decision: params.allowForSession ? 'acceptForSession' : 'accept' },
+      },
+    ];
+    if (allow) {
+      answers.push({
+        label: 'Yes, always',
+        description: 'Any command in any session, also to send something there. Settings > Permissions takes it back',
+        response: { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: allow } } },
+      });
+    }
+    return { question: `Let Koda's commands reach ${host}?`, why: 'The command below asks for it.', answers: [...answers, no], marked: 0 };
+  }
+
+  const reading = params.reading;
+  const answers: ApprovalAnswer[] = [];
+  if (reading?.leaveOut) {
+    answers.push({
+      label: `Leave out ${reading.leaveOut}`,
+      description: 'Koda asks again without it',
+      response: { decision: { declineWithFeedback: { feedback: `Leave out ${reading.leaveOut}, and ask again for the rest.` } } },
+    });
+  }
+  answers.push({
+    label: reading?.yes ?? 'Yes',
+    description: params.command ? 'This one command, this once' : 'This once',
+    response: { decision: 'accept' },
+  });
+  const commands = params.sessionCommands ?? [];
+  if (params.allowForSession) {
+    const covered = commands.length ? `For ${listed(commands)}` : params.grantRoot ? `For every edit in \`${params.grantRoot}\`` : 'For the same call';
+    const forced = commands.some((command) => command.startsWith('git push')) ? '. A forced push still asks' : '';
+    answers.push({
+      label: "Yes, and don't ask again this session",
+      description: covered + forced,
+      response: { decision: 'acceptForSession' },
+    });
+    if (params.repository) {
+      answers.push({
+        label: `Yes, and don't ask again in ${folderName(params.repository)}`,
+        description: `The same, in every session. Settings > Permissions takes it back`,
+        response: { decision: 'acceptForRepository' },
+      });
+    }
+  }
+  const fallback = params.outsideSandbox ? 'Run this outside the sandbox?' : params.command ? 'Run this command?' : params.detail;
+  const danger = (reading?.lines ?? []).some((line) => line.tone === 'warning');
+  return {
+    question: params.question ?? fallback,
+    why: params.reason ?? undefined,
+    answers: [...answers, no],
+    marked: danger ? -1 : 0,
+  };
 }
 
 /** A form's fields, from the flat schema an MCP server asks with. */

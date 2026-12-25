@@ -741,23 +741,30 @@ async fn a_pasted_question_mark_reaches_the_model() {
     assert!(sent.contains("is it ok? yes, and why? because"), "{sent}");
 }
 
-/// A request to run outside the sandbox says so, with the model's reason,
-/// and `n` refuses it.
+/// A request to run outside the sandbox says so, with the model's question
+/// and reason; `c` prints the command and `n` refuses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outside_sandbox_request_shows_its_warning_and_reason() {
     let server = scripted_model(vec![tool_calls(&[(
         "Bash",
-        json!({"command": "echo hi", "outside_sandbox": true, "reason": "Testing the prompt"}),
+        json!({"command": "echo hi; frobnicate", "outside_sandbox": true,
+               "question": "Say hi?", "reason": "Testing the prompt"}),
     )])])
     .await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("go");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("[c] command");
     let screen = tui.screen();
-    assert!(screen.contains("outside the sandbox"), "{screen}");
+    assert!(screen.contains("Say hi?"), "{screen}");
+    assert!(
+        screen.contains("`frobnicate` outside the sandbox"),
+        "{screen}"
+    );
     assert!(screen.contains("why: Testing the prompt"), "{screen}");
+    tui.type_text("c");
+    tui.wait_for_screen("    echo hi");
     tui.type_text("n");
 
     let sent = wait_for_model_call(&server, 2).await;
