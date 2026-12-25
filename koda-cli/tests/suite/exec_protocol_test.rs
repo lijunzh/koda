@@ -816,6 +816,56 @@ async fn a_resumed_turn_reports_only_itself() {
     assert_eq!(totals["modelCalls"], 2, "the session: {totals}");
 }
 
+/// `--last` is the conversation, not the sub-agent it started, and either
+/// goes on where it ran. The sub-agent's session was taken for the last one
+/// and stored no provider: its history went to the one in `config.toml`.
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_resume_skips_a_sub_agent_and_keeps_its_provider() {
+    let find = json!({"agent_name": "explore", "prompt": "find alpha"});
+    let found = |_: &Value| plain(json!({"role": "assistant", "content": "found"}));
+    let chosen = stub(vec![tool_call("agent-1", "InvokeAgent", find)], found).await;
+    let saved = stub(vec![], no_other_calls).await;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("koda")).unwrap();
+    std::fs::write(
+        tmp.path().join("koda/config.toml"),
+        format!(
+            "[model_providers.lm-studio]\nbase_url = \"{}\"\n",
+            saved.url()
+        ),
+    )
+    .unwrap();
+    let exec = |args: &[&str]| {
+        let mut command = tokio::process::Command::new(koda_bin());
+        command
+            .arg("exec")
+            .args(args)
+            .args(["Go on", "--json", "--project-root"])
+            .arg(tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        finish(command)
+    };
+    let url = chosen.url();
+    let run = exec(&["--provider", "vllm", "--base-url", &url, "--model", "stub"]).await;
+    assert!(run.output.status.success(), "{}", run.stdout);
+    let started = run.sub_agents("turn/started");
+    let sub_agent = started[0]["params"]["sessionId"].as_str().unwrap();
+
+    for (which, opened) in [("--last", run.session().unwrap()), (sub_agent, sub_agent)] {
+        let before = chat_bodies(&chosen).await.len();
+        let resumed = exec(&["resume", which]).await;
+        assert!(resumed.output.status.success(), "{}", resumed.stdout);
+        assert_eq!(resumed.session(), Some(opened), "resume {which}");
+        assert_eq!(chat_bodies(&chosen).await.len(), before + 1, "{which}");
+    }
+    assert!(
+        chat_bodies(&saved).await.is_empty(),
+        "the saved one was asked"
+    );
+}
+
 /// `koda exec resume` picks a saved session as `codex exec resume` does:
 /// `--last` the most recent in this project, or an id's first characters.
 #[tokio::test(flavor = "multi_thread")]
