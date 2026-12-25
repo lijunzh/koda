@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-24
+
 ### Added
 
 - **The desktop app says how to start a local model.** With no local server running, **More models** in the model menu had nothing about local models. It now has the commands that start LM Studio, Ollama and llama.cpp, to copy, and a link to the manual.
@@ -13,14 +15,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **Koda finds llama.cpp at its new port.** Since October 2026 `llama-server` and `llama serve` listen on 9931, and Koda still looked at 8080. For a server on 8080, start it with `--port 9931` or set `base_url` under `[model_providers.llama-cpp]`. An earlier session keeps the address it ran on: to resume one after the server has moved, add `--base-url http://localhost:9931/v1`.
+- **Koda finds llama.cpp at its new port.** Since October 2026 `llama-server` and `llama serve` listen on 9931, and Koda still looked at 8080. For a server on 8080, start it with `--port 9931` or set `base_url` under `[model_providers.llama-cpp]`, and in an agent file that names the provider. An earlier session keeps the address it ran on: to resume one after the server has moved, add `--base-url http://localhost:9931/v1`.
 - **The desktop app's model menu uses the address in `config.toml`.** It listed a provider's models from its usual address, whatever `[model_providers.<id>] base_url` said, though a session started there did use it. More models now waits three seconds at most for a local server that doesn't answer.
 - **Embedding models are no longer offered as chat models,** nor taken as the first model of a local server. The lists of LM Studio, Ollama and OpenAI hold them too. Koda knows them by `embed` in the name, so one named otherwise still shows.
-- **Koda reads the context window of a model behind `llama serve`,** or a `llama-server` started without a model. It assumed 128,000 tokens. For a model that isn't loaded yet, it takes the most the server says it can be: a size set with `-c`, else the model's own, which the server may cut to fit in memory.
+- **Koda reads the context window of a model behind `llama serve`,** or a `llama-server` started without a model. It took one from its own table, 128,000 tokens for a name it doesn't know. For a model that isn't loaded yet, it takes the most the server says it can be: a size set with `-c`, else the model's own, which the server may cut to fit in memory.
 - **Koda reads the context window of a vLLM server,** from `max_model_len` in its model list. It assumed one from its own table, and compacted too early or too late. This also covers other servers that give that field, such as oMLX.
 - **`WebFetch` turns the model's thinking off on vLLM too** while it reads a page, as on the other local servers. A thinking model could spend its whole reply on it and answer nothing. A model that can't stop thinking, such as gpt-oss, still reads the page.
-- **Koda works with a vLLM server whose context window is under 32,768 tokens.** Every request failed: Koda asked for up to 32,768 tokens of reply, and vLLM refuses more than the window. For a local server the limit is now the window, if that is smaller. Where vLLM doesn't report its window, as for a LoRA adapter, Koda learns it from the refusal and asks again.
+- **Koda works with a vLLM server whose context window is between 16,384 and 32,768 tokens,** from vLLM 0.32. Every request failed: Koda asked for up to 32,768 tokens of reply, and vLLM refuses more than the window. For a local server the limit is now the window, if that is smaller. Where vLLM doesn't report its window, as for a LoRA adapter, Koda learns it from the refusal and asks again. Under 16,384 tokens is too small for Koda.
 - **Switching to another provider with `/provider` in the TUI uses the address you saved for it.** Koda went to the provider's usual address instead and removed yours, `[model_providers.<id>] base_url`, from `config.toml`. For a local server, `/provider <name>` shows the address: clear it to go back to the usual one.
+- **An address given with `-c` for one run is no longer saved.** With `-c model_providers.<id>.base_url=…`, choosing a model in `/model` wrote that address to `config.toml`, over the one saved there.
+- **`Read` refuses `offset` and `limit`, which are other agents' names for its `start_line` and `num_lines`.** It ignored them and returned the file from the first line, so a model such as DeepSeek's read the wrong lines and had to read again. A Claude model's reads mostly run while its reply is still being written, and those aren't checked yet.
 
 ## [0.9.6] - 2026-12-24
 
