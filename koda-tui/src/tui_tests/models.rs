@@ -133,7 +133,16 @@ async fn a_saved_address_is_kept_when_the_key_is_given() {
             driver.paste("not-a-real-key");
             driver.press(KeyCode::Enter);
             driver.wait_for_screen("New session on Mistral").await;
+            // Nothing asked about the address, so the message names it.
+            driver
+                .wait_for_screen(&format!(") at {}.", saved.url()))
+                .await;
             driver.submit_and_finish("hi", "From the proxy.").await;
+            driver.submit("/provider mistral").await;
+            driver.wait_for_screen("Enter to keep current").await;
+            driver.press(KeyCode::Enter);
+            let already = format!("Already on mistral at {}.", saved.url());
+            driver.wait_for_screen(&already).await;
             driver
         })
         .await;

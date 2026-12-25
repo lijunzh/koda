@@ -205,11 +205,12 @@ impl TuiContext {
                 .as_deref()
                 .is_none_or(|url| url == self.settings.base_url);
         if same && provider.is_some() {
+            let at = self.other_address();
             match model {
                 Some(model) => self.change_model(&model, ModelScope::Default).await,
                 None => crate::tui_output::dim_msg(
                     &mut self.scroll_buffer,
-                    format!("Already on {}.", self.settings.model_provider),
+                    format!("Already on {}{at}.", self.settings.model_provider),
                 ),
             }
             return;
@@ -261,14 +262,25 @@ impl TuiContext {
         self.opened(started.session.settings).await;
         // Saved by the alias the host says it follows, if any.
         save_choice(&self.client, &self.settings, &self.providers).await;
+        let at = self.other_address();
         crate::tui_output::ok_msg(
             &mut self.scroll_buffer,
             format!(
-                "New session on {} ({}). The one you left is in /resume.",
+                "New session on {} ({}){at}. The one you left is in /resume.",
                 self.providers.name(&self.settings.model_provider),
                 self.settings.model
             ),
         );
+    }
+
+    /// ` at <address>` when the session's isn't its provider's usual one: a
+    /// saved address is used without asking, and the provider's key goes there.
+    fn other_address(&self) -> String {
+        let usual = self.providers.find(&self.settings.model_provider);
+        match usual.is_some_and(|p| p.base_url == self.settings.base_url) {
+            true => String::new(),
+            false => format!(" at {}", self.settings.base_url),
+        }
     }
 }
 
