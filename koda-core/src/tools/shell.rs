@@ -168,6 +168,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         false). Implies background=true. Returns the PID and the first second of \
                         output; type into it and read what follows with WriteStdin."
                 },
+                "description": {
+                    "type": "string",
+                    "description": "With background or tty: what the command does, in a few words \
+                        in active voice. The user sees it as the command's name in the list of \
+                        what runs, e.g. \"Run the test suite\"."
+                },
                 "outside_sandbox": {
                     "type": "boolean",
                     "description": "Run this one command outside the sandbox (default: false). \
@@ -278,6 +284,9 @@ pub async fn run_shell_command(
             },
             caller_spawner,
         )?;
+        if let Some(description) = background_description(args) {
+            bg.set_description(pid, description);
+        }
         note_background_limit(bg, pid, args["timeout"].as_u64(), &mut msg);
         if let Some(output) = terminal {
             let output = output.read(FIRST_OUTPUT_WAIT).await;
@@ -762,6 +771,13 @@ async fn read_streams(
     }
     *uncaptured += stdout_tail.finish(stdout_lines) + stderr_tail.finish(stderr_lines);
     Ok(())
+}
+
+/// What the model says a background command does, on one line: the name a
+/// client lists it by.
+fn background_description(args: &Value) -> Option<String> {
+    let words: Vec<&str> = args["description"].as_str()?.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Whether a Bash call asks to run outside the sandbox. The user approves

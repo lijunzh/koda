@@ -82,6 +82,9 @@ pub struct BgProcessSnapshot {
     /// The original shell command string. Surfaced verbatim by the
     /// TUI; truncation is the renderer's job.
     pub command: String,
+    /// What it does in a few words, when the model said
+    /// ([`BgRegistry::set_description`]), or what a monitor watches for.
+    pub description: Option<String>,
     /// Wall-clock duration since insert. Computed at snapshot time,
     /// so successive snapshots of the same process report different
     /// ages.
@@ -104,6 +107,8 @@ pub struct BgProcessSnapshot {
 struct BgEntry {
     /// The original shell command string.
     command: String,
+    /// What the model said it does, in a few words.
+    description: Option<String>,
     /// The spawned child process handle (used for `start_kill` on
     /// kill-paths and `try_wait` on reap). `None` for a group taken over
     /// from a foreground call, whose leader that call already reaped.
@@ -292,6 +297,7 @@ impl BgRegistry {
             pid,
             BgEntry {
                 command,
+                description: None,
                 child: Some(child),
                 leader_code: None,
                 started_at: Instant::now(),
@@ -327,6 +333,7 @@ impl BgRegistry {
             group,
             BgEntry {
                 command,
+                description: None,
                 child: None,
                 leader_code: None,
                 started_at: Instant::now(),
@@ -392,6 +399,10 @@ impl BgRegistry {
             .map(|(pid, e)| BgProcessSnapshot {
                 pid: *pid,
                 command: e.command.clone(),
+                description: match &e.monitor {
+                    Some(watch) => Some(watch.description.clone()),
+                    None => e.description.clone(),
+                },
                 age: now.saturating_duration_since(e.started_at),
                 started: e.started_wall,
                 status: e.status,
@@ -640,6 +651,33 @@ impl BgRegistry {
         if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
             entry.output = Some(output);
         }
+    }
+
+    /// Record what `pid` does, in the model's words: its name in a client's
+    /// list.
+    pub fn set_description(&self, pid: u32, description: String) {
+        if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
+            entry.description = Some(description);
+        }
+    }
+
+    /// The end of what `pid` printed, for the user ([`BgOutput::tail`]):
+    /// any process's, whoever started it, running or not. A monitor that
+    /// printed nothing to stdout gives its stderr, which says why.
+    /// [`OutputLookup::NoOutput`] for one a foreground call left running.
+    pub fn tail_for_the_user(
+        &self,
+        pid: u32,
+        bytes: usize,
+    ) -> Result<(String, bool), OutputLookup> {
+        let guard = self.inner.lock().unwrap();
+        let entry = guard.get(&pid).ok_or(OutputLookup::NotFound)?;
+        let output = entry.output.as_ref().ok_or(OutputLookup::NoOutput)?;
+        let tail = output.tail(bytes);
+        Ok(match &entry.monitor {
+            Some(watch) if tail.0.is_empty() => watch.stderr_tail(bytes),
+            _ => tail,
+        })
     }
 
     /// The model's own commands (not a sub-agent's) that have exited by

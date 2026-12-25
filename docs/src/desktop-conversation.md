@@ -103,7 +103,7 @@ another keeps running.
 | **Files** | The session's folder as a tree, with an editor that saves as you type. It follows the disk; if a file changes under your edits, you choose which to keep. Files over 2 MB and binary files don't open |
 | **Terminal** | A shell in the session's folder, inside Koda's [sandbox](./sandbox.md) with no network. **⋯ > Open outside the sandbox…** gives you a normal one, after asking |
 | **Side chat** | A question about the session that isn't added to it, like the TUI's [`/side`](./tui.md#side-conversations). Closing its tab deletes it |
-| **Background tasks** | Commands and sub-agents, running and finished. Click a sub-agent to see its work and talk to it |
+| **Background tasks** | Commands and sub-agents, running and finished. Click a command to see what it prints, as it comes, and to stop it. Click a sub-agent to see its work and talk to it |
 | **Plan** | The plan that Plan mode proposed, with **Implement this plan?** |
 
 Drag tabs to reorder them. The Terminal, Browser and Side chat can be minimized to a
@@ -111,7 +111,8 @@ corner; Changes, Files and the Terminal can pop out into a window.
 
 **The Activity panel** (the button at the top right) shows the session's folder and
 branch, how full the context is and with what, the changes, and what runs in the
-background. **Compact session** and the auto-compact limit are on its Context card.
+background: click a task to open it in the side panel. **Compact session** and the
+auto-compact limit are on its Context card.
 
 ### What the Browser keeps
 

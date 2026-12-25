@@ -67,7 +67,8 @@ describe.skipIf(!koda)('the side panel', () => {
     await expect.poll(() => task.locator('.task-time').textContent(), { timeout: 30_000 }).toBe('Failed');
     expect(await task.locator('.task-time').getAttribute('class')).toContain('failed');
     await task.getByRole('button', { name: /sleep 1; exit 3/ }).click();
-    expect(await task.locator('.task-detail code').textContent()).toBe('sleep 1; exit 3');
+    expect(await task.locator('.task-box code').first().textContent()).toBe('sleep 1; exit 3');
+    await task.getByText('It printed nothing.').waitFor();
 
     // The trash clears what finished.
     await side.getByRole('button', { name: 'Clear finished tasks' }).click();

@@ -2,8 +2,8 @@
 // 2026-11-29): the session's background work in groups,
 // "Running" and "Finished" with their counts, one row a task with how long
 // it ran at the right ("Failed" in red for one that failed); a row opens to
-// show the whole command, its folder and how it ended, with Stop while it
-// runs. Ten finished at first, then "Show more". The trash at the tab
+// show the command, its folder and what it printed, live while it runs, with
+// Stop. Ten finished at first, then "Show more". The trash at the tab
 // row's right clears the finished.
 //
 // Koda's server lists only what still runs (commands, and sub-agents the
@@ -18,24 +18,26 @@
 // a window that joins the session; the app lists it itself only when it
 // opens the session or gets its connection back. The session's view keeps
 // watching (`useBackgroundTracking`) whether the pane is open or not.
-import { useEffect, useState, useSyncExternalStore } from 'react';
+// The Activity panel's Background card (`BackgroundCard`) shows the same tasks.
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   BackgroundAgentEndedNotification,
   BackgroundTerminalsChangedNotification,
   BackgroundTerminalsExitedNotification,
   BackgroundTerminalsListResponse,
+  BackgroundTerminalsReadResponse,
   TrustMode,
 } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import { useReconnects } from './reconnects';
-import { ChevronDownIcon, ChevronRightIcon, TrashIcon } from './Icons';
+import { ChevronDownIcon, ChevronRightIcon, StopIcon, TrashIcon } from './Icons';
 import { workedFor } from './transcript';
 import { EmptyPane } from './EmptyPane';
 
 /** A task, running or finished, as a row shows it. */
 export interface Task {
   id: string;
-  /** What the row says: the command, or the agent and its task. */
+  /** What the row says: what the command does in the model's words, else its first line; or the agent and its task. */
   title: string;
   kind: 'command' | 'agent';
   /** The whole command or prompt, and the folder, when the row opens. */
@@ -85,7 +87,14 @@ export function runningTasks(list: BackgroundTerminalsListResponse | null): Task
   if (!list) return [];
   return [
     ...list.data.map(
-      (t): Task => ({ id: t.processId, title: t.command, kind: 'command', detail: t.command, cwd: t.cwd, startedAt: t.startedAt }),
+      (t): Task => ({
+        id: t.processId,
+        title: t.description || t.command.trim().split('\n')[0],
+        kind: 'command',
+        detail: t.command,
+        cwd: t.cwd,
+        startedAt: t.startedAt,
+      }),
     ),
     ...(list.agents ?? []).map(
       (a): Task => ({
@@ -168,14 +177,34 @@ export function clearFinished(sessionId: string) {
   set(sessionId, { ...(bySession.get(sessionId) ?? NONE), finished: [] });
 }
 
+function watchStore(watch: () => void) {
+  watchers.add(watch);
+  return () => void watchers.delete(watch);
+}
+
 export function useTasks(sessionId: string): Tasks {
-  return useSyncExternalStore(
-    (watch) => {
-      watchers.add(watch);
-      return () => void watchers.delete(watch);
-    },
-    () => bySession.get(sessionId) ?? NONE,
-  );
+  return useSyncExternalStore(watchStore, () => bySession.get(sessionId) ?? NONE);
+}
+
+/** The rows open in each session's Background tasks, by task id. */
+const openRows = new Map<string, ReadonlySet<string>>();
+const NO_ROWS: ReadonlySet<string> = new Set();
+
+export function openRowsOf(sessionId: string): ReadonlySet<string> {
+  return openRows.get(sessionId) ?? NO_ROWS;
+}
+
+function setRow(sessionId: string, id: string, open: boolean) {
+  const next = new Set(openRowsOf(sessionId));
+  if (open) next.add(id);
+  else next.delete(id);
+  openRows.set(sessionId, next);
+  for (const watch of watchers) watch();
+}
+
+/** Open task `id`'s row in Background tasks: it was picked in the Activity panel. */
+export function showTask(sessionId: string, id: string) {
+  setRow(sessionId, id, true);
 }
 
 /** How the session's tasks ended, as the server said or this window did, by id. */
@@ -266,18 +295,17 @@ interface Props {
 
 export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
   const { running, finished } = useTasks(sessionId);
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const open = useSyncExternalStore(watchStore, () => openRowsOf(sessionId));
   const [groups, setGroups] = useState({ running: true, finished: true });
   const [shown, setShown] = useState(SHOWN);
   const now = useClock(running.length > 0);
 
   const stop = (task: Task) => stopTask(sessionId, task);
-  const toggle = (id: string) =>
-    setOpen((now) => {
-      const next = new Set(now);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
+  const toggle = (id: string) => setRow(sessionId, id, !open.has(id));
+  // A task picked in the Activity panel shows even if its group was folded.
+  useEffect(() => {
+    if (tasksOf(sessionId).running.some((t) => open.has(t.id))) setGroups((g) => (g.running ? g : { ...g, running: true }));
+  }, [sessionId, open]);
 
   if (!running.length && !finished.length) {
     return <EmptyPane title="Nothing is running in the background." />;
@@ -307,8 +335,8 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
         </button>
         {opened && (
           <div className="task-detail">
-            <code>{task.detail}</code>
-            {task.cwd && <p className="meta">in {task.cwd}</p>}
+            <TaskCommand task={task} />
+            {task.kind === 'command' && <TaskOutput sessionId={sessionId} id={task.id} live={live} />}
             {live && <button onClick={() => stop(task)}>Stop</button>}
           </div>
         )}
@@ -343,6 +371,164 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
         </section>
       )}
     </div>
+  );
+}
+
+/** `path` with a home folder at its start as `~`: the page isn't told which is the user's. */
+export function homeShort(path: string): string {
+  return path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
+}
+
+/** A command, or an agent's prompt: its first lines, and the rest on Show all. */
+function TaskCommand({ task }: { task: Task }) {
+  const [all, setAll] = useState(false);
+  const [cut, setCut] = useState(false);
+  const code = useRef<HTMLElement>(null);
+  // Whether the first lines are all of it depends on the pane's width.
+  useLayoutEffect(() => {
+    const el = code.current;
+    if (!el || all) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [all, task.detail]);
+  return (
+    <div>
+      <p className="task-label">
+        <span>
+          {task.kind === 'agent' ? 'Prompt' : 'Command'}
+          {task.cwd && ` · in ${homeShort(task.cwd)}`}
+        </span>
+        {(cut || all) && (
+          <button className="link" onClick={() => setAll(!all)}>
+            {all ? 'Show less' : 'Show all'}
+          </button>
+        )}
+      </p>
+      <div className="task-box">
+        <code ref={code} className={all ? undefined : 'clipped'}>
+          {task.detail}
+        </code>
+      </div>
+    </div>
+  );
+}
+
+/** How long after one read of a command's output the next one goes. */
+const READ_AGAIN_MS = 1000;
+
+/**
+ * The end of what a command printed (`session/backgroundTerminals/read`):
+ * read again each second while it runs, and twice once it has ended, a
+ * second apart, for the last of it. Only the rows that are open are read.
+ */
+function TaskOutput({ sessionId, id, live }: { sessionId: string; id: string; live: boolean }) {
+  const [read, setRead] = useState<BackgroundTerminalsReadResponse | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let gone = false;
+    const next = async (again: boolean) => {
+      try {
+        const answer = await call('session/backgroundTerminals/read', { sessionId, processId: id });
+        if (gone) return;
+        setRead(answer);
+        setFailed(false);
+      } catch {
+        if (gone) return;
+        setFailed(true);
+      }
+      if (again) timer = setTimeout(() => void next(live), READ_AGAIN_MS);
+    };
+    void next(true);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  }, [sessionId, id, live]);
+
+  // Kept at its end as more comes, unless scrolled up to read.
+  const box = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    if (box.current && atEnd.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [read]);
+  return (
+    <div data-testid="task-output">
+      <p className="task-label">
+        <span>Output{read?.truncated && ' · the start is left out'}</span>
+        {live && <span>Live</span>}
+      </p>
+      {read?.output ? (
+        <div
+          ref={box}
+          className="task-box output"
+          tabIndex={0}
+          role="region"
+          aria-label="Output"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          }}
+        >
+          <code>{read.output}</code>
+        </div>
+      ) : (
+        <p className="meta">{outputNote(read, failed, live)}</p>
+      )}
+    </div>
+  );
+}
+
+/** What stands where there is no output to show. */
+export function outputNote(read: BackgroundTerminalsReadResponse | null, failed: boolean, live: boolean): string {
+  if (!read) return failed ? "Koda doesn't have its output any more." : 'Reading…';
+  if (read.output == null) return 'Koda kept no output: another command left this running.';
+  return live ? 'Nothing printed yet.' : 'It printed nothing.';
+}
+
+/**
+ * The Activity panel's Background card: a row for each task running now,
+ * with Stop, and how many finished. A row opens the task in the side panel.
+ * Not drawn while there is nothing to show, as the pane isn't offered then.
+ */
+export function BackgroundCard({ sessionId, onTask }: { sessionId: string; onTask(task: Task | null): void }) {
+  const { running, finished } = useTasks(sessionId);
+  const now = useClock(running.length > 0);
+  if (!running.length && !finished.length) return null;
+  return (
+    <section className="card" data-testid="background">
+      <h2>Background</h2>
+      {running.length > 0 && (
+        <ul className="card-tasks">
+          {running.map((task) => (
+            <li key={task.id}>
+              <button className="card-task" title={task.title} onClick={() => onTask(task)}>
+                <span className="card-task-spinner" aria-hidden />
+                <span className="card-task-text">
+                  <span className="card-task-title">{task.title}</span>
+                  <span className="meta">Running · {workedFor(Math.max(0, now - task.startedAt))}</span>
+                </span>
+                <ChevronRightIcon size={14} />
+              </button>
+              {/* A blocking agent isn't the server's to stop here: its pane has its Stop. */}
+              {!task.blocking && (
+                <button className="card-task-stop" aria-label="Stop" title="Stop" onClick={() => stopTask(sessionId, task)}>
+                  <StopIcon />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {finished.length > 0 && (
+        <button className="card-finished" onClick={() => onTask(null)}>
+          {finished.length} finished <ChevronRightIcon size={14} />
+        </button>
+      )}
+    </section>
   );
 }
 

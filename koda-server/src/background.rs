@@ -5,11 +5,12 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use koda_core::agent::KodaAgent;
-use koda_core::tools::bg_process::{BgProcessSnapshot, BgProcessStatus, BgRegistry};
+use koda_core::tools::bg_process::{BgProcessSnapshot, BgProcessStatus, BgRegistry, OutputLookup};
 use koda_protocol::agent::{AgentInfo, AgentListResponse, AgentSource};
 use koda_protocol::background::{
     BackgroundAgent, BackgroundTerminal, BackgroundTerminalsCleanResponse,
-    BackgroundTerminalsListResponse, BackgroundTerminalsTerminateResponse,
+    BackgroundTerminalsListResponse, BackgroundTerminalsReadResponse,
+    BackgroundTerminalsTerminateResponse,
 };
 use koda_protocol::rpc::ErrorObject;
 
@@ -35,6 +36,7 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
                 BackgroundTerminal {
                     process_id: p.pid.to_string(),
                     command: p.command,
+                    description: p.description,
                     // Every background command starts in the project.
                     cwd: agent.project_root.display().to_string(),
                     os_pid: p.pid,
@@ -67,6 +69,30 @@ pub(crate) fn list(agent: &KodaAgent) -> BackgroundTerminalsListResponse {
         data: data.into_iter().map(|(_, terminal)| terminal).collect(),
         waiting: registry.is_awaited(),
         agents,
+    }
+}
+
+/// The most of a process's output one read answers with: more than a person
+/// scrolls through, and little to send each second while they watch.
+const READ_BYTES: usize = 64 * 1024;
+
+/// The end of what process `process_id` printed.
+pub(crate) fn read(
+    agent: &KodaAgent,
+    process_id: &str,
+) -> Result<BackgroundTerminalsReadResponse, ErrorObject> {
+    let unknown = || invalid(format!("no background process {process_id:?}"));
+    let pid: u32 = process_id.parse().map_err(|_| unknown())?;
+    match agent.tools.bg_registry.tail_for_the_user(pid, READ_BYTES) {
+        Ok((output, truncated)) => Ok(BackgroundTerminalsReadResponse {
+            output: Some(output),
+            truncated,
+        }),
+        Err(OutputLookup::NoOutput) => Ok(BackgroundTerminalsReadResponse {
+            output: None,
+            truncated: false,
+        }),
+        Err(_) => Err(unknown()),
     }
 }
 

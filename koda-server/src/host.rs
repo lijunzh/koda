@@ -806,6 +806,13 @@ impl Host {
                 let _ = reply.send(listed.and_then(to_json));
                 return;
             }
+            ClientRequest::SessionBackgroundTerminalsRead { params, .. } => {
+                let read = self
+                    .agent(&params.session_id)
+                    .and_then(|agent| crate::background::read(&agent, &params.process_id));
+                let _ = reply.send(read.and_then(to_json));
+                return;
+            }
             ClientRequest::SessionBackgroundTerminalsTerminate { params, .. } => {
                 let stopped = self
                     .agent(&params.session_id)

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop app shows what a background command prints, as it comes.** Click the command under **Background tasks** in the side panel. Its last 64 KB can still be read after it ends, while the session is open.
+- **Background commands have names.** The model says in a few words what a command does when it starts one in the background, and the app lists it by that. Without it, the app takes the command's first line.
+- **For clients of `koda serve`:** `session/backgroundTerminals/read` answers with the end of what a background command printed, and `session/backgroundTerminals/list` and `changed` have its `description`.
+
+### Changed
+
+- **The Activity panel's Background section is a short row for each running task,** with its name, its time and Stop, in place of the whole script. A click opens the task in the side panel. Under the rows it says how many have finished.
+
 ### Fixed
 
 - **A provider's key no longer goes to an address Koda doesn't know, unless you name the provider.** An address given without one (`--base-url`, `/provider <address>`, or an agent file with a `base_url` and no `provider`) counted as OpenAI and got your OpenAI key. It now counts as a server of your own, wherever it is, and gets `KODA_API_KEY` if that is set, else no key. Koda goes by the port, as on your own machine, and treats it as a local server: replies up to 32,768 tokens, and images only to a model known to take them.

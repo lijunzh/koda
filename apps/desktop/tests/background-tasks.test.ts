@@ -18,8 +18,12 @@ import {
   endLabel,
   failed,
   type FinishedTask,
+  homeShort,
   modeLabel,
+  openRowsOf,
+  outputNote,
   runningTasks,
+  showTask,
   stopTask,
   type Task,
   tasksOf,
@@ -68,6 +72,39 @@ describe('background tasks', () => {
     expect(agent).toMatchObject({ kind: 'agent', sessionId: 'child', mode: 'plan' });
     expect(modeLabel(agent.mode!)).toBe('Plan');
     expect(modeLabel('auto')).toBe('Auto');
+  });
+
+  it("names a command by the model's description, else its first line", () => {
+    const command = { processId: '7', command: '\n cargo fmt\ncargo test', cwd: '/p', osPid: 7, startedAt: 5 };
+    const [named, unnamed] = runningTasks({ data: [{ ...command, description: 'Run the tests' }, command] });
+    expect(named).toMatchObject({ title: 'Run the tests', detail: command.command, cwd: '/p' });
+    expect(unnamed.title).toBe('cargo fmt');
+  });
+
+  it('opens the row of a task picked in the Activity panel, in its session alone', () => {
+    showTask('session-picked', '7');
+    expect([...openRowsOf('session-picked')]).toEqual(['7']);
+    expect([...openRowsOf('session-other')]).toEqual([]);
+  });
+
+  it('shortens a home folder', () => {
+    for (const [path, shown] of [
+      ['/Users/ana/repo/koda', '~/repo/koda'],
+      ['/home/ana', '~'],
+      ['/tmp/home/ana', '/tmp/home/ana'],
+    ]) {
+      expect(homeShort(path), path).toBe(shown);
+    }
+  });
+
+  it('says why there is no output to show', () => {
+    const none = { output: '', truncated: false };
+    expect(outputNote(null, false, true)).toBe('Reading…');
+    // The server started again since: what the command printed went with it.
+    expect(outputNote(null, true, false)).toBe("Koda doesn't have its output any more.");
+    expect(outputNote({ truncated: false }, false, true)).toContain('Koda kept no output');
+    expect(outputNote(none, false, true)).toBe('Nothing printed yet.');
+    expect(outputNote(none, false, false)).toBe('It printed nothing.');
   });
 
   it('moves what left the list to Finished, with how it ended', () => {

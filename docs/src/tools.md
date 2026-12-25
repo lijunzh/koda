@@ -44,6 +44,8 @@ is idle, that starts a turn. `/stop` stops them all, and they stop when the sess
 closes.
 
 The output is kept in memory, never in a file. Past a megabyte, the middle is left out.
+The [desktop app](./desktop-conversation.md) shows the end of it, live, while the session
+is open.
 
 A command that needs someone to type, such as `python3` or a debugger, gets a terminal of
 its own, and the model types into it. In Plan it can't.

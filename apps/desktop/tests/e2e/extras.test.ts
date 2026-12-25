@@ -1,7 +1,7 @@
 // A session's goal, its background commands and forking it, driven as a
 // user would against a real `koda serve` and a scripted model.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -39,17 +39,59 @@ async function session(replies: Reply[], setUp?: (project: string) => void) {
 }
 
 describe.skipIf(!koda)('session extras', () => {
-  it('lists a background command and stops it', async () => {
-    const page = await session([{ tool: 'Bash', args: { command: 'sleep 120', background: true } }, { text: 'Started it.' }]);
+  it('lists a background command by name, shows its output as it comes, and stops it', async () => {
+    const command = `echo first line; until [ -e go ]; do sleep 0.1; done; echo second line; sleep 120${' ; true'.repeat(100)}`;
+    let project = '';
+    const page = await session(
+      [{ tool: 'Bash', args: { command, description: 'Watch the build', background: true } }, { text: 'Started it.' }],
+      (folder) => (project = folder),
+    );
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Start the watcher');
     await box.press('Enter');
     const background = page.getByTestId('background');
     await background.waitFor({ timeout: 30_000 });
-    await background.getByRole('button', { name: '1 in the background' }).click();
-    expect(await background.textContent()).toContain('sleep 120');
-    await background.getByRole('button', { name: 'Stop' }).click();
-    await expect.poll(() => page.getByTestId('background').count(), { timeout: 30_000 }).toBe(0);
+    // The Activity panel has its name and time, not the script.
+    const row = background.getByRole('button', { name: /Watch the build/ });
+    expect(await row.textContent()).toMatch(/^Watch the buildRunning · /);
+    expect(await background.textContent()).not.toContain('first line');
+
+    // Picked there, it is open in Background tasks: the command cut short, its output live.
+    await row.click();
+    const task = page.getByTestId('background-pane').getByTestId('background-task');
+    const output = task.getByTestId('task-output');
+    await output.getByText('first line').waitFor({ timeout: 30_000 });
+    expect(await output.textContent()).toBe('OutputLivefirst line\n');
+    writeFileSync(path.join(project, 'go'), '');
+    await output.getByText('second line').waitFor({ timeout: 30_000 });
+    const script = task.locator('.task-box code').first();
+    const height = async () => (await script.boundingBox())!.height;
+    const cut = await height();
+    await task.getByRole('button', { name: 'Show all' }).click();
+    await expect.poll(height).toBeGreaterThan(cut);
+    await task.getByRole('button', { name: 'Show less' }).click();
+    await expect.poll(height).toBe(cut);
+
+    // Stopped, it is among the finished, its output kept.
+    await task.getByRole('button', { name: 'Stop' }).click();
+    await page.getByTestId('background-pane').getByText('Finished 1').waitFor({ timeout: 30_000 });
+    await expect.poll(() => output.textContent()).toBe('Outputfirst line\nsecond line\n');
+    await page.getByRole('button', { name: 'Hide side panel' }).click();
+    await background.getByRole('button', { name: '1 finished' }).click();
+    await task.waitFor();
+  });
+
+  it('stops a background command from the Activity panel', async () => {
+    const page = await session([{ tool: 'Bash', args: { command: 'sleep 120', background: true } }, { text: 'Started it.' }]);
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('Start the watcher');
+    await box.press('Enter');
+    const background = page.getByTestId('background');
+    // Without a description it goes by its command.
+    await background.getByRole('button', { name: /sleep 120/ }).waitFor({ timeout: 30_000 });
+    await background.getByRole('button', { name: 'Stop', exact: true }).click();
+    await background.getByRole('button', { name: '1 finished' }).waitFor({ timeout: 30_000 });
+    expect(await background.getByRole('button', { name: /sleep 120/ }).count()).toBe(0);
   });
 
   it('sets a goal, pauses and clears it', async () => {

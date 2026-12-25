@@ -292,6 +292,11 @@ client_requests! {
         params: crate::background::BackgroundTerminalsListParams,
         response: crate::background::BackgroundTerminalsListResponse,
     },
+    /// The end of what one of a session's background processes printed.
+    SessionBackgroundTerminalsRead => "session/backgroundTerminals/read" {
+        params: crate::background::BackgroundTerminalsReadParams,
+        response: crate::background::BackgroundTerminalsReadResponse,
+    },
     /// Stop one of a session's background processes.
     SessionBackgroundTerminalsTerminate => "session/backgroundTerminals/terminate" {
         params: crate::background::BackgroundTerminalsTerminateParams,

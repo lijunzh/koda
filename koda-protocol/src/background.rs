@@ -1,7 +1,7 @@
 //! A session's background processes, the commands the model started with
 //! `Bash {background: true}`, which outlive the turn. Codex's
 //! `thread/backgroundTerminals/*`, under Koda's noun: `list`, `terminate`
-//! and `clean`. Stopping a turn leaves them running, as in Codex; a client
+//! and `clean`, and Koda's own `read` for what one printed. Stopping a turn leaves them running, as in Codex; a client
 //! stops them with these, and Koda stops any left when it exits. When one
 //! exits by itself, Koda tells the model, as Claude Code does, and reports
 //! it with `session/backgroundTerminals/exited`.
@@ -31,6 +31,11 @@ pub struct BackgroundTerminal {
     pub process_id: String,
     /// The command the model ran.
     pub command: String,
+    /// What it does in a few words, when the model said: a name to list it
+    /// by, as Claude Code lists its background commands. Koda's own; Codex
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The folder it started in.
     pub cwd: String,
     /// The operating system's id for the process leading its group.
@@ -105,6 +110,33 @@ pub struct BackgroundTerminalsTerminateParams {
 pub struct BackgroundTerminalsTerminateResponse {
     /// Whether it was running and is now being stopped.
     pub terminated: bool,
+}
+
+/// `session/backgroundTerminals/read`: the end of what one printed. Reading
+/// takes nothing from the model, which reads its output with `WriteStdin`.
+/// Koda's own: Claude Code's clients open a background command's output;
+/// Codex's have no way to ask for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackgroundTerminalsReadParams {
+    /// An open session.
+    pub session_id: String,
+    /// The `processId` the list gave it. One that has exited can still be
+    /// read while the session stays open.
+    pub process_id: String,
+}
+
+/// The answer to `session/backgroundTerminals/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTerminalsReadResponse {
+    /// The end of its output, stdout and stderr as they came, as plain text;
+    /// empty when it printed nothing. Absent when Koda kept none: an ordinary
+    /// command left the process running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Whether it printed more before that.
+    pub truncated: bool,
 }
 
 /// `session/backgroundTerminals/clean`: stop them all.

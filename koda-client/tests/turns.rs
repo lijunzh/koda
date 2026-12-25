@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use koda_client::ServerEvent;
 use koda_client::protocol::agent::{AgentListParams, AgentSource};
 use koda_client::protocol::background::{
-    BackgroundTerminalsCleanParams, BackgroundTerminalsListParams,
+    BackgroundTerminalsCleanParams, BackgroundTerminalsListParams, BackgroundTerminalsReadParams,
     BackgroundTerminalsTerminateParams,
 };
 use koda_client::protocol::context::{ContextBreakdown, SessionContextReadParams};
@@ -3540,6 +3540,78 @@ async fn background_processes_are_listed_and_stopped_through_the_client() {
         .unwrap();
     assert_eq!(cleaned.terminated, 1);
     assert!(list().await.unwrap().data.is_empty());
+    koda.client.shutdown().await;
+}
+
+/// A client lists a background command by the model's description of it and
+/// reads what it printed, while it runs and after it has exited; the model
+/// still gets all of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_command_has_a_name_and_its_output_can_be_read() {
+    let server = model(vec![
+        tool_call(
+            "call_1",
+            "Bash",
+            json!({
+                "command": "echo building; until [ -e go ]; do sleep 0.05; done; echo built",
+                "description": "Build the\n project",
+                "background": true,
+            }),
+        ),
+        text("Started."),
+        text("It is built."),
+    ])
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    koda.turn("Build it in the background").await;
+    koda.until("turn/completed").await;
+
+    let running = koda
+        .client
+        .request::<methods::SessionBackgroundTerminalsList>(BackgroundTerminalsListParams {
+            session_id: koda.session.clone(),
+        })
+        .await
+        .unwrap()
+        .data;
+    assert_eq!(running.len(), 1, "{running:?}");
+    assert_eq!(running[0].description.as_deref(), Some("Build the project"));
+
+    let read = |process_id: &str| {
+        koda.client
+            .request::<methods::SessionBackgroundTerminalsRead>(BackgroundTerminalsReadParams {
+                session_id: koda.session.clone(),
+                process_id: process_id.to_string(),
+            })
+    };
+    let until_printed = async |wanted: &str| {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let answer = read(&running[0].process_id).await.unwrap();
+            assert!(!answer.truncated, "{answer:?}");
+            if answer.output.as_deref() == Some(wanted) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "not {wanted:?}: {answer:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    until_printed("building\n").await;
+    std::fs::write(std::path::Path::new(&running[0].cwd).join("go"), "").unwrap();
+    until_printed("building\nbuilt\n").await;
+    for unknown in ["1", "sleep"] {
+        let bad = server_error(read(unknown).await);
+        assert!(bad.message.contains("no background process"), "{bad:?}");
+    }
+
+    // The turn that tells the model of the exit quotes the whole output.
+    koda.until("turn/completed").await;
+    let requests = chat_requests(&server).await;
+    let told = requests.last().unwrap()["messages"].to_string();
+    assert!(
+        told.contains("Its last lines:\\nbuilding\\nbuilt"),
+        "{told}"
+    );
     koda.client.shutdown().await;
 }
 
