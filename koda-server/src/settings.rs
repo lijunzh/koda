@@ -409,6 +409,28 @@ pub(crate) fn list_providers(host: &KodaConfig) -> ModelProviderListResponse {
 
 // ── The saved choice (config) ───────────────────────────────────────────
 
+/// A new session's choice with what the agent it runs as names in its file,
+/// where the client named neither a provider nor an address: `koda --agent`
+/// runs where the agent's file says, as the agent does as a sub-agent, and not
+/// on the provider or at the address saved in the config file.
+pub(crate) fn with_agents(mut choice: ModelChoice, host: &KodaConfig) -> ModelChoice {
+    let named = host.named_by_agent;
+    // An alias names its provider too.
+    let alias = choice.model.as_deref().and_then(model_alias::resolve);
+    let elsewhere = alias.is_some_and(|alias| alias.provider != host.provider_type);
+    if !named.endpoint || choice.provider.is_some() || choice.base_url.is_some() || elsewhere {
+        return choice;
+    }
+    choice.provider = Some(host.provider_type.to_string());
+    if named.base_url {
+        choice.base_url = Some(host.base_url.clone());
+    }
+    if named.model && choice.model.is_none() {
+        choice.model = Some(host.model.clone());
+    }
+    choice
+}
+
 /// A new session's choice with the config file's filling in what the
 /// client didn't name: what's named always wins, and a named provider or
 /// endpoint takes the saved model only when it's the saved provider, since

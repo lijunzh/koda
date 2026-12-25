@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   - **A copy that names the session's own provider keeps its model:** `koda fork <id> --provider openai --base-url <address>` went to OpenAI's default model.
   - **What was saved before still sends the key:** a session started that way, when you reopen it, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key. `/provider <address>` now saves under the kind of server Koda takes it for, in place of the address saved there: `lm-studio`, unless the port says otherwise.
 
+- **`koda --agent` runs at the agent's own address.** An agent file's `base_url` lost to the one saved in `config.toml` for the same provider, and its `provider` and `model` to the saved `model_provider` and `model`, so your prompt went to another server than the file names. `--provider`, `--base-url` and `--model` still win over the file.
+- **A read-only sub-agent's session stays read-only when you open it by its ID.** It went on in Auto. Its effort is kept now, too. A session from before this version still opens in Auto: add `--mode plan`.
+- **A web page with nothing to read is reported as one that couldn't be read.** A site that blocks Koda often answers with only a script, and the model took that for a blank page.
+- **A long web page is read further.** Link and image addresses could be most of a page and push its text past the 100,000 characters one call reads. A page too long to read whole is now read without them.
+- **Reading a web page no longer fills the session's log.** The HTML parser's own lines, up to a thousand for one page, pushed out everything a debug report needs.
+
 ## [0.9.9] - 2026-12-25
 
 ### Fixed

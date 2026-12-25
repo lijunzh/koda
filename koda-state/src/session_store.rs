@@ -162,6 +162,10 @@ pub struct SessionEvent {
 /// the key stays for a Koda from before the column.
 pub const PARENT_SESSION_KEY: &str = "parent_session";
 
+/// Metadata key a session's reasoning effort is kept under, "" for none, as
+/// Codex keeps a thread's effort with its model.
+pub const EFFORT_KEY: &str = "reasoning_effort";
+
 /// Metadata key on a session whose background agents and commands were
 /// still running when the process that had it open stopped: what they were,
 /// for the session's next process to take up, as Codex's daemon snapshots

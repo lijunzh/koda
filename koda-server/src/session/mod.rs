@@ -48,14 +48,11 @@ pub(crate) mod carry_over;
 mod goal_loop;
 mod sink;
 mod suggestion;
-/// The session-metadata key a session's reasoning effort is kept under,
-/// "" for none, as Codex keeps a thread's effort with its model.
-const EFFORT_KEY: &str = "reasoning_effort";
 
 /// The effort session `id` last ran with: `Some(None)` for none, `None`
 /// when it was never stored (a session from before 0.9.0).
 async fn stored_effort(db: &Database, id: &str) -> Option<Option<String>> {
-    use koda_state::session_store::SessionStore;
+    use koda_state::session_store::{EFFORT_KEY, SessionStore};
     match db.get_metadata(id, EFFORT_KEY).await {
         Ok(stored) => stored.map(|level| (!level.is_empty()).then_some(level)),
         Err(e) => {
@@ -67,7 +64,7 @@ async fn stored_effort(db: &Database, id: &str) -> Option<Option<String>> {
 
 /// Keep `config`'s effort with session `id`, for its resume and its forks.
 async fn store_effort(db: &Database, id: &str, config: &KodaConfig) -> Result<(), ErrorObject> {
-    use koda_state::session_store::SessionStore;
+    use koda_state::session_store::{EFFORT_KEY, SessionStore};
     let level = config
         .model_settings
         .reasoning_effort
@@ -670,6 +667,7 @@ async fn apply_choice(
     let resumed = resume.is_some();
     let saved = crate::config_file::values(loaded);
     if !resumed {
+        choice = crate::settings::with_agents(choice, config);
         choice = crate::settings::with_saved(choice, &saved);
     }
     let alias = crate::settings::apply_start(config, &choice, &saved.model_providers).await?;

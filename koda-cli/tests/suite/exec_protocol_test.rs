@@ -866,6 +866,87 @@ async fn exec_resume_skips_a_sub_agent_and_keeps_its_provider() {
     );
 }
 
+/// `--agent` runs where the agent's file says. An address saved for its
+/// provider, or another provider saved as the choice, got the prompt instead.
+/// What the command line names still wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_runs_at_its_own_address() {
+    let hello = |_: &Value| plain(json!({"role": "assistant", "content": "hello"}));
+    let own = stub(vec![], hello).await;
+    let saved = stub(vec![], hello).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("koda");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    let agent = |name: &str, more: Value| {
+        let mut agent = json!({"name": name, "system_prompt": "Help."});
+        agent
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let file = home.join(format!("agents/{name}.json"));
+        std::fs::write(file, agent.to_string()).unwrap();
+    };
+    agent(
+        "addressed",
+        json!({"provider": "lm-studio", "base_url": own.url(), "model": "own-model"}),
+    );
+    agent(
+        "placed",
+        json!({"provider": "lm-studio", "model": "own-model"}),
+    );
+    let saved_address = format!(
+        "[model_providers.lm-studio]\nbase_url = \"{}\"\n",
+        saved.url()
+    );
+    let saved_choice = format!(
+        "model_provider = \"vllm\"\nmodel = \"saved-model\"\n\
+         [model_providers.vllm]\nbase_url = \"{}\"\n\
+         [model_providers.lm-studio]\nbase_url = \"{}\"\n",
+        saved.url(),
+        own.url()
+    );
+    let elsewhere = [
+        "--provider",
+        "vllm",
+        "--base-url",
+        &saved.url(),
+        "--model",
+        "m",
+    ];
+    let cases: [(&str, &str, &[&str], &str, &str); 4] = [
+        ("addressed", &saved_address, &[], "own", "own-model"),
+        ("addressed", &saved_choice, &[], "own", "own-model"),
+        // No address of its own: the one saved for its provider.
+        ("placed", &saved_choice, &[], "own", "own-model"),
+        ("addressed", &saved_address, &elsewhere, "saved", "m"),
+    ];
+    for (agent, config, args, reached, model) in cases {
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let before = [
+            chat_bodies(&own).await.len(),
+            chat_bodies(&saved).await.len(),
+        ];
+        let mut command = tokio::process::Command::new(koda_bin());
+        command
+            .args(["exec", "Hi", "--json", "--agent", agent])
+            .args(args)
+            .arg("--project-root")
+            .arg(tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let run = finish(command).await;
+        assert!(run.output.status.success(), "{}", run.stdout);
+        let after = [chat_bodies(&own).await, chat_bodies(&saved).await];
+        let new = [after[0].len() - before[0], after[1].len() - before[1]];
+        let expected = if reached == "own" { [1, 0] } else { [0, 1] };
+        assert_eq!(new, expected, "{agent}, {args:?}, with\n{config}");
+        let body = after[usize::from(reached == "saved")].last().unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["model"], model, "{agent}, {args:?}, with\n{config}");
+    }
+}
+
 /// `koda exec resume` picks a saved session as `codex exec resume` does:
 /// `--last` the most recent in this project, or an id's first characters.
 #[tokio::test(flavor = "multi_thread")]
