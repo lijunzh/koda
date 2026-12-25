@@ -919,7 +919,7 @@ async fn admit_call(
             session_allows.ran_inside(command);
         } else if approval == ToolApproval::NeedsConfirmation
             && crate::sandbox::is_available()
-            && (ctx.sink.can_ask() || tools.asking_agent().is_some())
+            && someone_can_answer(ctx)
             && let Some(hint) = session_allows.sent_back(command)
         {
             // Cut down to what has to leave the sandbox before the person
@@ -941,6 +941,50 @@ async fn admit_call(
         }
         ToolApproval::NeedsConfirmation => {
             let effect = effect.expect("computed for every NeedsConfirmation");
+            // In Auto a second model may answer in the user's place.
+            if tc.function_name == "Bash"
+                && mode == TrustMode::Auto
+                && crate::sandbox::is_available()
+                && someone_can_answer(ctx)
+            {
+                use crate::auto_review::{Outcome, Request, held_back, review};
+                let text = |key: &str| parsed_args[key].as_str().filter(|s| !s.trim().is_empty());
+                let request = Request {
+                    command: text("command").unwrap_or_default(),
+                    folder: project_root,
+                    question: text("question"),
+                    reason: text("reason"),
+                    outside: tools::shell::wants_outside_sandbox(parsed_args),
+                    background: parsed_args["background"].as_bool().unwrap_or(false),
+                };
+                if tools.reviews().take_allowed(&request) {
+                    return Ok(ControlFlow::Continue(true));
+                }
+                let note = |message: String| {
+                    ctx.sink.emit_child(&tc.id, EngineEvent::Info { message });
+                };
+                match review(ctx.config, tools.reviews(), request, ctx.sink, &ctx.cancel).await {
+                    Outcome::Allow(reason) => {
+                        note(format!("Approved by the second model: {reason}"));
+                        return Ok(ControlFlow::Continue(true));
+                    }
+                    Outcome::Block(reason) => {
+                        note(format!("Held back by the second model: {reason}"));
+                        // The person can still allow it, while Koda goes on. A
+                        // sub-agent goes back to its caller with it instead.
+                        if tools.asking_agent().is_none() {
+                            offer_held_back(call, reason.clone());
+                        }
+                        record_unrun_call(tc, &held_back(&reason), ToolOutcome::Declined, ctx)
+                            .await?;
+                        return Ok(ControlFlow::Break(Exit::Skip));
+                    }
+                    Outcome::Ask if ctx.cancel.is_cancelled() => {
+                        return Ok(ControlFlow::Break(Exit::Stopped));
+                    }
+                    Outcome::Ask => {}
+                }
+            }
             if let ControlFlow::Break(exit) =
                 confirm_call(call, effect, session_keys, cmd_rx).await?
             {
@@ -980,7 +1024,26 @@ async fn answer_ask_user(
     if tc.function_name == "AskUser" {
         let answer = handle_ask_user(ctx.sink, cmd_rx, &ctx.cancel, &tc.id, parsed_args).await;
         let result = match answer {
-            Some(text) if !text.trim().is_empty() => text,
+            Some(text) if !text.trim().is_empty() => {
+                // An answer the model offered isn't the user's own words.
+                let offered = |option: &serde_json::Value| {
+                    let label = option["label"].as_str().or(option.as_str());
+                    label.is_some_and(|label| text.contains(label.trim()))
+                };
+                let options = parsed_args["options"].as_array();
+                let typed = !options.is_some_and(|options| options.iter().any(offered));
+                // What they allowed before and hasn't run was before this.
+                let reviews = ctx.tools.reviews();
+                let offered = !reviews.held().is_empty();
+                reviews.prompted();
+                if offered {
+                    ctx.sink.emit(EngineEvent::HeldBack {
+                        commands: Vec::new(),
+                    });
+                }
+                hear(ctx, typed, text.clone(), parsed_args.to_string()).await;
+                text
+            }
             Some(_) => tools::ask_user::NO_ANSWER.into(),
             None => return Ok(ControlFlow::Break(Exit::Stopped)),
         };
@@ -1020,6 +1083,79 @@ async fn validate_call(call: &Call<'_, '_>) -> Result<ControlFlow<Exit>> {
         return Ok(ControlFlow::Break(Exit::Skip));
     }
     Ok(ControlFlow::Continue(()))
+}
+
+/// Keep what the person said for the second model, after `before`.
+async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) {
+    use koda_state::session_store::SessionStore;
+    let reviews = ctx.tools.reviews();
+    let session_id = reviews.session_of(ctx.session_id);
+    let boundary = ctx.db.message_boundary(&session_id).await;
+    let said = crate::auto_review::Said {
+        typed,
+        text,
+        before,
+        at: boundary.map_or(0, |boundary| boundary.messages),
+    };
+    reviews.hear(ctx.db, &session_id, said).await;
+}
+
+/// Let the second model know that the person said no to a command, and what
+/// else they said. Asked for again, that command goes to them, not to it.
+async fn refused(call: &Call<'_, '_>, feedback: Option<&str>) {
+    let command = match call.args["command"].as_str() {
+        Some(command) if call.tc.function_name == "Bash" => command,
+        _ => return,
+    };
+    let ctx = call.ctx;
+    ctx.tools.reviews().refuse(command, ctx.project_root);
+    let no = match feedback {
+        Some(feedback) => format!("No. {feedback}"),
+        None => "No, don't run it.".to_string(),
+    };
+    let asked = call.args["question"].as_str().unwrap_or_default();
+    hear(
+        ctx,
+        true,
+        no,
+        format!("{asked}\nMay I run this?\n{command}"),
+    )
+    .await;
+}
+
+/// Offer the person the call's command, which the second model held back.
+fn offer_held_back(call: &Call<'_, '_>, held_because: String) {
+    let ctx = call.ctx;
+    let asked = tools::approval_command(&call.tc.function_name, &call.args, ctx.project_root);
+    let Some(asked) = asked else {
+        return;
+    };
+    let reviews = ctx.tools.reviews();
+    reviews.hold(koda_protocol::turn::HeldBackCommand {
+        item_id: call.tc.id.clone(),
+        held_because,
+        reading: asked
+            .reading
+            .unwrap_or_else(|| tools::command_reading(&asked.command, asked.outside_sandbox, "")),
+        question: asked.question,
+        reason: asked.reason,
+        command: asked.command,
+        cwd: asked.cwd.to_string_lossy().into_owned(),
+        outside_sandbox: asked.outside_sandbox,
+        background: asked.background,
+    });
+    ctx.sink.emit(EngineEvent::HeldBack {
+        commands: reviews.held(),
+    });
+}
+
+/// Whether a person could answer an approval in this session: a sub-agent's
+/// goes to the client of the session it works for.
+fn someone_can_answer(ctx: &TurnContext<'_>) -> bool {
+    match ctx.tools.asking_agent() {
+        Some(_) => ctx.tools.approver().is_some_and(|asked| asked.can_ask()),
+        None => ctx.sink.can_ask(),
+    }
 }
 
 /// What `mode` makes of a call, before any yes from the session or the person.
@@ -1094,10 +1230,12 @@ async fn confirm_call(
             }
         }
         Some(ApprovalDecision::Reject) => {
+            refused(call, None).await;
             record_unrun_call(tc, "User rejected this action.", ToolOutcome::Declined, ctx).await?;
             return Ok(ControlFlow::Break(Exit::Skip));
         }
         Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
+            refused(call, Some(&feedback)).await;
             let result = format!("User rejected this action with feedback: {feedback}");
             record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
             return Ok(ControlFlow::Break(Exit::Skip));

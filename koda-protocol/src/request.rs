@@ -276,6 +276,11 @@ client_requests! {
         params: crate::session::SessionCompactStartParams,
         response: crate::session::SessionCompactStartResponse,
     },
+    /// Allow a command the second model held back, once, or leave it.
+    SessionHeldBackAnswer => "session/heldBack/answer" {
+        params: crate::turn::SessionHeldBackAnswerParams,
+        response: crate::turn::SessionHeldBackAnswerResponse,
+    },
     /// Take a turn and every later one out of an idle session's history.
     SessionRevert => "session/revert" {
         params: crate::session::SessionRevertParams,

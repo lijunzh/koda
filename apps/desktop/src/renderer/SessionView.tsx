@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Session } from '../protocol/types.gen';
+import type { HeldBackCommand, Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
 import { commentInput, placed, promptParts, textIn } from './comments';
@@ -19,7 +19,7 @@ import { type Entry, MenuButton } from './Menu';
 import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
 import { PlanPane } from './PlanPane';
-import { Requests } from './RequestCards';
+import { HeldBack, Requests } from './RequestCards';
 import { asksBeforeCall, type Pending } from './requests';
 import { environmentRows } from './environment';
 import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
@@ -63,6 +63,7 @@ import { useWorkingTree } from './workingTree';
 /** Claude Code's names for its desktop views. */
 /** A session not open yet has no turns; one array, so nothing re-renders for it. */
 const NO_TURNS: readonly TurnView[] = [];
+const NONE_HELD: readonly HeldBackCommand[] = [];
 const VIEW_NAMES: Record<View, string> = { normal: 'Normal', thinking: 'Thinking', verbose: 'Verbose' };
 
 interface Props {
@@ -822,6 +823,8 @@ export function SessionView({
               <RewindPicker key={rewinding} turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(0)} />
             )}
             <Requests requests={requests} onAnswer={onAnswer} />
+            {/* What the turn waits for comes first. */}
+            {requests.length === 0 && <HeldBack sessionId={selected.id} commands={transcript?.heldBack ?? NONE_HELD} runningTurn={running?.id} />}
             <Composer
               sessionId={selected.id}
               running={running}
@@ -830,6 +833,7 @@ export function SessionView({
               failed={Boolean(selected.error) && !session}
               waiting={requests[0]?.method ?? null}
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
+              cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}
               commands={COMMANDS}
               onCommand={runCommand}

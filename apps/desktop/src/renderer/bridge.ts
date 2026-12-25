@@ -112,6 +112,8 @@ interface KodaBridge {
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
   removeNetworkHost(host: string): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
+  autoReview(): Promise<boolean>;
+  setAutoReview(on: boolean): Promise<boolean>;
   allowedCommands(): Promise<Array<{ repository: string; command: string }>>;
   removeAllowedCommand(allowed: { repository: string; command: string }): Promise<Array<{ repository: string; command: string }>>;
   /** Sign in to MCP server `name`: its page opens in the browser. */

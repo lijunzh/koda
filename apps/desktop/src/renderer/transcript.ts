@@ -22,6 +22,7 @@ import type {
   McpServerStartupState,
   Session,
   Turn,
+  HeldBackCommand,
 } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
 
@@ -89,6 +90,8 @@ export interface TranscriptState {
   agentSessions?: Record<string, string>;
   /** The next prompt the server suggested, after the turn it follows. */
   suggestion?: { turnId: string; text: string };
+  /** The commands the second model held back that can still be allowed. */
+  heldBack?: readonly HeldBackCommand[];
 }
 
 /**
@@ -227,6 +230,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
   let mcp: TranscriptState['mcp'] | null = null;
   let agentSessions: Record<string, string> | null = null;
   let suggestion: TranscriptState['suggestion'] | null = null;
+  let heldBack: TranscriptState['heldBack'] | null = null;
   /** A notice on turn `turnId`, after the items it has so far. */
   const turnNotice = (turnId: string, tone: Notice['tone'], text: string, more: Partial<Notice> = {}) => {
     const at = turnFor(turnId);
@@ -294,6 +298,9 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
       case 'session/promptSuggestion':
         suggestion = { turnId, text: p.suggestion as string };
         break;
+      case 'session/heldBack':
+        heldBack = p.commands as HeldBackCommand[];
+        break;
       case 'mcpServer/startupStatus/updated':
         mcp ??= { ...(state.mcp ?? {}) };
         mcp[p.name as string] = { status: p.status as McpServerStartupState, error: (p.error as string | null) ?? null };
@@ -342,7 +349,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         break;
     }
   }
-  if (!turns && !notices && !mcp && !agentSessions && !suggestion) return state;
+  if (!turns && !notices && !mcp && !agentSessions && !suggestion && !heldBack) return state;
   return {
     ...state,
     turns: turns ?? state.turns,
@@ -350,6 +357,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
     mcp: mcp ?? state.mcp,
     agentSessions: agentSessions ?? state.agentSessions,
     suggestion: suggestion ?? state.suggestion,
+    heldBack: heldBack ?? state.heldBack,
   };
 }
 
@@ -625,6 +633,8 @@ export type Row =
       key: string;
       label: string;
       failed: number;
+      /** Turned down by the user, or held back by the second model. */
+      notRun: number;
       calls: ToolCall[];
       children: Record<string, ToolCall[]>;
       /** The files its edits changed, for the counts that open them in Changes. */
@@ -767,7 +777,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       if (item.type === 'toolCall') {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
-          group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, calls: [], children: {}, edits: [] };
+          group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, notRun: 0, calls: [], children: {}, edits: [] };
           counts = { read: 0, search: 0, list: 0, command: 0, edit: 0, tool: 0 };
           groupRunning = false;
           rows.push(group);
@@ -779,7 +789,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
           else rows.pop();
           group = null;
           const label = `${commandName(item) ?? 'A command'} · moved to the background after ${moved}`;
-          rows.push({ kind: 'lookups', key: `lookups-${item.id}`, label, failed: 0, calls: [item], children: {}, edits: [] });
+          rows.push({ kind: 'lookups', key: `lookups-${item.id}`, label, failed: 0, notRun: 0, calls: [item], children: {}, edits: [] });
           continue;
         }
         const g = group as Extract<Row, { kind: 'lookups' }>;
@@ -792,7 +802,8 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         else if (item.tool === 'Edit' || item.tool === 'Write') counts.edit++;
         else counts.tool++;
         if (item.status === 'inProgress') groupRunning = true;
-        if (item.status === 'failed' || item.status === 'declined') g.failed++;
+        if (item.status === 'failed') g.failed++;
+        if (item.status === 'declined') g.notRun++;
         continue;
       }
       closeGroup();

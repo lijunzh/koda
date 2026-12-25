@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An approval says what the command does, as Koda reads it:** what it deletes, whether it uses `sudo`, pushes, posts or sends something, what Koda can't look into, and when the model's reason leaves out a delete or `sudo`. The model asks a short question in plain words, and the command itself is behind **Show the command**, or `c` in the terminal.
 - **"Don't ask again" can last, for a repository.** A command allowed that way leaves the sandbox there without asking, in every session. `[sandbox.commands]` in `config.toml` keeps them, and the desktop app lists them under **Settings > Permissions**, with the hosts. Deletes, forced pushes, `sudo` and the like always ask.
 
+- **In Auto a second model checks a command that would leave the sandbox or could lose work, in your place.** What fits what you asked for runs; the rest doesn't, and Koda is told why. You can still allow such a command once, in the desktop app or with `Ctrl+X` in the terminal. After three held back in a row you are asked. Deleting a folder such as your home folder, and changing Koda's own settings, always ask you. **It is on by default with Claude models and costs about a cent for each check.** Turn it off with **Approve for me** in the desktop app's Mode menu, or `approvals_reviewer = "user"` in `config.toml`. See [The second model](docs/src/approval.md#the-second-model).
+
 ### Changed
 
 - **The desktop app's context use is a small meter under the prompt box,** beside the model. A click opens what the Activity panel's Context card had. The panel shows Changes only when there are some.
@@ -26,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Koda asks to leave the sandbox only for what needs it.** The model is told to run the rest inside, and a request that carries several parts that only read is sent back to it once instead of coming to you.
 - **"Don't ask again" is offered more often:** without the model naming a prefix, for a command that starts with `cd` into a repository, and past a `2>&1` or a `| tail -3`. The yes belongs to that repository. It no longer covers `git rm`, a push or fetch with an address instead of a remote, or a word that makes the command something else, such as `git fetch --upload-pack=…`.
 - **A forced `rm` run by `fd -x` or `arch` asks,** as one run by `find -exec` or `env` does. A text with a lone bracket in a heredoc, as in `gh pr create --body "$(cat <<'EOF' …)"`, no longer makes a command ask.
-- **For clients of `koda serve`:** `item/toolCall/requestApproval` has `question`, `reading` and `repository`, and takes `acceptForRepository`.
+- **For clients of `koda serve`:** `item/toolCall/requestApproval` has `question`, `reading` and `repository`, and takes `acceptForRepository`. `session/heldBack` lists the commands the second model held back, and `session/heldBack/answer` allows one once.
 
 ### Security
 

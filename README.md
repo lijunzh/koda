@@ -17,9 +17,9 @@ OpenAI-compatible servers and local models. Use it in the terminal, in a
 desktop app (Apple Silicon Macs), or from a script.
 
 - **Two modes.** Auto, the default, edits files and runs commands inside the
-  sandbox without asking. It asks before a destructive command, leaving the
-  sandbox, or reaching a host you haven't allowed. Plan only looks, and
-  proposes a plan.
+  sandbox without asking. A destructive command, or one that leaves the
+  sandbox, is checked by a second Claude model or asks you, and a host you
+  haven't allowed asks. Plan only looks, and proposes a plan.
 - **A kernel sandbox around every command:** Seatbelt on macOS, bubblewrap on
   Linux. See [what it protects
   against](https://lijunzh.github.io/koda/sandbox.html#what-it-protects-against).

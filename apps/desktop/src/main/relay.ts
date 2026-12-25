@@ -23,6 +23,8 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/goal/clear',
   'session/compact/start',
   'session/revert',
+  // Allows one command, once, that the server offered: as an approval's yes.
+  'session/heldBack/answer',
   'session/unsubscribe',
   'session/backgroundTerminals/list',
   'session/backgroundTerminals/read',

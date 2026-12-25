@@ -37,6 +37,10 @@ impl koda_core::approval_flow::Approver for HostApprover {
         wait_for(sink, asked).await
     }
 
+    fn can_ask(&self) -> bool {
+        self.sink.upgrade().is_some_and(|sink| sink.can_ask())
+    }
+
     async fn approve_network(
         &self,
         request: koda_core::network_approval::NetworkApproval,

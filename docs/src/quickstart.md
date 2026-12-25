@@ -46,10 +46,11 @@ and Koda switches to Auto and starts on it; say no, and tell it what to change.
 
 ## 5. Let it make the change
 
-In **Auto**, edits and commands run without asking, inside the [sandbox](./sandbox.md). Koda
-asks before a destructive command such as `rm -rf`, and before a command that has to leave
-the sandbox, such as `git commit` ([what asks](./approval.md#what-asks-in-auto)). `y` runs
-it, `n` doesn't, and `f` tells the model why not ([all the keys](./approval.md#answering)).
+In **Auto**, edits and commands run without asking, inside the [sandbox](./sandbox.md). A
+destructive command such as `rm -rf`, and one that has to leave the sandbox, such as `git
+commit`, go to [a second model](./approval.md#the-second-model) when you use Claude, and to
+you otherwise ([what asks](./approval.md#what-asks-in-auto)). When Koda asks, `y` runs it,
+`n` doesn't, and `f` tells the model why not ([all the keys](./approval.md#answering)).
 
 The model usually builds and tests what it changed; if it doesn't, ask it to.
 

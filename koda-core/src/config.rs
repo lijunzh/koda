@@ -265,6 +265,12 @@ pub struct KodaConfig {
     /// Whether the model adds Koda's attribution to its commits and pull
     /// requests (`commit_attribution`, on by default), as Codex does.
     pub commit_attribution: bool,
+    /// Who answers an approval about a command in Auto
+    /// (`approvals_reviewer`): see [`crate::auto_review`].
+    pub approvals_reviewer: koda_config::ApprovalsReviewer,
+    /// When that was read, as [`crate::auto_review::switches`] counts: what is
+    /// switched later wins. `u64::MAX` for a value given to this run.
+    pub approvals_reviewer_read: u64,
     /// Whether the model has its goal tools and Koda keeps an active goal
     /// going (`goals`, on by default, as in Codex).
     pub goals: bool,
@@ -541,6 +547,8 @@ impl KodaConfig {
             auto_compact_token_limit: None,
             file_mentions: true,
             commit_attribution: true,
+            approvals_reviewer: koda_config::ApprovalsReviewer::AutoReview,
+            approvals_reviewer_read: crate::auto_review::switches(),
             goals: true,
             prompt_suggestions: true,
             shell_search: crate::shell_search::available(),
@@ -999,6 +1007,8 @@ impl KodaConfig {
             auto_compact_token_limit: None,
             file_mentions: true,
             commit_attribution: true,
+            approvals_reviewer: koda_config::ApprovalsReviewer::AutoReview,
+            approvals_reviewer_read: crate::auto_review::switches(),
             goals: true,
             // Off in tests: a suggestion would take a scripted model's next reply.
             prompt_suggestions: false,

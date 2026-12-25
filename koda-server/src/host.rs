@@ -474,6 +474,7 @@ fn ordered_session(request: &rpc::Request) -> Option<String> {
         "session/settings/update",
         "session/compact/start",
         "session/revert",
+        "session/heldBack/answer",
         "session/unsubscribe",
         "session/goal/set",
         "session/goal/clear",
@@ -1050,6 +1051,10 @@ impl Host {
                     reply,
                 },
             ),
+            ClientRequest::SessionHeldBackAnswer { params, .. } => (
+                params.session_id.clone(),
+                SessionCommand::HeldBack { params, reply },
+            ),
             // The session's task answers these, in order with its turns.
             ClientRequest::SessionGoalSet { params, .. } => (
                 params.session_id.clone(),
@@ -1156,20 +1161,24 @@ impl Host {
     /// The agent of the open session that started sub-agent session `id`,
     /// whose agents table has the run's mailbox and stop.
     async fn starter_of(&self, id: &str) -> Result<Arc<koda_core::agent::KodaAgent>, ErrorObject> {
-        use koda_state::session_store::SessionStore;
-        let parent = self
-            .context
-            .db
-            .get_session(id)
-            .await
-            .map_err(|e| internal(format!("couldn't read session {id}: {e:#}")))?
-            .and_then(|session| session.parent_session_id)
-            .ok_or_else(|| invalid(format!("no open session {id:?}")))?;
+        let parent = self.starter_id(id).await?;
         self.agent(&parent).map_err(|_| {
             invalid(format!(
                 "sub-agent session {id:?} isn't running: its parent isn't open"
             ))
         })
+    }
+
+    /// The session that started sub-agent session `id`.
+    async fn starter_id(&self, id: &str) -> Result<String, ErrorObject> {
+        use koda_state::session_store::SessionStore;
+        self.context
+            .db
+            .get_session(id)
+            .await
+            .map_err(|e| internal(format!("couldn't read session {id}: {e:#}")))?
+            .and_then(|session| session.parent_session_id)
+            .ok_or_else(|| invalid(format!("no open session {id:?}")))
     }
 
     /// `turn/steer` to a sub-agent's session: its run reads the text at its
@@ -1186,12 +1195,25 @@ impl Host {
         }
         let tools = &self.starter_of(&params.session_id).await?.tools;
         // Shared with the sub-agent.
+        let as_sent = params.input.clone();
         crate::session::learn_addresses(tools.known_addresses(), &mut params.input);
         let agents = tools.bg_registry.agents();
         match agents.steer_session(&params.session_id, &text) {
-            SessionSteer::Queued => Ok(koda_protocol::turn::TurnSteerResponse {
-                turn_id: params.expected_turn_id,
-            }),
+            SessionSteer::Queued => {
+                // What they tell it holds for its commands too.
+                let starter = self.starter_id(&params.session_id).await?;
+                crate::session::hear_words(
+                    tools.reviews(),
+                    &self.context.db,
+                    &starter,
+                    &as_sent,
+                    String::new(),
+                )
+                .await;
+                Ok(koda_protocol::turn::TurnSteerResponse {
+                    turn_id: params.expected_turn_id,
+                })
+            }
             SessionSteer::Backlog => Err(invalid(
                 "the sub-agent holds as many messages as it takes; wait for it to read them",
             )),

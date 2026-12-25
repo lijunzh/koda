@@ -2,7 +2,7 @@
 // `koda serve` and a scripted model: the plan panel while a turn runs (and
 // Ctrl+T), the context card, the mode (Auto only after the system dialog),
 // and renaming the session.
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -95,6 +95,16 @@ describe.skipIf(!koda)('session controls', () => {
     await pick(/Auto/);
     // Auto is two requests and the dialog away.
     await expect.poll(() => mode.textContent(), { timeout: 30_000 }).toBe('Auto');
+    // Who approves in Auto: a second model, until it is turned off here.
+    const forMe = page.getByRole('menuitemcheckbox', { name: /Approve for me/ });
+    await mode.click();
+    await expect.poll(() => forMe.getAttribute('aria-checked')).toBe('true');
+    await forMe.click();
+    await expect.poll(() => readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).toContain('approvals_reviewer = "user"');
+    await page.keyboard.press('Escape');
+    await mode.click();
+    await expect.poll(() => forMe.getAttribute('aria-checked')).toBe('false');
+    await page.keyboard.press('Escape');
     // A number key picks a mode while the menu is open.
     await mode.click();
     await page.keyboard.press('2');

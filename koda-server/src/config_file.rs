@@ -67,6 +67,13 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         file_mentions: config.file_mentions,
         prompt_suggestions: config.prompt_suggestions,
         goals: config.goals,
+        approvals_reviewer: config.approvals_reviewer.map(|reviewer| {
+            match reviewer {
+                koda_config::ApprovalsReviewer::AutoReview => "auto_review",
+                koda_config::ApprovalsReviewer::User => "user",
+            }
+            .to_string()
+        }),
         model_input_modalities: config.model_input_modalities.as_ref().map(|list| {
             list.iter()
                 .map(|m| {
@@ -253,6 +260,12 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         config.background_time_limit =
             (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)));
     }
+    config.approvals_reviewer = file.approvals_reviewer.unwrap_or_default();
+    config.approvals_reviewer_read = if loaded.flag_value("approvals_reviewer").is_some() {
+        u64::MAX
+    } else {
+        koda_core::auto_review::switches()
+    };
     if let Some(on) = file.commit_attribution {
         config.commit_attribution = on;
     }
@@ -510,6 +523,13 @@ pub(crate) fn write(
     {
         remember_hosts(&saved);
         koda_core::saved_commands::remember(saved.config.sandbox.commands.clone());
+    }
+    // Who answers for the user, too.
+    if edits
+        .iter()
+        .any(|edit| edit.key_path == "approvals_reviewer")
+    {
+        koda_core::auto_review::switch(saved.config.approvals_reviewer.unwrap_or_default());
     }
     // A `-c` value for a written key wins until Koda restarts, as Codex
     // reports with `okOverridden`.
@@ -906,6 +926,34 @@ mod tests {
         assert!(covered(), "allowed for good");
         write(&file, batch(&[("sandbox.commands", json!({}))], None)).unwrap();
         assert!(!covered(), "removed");
+    }
+
+    /// Turning the second model on or off reaches a session that is open; a
+    /// host or a command saved for good doesn't touch it, and neither changes
+    /// what `-c` gave.
+    #[tokio::test]
+    async fn who_approves_changes_only_when_it_is_switched() {
+        let (_dir, _db, file) = scratch().await;
+        let open = |file: &ConfigFile| {
+            let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+            config.model_settings.model = "claude-opus-5-6".into();
+            apply_settings(&mut config, &load(file).unwrap());
+            config
+        };
+        let is_on = koda_core::auto_review::is_on;
+        let session = open(&file);
+        assert!(is_on(&session));
+        write(&file, batch(&[("approvals_reviewer", json!("user"))], None)).unwrap();
+        assert!(!is_on(&session), "the open session");
+        assert!(!is_on(&open(&file)), "a new one");
+        save_host(&file, "github.com", true).unwrap();
+        save_commands(&file, "/r/a", vec!["make".into()]).unwrap();
+        assert!(!is_on(&session), "a saved host says nothing about it");
+        // Changed by hand: a session opened then goes by the file.
+        std::fs::write(file.path(), "approvals_reviewer = \"auto_review\"\n").unwrap();
+        assert!(is_on(&open(&file)));
+        write(&file, batch(&[("approvals_reviewer", Value::Null)], None)).unwrap();
+        assert!(is_on(&session), "back to the default");
     }
 
     /// A network approval's "don't ask again" saves the host as one key of

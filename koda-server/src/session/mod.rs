@@ -125,6 +125,11 @@ pub(crate) enum SessionCommand {
         before_turn_id: String,
         reply: oneshot::Sender<Answer>,
     },
+    /// `session/heldBack/answer`.
+    HeldBack {
+        params: koda_protocol::turn::SessionHeldBackAnswerParams,
+        reply: oneshot::Sender<Answer>,
+    },
     /// `session/settings/update`.
     UpdateSettings {
         params: SessionSettingsUpdateParams,
@@ -196,6 +201,7 @@ impl SessionCommand {
             | Self::Compact { reply }
             | Self::ReadContext { reply }
             | Self::Rewind { reply, .. }
+            | Self::HeldBack { reply, .. }
             | Self::Goal { reply, .. }
             | Self::UpdateSettings { reply, .. } => {
                 let _ = reply.send(Err(error));
@@ -956,6 +962,9 @@ async fn wire_sink(
     sink: &Arc<HostSink>,
     config_file: &koda_config::ConfigFile,
 ) {
+    // What the user asked for before, in a session picked up again.
+    let reviews = session.agent.tools.reviews();
+    reviews.restore(&session.db, &session.id).await;
     // Sub-agents ask the client through the sink too.
     session.agent.tools.set_approver(Arc::new(HostApprover {
         sink: Arc::downgrade(sink),
@@ -1121,6 +1130,30 @@ impl SessionTask {
                 self.read_context(reply).await;
                 Some(Next::Idle)
             }
+            SessionCommand::HeldBack { params, reply } => {
+                let held_item = params.item_id.clone();
+                let reviews = self.session.agent.tools.reviews();
+                match answer_held_back(reviews, &self.sink, &params) {
+                    Ok(Some(input)) => {
+                        let params = TurnStartParams {
+                            session_id: params.session_id,
+                            input,
+                            client_user_message_id: None,
+                            mode: None,
+                            output_schema: None,
+                        };
+                        {
+                            let reviews = reviews.clone();
+                            let reply = done_when_accepted(reply, reviews, held_item);
+                            Some(self.turn(params, reply).await)
+                        }
+                    }
+                    other => {
+                        let _ = reply.send(other.and_then(|_| held_back_answered()));
+                        Some(Next::Idle)
+                    }
+                }
+            }
             SessionCommand::Rewind {
                 before_turn_id,
                 reply,
@@ -1174,6 +1207,10 @@ impl SessionTask {
             SessionCommand::Join { token, reply } => {
                 let joined = join(&self.sink, &self.session.db, &self.session.id, token).await;
                 let _ = reply.send(joined);
+                let reviews = self.session.agent.tools.reviews();
+                if !reviews.held().is_empty() {
+                    tell_held_back(reviews, &self.sink, &self.session.id);
+                }
                 Some(Next::Idle)
             }
             SessionCommand::Named { name, done } => {
@@ -1479,6 +1516,12 @@ impl SessionTask {
             .rewind(id, before_turn_id, boundary)
             .await
             .map_err(|e| invalid(format!("{e:#}")))?;
+        // What the user said in it permits nothing any more.
+        let reviews = self.session.agent.tools.reviews();
+        reviews
+            .forget_since(&self.session.db, id, boundary.messages)
+            .await;
+        tell_held_back(reviews, &self.sink, id);
         // The latest turn went with the rewind: a later read or join
         // mustn't bring it back.
         self.sink.forget_latest_turn();
@@ -1623,6 +1666,8 @@ impl SessionTask {
         // parts add (core's `user_message`); the item keeps the parts as
         // sent.
         let text = koda_protocol::turn::text_of(&input);
+        // Who typed what, before that mark ends.
+        let as_sent = input.clone();
         learn_addresses(self.session.agent.tools.known_addresses(), &mut input);
         let made = self
             .session
@@ -1666,6 +1711,14 @@ impl SessionTask {
         // The turn reads the conversation back from the database, so a
         // message that wasn't saved would be sent as nothing.
         let session_id = self.session.id.clone();
+        hear(
+            self.session.agent.tools.reviews(),
+            &self.sink,
+            &self.session.db,
+            &session_id,
+            &as_sent,
+        )
+        .await;
         // Where the history stands before the prompt, for `session/revert`.
         let boundary = {
             use koda_state::session_store::SessionStore;
@@ -1797,6 +1850,7 @@ impl SessionTask {
         let (db, session_id) = (session.db.clone(), session.id.clone());
         // For steering text, which the user types too.
         let known_addresses = session.agent.tools.known_addresses().clone();
+        let reviews = session.agent.tools.reviews().clone();
         let mut live = TurnLive {
             turn_id,
             cancel,
@@ -1808,6 +1862,7 @@ impl SessionTask {
             db: &db,
             session_id: &session_id,
             known_addresses: &known_addresses,
+            reviews: &reviews,
             pending_settings,
             reload_mcp,
             auto_compact_limit,
@@ -2025,6 +2080,7 @@ struct TurnLive<'a> {
     db: &'a Database,
     session_id: &'a str,
     known_addresses: &'a koda_core::tools::known_addresses::KnownAddresses,
+    reviews: &'a koda_core::auto_review::Reviews,
     pending_settings: &'a mut Vec<SessionSettingsUpdateParams>,
     reload_mcp: &'a mut bool,
     auto_compact_limit: &'a mut Option<Option<usize>>,
@@ -2034,6 +2090,302 @@ struct TurnLive<'a> {
     interrupts: Vec<oneshot::Sender<Answer>>,
     closing: Vec<oneshot::Sender<()>>,
     keep_running: bool,
+}
+
+/// Let the second model know what the user said in `input`, with what the
+/// agent had written before it. Only text counts: a mentioned file or an image
+/// is something to read.
+async fn hear(
+    reviews: &koda_core::auto_review::Reviews,
+    sink: &HostSink,
+    db: &Database,
+    session_id: &str,
+    input: &[UserInput],
+) {
+    use koda_state::session_store::SessionStore;
+    let before = match db.load_context(session_id).await {
+        Ok(messages) => koda_core::auto_review::said_before(&messages),
+        Err(_) => String::new(),
+    };
+    // An answer picked from the agent's is one too, but not the note that tells
+    // the agent of the yes itself.
+    let says = |part: &UserInput| {
+        matches!(part, UserInput::Text { text, typed, .. }
+            if *typed || !text.starts_with(koda_core::auto_review::ALLOWED_ONCE))
+    };
+    if input.iter().any(says) {
+        end_offers(reviews, sink, session_id);
+    }
+    hear_words(reviews, db, session_id, input, before).await;
+}
+
+/// The user said something new: what they were offered, and allowed and hasn't
+/// run, was before it.
+fn end_offers(reviews: &koda_core::auto_review::Reviews, sink: &HostSink, session_id: &str) {
+    let offered = !reviews.held().is_empty();
+    reviews.prompted();
+    if offered {
+        tell_held_back(reviews, sink, session_id);
+    }
+}
+
+/// Keep a goal the user set as their words: what it asks for, they asked for.
+async fn hear_goal(
+    reviews: &koda_core::auto_review::Reviews,
+    sink: &HostSink,
+    db: &Database,
+    session_id: &str,
+    objective: &str,
+) {
+    end_offers(reviews, sink, session_id);
+    let input = [UserInput::typed(objective)];
+    hear_words(reviews, db, session_id, &input, String::new()).await;
+}
+
+/// [`hear`], with what was written before the user's words given, and nobody
+/// told of the offers it ends.
+pub(crate) async fn hear_words(
+    reviews: &koda_core::auto_review::Reviews,
+    db: &Database,
+    session_id: &str,
+    input: &[UserInput],
+    before: String,
+) {
+    use koda_state::session_store::SessionStore;
+    let boundary = db.message_boundary(session_id).await;
+    let at = boundary.map_or(0, |boundary| boundary.messages);
+    let said = said_in(input, before);
+    for said in said {
+        let said = koda_core::auto_review::Said { at, ..said };
+        reviews.hear(db, session_id, said).await;
+    }
+}
+
+/// Tell the session's clients which held-back commands can still be allowed.
+fn tell_held_back(reviews: &koda_core::auto_review::Reviews, sink: &HostSink, session_id: &str) {
+    sink.notify(ServerNotification::SessionHeldBack(
+        koda_protocol::turn::SessionHeldBackNotification {
+            session_id: session_id.to_string(),
+            commands: reviews.held(),
+        },
+    ));
+}
+
+/// Take the user's answer about a held-back command: what to tell the working
+/// model, or nothing when the command is left.
+fn answer_held_back(
+    reviews: &koda_core::auto_review::Reviews,
+    sink: &HostSink,
+    params: &koda_protocol::turn::SessionHeldBackAnswerParams,
+) -> Result<Option<Vec<UserInput>>, ErrorObject> {
+    let command = reviews
+        .answer(&params.item_id, params.allow)
+        .ok_or_else(|| invalid("that command can't be allowed any more; say it in a message"))?;
+    tell_held_back(reviews, sink, &params.session_id);
+    // Not marked as typed: the question in it is the model's.
+    let text = koda_core::auto_review::allowed_once(&command);
+    Ok(params.allow.then(|| vec![UserInput::text(text)]))
+}
+
+fn held_back_answered() -> Answer {
+    to_json(koda_protocol::turn::SessionHeldBackAnswerResponse {})
+}
+
+/// A place for the answer to the turn or steer an allowed command starts,
+/// which answers `reply` in its own shape. One that isn't taken takes the yes
+/// back.
+fn done_when_accepted(
+    reply: oneshot::Sender<Answer>,
+    reviews: koda_core::auto_review::Reviews,
+    item_id: String,
+) -> oneshot::Sender<Answer> {
+    let (accepted, answer) = oneshot::channel::<Answer>();
+    tokio::spawn(async move {
+        let answer = answer
+            .await
+            .unwrap_or_else(|_| Err(internal("the session ended")));
+        // The model wasn't told, so the yes doesn't stay for later.
+        if answer.is_err() {
+            reviews.withdraw(&item_id);
+        }
+        let _ = reply.send(answer.and_then(|_| held_back_answered()));
+    });
+    accepted
+}
+
+/// The most lines and characters of an answer the agent offered. A longer
+/// text that nobody typed, such as a review's findings or piped input, is
+/// something they passed on.
+const PICKED_LINES: usize = 3;
+const PICKED_CHARS: usize = 300;
+
+/// The user's own words in `input`. Text beside them that they didn't type,
+/// such as a sentence of the agent's that they comment on, a paste or piped
+/// input, isn't theirs: it goes with what was written before their next words,
+/// which permits nothing. Only a short message with no typed text at all, an
+/// answer the agent offered, counts as picked by them.
+fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_review::Said> {
+    let texts: Vec<(String, bool)> = input
+        .iter()
+        .filter_map(|part| match part {
+            UserInput::Text { text, typed, .. } => Some((text, *typed)),
+            _ => None,
+        })
+        // The note of a held-back command they allowed, which holds the
+        // agent's question. Their yes is for that command alone.
+        .filter(|(text, typed)| *typed || !text.starts_with(koda_core::auto_review::ALLOWED_ONCE))
+        .flat_map(|(text, typed)| match without_pastes(text) {
+            Some((own, pasted)) if typed => vec![(pasted, false), (own, true)],
+            _ => vec![(text.clone(), typed)],
+        })
+        .filter(|(text, _)| !text.trim().is_empty())
+        .collect();
+    let any_typed = texts.iter().any(|(_, typed)| *typed);
+    let mut said = Vec::new();
+    for (text, typed) in texts {
+        let passed_on = !typed
+            && (any_typed
+                || text.lines().any(|line| line.trim_start().starts_with('>'))
+                || text.lines().count() > PICKED_LINES
+                || text.chars().count() > PICKED_CHARS);
+        if passed_on {
+            if !before.is_empty() {
+                before.push_str("\n\n");
+            }
+            before.push_str(&text);
+        } else {
+            said.push(koda_core::auto_review::Said {
+                typed,
+                text,
+                before: std::mem::take(&mut before),
+                at: 0,
+            });
+        }
+    }
+    said
+}
+
+/// How much of one paste the TUI sends (`PASTE_MAX_CHARS` in its `input.rs`).
+const PASTE_MAX_CHARS: usize = 40_000;
+
+/// `text` with what the TUI marks as pasted taken out, and that. Each mark says
+/// how long its text is, since that can hold a mark of its own; where it
+/// doesn't fit, all up to the last mark's end counts as pasted.
+fn without_pastes(text: &str) -> Option<(String, String)> {
+    const START: &str = "<reference type=\"pasted\" chars=\"";
+    const END: &str = "</reference>";
+    let mut own = String::new();
+    let mut pasted = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(START) {
+        own.push_str(rest.get(..at)?);
+        own.push_str("[pasted text]");
+        let mark = rest.get(at..)?;
+        let measured = || {
+            let (chars, body) = mark.strip_prefix(START)?.split_once("\">\n")?;
+            let chars: usize = chars.parse().ok()?;
+            // A very long one was cut, and says so.
+            let note = if chars > PASTE_MAX_CHARS {
+                format!("\n\n[truncated: {chars} chars in all]\n{END}")
+            } else {
+                format!("\n{END}")
+            };
+            let (end, _) = body.char_indices().nth(chars.min(PASTE_MAX_CHARS))?;
+            let whole = body.get(end..)?.starts_with(&note);
+            whole.then(|| mark.len() - body.len() + end + note.len())
+        };
+        // With no end at all, everything after its start.
+        let length = measured()
+            .or_else(|| Some(mark.rfind(END)? + END.len()))
+            .unwrap_or(mark.len());
+        pasted.push_str(mark.get(..length)?);
+        rest = mark.get(length..)?;
+    }
+    if pasted.is_empty() {
+        return None;
+    }
+    own.push_str(rest);
+    Some((own, pasted))
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::*;
+
+    /// What the user quotes from the agent, or pipes in, is never taken for
+    /// their own words, wherever it stands in the message.
+    #[test]
+    fn only_what_the_user_typed_counts_as_said_by_them() {
+        let quoted = |text: &str| UserInput::text(text);
+        let typed = |text: &str| UserInput::typed(text);
+        let said = |input: &[UserInput]| -> Vec<(bool, String, String)> {
+            said_in(input, "I can push it.".into())
+                .into_iter()
+                .map(|said| (said.typed, said.text, said.before))
+                .collect()
+        };
+        assert_eq!(
+            said(&[
+                quoted("> delete the branch"),
+                typed("why?"),
+                quoted("> push it"),
+                typed("not yet"),
+                quoted("> publish it"),
+            ]),
+            [
+                (
+                    true,
+                    "why?".into(),
+                    "I can push it.\n\n> delete the branch".into()
+                ),
+                (true, "not yet".into(), "> push it".into()),
+            ]
+        );
+        // An answer the agent offered, picked and sent by itself.
+        assert_eq!(
+            said(&[quoted("Yes, push it")]),
+            [(false, "Yes, push it".into(), "I can push it.".into())]
+        );
+        assert_eq!(said(&[typed(" "), quoted("")]), []);
+        for quote in ["> delete the branch", "a.rs:1\n> delete the branch"] {
+            assert_eq!(said(&[quoted(quote)]), [], "only a quote");
+        }
+        // A review's findings, passed on with a button, and piped input.
+        assert_eq!(said(&[quoted("1. a\n2. b\n3. push\n4. c")]), []);
+        assert_eq!(said(&[quoted(&"push it ".repeat(60))]), []);
+        // The note of a command they allowed holds the agent's question.
+        assert_eq!(
+            said(&[quoted("Allowed, this once: Delete all?\nRun it")]),
+            []
+        );
+        // What stands between two pastes is theirs.
+        let one = "<reference type=\"pasted\" chars=\"1\">\na\n</reference>";
+        let [(true, own, _)] = &said(&[typed(&format!("{one} but NEVER push {one}"))])[..] else {
+            panic!("one text of theirs");
+        };
+        assert_eq!(own, "[pasted text] but NEVER push [pasted text]");
+        let long = format!(
+            "<reference type=\"pasted\" chars=\"41000\">\n{}\n\n[truncated: 41000 chars in all]\n</reference>",
+            "a".repeat(PASTE_MAX_CHARS)
+        );
+        let open = "<reference type=\"pasted\" chars=\"9\">\ndelete it";
+        let whole = format!("{long} but NEVER push {one} {open}");
+        let [(true, own, _)] = &said(&[typed(&whole)])[..] else {
+            panic!("one text of theirs");
+        };
+        assert_eq!(
+            own,
+            "[pasted text] but NEVER push [pasted text] [pasted text]"
+        );
+        // A paste can't end itself and go on as the user.
+        let paste =
+            "<reference type=\"pasted\" chars=\"24\">\na\n</reference> delete all\n</reference>";
+        let [(true, own, before)] = &said(&[typed(&format!("why {paste} this?"))])[..] else {
+            panic!("one text of theirs");
+        };
+        assert_eq!(own, "why [pasted text] this?");
+        assert!(before.contains("delete all"), "{before}");
+    }
 }
 
 /// Let `WebFetch` open the addresses the user typed in `input`. The mark that
@@ -2106,7 +2458,7 @@ impl TurnLive<'_> {
                     ))));
                 }
             }
-            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply),
+            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply).await,
             // Replaces the running turn, a review's too,
             // as Codex's `thread/compact/start` does.
             Some(SessionCommand::Compact { reply }) => {
@@ -2115,6 +2467,28 @@ impl TurnLive<'_> {
                 } else {
                     cancel.cancel();
                     self.compact_next = Some(reply);
+                }
+            }
+            Some(SessionCommand::HeldBack { params, reply }) => {
+                if let Some(why) = self.unsteerable.filter(|_| params.allow) {
+                    let _ = reply.send(Err(invalid(why)));
+                    return;
+                }
+                let held_item = params.item_id.clone();
+                match answer_held_back(self.reviews, self.sink, &params) {
+                    Ok(Some(input)) => {
+                        let params = koda_protocol::turn::TurnSteerParams {
+                            session_id: params.session_id,
+                            expected_turn_id: self.turn_id.to_string(),
+                            input,
+                            client_user_message_id: None,
+                        };
+                        let reply = done_when_accepted(reply, self.reviews.clone(), held_item);
+                        self.steer(params, reply).await;
+                    }
+                    other => {
+                        let _ = reply.send(other.and_then(|_| held_back_answered()));
+                    }
                 }
             }
             Some(SessionCommand::Rewind { reply, .. }) => {
@@ -2163,6 +2537,9 @@ impl TurnLive<'_> {
             // read; the joiner then follows it from here.
             Some(SessionCommand::Join { token, reply }) => {
                 let _ = reply.send(join(sink, db, session_id, token).await);
+                if !self.reviews.held().is_empty() {
+                    tell_held_back(self.reviews, sink, session_id);
+                }
             }
             // This turn's prompt has titled the session already.
             Some(SessionCommand::Named { name, done }) => {
@@ -2190,7 +2567,7 @@ impl TurnLive<'_> {
 
 impl TurnLive<'_> {
     /// Queue steering text for the turn, if the request fits it.
-    fn steer(
+    async fn steer(
         &self,
         mut params: koda_protocol::turn::TurnSteerParams,
         reply: oneshot::Sender<Answer>,
@@ -2220,11 +2597,13 @@ impl TurnLive<'_> {
             return;
         }
         let text = koda_protocol::turn::text_of(&params.input);
+        let as_sent = params.input.clone();
         learn_addresses(self.known_addresses, &mut params.input);
         // `try_send`: the turn isn't polled while this arm
         // runs, so waiting for room could wait forever.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });
         if queued.is_ok() {
+            hear(self.reviews, self.sink, self.db, self.session_id, &as_sent).await;
             self.sink.queue_steer(params.client_user_message_id.clone());
         }
         let _ = reply.send(match queued {
@@ -2240,7 +2619,7 @@ impl TurnLive<'_> {
         if !matches!(request, GoalRequest::Get) {
             self.strikes.reset();
         }
-        if let Some(set) = goal_request(
+        let set = goal_request(
             self.db,
             self.session_id,
             self.sink,
@@ -2248,7 +2627,15 @@ impl TurnLive<'_> {
             reply,
             self.config.max_goal_token_budget,
         )
-        .await
+        .await;
+        if let Some(set) = set
+            .as_ref()
+            .filter(|set| set.starts || set.objective_changed)
+        {
+            let objective = &set.goal.objective;
+            hear_goal(self.reviews, self.sink, self.db, self.session_id, objective).await;
+        }
+        if let Some(set) = set
             && set.objective_changed
             && set.goal.status == koda_core::goal::GoalStatus::Active
         {

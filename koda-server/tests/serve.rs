@@ -1658,3 +1658,68 @@ async fn a_model_finds_and_reads_what_another_session_said() {
     );
     wire.finish().await;
 }
+
+// ── The second model ────────────────────────────────────────────────────
+
+/// A command the second model holds back doesn't run and is offered to the
+/// user while the turn goes on. Allowed, that very command runs once, in a new
+/// turn, with no other check; the next one is checked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_back_command_can_be_allowed_once() {
+    let server = FakeLlmServer::claude_that_holds_back().await;
+    let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+    config.base_url = server.url();
+    config.model = "claude-opus-5-6".into();
+    config.model_settings.model = "claude-opus-5-6".into();
+    let mut wire = Wire::open(config).await;
+    let made = wire.project.join("made.txt");
+    let of = |method: &'static str| move |line: &Value| line["method"] == method;
+    let start = |text: &str, session: &str| json!({"sessionId": session, "input": [{"type": "text", "text": text, "typed": true}]});
+
+    let session = wire.session.clone();
+    let id = wire
+        .send_request("turn/start", start("look", &session))
+        .await;
+    wire.response(id).await.unwrap();
+    let lines = wire.until(of("turn/completed")).await;
+    assert!(!made.exists(), "held back");
+    let held: Vec<&Value> = lines.iter().filter(|l| of("session/heldBack")(l)).collect();
+    assert_eq!(held.len(), 1, "{lines:#?}");
+    let command = &held[0]["params"]["commands"][0];
+    assert_eq!(command["heldBecause"], "you asked for a look only");
+    assert_eq!(command["question"], "Make the file?");
+    assert_eq!(command["reading"]["lines"][0]["text"], "Changes `made.txt`");
+
+    let answer =
+        |item: &Value, allow: bool| json!({"sessionId": session, "itemId": item, "allow": allow});
+    let id = wire
+        .send_request("session/heldBack/answer", answer(&command["itemId"], true))
+        .await;
+    wire.response(id).await.unwrap();
+    let lines = wire.until(of("turn/completed")).await;
+    let gone = lines.iter().find(|l| of("session/heldBack")(l)).unwrap();
+    assert_eq!(gone["params"]["commands"], json!([]));
+    assert!(made.exists(), "allowed: {lines:#?}");
+
+    // Once: the same command again is held back again, and can't be allowed by
+    // the old answer.
+    std::fs::remove_file(&made).unwrap();
+    let id = wire
+        .send_request("session/heldBack/answer", answer(&command["itemId"], true))
+        .await;
+    wire.response(id).await.unwrap_err();
+    let id = wire
+        .send_request("turn/start", start("again", &session))
+        .await;
+    wire.response(id).await.unwrap();
+    let lines = wire.until(of("turn/completed")).await;
+    assert!(!made.exists());
+    let held = lines.iter().rfind(|l| of("session/heldBack")(l)).unwrap();
+    let item = held["params"]["commands"][0]["itemId"].clone();
+    // Left: nothing runs, and nothing starts.
+    let id = wire
+        .send_request("session/heldBack/answer", answer(&item, false))
+        .await;
+    wire.response(id).await.unwrap();
+    assert!(!made.exists());
+}

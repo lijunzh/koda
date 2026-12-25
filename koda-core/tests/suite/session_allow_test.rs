@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 const WAIT: Duration = Duration::from_secs(20);
 
 /// What a prompt showed: the tool, its detail, and whether `s` was offered.
-type Prompt = (String, String, bool);
+pub(super) type Prompt = (String, String, bool);
 
 /// A user who answers each prompt with the next scripted decision.
 struct User {
@@ -56,11 +56,20 @@ impl EngineSink for User {
                 })
                 .unwrap();
         }
+        if let EngineEvent::AskUserRequest { id, .. } = &event {
+            let answer = "No, do not make it".to_string();
+            self.cmd_tx
+                .try_send(EngineCommand::AskUserResponse {
+                    id: id.clone(),
+                    answer,
+                })
+                .unwrap();
+        }
         self.events.emit(event);
     }
 }
 
-async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
+pub(super) async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
     let agent = Arc::new(koda_core::agent::KodaAgent {
         project_root: env.root.clone(),
         tools: ToolRegistry::new(env.root.clone(), env.config.max_context_tokens),
@@ -84,7 +93,11 @@ async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
 
 /// Run one turn in `session`, answering prompts from `answers`, and return
 /// the prompts it showed.
-async fn run(env: &Env, session: &mut KodaSession, answers: Vec<ApprovalDecision>) -> Vec<Prompt> {
+pub(super) async fn run(
+    env: &Env,
+    session: &mut KodaSession,
+    answers: Vec<ApprovalDecision>,
+) -> Vec<Prompt> {
     env.insert_user_message("go").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
     let user = User {
@@ -114,7 +127,7 @@ fn bash(command: &str) -> MockResponse {
 
 /// `command` asking to leave the sandbox, offering `prefix_rule` for the
 /// session (none: no "this session" option).
-fn outside(command: &str, prefix_rule: &[&str]) -> MockResponse {
+pub(super) fn outside(command: &str, prefix_rule: &[&str]) -> MockResponse {
     let mut args = json!({"command": command, "outside_sandbox": true, "reason": "test"});
     if !prefix_rule.is_empty() {
         args["prefix_rule"] = json!(prefix_rule);
@@ -122,7 +135,7 @@ fn outside(command: &str, prefix_rule: &[&str]) -> MockResponse {
     MockResponse::tool_call("Bash", args)
 }
 
-fn done() -> MockResponse {
+pub(super) fn done() -> MockResponse {
     MockResponse::Text("done".into())
 }
 

@@ -19,8 +19,8 @@ that is running keeps the mode it started in; `Esc` stops it.
 | Read a file, anywhere on the machine but Koda's own keys and sign-ins | runs | runs |
 | Edit a file in the project or a temporary folder | runs | refused |
 | Run a command inside the sandbox | runs | runs, read-only and offline |
-| A **destructive** command | **asks** | refused |
-| A command outside the sandbox | **asks** | refused |
+| A **destructive** command | **a second model checks it** | refused |
+| A command outside the sandbox | **a second model checks it** | refused |
 | Reach a host you haven't allowed | **asks** | no network |
 | Search the web | runs | runs |
 | Fetch a web page from a known documentation site | runs | runs |
@@ -44,8 +44,57 @@ something the sandbox can't hold:
 A plain `rm`, `sed -i` or `chmod` can only touch what the sandbox lets it, so it
 runs.
 
+The [second model](#the-second-model) works with Claude models on Anthropic's API. With any
+other, or with it turned off, these two ask you.
+
 **With no sandbox on the machine** (Linux without bubblewrap, say), nothing holds a
 command. Auto then asks before every command and edit, and Plan refuses commands.
+
+## The second model
+
+In Auto, a second Claude model looks at each command that would leave the sandbox or could
+lose work, before it runs. It decides whether the command does what you asked for:
+
+- **If it does, the command runs** without asking you. The conversation says "Approved by
+  the second model", with its reason.
+- **If it doesn't, the command doesn't run.** The conversation says "Held back by the second
+  model", and Koda is told why. It finds another way, does without, or asks you; what you
+  answer counts the next time it tries. A command you said no to yourself is never checked
+  again before you say something else: Koda asks you.
+- **You can allow it anyway, once.** The desktop app shows it above the prompt box with
+  **Allow once** and **Leave it**; in the terminal, `Ctrl+X` allows the last one shown. Koda
+  doesn't wait for that. Allowed, it runs that same command again. Your next prompt puts the
+  offer away. What a sub-agent was held back from isn't offered: it goes on without, or
+  reports it.
+- **If the check fails** or takes longer than 15 seconds, the command is held back too.
+- **After 3 commands held back in a row,** or 20 in a session, you are asked about the next
+  one yourself.
+
+It goes by what you wrote in the prompt box, the command, and what Koda reads in it. A
+passage you quote from a reply doesn't count as yours; text you paste into the desktop app's
+prompt box does. It doesn't see files, web
+pages or what commands print, so that text planted there can't talk to it. Deleting, forcing
+a push, merging, publishing, `sudo` and signing in take more than a general request: you
+have to have asked for that very thing.
+
+**Two things it never decides:** deleting a folder everything is in, such as your home
+folder, Documents or the project itself, and changing Koda's own settings. A command that
+does either always asks you. What a script does inside, Koda can't read; there the second
+model decides.
+
+**It can be wrong.** What it lets through runs with your full access, as after a yes of
+yours.
+
+**It costs money:** one short request to Claude Sonnet for each check, about a cent, or up to
+three in a very long session, on the same key as the session. With a `base_url` of your own
+the session's model does the check.
+
+**To turn it off** and be asked yourself, click **Approve for me** in the desktop app's Mode
+menu, or set this in `config.toml`:
+
+```toml
+approvals_reviewer = "user"   # default: "auto_review"
+```
 
 ## What a prompt tells you
 
@@ -124,7 +173,7 @@ then asks again at once, in open sessions too. A command kept there always leave
 sandbox in that repository, with your full access. A kept `git commit`, `push`, `pull` or
 `fetch` also runs the repository's hooks there, and a kept `cargo test` its code.
 
-**These ask every time:** whatever Koda marks with ⚠, destructive commands, MCP tools, and
+**No lasting yes covers these:** whatever Koda marks with ⚠, destructive commands, MCP tools, and
 edits of `.git`, `.koda/agents` or `.koda/skills`. So does a command outside the sandbox
 that writes to a file with `>`, sets a variable, uses a wildcard, a bracket, `$`, a
 backtick, `\`, `~` (but for the folder it changes to first), `^`, `#` or a single `&`

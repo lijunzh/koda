@@ -78,6 +78,9 @@ struct Scope {
     levels: Vec<Level>,
 }
 
+/// What `xargs` hands on, in a finding's words.
+pub(super) const LISTED: &str = "what the command before it lists";
+
 #[derive(Debug, Default)]
 pub(super) struct Reader {
     home: Option<String>,
@@ -88,6 +91,8 @@ pub(super) struct Reader {
     pub readers: Vec<String>,
     pub findings: Vec<(Finding, Vec<String>)>,
     pub unseen: Vec<String>,
+    /// What `mv` takes from where it was.
+    pub moved: Vec<String>,
     /// Whether a program in it reads what the sandbox hides.
     pub needs_outside: bool,
     /// Whether something runs without `sudo`.
@@ -627,7 +632,7 @@ impl Reader {
         }
         if let Some(at) = wrappers.iter().position(|t| basename(t) == "xargs") {
             let words = with_handed(&wrappers[at + 1..], inner);
-            let handed = phrase("what the command before it lists");
+            let handed = phrase(LISTED);
             let before = self.handed.replace(handed);
             self.command(&words, depth + 1, fed);
             self.handed = before;
@@ -853,6 +858,18 @@ impl Reader {
                 push_new(&mut self.programs, name);
             }
             Kind::Does => push_new(&mut self.programs, name),
+        }
+        if words[0] == "mv" {
+            let named = parse(&words[1..], "tS", "", &["target-directory=", "suffix="]);
+            let all = &named.operands[..];
+            let from = if named.has(&["-t", "--target-directory"]) {
+                all
+            } else {
+                all.split_last().map_or(&[][..], |(_, from)| from)
+            };
+            for name in self.names(from, true) {
+                push_new(&mut self.moved, name);
+            }
         }
         let folder = self.scope.folder.clone();
         if words[0] == "git" {

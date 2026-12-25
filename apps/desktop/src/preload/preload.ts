@@ -154,6 +154,9 @@ contextBridge.exposeInMainWorld('koda', {
   networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
   /** Forget a host; resolves with the hosts left. */
   removeNetworkHost: (host: string) => ipcRenderer.invoke('koda:removeNetworkHost', host),
+  // Whether a second model answers approvals about commands in Auto.
+  autoReview: () => ipcRenderer.invoke('koda:autoReview'),
+  setAutoReview: (on: boolean) => ipcRenderer.invoke('koda:setAutoReview', on),
   // The commands that leave the sandbox without asking, by repository; forget one.
   allowedCommands: () => ipcRenderer.invoke('koda:allowedCommands'),
   removeAllowedCommand: (allowed: { repository: string; command: string }) => ipcRenderer.invoke('koda:removeAllowedCommand', allowed),

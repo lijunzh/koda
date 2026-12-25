@@ -565,6 +565,14 @@ impl EventProjector {
             EngineEvent::ContextUsage { max, .. } if parent.is_none() => {
                 self.tokens.model_context_window = Some(max as u64);
             }
+            EngineEvent::HeldBack { commands } if parent.is_none() => {
+                out.push(notification(ServerNotification::SessionHeldBack(
+                    koda_protocol::turn::SessionHeldBackNotification {
+                        session_id: self.session_id.clone(),
+                        commands,
+                    },
+                )));
+            }
             // Kept for `session/context/read`, not sent.
             EngineEvent::ContextBreakdown { breakdown } if parent.is_none() => {
                 self.context = Some(breakdown);

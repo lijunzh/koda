@@ -326,6 +326,9 @@ pub struct ToolRegistry {
     /// The addresses `WebFetch` opens in Auto without asking, which the
     /// session's sub-agents share ([`Self::with_known_addresses`]).
     known_addresses: known_addresses::KnownAddresses,
+    /// What the second model goes by, shared the same way
+    /// ([`Self::with_reviews`]).
+    reviews: crate::auto_review::Reviews,
     /// Context-scaled output caps for all tools.
     pub caps: OutputCaps,
     /// Background process registry — tracks processes spawned with `background: true`.
@@ -478,6 +481,7 @@ impl ToolRegistry {
             session_sink: std::sync::RwLock::new(None),
             web_search_budget: Default::default(),
             known_addresses: Default::default(),
+            reviews: Default::default(),
             caps: OutputCaps::for_context(max_context_tokens),
             bg_registry: bg_process::BgRegistry::new(),
             // Phase 5 PR-2 of #934: seed with strict_default(). Callers
@@ -634,6 +638,17 @@ impl ToolRegistry {
     pub fn with_known_addresses(mut self, known: known_addresses::KnownAddresses) -> Self {
         self.known_addresses = known;
         self
+    }
+
+    /// Share `reviews`, the parent's, with a sub-agent's registry.
+    pub fn with_reviews(mut self, reviews: crate::auto_review::Reviews) -> Self {
+        self.reviews = reviews;
+        self
+    }
+
+    /// What the second model goes by in this session.
+    pub fn reviews(&self) -> &crate::auto_review::Reviews {
+        &self.reviews
     }
 
     /// The addresses `WebFetch` opens in Auto without asking: what searches

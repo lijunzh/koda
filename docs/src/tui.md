@@ -79,6 +79,7 @@ back, and the side conversation is deleted.
 | `Ctrl+R` | Search your earlier prompts |
 | `Ctrl+O` | Every step in full, or folded |
 | `Ctrl+T` | During a turn: hide or show the plan |
+| `Ctrl+X` | Allow the command that [was held back](./approval.md#the-second-model) last, once |
 | `F4` | Open one folded row |
 | `PgUp/PgDn`, `Home` | Scroll the conversation; `Home` goes to the top |
 | `Ctrl+L`, `End` | Jump to the bottom |

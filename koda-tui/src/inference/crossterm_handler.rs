@@ -733,6 +733,9 @@ async fn handle_general_key(
             // Claude Code's task list.
             *plan_shown = !*plan_shown;
         }
+        (KeyCode::Char('x'), m) if m.contains(KeyModifiers::CONTROL) => {
+            let _ = cmd_tx.send(TurnCommand::AllowHeldBack).await;
+        }
         (KeyCode::BackTab, _) => {
             // Auto and Plan in turn. The host applies it once this turn
             // ends, as Codex's settings update does.

@@ -662,6 +662,36 @@ async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     assert!(!home.path().join("build").exists());
 }
 
+/// A command the second model holds back is a line in the conversation, and the
+/// turn goes on; Ctrl+X allows it, and Koda runs it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_x_allows_a_held_back_command_once() {
+    let server = FakeLlmServer::claude_that_holds_back().await;
+    let home = home();
+    let mut tui = Tui::start_full(
+        home.path(),
+        &server.url(),
+        &["--provider", "anthropic"],
+        Some("claude-opus-5-6"),
+        IDLE_HINT,
+    );
+    tui.submit("have a look");
+    tui.wait_for_screen("Held back by the second model: you asked for a look only");
+    tui.wait_for_screen("Held back: Make the file?");
+    tui.wait_for_screen("Ctrl+X allows it, this once");
+    tui.wait_for_screen("Done.");
+    assert!(!home.path().join("made.txt").exists());
+    // As long as it takes to read.
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    tui.type_text("\u{18}");
+    tui.wait_for_screen("Allowed, this once: Make the file?");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !home.path().join("made.txt").exists() {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Stopping at the second call of a batch keeps what the first one did.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_keeps_the_calls_that_already_ran() {

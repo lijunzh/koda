@@ -83,6 +83,11 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # short request after each turn. Unset: true.
 # prompt_suggestions = false
 
+# Who answers in Auto when a command wants to leave the sandbox or could lose
+# work: "auto_review", a second Claude model that checks it for about a cent,
+# or "user", you. Works with Claude models. Unset: "auto_review".
+# approvals_reviewer = "user"
+
 # The model /review runs on. Unset: the session's.
 # review_model = "claude-haiku-5-5"
 

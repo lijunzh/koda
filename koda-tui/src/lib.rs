@@ -38,6 +38,7 @@ pub(crate) mod elicitation_form;
 pub(crate) mod file_search;
 pub(crate) mod fold_keys;
 pub(crate) mod frame_requester;
+pub(crate) mod held_back;
 pub(crate) mod highlight;
 pub(crate) mod hyperlink;
 pub(crate) mod inference;

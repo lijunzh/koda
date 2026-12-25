@@ -2223,6 +2223,63 @@
         }
       ]
     },
+    "HeldBackCommand": {
+      "description": "A command the second model held back in Auto (`approvals_reviewer`): it\ndidn't run, and the working model was told why and goes on without it. The\nuser can still allow it once, as in Claude Code's desktop app.",
+      "properties": {
+        "background": {
+          "description": "Whether it was to run in the background.",
+          "type": "boolean"
+        },
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "The folder it runs in.",
+          "type": "string"
+        },
+        "heldBecause": {
+          "description": "Why it was held back, in the second model's words.",
+          "type": "string"
+        },
+        "itemId": {
+          "description": "The call's item.",
+          "type": "string"
+        },
+        "outsideSandbox": {
+          "description": "Whether it asked to leave the sandbox.",
+          "type": "boolean"
+        },
+        "question": {
+          "description": "What the working model would have asked the user.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reading": {
+          "$ref": "#/$defs/CommandReading",
+          "description": "What Koda reads in it."
+        },
+        "reason": {
+          "description": "Why the working model wanted it run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "itemId",
+        "heldBecause",
+        "command",
+        "cwd",
+        "reading",
+        "outsideSandbox",
+        "background"
+      ],
+      "type": "object"
+    },
     "InitializeCapabilities": {
       "description": "What a client takes, said in `initialize`: Codex's\n`InitializeCapabilities`, the two Koda has a use for.",
       "properties": {
@@ -2670,6 +2727,13 @@
       "properties": {
         "agent": {
           "description": "The agent new sessions run: a built-in, or one from an agent file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approvals_reviewer": {
+          "description": "Who answers an approval about a command in Auto: `auto_review`, a\nsecond model (when unset), or `user`. Codex's key.",
           "type": [
             "string",
             "null"
@@ -5033,6 +5097,55 @@
       "required": [
         "sessionId",
         "goal"
+      ],
+      "type": "object"
+    },
+    "SessionHeldBackAnswerParams": {
+      "additionalProperties": false,
+      "description": "`session/heldBack/answer`: allow a command held back, this once, or leave\nit. Allowed, the working model is told to run it again, in the running turn\nor a new one; that exact command then runs without another check.",
+      "properties": {
+        "allow": {
+          "description": "Whether it may run once.",
+          "type": "boolean"
+        },
+        "itemId": {
+          "description": "The command's item.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "itemId",
+        "allow"
+      ],
+      "type": "object"
+    },
+    "SessionHeldBackAnswerResponse": {
+      "description": "The answer to `session/heldBack/answer`.",
+      "type": "object"
+    },
+    "SessionHeldBackNotification": {
+      "description": "`session/heldBack`: the commands held back that the user can still allow,\nwhole, the newest last. Sent when the list changes, and to a client that\njoins. The user's next prompt empties it.",
+      "properties": {
+        "commands": {
+          "description": "The commands.",
+          "items": {
+            "$ref": "#/$defs/HeldBackCommand"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "commands"
       ],
       "type": "object"
     },
@@ -8113,6 +8226,14 @@
         "$ref": "#/$defs/SessionGoalSetResponse"
       }
     },
+    "session/heldBack/answer": {
+      "params": {
+        "$ref": "#/$defs/SessionHeldBackAnswerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SessionHeldBackAnswerResponse"
+      }
+    },
     "session/list": {
       "params": {
         "$ref": "#/$defs/SessionListParams"
@@ -8385,6 +8506,11 @@
     "session/goal/updated": {
       "params": {
         "$ref": "#/$defs/SessionGoalUpdatedNotification"
+      }
+    },
+    "session/heldBack": {
+      "params": {
+        "$ref": "#/$defs/SessionHeldBackNotification"
       }
     },
     "session/name/updated": {

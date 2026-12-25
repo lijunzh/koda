@@ -121,3 +121,54 @@ export function useModel(home: string, model: Model, more = '') {
     ].join('\n'),
   );
 }
+
+/**
+ * Claude's API, as far as a session with a second model needs it: the working
+ * model asks to run `touch made.txt` outside the sandbox after each prompt and
+ * says "Done." after each result, and the second model, whose requests aren't
+ * streamed, holds everything back.
+ */
+export async function claudeThatHoldsBack(): Promise<Model> {
+  const bodies: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => (body += chunk));
+    req.on('end', () => {
+      if (!req.url?.endsWith('/messages')) return void res.writeHead(404).end();
+      bodies.push(body);
+      const asked = JSON.parse(body) as { stream?: boolean; messages: Array<{ content: unknown }> };
+      const usage = { input_tokens: 1, output_tokens: 1 };
+      const message = { id: 'm', type: 'message', role: 'assistant', model: 'claude', stop_sequence: null, usage };
+      if (!asked.stream) {
+        const text = JSON.stringify({ verdict: 'block', reason: 'you asked for a look only' });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return void res.end(JSON.stringify({ ...message, content: [{ type: 'text', text }], stop_reason: 'end_turn' }));
+      }
+      const done = JSON.stringify(asked.messages.at(-1)?.content).includes('tool_result');
+      const command = { command: 'touch made.txt', outside_sandbox: true, question: 'Make the file?', reason: 'To leave a mark' };
+      const block = done ? { type: 'text', text: '' } : { type: 'tool_use', id: `toolu_${bodies.length}`, name: 'Bash', input: {} };
+      const delta = done ? { type: 'text_delta', text: 'Done.' } : { type: 'input_json_delta', partial_json: JSON.stringify(command) };
+      const events = [
+        { type: 'message_start', message: { ...message, content: [], stop_reason: null } },
+        { type: 'content_block_start', index: 0, content_block: block },
+        { type: 'content_block_delta', index: 0, delta },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: done ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ];
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    calls: () => bodies.length,
+    bodies: () => bodies.slice(),
+    close: () => {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}

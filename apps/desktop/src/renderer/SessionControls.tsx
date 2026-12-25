@@ -21,6 +21,12 @@ const MODES: Array<{ mode: Mode; label: string; description: string }> = [
 ];
 
 export function ModeMenu({ mode, onMode }: { mode: Mode; onMode(mode: Mode): void }) {
+  // Read each time the menu opens: another window or the file may have changed it.
+  const [review, setReview] = useState(true);
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    void window.koda.autoReview().then(setReview, () => {});
+  }, [opened]);
   const entries: Entry[] = [
     { type: 'heading', label: 'Mode' },
     ...MODES.map(
@@ -35,8 +41,22 @@ export function ModeMenu({ mode, onMode }: { mode: Mode; onMode(mode: Mode): voi
       }),
     ),
   ];
+  if (mode === 'auto') {
+    entries.push(
+      { type: 'separator' },
+      {
+        type: 'item',
+        id: 'auto-review',
+        label: 'Approve for me',
+        description: 'A second model checks what needs approval, with Claude models. It costs about a cent each time',
+        toggle: true,
+        checked: review,
+        onPick: () => void window.koda.setAutoReview(!review).then(setReview, () => {}),
+      },
+    );
+  }
   return (
-    <MenuButton label="Mode" entries={entries} up right hotkey="m">
+    <MenuButton label="Mode" entries={entries} up right hotkey="m" onOpen={() => setOpened((n) => n + 1)}>
       {mode === 'plan' ? 'Plan' : 'Auto'}
     </MenuButton>
   );
