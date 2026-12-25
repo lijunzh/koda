@@ -130,6 +130,27 @@ async fn learn_levels(model: &str, ptype: ProviderType) {
     }
 }
 
+/// Refuse to take a stored session of `provider` from the address it ran on,
+/// `stored`, to `url`, when that would send the provider's key to a host that
+/// isn't its own: nobody named the provider for that address.
+pub(crate) fn check_moved(
+    session: &str,
+    provider: &str,
+    stored: Option<&str>,
+    url: &str,
+) -> Result<(), ErrorObject> {
+    let keeps_key_home = ProviderType::from_name(provider)
+        .is_none_or(|p| !p.requires_api_key() || p == ProviderType::from_url(url));
+    if keeps_key_home || stored == Some(url) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "session {session} runs on {provider}, and this address isn't known as {provider}'s. To \
+         send your {provider} key there, go on in a copy that names both: koda fork {session} \
+         --provider {provider} --base-url <address>"
+    )))
+}
+
 /// Where a session on `ptype` that names no endpoint goes: the one the config
 /// file gives the provider, else the host's for its own provider, else the
 /// provider's default.
@@ -168,11 +189,23 @@ pub(crate) async fn apply_start(
         .as_deref()
         .filter(|m| *m != model_alias::LOCAL_ALIAS)
         .and_then(model_alias::resolve);
-    let ptype = match (&choice.provider, &by_alias, &choice.base_url) {
+    let ptype = match (&choice.provider, &choice.base_url, &by_alias) {
         (Some(id), _, _) => provider(id)?,
-        (None, Some(resolved), _) => resolved.provider,
-        // An endpoint alone names its provider, as `--base-url` does.
-        (None, None, Some(url)) => ProviderType::from_url(url),
+        // An endpoint names its provider, as `--base-url` does. An alias of
+        // another's doesn't send that one's key there.
+        (None, Some(url), alias) => {
+            let named = ProviderType::from_url(url);
+            if let Some(other) = alias.as_ref().filter(|a| a.provider != named) {
+                return Err(invalid(format!(
+                    "{} is a model of {id}, and this address isn't known as {id}'s. To send \
+                     your {id} key there, name the provider: --provider {id}",
+                    other.alias,
+                    id = other.provider
+                )));
+            }
+            named
+        }
+        (None, None, Some(resolved)) => resolved.provider,
         (None, None, None) => config.provider_type,
     };
     let base_url = match &choice.base_url {
@@ -697,6 +730,45 @@ mod tests {
                 .unwrap();
             let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
             assert_eq!(ids, ["mine"], "and no model that can't chat: {params:?}");
+        }
+    }
+
+    /// A provider's key goes to an address only if the address is the
+    /// provider's or the provider is named with it: neither an alias nor a
+    /// stored session's provider sends it to another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_address_gets_the_key_of_a_provider_named_with_it() {
+        let gateway = "http://gateway.invalid/v1";
+        for (provider, url, refused) in [
+            (None, gateway, true),
+            (None, "https://openrouter.ai/api/v1", true),
+            (Some("gemini"), gateway, false),
+            (None, "https://generativelanguage.googleapis.com", false),
+        ] {
+            let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+            let choice = choice(provider, Some(url), Some("gemini-flash"));
+            let got = apply_start(&mut config, &choice, &BTreeMap::new()).await;
+            match got {
+                Err(e) => {
+                    assert!(refused, "{provider:?} {url}: {e:?}");
+                    assert!(e.message.contains("--provider gemini"), "{e:?}");
+                }
+                Ok(_) => {
+                    assert!(!refused, "{provider:?} {url}");
+                    assert_eq!(config.provider_type, ProviderType::Gemini, "{url}");
+                }
+            }
+        }
+
+        for (provider, url, refused) in [
+            ("openai", "http://other.invalid/v1", true),
+            // Where it ran, the provider's own, or a server without a key.
+            ("openai", gateway, false),
+            ("openai", "https://api.openai.com/v1", false),
+            ("llama-cpp", "http://other.invalid/v1", false),
+        ] {
+            let got = check_moved("abc", provider, Some(gateway), url);
+            assert_eq!(got.is_err(), refused, "{provider} {url}: {got:?}");
         }
     }
 

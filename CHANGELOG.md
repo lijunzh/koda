@@ -8,9 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **Your OpenAI key no longer goes to an address Koda doesn't know.** Given without its provider (`--base-url`, `/provider <address>`, or an agent file with a `base_url` and no `provider`), such an address counted as OpenAI and got the key. It now counts as a server of your own, wherever it is: Koda goes by the port, as on your own machine, takes the first model the server lists if you name none, and sends `KODA_API_KEY` if that is set, else no key.
-  - **For a gateway that takes your OpenAI key,** add `--provider openai`. Naming the provider sends its key to the address you give, as before. Without it the gateway's refusal now says so.
-  - **What was saved before keeps sending the key:** a session started that way, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key.
+- **A provider's key no longer goes to an address Koda doesn't know, unless you name the provider.** An address given without one (`--base-url`, `/provider <address>`, or an agent file with a `base_url` and no `provider`) counted as OpenAI and got your OpenAI key. It now counts as a server of your own, wherever it is, and gets `KODA_API_KEY` if that is set, else no key. Koda goes by the port, as on your own machine, and treats it as a local server: replies up to 32,768 tokens, and images only to a model known to take them.
+  - **For a gateway that takes a provider's key,** name the provider with the address, as in `--provider openai --base-url <address>`. That works as before. Without it, the error now says so.
+  - **Name the model, too,** with `--model` or in the agent file. Without one Koda takes the model saved for that kind of server, else the first one the server lists, and a sub-agent doesn't start.
+  - **A model alias or a saved session no longer sends its provider's key to another address.** `--base-url <address> --model claude-opus` sent your Anthropic key there, and `koda exec resume <id> --base-url <address>` the key of the session's provider. Both now stop and say what to add.
+  - **What was saved before still sends the key:** a session started that way, when you reopen it, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key. `/provider <address>` now saves under the kind of server Koda takes it for, in place of the address saved there: `lm-studio`, unless the port says otherwise.
 
 ## [0.9.9] - 2026-12-25
 

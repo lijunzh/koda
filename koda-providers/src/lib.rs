@@ -698,7 +698,8 @@ fn provider_http_client(config: &ProviderSettings, default_secs: u64) -> reqwest
 /// set. A gateway given by its address alone counts as one, and may take the
 /// key of a provider that wasn't named.
 const MISSING_KEY_HINT: &str = "Koda sent no API key. If this server takes your OpenAI key, \
-     add `--provider openai`; if it has a key of its own, set KODA_API_KEY.";
+     start Koda with `--provider openai --base-url <address>`; if it has a key of its own, set \
+     KODA_API_KEY.";
 
 /// Create an LLM provider from the given settings.
 pub fn create_provider(config: &ProviderSettings) -> Box<dyn LlmProvider + Send + Sync> {

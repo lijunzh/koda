@@ -37,11 +37,14 @@ address that belongs to none of the providers above counts as a server of your o
 the port: 9931 or 8080 is llama.cpp, 11434 Ollama, 8000 vLLM, and any other LM Studio. It gets none
 of your providers' keys, only `KODA_API_KEY` if you set that.
 
-**For a gateway that takes your OpenAI key,** name the provider:
+**For a gateway that takes a provider's key,** such as OpenAI's, name the provider:
 
 ```bash
 koda --provider openai --base-url https://gateway.example.com/v1
 ```
+
+A model alias doesn't name it for an address: `--model claude-opus` needs `--provider anthropic` there.
+A saved session doesn't either: to take one to another gateway, `koda fork` it with both flags.
 
 In the TUI, `/provider llama-cpp` asks for the address and remembers it; clear it to go back to the
 usual one. For a provider that takes a key, set another address by hand, as here. To go

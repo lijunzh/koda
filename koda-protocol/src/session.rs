@@ -284,7 +284,9 @@ pub struct SessionResumeParams {
     /// Codex's `thread/resume` does. Taken for Codex's shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint. Without one, the session's own.
+    /// The provider's endpoint. Without one, the session's own. For a
+    /// provider with a key, only that or the provider's own host: a fork that
+    /// names the provider can go elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// The model: an id, or an alias. Without one, the session's own
@@ -841,7 +843,8 @@ pub struct SessionForkParams {
     /// The provider, by id, as `session/start` takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint, as `session/start` takes it.
+    /// The provider's endpoint, as `session/start` takes it with
+    /// `modelProvider`, and as `session/resume` does without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// The model: an id or an alias, as `session/start` takes it.

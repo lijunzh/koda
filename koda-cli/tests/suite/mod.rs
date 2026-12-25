@@ -1,5 +1,6 @@
 // Every koda-cli integration test, one module per former test binary.
 
+mod address_key_test;
 mod anthropic_stream_failure_test;
 mod archive_test;
 mod cli_test;

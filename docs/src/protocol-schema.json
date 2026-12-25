@@ -4637,7 +4637,7 @@
           "description": "Who answers the fork's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint, as `session/start` takes it.",
+          "description": "The provider's endpoint, as `session/start` takes it with\n`modelProvider`, and as `session/resume` does without.",
           "type": [
             "string",
             "null"
@@ -5151,7 +5151,7 @@
           "description": "Who answers the session's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint. Without one, the session's own.",
+          "description": "The provider's endpoint. Without one, the session's own. For a\nprovider with a key, only that or the provider's own host: a fork that\nnames the provider can go elsewhere.",
           "type": [
             "string",
             "null"

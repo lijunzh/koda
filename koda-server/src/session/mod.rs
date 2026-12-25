@@ -630,6 +630,9 @@ async fn resume_stored(
     // its stored effort, which was chosen for that model, stays behind.
     let own_model = choice.model.is_none();
     if choice.provider.is_none() {
+        if let (Some(provider), Some(url)) = (&stored.provider, &choice.base_url) {
+            crate::settings::check_moved(id, provider, stored.base_url.as_deref(), url)?;
+        }
         choice.provider = stored.provider;
         choice.base_url = choice.base_url.take().or(stored.base_url);
         choice.model = choice.model.take().or(stored.model);
