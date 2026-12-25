@@ -2078,7 +2078,9 @@ fn wrote_to_git(output: &str) -> bool {
         {
             return true;
         }
-        (line.contains("/.git/") || line.contains("'.git/"))
+        (["/.git/", "'.git/", "/.git:"]
+            .iter()
+            .any(|git| line.contains(git)))
             && [
                 "unable to create",
                 "cannot lock ref",

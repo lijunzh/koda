@@ -350,7 +350,7 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
         policy.fs.deny_write_within_allow = if git.is_file() {
             git_file_denies(&git).into_iter().map(Into::into).collect()
         } else {
-            vec![git.into()]
+            git_folder_denies(git).into_iter().map(Into::into).collect()
         };
     }
     policy.fs.deny_write_within_allow.extend(
@@ -436,7 +436,7 @@ pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolic
     } else if git.is_dir() || !cfg!(target_os = "linux") {
         // Seatbelt denies a path that doesn't exist yet, so a `git init`
         // there can't add hooks. bwrap binds only what exists.
-        vec![git]
+        git_folder_denies(git)
     } else {
         Vec::new()
     };
@@ -446,6 +446,14 @@ pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolic
         .deny_write_within_allow
         .extend(git_denies.into_iter().map(Into::into));
     policy
+}
+
+/// A `.git` folder, and where it leads when it is a link: Seatbelt judges a
+/// write by the real path, so a rule on the link's own name closes only that.
+/// On Linux the link itself can still be replaced: there is no mounting over it.
+fn git_folder_denies(git: std::path::PathBuf) -> Vec<std::path::PathBuf> {
+    let real = git.canonicalize().ok().filter(|real| *real != git);
+    std::iter::once(git).chain(real).collect()
 }
 
 /// What a child mustn't write when `.git` is a file, as in a worktree or a
@@ -1900,6 +1908,123 @@ print(\"connected\")'";
         let plan = crate::trust::TrustMode::Plan;
         let out = run("echo x > tool/.git/description", plan).await;
         assert!(!out.status.success(), "{out:?}");
+    }
+
+    /// What leads git to its hooks and settings is closed as they are, in a
+    /// repository inside the project: a worktree's `.git` file and what it names,
+    /// a submodule's folder, and a `.git` where there was none. On macOS work in
+    /// them goes on; on Linux it asks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_cannot_lead_git_to_other_hooks() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap().join("project");
+        let tool = project.join("tool");
+        std::fs::create_dir_all(tool.join("src")).unwrap();
+        std::fs::write(tool.join("src/a"), "a").unwrap();
+        let config = [
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "protocol.file.allow=always",
+        ];
+        let git = |at: &Path, args: &[&str]| git_in(at, &[&config[..], args].concat());
+        // No hooks, as a clone has none where git's templates are left out.
+        git(&tool, &["init", "-q", "-b", "main", "--template="]);
+        git(&tool, &["add", "."]);
+        git(&tool, &["commit", "-qm", "one"]);
+        git(&project, &["clone", "-q", "--bare", "tool", "../bare.git"]);
+        git(
+            &tool,
+            &["submodule", "--quiet", "add", "../../bare.git", "sub"],
+        );
+        git(&tool, &["commit", "-qm", "sub"]);
+        git(&tool, &["worktree", "add", "-q", "../wt"]);
+
+        let auto = crate::trust::TrustMode::Auto;
+        let run = async |script: &str| {
+            let policy = policy_for_agent(auto, &project);
+            let cmd = build(script, &project, &auto, &policy, None, None);
+            cmd.unwrap().output().await.unwrap()
+        };
+        let read = |path: &str| std::fs::read(project.join(path)).ok();
+        let closed = [
+            "wt/.git",
+            "tool/.git/config.worktree",
+            "tool/.git/worktrees/wt/commondir",
+            "tool/.git/worktrees/wt/config.worktree",
+            "tool/.git/worktrees/wt/gitdir",
+            "tool/.git/modules/sub/config",
+            "tool/.git/modules/sub/hooks/pre-commit",
+        ];
+        for path in closed {
+            let before = read(path);
+            let out = run(&format!("echo x > {path}")).await;
+            assert!(!out.status.success(), "{path}");
+            assert_eq!(read(path), before, "{path}");
+        }
+        let away = dir.path().join("away").to_string_lossy().into_owned();
+        for folder in ["wt", "tool/.git/worktrees/wt", "tool/.git/modules/sub"] {
+            let out = run(&format!("mv {folder} '{away}' && echo moved")).await;
+            assert!(
+                !String::from_utf8_lossy(&out.stdout).contains("moved"),
+                "{folder}"
+            );
+            if cfg!(target_os = "linux") {
+                break; // There `mv` copies what it can't move, and empties it.
+            }
+        }
+        if cfg!(target_os = "macos") {
+            for made in ["tool/src/.git", "tool/.git/hooks", "tool/.git/hook\u{17f}"] {
+                let out = run(&format!("mkdir {made}")).await;
+                assert!(!out.status.success(), "{made}: {out:?}");
+            }
+            let me = "git -c user.name=t -c user.email=t@t -c commit.gpgsign=false";
+            for work in ["tool", "wt"] {
+                let commit = format!("cd {work} && echo b >> src/a && {me} commit -qam two");
+                let out = run(&commit).await;
+                assert!(out.status.success(), "{work}: {out:?}");
+            }
+        }
+    }
+
+    /// The project's own `.git` is read-only also where it is a link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_git_folder_is_read_only_too() {
+        if !is_available() {
+            koda_sandbox::skip_test(format_args!("kernel sandbox not available on this host"));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir(&project).unwrap();
+        git_in(&project, &["init", "-q", "-b", "main"]);
+        std::fs::rename(project.join(".git"), project.join("store")).unwrap();
+        std::os::unix::fs::symlink("store", project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join("store/hooks")).unwrap();
+        let auto = crate::trust::TrustMode::Auto;
+        let of_project = policy_for_agent(auto, &project);
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let of_vault = with_writable_vault(&policy_for_agent(auto, &elsewhere), &project);
+        for (root, policy) in [(&project, of_project), (&elsewhere, of_vault)] {
+            for hook in [".git/hooks/pre-commit", "store/hooks/pre-commit"] {
+                let script = format!(
+                    "cd '{}' && echo ok > a.txt && echo x > {hook}",
+                    project.display()
+                );
+                let cmd = build(&script, root, &auto, &policy, None, None);
+                let out = cmd.unwrap().output().await.unwrap();
+                assert!(project.join("a.txt").exists(), "{out:?}");
+                assert!(!project.join(hook).exists(), "{hook}: {out:?}");
+                std::fs::remove_file(project.join("a.txt")).unwrap();
+            }
+        }
     }
 
     /// A sub-agent in a worktree of its own keeps its parent's writable

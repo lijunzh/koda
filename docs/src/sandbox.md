@@ -46,19 +46,23 @@ Six things follow that you may notice:
 - **Git commits ask.** `git status`, `diff` and `log` run; `add`, `commit` and
   `checkout` write to `.git`, so the model asks to run them outside.
 - **In a repository further down, less is closed on macOS.** If you open a folder that
-  holds repositories, commits in them run there. Only their hooks and settings are closed,
-  since git runs what they name outside the sandbox: `git config`, `git remote add`,
-  `git init` and `git clone` ask. On Linux all of their `.git` is closed, and commits ask.
+  holds repositories, commits in them and in their worktrees run there. What git runs
+  programs from is closed, since it runs them outside the sandbox: `git config`,
+  `git remote add`, `git worktree add`, `git init`, `git clone` and work in a submodule
+  ask. On Linux all of their `.git` is closed, and commits ask.
   - **Deleting one asks,** too, also as part of a folder above it, such as a build folder
     with fetched sources. Inside the sandbox `rm` removes the rest and leaves its `.git`,
-    or on macOS the hooks and settings in it.
-  - **On macOS a command can't move one,** nor a folder that holds one, but for a session
-    on your home folder.
-  - **The limits:** Koda looks for 300 of them, up to three folders down. On macOS hooks
-    and settings are closed beyond that, too, unless the path is very long, but a command
-    can move the repository.
-  - **Some files git trusts stay open,** such as a worktree's `.git` file. Open the
-    repository itself to close all of its `.git`.
+    or on macOS what is closed in it.
+  - **On macOS a command can't move one** that Koda finds, nor a folder that holds one, and
+    can't make or copy a `.git` there.
+  - **The limits:** Koda looks for 300 of them, up to three folders down, and further in a
+    folder of usual size. In a session on your home folder on macOS it doesn't look in
+    Desktop, Documents, Downloads and the like. On macOS what git runs programs from is
+    closed in the others, too, but a command can move them.
+  - **Not covered:** a bare repository, one that keeps its data apart from its `.git`, one
+    that a command brings into the folder, on macOS a path of more than about 800
+    characters, and on Linux any repository whose `.git` is a link. **To be safest, open one repository at a time:** all of its `.git` is
+    closed then.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
 - **Commands can't use `tmux` and `screen`,** and so don't reach your sessions. The model
