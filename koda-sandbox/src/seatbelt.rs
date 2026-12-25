@@ -210,6 +210,14 @@ fn build_command_inner(
         ));
         profile
     });
+    // Outside the cache, since what they look up may change at any time, and
+    // after every rule that opens a folder.
+    profile.push_str(&crate::nested_git::seatbelt_rules(
+        policy,
+        &canonical,
+        Path::new(&home),
+    ));
+    profile.push_str(&home_rules(policy, &canonical, &home));
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
 
@@ -248,7 +256,7 @@ pub fn is_available() -> bool {
 ///
 /// We reject rather than escape because legitimate filesystem paths should
 /// never contain these characters, and escaping adds subtle semantic risk.
-fn validate_seatbelt_path(s: &str) -> Result<()> {
+pub(crate) fn validate_seatbelt_path(s: &str) -> Result<()> {
     const FORBIDDEN: &[char] = &['"', '\\', '(', ')', '\0'];
     if let Some(c) = s.chars().find(|c| FORBIDDEN.contains(c)) {
         anyhow::bail!("Path contains character {c:?} unsafe for seatbelt profile: {s:?}");
@@ -600,12 +608,12 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
     let mut rules = String::from("; ── strict: write-protect credential dirs (reads allowed) ──\n");
 
     // Tier 1 — write-only deny (CLI tools can still read).
-    for rel in CREDENTIAL_SUBDIRS {
-        let p = home_path(home, rel);
-        rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
-    }
-    for rel in CREDENTIAL_CONFIG_SUBDIRS {
-        let p = home_path(home, &format!(".config/{rel}"));
+    let in_config = CREDENTIAL_CONFIG_SUBDIRS
+        .iter()
+        .map(|rel| format!(".config/{rel}"));
+    let folders = CREDENTIAL_SUBDIRS.iter().map(|rel| rel.to_string());
+    for rel in folders.chain(in_config) {
+        let p = home_path(home, &rel);
         rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
     }
     for rel in CREDENTIAL_FILES {
@@ -638,6 +646,61 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         }
     }
 
+    rules
+}
+
+/// Close the credentials and Koda's settings that the policy's writable folders
+/// hold, which those have just opened: a session on the home folder could
+/// write `~/.ssh` and Koda's `config.toml`. One that is a link can't be
+/// replaced either, nor a folder above one moved away.
+fn home_rules(policy: &SandboxPolicy, project_root: &Path, home: &str) -> String {
+    let mut rules = String::from(
+        "; \u{2500}\u{2500} credentials inside the writable folders \u{2500}\u{2500}\n",
+    );
+    let named = |path: &Path| {
+        let path = path.to_string_lossy().into_owned();
+        validate_seatbelt_path(&path).is_ok().then_some(path)
+    };
+    let allowed = policy.fs.allow_write.iter().map(|root| root.as_path());
+    for root in std::iter::once(project_root).chain(allowed) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut held = std::collections::BTreeSet::new();
+        let mut hold = |path: &Path| {
+            let above = path.ancestors().skip(1);
+            let inside = above.take_while(|f| f.starts_with(&root) && *f != root);
+            held.extend(inside.map(Path::to_path_buf));
+        };
+        for closed in crate::defaults::credentials_below(home, &root) {
+            for path in [&closed.place, &closed.real] {
+                hold(path);
+                if let Some(p) = named(path) {
+                    rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
+                }
+            }
+        }
+        for (koda, config) in crate::defaults::koda_folders_below(home, &root) {
+            // Its worktrees apart: a session there writes its own checkout.
+            let worktrees = crate::defaults::KODA_WORKTREES_SUBDIR;
+            for path in [&koda.place, &koda.real] {
+                hold(path);
+                if let Some(p) = named(path) {
+                    rules.push_str(&format!(
+                        "(deny file-write* (require-all (subpath \"{p}\") \
+                         (require-not (subpath \"{p}/{worktrees}\"))))\n"
+                    ));
+                }
+            }
+            hold(&config.real);
+            if let Some(p) = named(&config.real) {
+                rules.push_str(&format!("(deny file-write* (literal \"{p}\"))\n"));
+            }
+        }
+        for folder in held.iter().filter_map(|folder| named(folder)) {
+            rules.push_str(&format!(
+                "(deny file-write-unlink (literal \"{folder}\"))\n"
+            ));
+        }
+    }
     rules
 }
 

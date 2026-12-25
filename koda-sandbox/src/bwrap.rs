@@ -10,8 +10,9 @@
 //!
 //!   1. Base view (`base_cmd`)             — `--ro-bind /` then writable carve-outs,
 //!      in user and PID namespaces of its own
-//!   2. Hardcoded full-deny tmpfs overlays — koda secrets
-//!   3. Policy overlay (`policy_overlay_args`) — caller-supplied rules
+//!   2. What the policy opens, then what stays read-only in it: credentials,
+//!      Koda's own folders and the policy's denies (`apply_filesystem`)
+//!   3. Hardcoded full-deny tmpfs overlays — koda secrets and sockets
 //!
 //! Empty policy → behavior byte-identical to pre-#934 (Phase 0 invariant).
 //!
@@ -90,15 +91,7 @@ pub fn build_command(
     }
 
     let (mut cmd, home) = base_cmd(project_root);
-    apply_credential_denies(&mut cmd, &home, project_root);
-    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
-    if !policy.fs.allow_git_config {
-        let root = project_root.to_string_lossy();
-        apply_git_config_deny(&mut cmd, &root);
-    }
-    apply_policy_overlay(&mut cmd, policy)?;
-    apply_koda_protection(&mut cmd, project_root, policy);
-    apply_socket_masks(&mut cmd, &home);
+    apply_filesystem(&mut cmd, &home, project_root, policy)?;
     // A network namespace of its own with no bridge out: loopback only.
     if policy.net.offline {
         cmd.args(["--unshare-net"]);
@@ -150,15 +143,7 @@ pub fn build_command_with_proxy(
     }
 
     let (mut cmd, home) = base_cmd(project_root);
-    apply_credential_denies(&mut cmd, &home, project_root);
-    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
-    if !policy.fs.allow_git_config {
-        let root = project_root.to_string_lossy();
-        apply_git_config_deny(&mut cmd, &root);
-    }
-    apply_policy_overlay(&mut cmd, policy)?;
-    apply_koda_protection(&mut cmd, project_root, policy);
-    apply_socket_masks(&mut cmd, &home);
+    apply_filesystem(&mut cmd, &home, project_root, policy)?;
 
     // #1228: scrub the LLM-bound shell's env down to the allowlist BEFORE
     // we add the STAGE2_* control vars below — env_clear() inside scrub()
@@ -224,32 +209,124 @@ pub fn build_command_with_proxy(
     Ok(cmd)
 }
 
-/// Apply the credential full-deny tmpfs overlays (layer 2). Shared
-/// between the proxied and unproxied build paths so they stay in
-/// lockstep.
-fn apply_credential_denies(cmd: &mut Command, home: &str, project_root: &Path) {
-    for config in crate::defaults::config_folders(home) {
-        // Koda's own settings stay read-only where the session's folder
-        // would make them writable; its secrets are hidden on top of that.
-        // A session in one of Koda's worktrees keeps its own checkout.
-        let koda = config.join(crate::defaults::KODA_CONFIG_SUBDIR);
-        if koda.is_dir() {
-            cmd.arg("--ro-bind").arg(&koda).arg(&koda);
-            let worktrees = koda.join(crate::defaults::KODA_WORKTREES_SUBDIR);
-            let in_worktrees = |root: &Path| {
-                root.starts_with(&worktrees)
-                    || worktrees
-                        .canonicalize()
-                        .is_ok_and(|real| root.starts_with(real))
-            };
-            if in_worktrees(project_root)
-                || project_root
-                    .canonicalize()
-                    .is_ok_and(|real| in_worktrees(&real))
-            {
-                cmd.arg("--bind").arg(project_root).arg(project_root);
-            }
+/// Everything the command's view of the disk has on top of [`base_cmd`]'s,
+/// the same with and without the proxy.
+///
+/// The order decides what is closed: a bind shows the host's folder afresh,
+/// without what an earlier one closed in it. So all that opens a folder comes
+/// first, then what stays read-only, and what is hidden last. The project's own
+/// bind came after the credentials' once, and a session on the home folder had
+/// Koda's keys to read and `~/.ssh` to write.
+fn apply_filesystem(
+    cmd: &mut Command,
+    home: &str,
+    project_root: &Path,
+    policy: &SandboxPolicy,
+) -> Result<()> {
+    // Gap 1 of #1072: protect git hooks + config when allow_git_config=false.
+    if !policy.fs.allow_git_config {
+        let root = project_root.to_string_lossy();
+        apply_git_config_deny(cmd, &root);
+    }
+    for bind in opening_args(policy) {
+        cmd.args(&bind);
+    }
+    let mut writable = vec![project_root.to_path_buf(), "/tmp".into()];
+    writable.extend(tmpdir(home));
+    let allowed = policy.fs.allow_write.iter();
+    writable.extend(allowed.map(|root| root.as_path().to_path_buf()));
+    let (credentials, koda_folders) = closed_in_home(home, &writable);
+    let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&writable, home));
+    held.extend(folders_above(
+        credentials.iter().chain(&koda_folders),
+        &writable,
+    ));
+    let koda_closed = !koda_folders.is_empty();
+    // Bound over themselves, so that they can't be renamed, all together and
+    // outermost first: a later bind of a folder above would undo one.
+    for folder in held {
+        cmd.arg("--bind").arg(&folder).arg(&folder);
+    }
+    for path in credentials.into_iter().chain(koda_folders) {
+        cmd.arg("--ro-bind").arg(&path).arg(&path);
+    }
+    // A session in one of Koda's worktrees keeps its own checkout.
+    if koda_closed && in_koda_worktree(home, project_root) {
+        cmd.arg("--bind").arg(project_root).arg(project_root);
+    }
+    // What has gone since it was looked up is skipped: a test suite beside this
+    // command may make and remove repositories all the time.
+    for git in crate::nested_git::read_only(policy, project_root) {
+        cmd.arg("--ro-bind-try").arg(&git).arg(&git);
+    }
+    for bind in closing_args(policy) {
+        cmd.args(&bind);
+    }
+    apply_koda_protection(cmd, project_root, policy);
+    hide_koda_secrets(cmd, home);
+    apply_socket_masks(cmd, home);
+    Ok(())
+}
+
+/// The user's credentials, and Koda's own folders with what their
+/// `config.toml` leads to, that `writable` folders hold: what stays read-only
+/// there, as the seatbelt backend keeps it by name. Only what exists, since
+/// nothing else can be bound: a command in a session on the home folder can
+/// still make a missing one, or put a folder in a link's place.
+fn closed_in_home(home: &str, writable: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    use crate::defaults::{credentials_below, koda_folders_below};
+    let mut credentials = std::collections::BTreeSet::new();
+    let mut koda_folders = std::collections::BTreeSet::new();
+    for root in writable.iter().filter_map(|root| root.canonicalize().ok()) {
+        credentials.extend(credentials_below(home, &root).into_iter().map(|c| c.real));
+        for (koda, config) in koda_folders_below(home, &root) {
+            koda_folders.extend([koda.real, config.real]);
         }
+    }
+    let there = |paths: std::collections::BTreeSet<PathBuf>| {
+        paths.into_iter().filter(|path| path.exists()).collect()
+    };
+    (there(credentials), there(koda_folders))
+}
+
+/// The folders between one of `writable` and each of `paths`.
+fn folders_above<'a>(
+    paths: impl Iterator<Item = &'a PathBuf>,
+    writable: &[PathBuf],
+) -> std::collections::BTreeSet<PathBuf> {
+    let roots: Vec<PathBuf> = writable
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
+    let inside = |folder: &&Path| {
+        roots
+            .iter()
+            .any(|root| *folder != root && folder.starts_with(root))
+    };
+    paths
+        .flat_map(|path| path.ancestors().skip(1).take_while(inside))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// Whether `project_root` is in Koda's folder for worktrees.
+fn in_koda_worktree(home: &str, project_root: &Path) -> bool {
+    let real = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    crate::defaults::config_folders(home).iter().any(|config| {
+        let worktrees = config
+            .join(crate::defaults::KODA_CONFIG_SUBDIR)
+            .join(crate::defaults::KODA_WORKTREES_SUBDIR);
+        project_root.starts_with(&worktrees)
+            || worktrees.canonicalize().is_ok_and(|w| real.starts_with(w))
+    })
+}
+
+/// Koda's keys and sign-ins, hidden under an empty folder. After every bind,
+/// since one of a folder above would show them again.
+fn hide_koda_secrets(cmd: &mut Command, home: &str) {
+    for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
             let p = config.join(rel);
             if p.exists() {
@@ -386,15 +463,6 @@ fn apply_git_config_deny(cmd: &mut Command, root: &str) {
     }
     cmd.args(["--ro-bind", &hooks, &hooks]);
     cmd.args(["--ro-bind", &config, &config]);
-}
-
-/// Apply the policy overlay (layer 3). Shared between the proxied and
-/// unproxied build paths.
-fn apply_policy_overlay(cmd: &mut Command, policy: &SandboxPolicy) -> Result<()> {
-    for arg_pair in policy_overlay_args(policy)? {
-        cmd.args(&arg_pair);
-    }
-    Ok(())
 }
 
 /// How to start stage 2 inside the sandbox: a program, and the arguments
@@ -641,13 +709,8 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
     cmd.args(["--ro-bind", "/", "/"]);
     cmd.args(["--bind", &root, &root]);
     cmd.args(["--bind", "/tmp", "/tmp"]);
-    let mut writable = vec![project_root.to_path_buf(), "/tmp".into()];
     if let Some(tmpdir) = tmpdir(&home) {
         cmd.arg("--bind").arg(&tmpdir).arg(&tmpdir);
-        writable.push(tmpdir);
-    }
-    for pin in server_folder_pins(&writable, &home) {
-        cmd.arg("--bind").arg(&pin).arg(&pin);
     }
     // As in Codex: bwrap run by root would leave the command the capabilities
     // to undo its mounts.
@@ -702,54 +765,47 @@ fn apply_koda_protection(cmd: &mut Command, project_root: &Path, policy: &Sandbo
     }
 }
 
-/// Phase 1b of #934: render `policy.fs.*` into bwrap arg pairs.
-///
-/// Each returned `Vec<String>` is one bwrap option pair (e.g. `["--bind",
-/// "/work", "/work"]`) that the caller appends to the Command. We return
-/// them as a `Vec<Vec<String>>` rather than mutating a `Command` directly
-/// so this function stays pure-ish and easily snapshot-testable.
-///
-/// Returns an empty vec for an all-default policy, preserving the
-/// pre-#934 byte-identical baseline guaranteed by [`build_command`].
-pub(crate) fn policy_overlay_args(policy: &SandboxPolicy) -> Result<Vec<Vec<String>>> {
+/// The binds of `policy.fs.*` that shadow and open folders, each one bwrap
+/// option with its paths. None for an empty policy.
+fn opening_args(policy: &SandboxPolicy) -> Vec<Vec<String>> {
     let fs = &policy.fs;
-    if fs.deny_read.is_empty()
-        && fs.allow_read_within_deny.is_empty()
-        && fs.allow_write.is_empty()
-        && fs.deny_write_within_allow.is_empty()
-    {
-        return Ok(Vec::new());
-    }
-
+    let text = |p: &crate::policy::PathPattern| p.as_path().to_string_lossy().into_owned();
     let mut out = Vec::new();
-
-    // Layer 1: deny reads — shadow with tmpfs so the contents disappear.
+    // Deny reads: shadow with tmpfs so the contents disappear.
     for p in &fs.deny_read {
-        let s = p.as_path().to_string_lossy().into_owned();
-        out.push(vec!["--tmpfs".to_string(), s]);
+        out.push(vec!["--tmpfs".to_string(), text(p)]);
     }
-    // Layer 2: re-bind read-only for explicit carve-outs inside denies.
+    // Re-bind read-only for explicit carve-outs inside denies.
     for p in &fs.allow_read_within_deny {
-        let s = p.as_path().to_string_lossy().into_owned();
-        out.push(vec!["--ro-bind".to_string(), s.clone(), s]);
+        out.push(vec!["--ro-bind".to_string(), text(p), text(p)]);
     }
-    // Layer 3: widen the writable set.
+    // Widen the writable set.
     for p in &fs.allow_write {
-        let s = p.as_path().to_string_lossy().into_owned();
-        out.push(vec!["--bind".to_string(), s.clone(), s]);
+        out.push(vec!["--bind".to_string(), text(p), text(p)]);
     }
-    // Layer 4: protect specific spots inside the writable set.
-    for p in &fs.deny_write_within_allow {
-        let s = p.as_path().to_string_lossy().into_owned();
-        out.push(vec!["--ro-bind".to_string(), s.clone(), s]);
-    }
+    out
+}
 
-    Ok(out)
+/// The binds that protect specific spots inside the writable set, to go after
+/// everything that opens a folder ([`opening_args`]).
+fn closing_args(policy: &SandboxPolicy) -> Vec<Vec<String>> {
+    let denied = policy.fs.deny_write_within_allow.iter();
+    denied
+        .map(|p| p.as_path().to_string_lossy().into_owned())
+        .map(|path| vec!["--ro-bind".to_string(), path.clone(), path])
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `policy` alone adds, in the order a command gets it.
+    fn policy_args(policy: &SandboxPolicy) -> Vec<Vec<String>> {
+        let mut args = opening_args(policy);
+        args.extend(closing_args(policy));
+        args
+    }
 
     #[test]
     fn shared_temp_roots_are_told_from_folders_in_them() {
@@ -878,34 +934,34 @@ mod tests {
     }
 
     #[test]
-    fn policy_overlay_args_empty_for_default_policy() {
-        let args = policy_overlay_args(&SandboxPolicy::strict_default()).unwrap();
+    fn policy_args_empty_for_default_policy() {
+        let args = policy_args(&SandboxPolicy::strict_default());
         assert!(args.is_empty(), "default policy must add zero args");
     }
 
     #[test]
-    fn policy_overlay_args_render_deny_read_as_tmpfs() {
+    fn policy_args_render_deny_read_as_tmpfs() {
         let mut policy = SandboxPolicy::strict_default();
         policy.fs.deny_read = vec!["/secrets".into()];
-        let args = policy_overlay_args(&policy).unwrap();
+        let args = policy_args(&policy);
         assert_eq!(args.len(), 1);
         assert_eq!(args[0], vec!["--tmpfs", "/secrets"]);
     }
 
     #[test]
-    fn policy_overlay_args_render_allow_write_as_bind() {
+    fn policy_args_render_allow_write_as_bind() {
         let mut policy = SandboxPolicy::strict_default();
         policy.fs.allow_write = vec!["/work".into()];
-        let args = policy_overlay_args(&policy).unwrap();
+        let args = policy_args(&policy);
         assert_eq!(args.len(), 1);
         assert_eq!(args[0], vec!["--bind", "/work", "/work"]);
     }
 
     #[test]
-    fn policy_overlay_args_render_deny_write_within_as_ro_bind() {
+    fn policy_args_render_deny_write_within_as_ro_bind() {
         let mut policy = SandboxPolicy::strict_default();
         policy.fs.deny_write_within_allow = vec!["/work/.git/config".into()];
-        let args = policy_overlay_args(&policy).unwrap();
+        let args = policy_args(&policy);
         assert_eq!(args.len(), 1);
         assert_eq!(
             args[0],
@@ -914,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn policy_overlay_args_emit_layers_in_correct_order() {
+    fn policy_args_emit_layers_in_correct_order() {
         // Mount-shadowing semantics: deeper / later mounts override the
         // earlier ones for the same prefix. So we emit broad rules first,
         // narrower carve-outs second.
@@ -924,7 +980,7 @@ mod tests {
         policy.fs.allow_write = vec!["/work".into()];
         policy.fs.deny_write_within_allow = vec!["/work/.git".into()];
 
-        let args = policy_overlay_args(&policy).unwrap();
+        let args = policy_args(&policy);
         assert_eq!(args.len(), 4);
         assert_eq!(args[0][0], "--tmpfs"); // deny_read
         assert_eq!(args[1][0], "--ro-bind"); // allow_read_within_deny

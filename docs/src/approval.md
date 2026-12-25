@@ -26,7 +26,7 @@ that is running keeps the mode it started in; `Esc` stops it.
 | Fetch a web page from a known documentation site | runs | runs |
 | Fetch a page [a search found, or whose address you typed](./tools.md#fetching-pages) | runs | **asks** |
 | Fetch any other web page | **asks** | **asks** |
-| Edit `.git`, `.koda/agents` or `.koda/skills` in the project | **asks** | refused |
+| Edit a `.git`, `.koda/agents` or `.koda/skills` in the project | **asks** | refused |
 | Edit your [notes vault](#the-notes-vault) | **asks** | refused |
 | Edit any other file outside the project, Koda's own settings included | refused | refused |
 | Use an MCP tool that may change something ([which ones](./mcp.md#which-tools-ask)) | **asks** | refused |

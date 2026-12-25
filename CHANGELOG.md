@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-25
+
 ### Added
 
 - **The desktop app shows what a background command prints, as it comes.** Click the command under **Background tasks** in the side panel. Its last 64 KB can still be read after it ends, while the session is open.
@@ -25,13 +27,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   - **A model alias or a saved session no longer sends its provider's key to another address.** `--base-url <address> --model claude-opus` sent your Anthropic key there, and `koda exec resume <id> --base-url <address>` the key of the session's provider. Both now stop and say what to add. Another path on the server a session ran on is still taken.
   - **A copy that names the session's own provider keeps its model:** `koda fork <id> --provider openai --base-url <address>` went to OpenAI's default model.
   - **What was saved before still sends the key:** a session started that way, when you reopen it, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key. `/provider <address>` now saves under the kind of server Koda takes it for, in place of the address saved there: `lm-studio`, unless the port says otherwise.
-
 - **An agent's own `base_url` wins over the address saved for its provider.** With `koda --agent`, an address in `config.toml` for the same provider won over the one in the agent's file, so your prompt went to another server than the file names. The agent now runs there, on the `model` its file names. As before, `--base-url`, `--model` and `-c` win over the file, and so does a saved `model_provider` that is another provider.
 - **Koda gives you a pull request's link before it waits for CI,** and waits in the background, so you can go on. It watched the checks first, without a word. Models differ: in our tries Opus always does so now, and Haiku sometimes still waits.
 - **A read-only sub-agent's session stays read-only when you open it by its ID.** It went on in Auto. Its effort is kept now, too. A session from before this version still opens in Auto: add `--mode plan`.
 - **A web page with nothing to read is reported as one that couldn't be read.** A site that blocks Koda often answers with only a script, and the model took that for a blank page.
 - **A long web page is read further.** Link and image addresses could be most of a page and push its text past the 100,000 characters one call reads. A page too long to read whole is now read without them.
 - **Reading a web page no longer fills the session's log.** The HTML parser's own lines, up to a thousand for one page, pushed out everything a debug report needs.
+
+### Security
+
+- **In a session on a folder that holds git repositories, a command can no longer write their hooks and settings unasked.** Koda closed only the `.git` at the top of the folder you opened. A command could add a hook to any repository further down, and git runs it outside the sandbox, at your next commit. On macOS their `.git/hooks` and `.git/config` are closed now, at any depth. On Linux all of their `.git` is, in up to 300 repositories, three folders down. `Write` and `Edit` ask before they change anything in any `.git`.
+  - **What asks now:** in such a repository, on macOS what changes a setting, such as `git config` and `git remote add`, and `git init` and `git clone` into the folder; commits still run without asking, and a command can't move the repository. On Linux commits ask, too, as in a repository you open itself.
+  - **If you ran Koda on such a folder,** look for hooks and settings you didn't add. This lists the hooks: `find . -path '*/.git/hooks/*' ! -name '*.sample'`. In each repository, `git config --local --list` shows the settings.
+- **In a session on your home folder, a command can no longer change your credentials or Koda's settings.** `~/.ssh`, `~/.netrc`, Koda's `config.toml` and the like were writable there, and on Linux Koda's stored keys were readable. `Write` and `Edit` ask there. `~/.gitconfig` is closed with them. On Linux a command there can still make a credential file that is missing.
 
 ## [0.9.9] - 2026-12-25
 

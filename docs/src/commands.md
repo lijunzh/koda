@@ -35,7 +35,7 @@ More in [Sessions](./sessions.md). The start of an ID is enough.
 
 | Command | What it does |
 |---|---|
-| `/model [name]` | Pick a model of this provider. It becomes the default for new sessions, unless you pick it with `s` |
+| `/model [name]` | Pick a model of this provider. It becomes the default for new sessions, unless you pick it with `s`, or the [agent](./configuration.md#precedence) you run as names its own `base_url` and `model` |
 | `/provider [name or URL]` | Pick another provider's model. That starts a new session |
 | `/key`, `/keys` | Save an API key, for a provider or for web search |
 | `/context [all]` | Show what fills the context window |

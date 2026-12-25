@@ -1064,7 +1064,7 @@ async fn a_provider_choice_leaves_a_one_run_address_out_of_the_file() {
 }
 
 /// The address an agent's file names is for runs as that agent: `/model` in one
-/// lists that server's models, and leaves the address saved for the provider.
+/// leaves the address saved for the provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_choice_leaves_an_agents_address_out_of_the_file() {
     let server = scripted_model(vec![]).await;

@@ -365,6 +365,26 @@ async fn a_saved_default_model_is_what_state_read_gives() {
     wire.finish().await;
 }
 
+/// An agent whose file names an address and a model starts new sessions there,
+/// on that model, and `state/read` says so, which the app's first screen shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_read_gives_the_agents_model_at_its_own_address() {
+    let server = FakeLlmServer::spawn().await;
+    let mut config = config(&server);
+    config.agent_base_url = true;
+    config.agent_model = true;
+    let mut wire = Wire::open(config).await;
+    let save = json!({"edits": [
+        {"keyPath": "model_provider", "value": "lm-studio", "mergeStrategy": "replace"},
+        {"keyPath": "model", "value": "other-model", "mergeStrategy": "replace"},
+    ]});
+    wire.call("config/batchWrite", save).await.unwrap();
+    let state = wire.call("state/read", json!({})).await.unwrap();
+    assert_eq!(state["model"], "stub");
+    assert_eq!(state["modelProvider"], "lm-studio");
+    wire.finish().await;
+}
+
 /// Wrong or stale ids are refused, and unblock nothing: the real approval
 /// still waits for its own answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

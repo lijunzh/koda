@@ -47,6 +47,7 @@ pub const CREDENTIAL_SUBDIRS: &[&str] = &[
 pub const CREDENTIAL_CONFIG_SUBDIRS: &[&str] = &[
     "gcloud",  // gcloud CLI credentials and service-account key files
     "gh",      // GitHub CLI personal access tokens (hosts.yml)
+    "git",     // git's settings for every repository, which name programs it runs
     "op",      // 1Password CLI session tokens
     "helm",    // Helm registry auth
     "netlify", // Netlify CLI access tokens
@@ -93,6 +94,67 @@ pub(crate) fn xdg_config_home() -> Option<std::path::PathBuf> {
         .filter(|xdg| xdg.is_absolute())
 }
 
+/// A place in the home folder that stays closed to commands also in a session
+/// on a folder that holds it, such as the home folder itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Closed {
+    /// Its usual path. It may be missing, or a link.
+    pub place: std::path::PathBuf,
+    /// Where that leads.
+    pub real: std::path::PathBuf,
+}
+
+impl Closed {
+    fn at(place: std::path::PathBuf) -> Self {
+        let real = place.canonicalize().unwrap_or_else(|_| place.clone());
+        Self { place, real }
+    }
+
+    /// Whether `path`, resolved, is it or in it.
+    pub(crate) fn holds(&self, path: &std::path::Path) -> bool {
+        path.starts_with(&self.place) || path.starts_with(&self.real)
+    }
+}
+
+/// The user's credentials below `root`, by their usual paths. None in a
+/// session on one of them, or on a folder in one: there it is the project.
+pub(crate) fn credentials_below(home: &str, root: &std::path::Path) -> Vec<Closed> {
+    let home = std::path::Path::new(home);
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let in_config = CREDENTIAL_CONFIG_SUBDIRS
+        .iter()
+        .map(|rel| home.join(".config").join(rel));
+    CREDENTIAL_SUBDIRS
+        .iter()
+        .chain(CREDENTIAL_FILES)
+        .map(|rel| home.join(rel))
+        .chain(in_config)
+        .filter(|place| place != root && place.starts_with(root))
+        .map(Closed::at)
+        .collect()
+}
+
+/// Koda's own folders below `root`, each with its `config.toml`, which may be
+/// a link to somewhere else.
+pub(crate) fn koda_folders_below(home: &str, root: &std::path::Path) -> Vec<(Closed, Closed)> {
+    config_folders(home)
+        .into_iter()
+        .map(|config| {
+            config
+                .canonicalize()
+                .unwrap_or(config)
+                .join(KODA_CONFIG_SUBDIR)
+        })
+        .filter(|koda| koda != root && koda.starts_with(root))
+        .map(|koda| {
+            (
+                Closed::at(koda.clone()),
+                Closed::at(koda.join("config.toml")),
+            )
+        })
+        .collect()
+}
+
 /// Individual credential *files* under `$HOME` that are **write-protected**.
 /// Reads are allowed so tools like `curl`, `git`, `npm`, and `docker` can
 /// authenticate.
@@ -100,6 +162,7 @@ pub(crate) fn xdg_config_home() -> Option<std::path::PathBuf> {
 pub const CREDENTIAL_FILES: &[&str] = &[
     ".netrc",              // FTP/HTTP credentials (curl, wget, Netrc crate)
     ".git-credentials",    // git-credential-store plaintext token file
+    ".gitconfig",          // git's settings for every repository, which name programs it runs
     ".npmrc",              // npm registry auth token
     ".pypirc",             // PyPI upload API token
     ".docker/config.json", // Docker Hub credentials (auths, credsStore)
