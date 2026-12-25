@@ -44,8 +44,9 @@ unless `--mode plan`:
 - **Runs:** reads, edits in the project, and every command inside the
   [sandbox](./sandbox.md).
 - **Refuses:** whatever would [ask you](./approval.md#what-asks-in-auto): a
-  destructive command, leaving the sandbox (`git commit`, for one), a page off
-  the documentation list, a host you haven't [allowed in your
+  destructive command, leaving the sandbox (`git commit`, for one), a [web
+  page](./tools.md#fetching-pages) that is neither documentation, nor found by a
+  search, nor named in your prompt, a host you haven't [allowed in your
   config](./sandbox.md#allowing-or-denying-hosts-in-your-config), an MCP tool
   that may change something. The model is told that no one is there to approve
   it.

@@ -24,7 +24,9 @@
 //!   addresses that were checked (DNS rebinding, #1314).
 //! - Binary content (PDFs, images) isn't decoded as text.
 //! - Approval: a preapproved documentation site is read-only; any other
-//!   site is a remote action, which asks in Auto and in Plan.
+//!   site is a remote action, which asks in Plan, and in Auto unless a
+//!   search returned its address or the user typed it
+//!   ([`super::known_addresses`]).
 
 use crate::providers::ToolDefinition;
 use crate::providers::error::{ProviderError, ProviderErrorKind};
@@ -200,7 +202,7 @@ async fn validate_url_safety(url_str: &str) -> Result<ValidatedTarget> {
 /// internet. Claude Code's WebFetch upgrades the same way. A site that
 /// serves HTTP only fails with a connection error, which is the honest
 /// outcome. (CodeQL `rust/non-https-url`, alert #31.)
-fn https_upgraded(url_str: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn https_upgraded(url_str: &str) -> std::borrow::Cow<'_, str> {
     match url_str.strip_prefix("http://") {
         Some(rest) => std::borrow::Cow::Owned(format!("https://{rest}")),
         None => std::borrow::Cow::Borrowed(url_str),

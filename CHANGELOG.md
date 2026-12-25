@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **In Auto, a web page from a search result opens without asking,** and so does an address you typed in a message with its `https://`. A question answered from eight pages could ask eight times. Koda still asks about an address the model wrote itself, since one can carry what the model has read, and about every page in Plan. `koda exec`, which refuses what would ask, now reads these pages too.
+
 ### Fixed
 
 - **A provider's key no longer goes to an address Koda doesn't know, unless you name the provider.** An address given without one (`--base-url`, `/provider <address>`, or an agent file with a `base_url` and no `provider`) counted as OpenAI and got your OpenAI key. It now counts as a server of your own, wherever it is, and gets `KODA_API_KEY` if that is set, else no key. Koda goes by the port, as on your own machine, and treats it as a local server: replies up to 32,768 tokens, and images only to a model known to take them.

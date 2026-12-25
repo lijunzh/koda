@@ -1620,6 +1620,8 @@ impl SessionTask {
         // parts add (core's `user_message`); the item keeps the parts as
         // sent.
         let text = koda_protocol::turn::text_of(&input);
+        // The text as typed, without what `user_message` adds to it.
+        self.session.agent.tools.known_addresses().add_typed(&text);
         let made = self
             .session
             .user_message(
@@ -1791,6 +1793,8 @@ impl SessionTask {
         } = self;
         // For `session/name/set` during the turn, which holds the session.
         let (db, session_id) = (session.db.clone(), session.id.clone());
+        // For steering text, which the user types too.
+        let known_addresses = session.agent.tools.known_addresses().clone();
         let mut live = TurnLive {
             turn_id,
             cancel,
@@ -1801,6 +1805,7 @@ impl SessionTask {
             engine_tx,
             db: &db,
             session_id: &session_id,
+            known_addresses: &known_addresses,
             pending_settings,
             reload_mcp,
             auto_compact_limit,
@@ -2017,6 +2022,7 @@ struct TurnLive<'a> {
     engine_tx: &'a mpsc::Sender<EngineCommand>,
     db: &'a Database,
     session_id: &'a str,
+    known_addresses: &'a koda_core::tools::known_addresses::KnownAddresses,
     pending_settings: &'a mut Vec<SessionSettingsUpdateParams>,
     reload_mcp: &'a mut bool,
     auto_compact_limit: &'a mut Option<Option<usize>>,
@@ -2193,6 +2199,7 @@ impl TurnLive<'_> {
             return;
         }
         let text = koda_protocol::turn::text_of(&params.input);
+        self.known_addresses.add_typed(&text);
         // `try_send`: the turn isn't polled while this arm
         // runs, so waiting for room could wait forever.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });

@@ -193,15 +193,24 @@ pub async fn web_search(
     provider: Option<&dyn crate::providers::WebSearcher>,
 ) -> Result<String> {
     let request = SearchRequest::from_args(args)?;
-    Ok(search(&request, provider).await?.0)
+    Ok(search(&request, provider).await?.text)
 }
 
-/// Run a validated search: the formatted results, and what the provider's
-/// search request used when it made one.
+/// What a search came to.
+struct Found {
+    /// The formatted results.
+    text: String,
+    /// Each result's address, as the engine gave it.
+    links: Vec<String>,
+    /// What the provider's search request used, when it made one.
+    usage: Option<crate::engine::UsageTotals>,
+}
+
+/// Run a validated search.
 async fn search(
     request: &SearchRequest,
     provider: Option<&dyn crate::providers::WebSearcher>,
-) -> Result<(String, Option<crate::engine::UsageTotals>)> {
+) -> Result<Found> {
     if let Some(searcher) = provider {
         let answer = searcher
             .search(&request.query, &request.allowed, &request.blocked)
@@ -211,10 +220,15 @@ async fn search(
             web_search_requests: answer.web_search_requests,
             ..(&answer.usage).into()
         };
-        return Ok((
-            format_provider_results(&request.query, &answer.parts),
-            Some(usage),
-        ));
+        let links = answer.parts.iter().filter_map(|part| match part {
+            crate::providers::SearchPart::Links(links) => Some(links),
+            _ => None,
+        });
+        return Ok(Found {
+            text: format_provider_results(&request.query, &answer.parts),
+            links: links.flatten().map(|link| link.url.clone()).collect(),
+            usage: Some(usage),
+        });
     }
 
     static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -231,7 +245,11 @@ async fn search(
         .filter(|r| request.keeps(&r.url))
         .take(RESULTS)
         .collect();
-    Ok((format_results(&request.query, &results), None))
+    Ok(Found {
+        text: format_results(&request.query, &results),
+        links: results.into_iter().map(|r| r.url).collect(),
+        usage: None,
+    })
 }
 
 /// The Brave Search API key, from the environment or Koda's key store.
@@ -748,14 +766,21 @@ impl Tool for WebSearchTool {
         let r = search(&request, ctx.web_searcher.as_deref()).await;
         // The search request counts toward the turn and the session, as the
         // goal judge's and compaction's calls do.
-        if let (Ok((_, Some(usage))), Some((sink, _))) = (&r, ctx.sink) {
+        if let (
+            Ok(Found {
+                usage: Some(usage), ..
+            }),
+            Some((sink, _)),
+        ) = (&r, ctx.sink)
+        {
             sink.emit(crate::engine::EngineEvent::ModelUsage {
                 usage: usage.clone(),
             });
         }
-        crate::tools::wrap_result(
-            r.map(|(results, _)| crate::untrusted::wrap("WebSearch", &results)),
-        )
+        if let (Ok(found), Some(known)) = (&r, ctx.known_addresses) {
+            known.add_links(found.links.iter().map(String::as_str));
+        }
+        crate::tools::wrap_result(r.map(|found| crate::untrusted::wrap("WebSearch", &found.text)))
     }
 }
 
@@ -1521,6 +1546,43 @@ mod tests {
                 ..Default::default()
             }]
         );
+    }
+
+    /// The links are what `WebFetch` may open without asking, not an address
+    /// in the query, which the result repeats, or in the summary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_makes_only_its_links_known() {
+        use crate::providers::{SearchLink, SearchPart};
+        let link = |url: &str| SearchLink {
+            title: "Found".into(),
+            url: url.into(),
+        };
+        let searcher = std::sync::Arc::new(FakeSearcher {
+            parts: vec![
+                SearchPart::Links(vec![link("https://found.example/one")]),
+                SearchPart::Text("See https://summary.example/x".into()),
+                SearchPart::Links(vec![link("https://found.example/two")]),
+            ],
+            asked: Default::default(),
+        });
+        let registry = registry_with(searcher, Default::default());
+        let r = registry
+            .execute(
+                "WebSearch",
+                r#"{"query":"https://query.example/?d=secret"}"#,
+                None,
+                None,
+            )
+            .await;
+        assert!(r.output.contains("https://query.example/?d=secret"));
+        for (url, known) in [
+            ("https://found.example/one", true),
+            ("https://found.example/two", true),
+            ("https://summary.example/x", false),
+            ("https://query.example/?d=secret", false),
+        ] {
+            assert_eq!(registry.known_addresses().contains(url), known, "{url}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1095,7 +1095,7 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
 /// Koda's own answer to a request when nobody is there to ask
 /// ([`ApprovalPolicy::Never`]), with the engine's id for it: approve what the
 /// mode let through to an approval, refuse destructive actions, anything
-/// outside the sandbox, a page off WebFetch's documentation list, and any
+/// outside the sandbox, a page WebFetch asks about, and any
 /// command or edit on a machine with no sandbox; answer a question with nothing, go on at the loop cap.
 pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineCommand)> {
     let command = match event {
@@ -1139,12 +1139,13 @@ pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineComman
                     ),
                 }
             } else if tool_name == "WebFetch" {
-                // A page off the documentation list asks: the URL can carry
-                // what the model read to any host. The proxy refuses a host
-                // off its list here, and WebFetch is refused the same way.
+                // An address the model wrote asks: it can carry what the
+                // model read to any host. The proxy refuses a host off its
+                // list here, and WebFetch is refused the same way.
                 ApprovalDecision::RejectAuto {
-                    reason: "WebFetch auto-rejected: a page from a site off the documentation \
-                             list needs a person's yes, and headless mode has none. Do \
+                    reason: "WebFetch auto-rejected: a page that is neither on a documentation \
+                             site, nor a link WebSearch returned, nor named in the prompt \
+                             needs a person's yes, and headless mode has none. Do \
                              without it, or tell the operator which page to read."
                         .to_string(),
                 }

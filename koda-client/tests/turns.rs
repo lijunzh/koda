@@ -512,6 +512,56 @@ async fn approvals_are_answered_through_the_client() {
     koda.client.shutdown().await;
 }
 
+/// In Auto an address the user typed opens without asking, in a turn's first
+/// message or while it runs. One the model wrote asks, wherever else it put
+/// it before: it can carry what the model read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_asks_unless_the_user_typed_its_address() {
+    let fetch =
+        |id: &str, url: &str| tool_call(id, "WebFetch", json!({"url": url, "prompt": "What?"}));
+    // `.invalid` never resolves, so nothing is fetched.
+    let carrying = "https://typed.invalid/page?d=planted-secret";
+    let server = model(vec![
+        fetch("call_1", "https://typed.invalid/page"),
+        tool_call("call_2", "Read", json!({"file_path": "notes.txt"})),
+        fetch("call_3", carrying),
+        fetch("call_4", "https://steered.invalid/"),
+        text("Done."),
+    ])
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    std::fs::write(koda.project.join("notes.txt"), carrying).unwrap();
+    let turn_id = koda
+        .turn_with("Read https://typed.invalid/page.", None)
+        .await
+        .unwrap();
+
+    // The first request of the client is about the third call.
+    let request = koda.request().await;
+    let ServerRequest::ToolCallApproval { id, params } = &request else {
+        panic!("expected an approval, got {request:?}");
+    };
+    assert_eq!(params.tool, "WebFetch");
+    assert!(params.detail.contains(carrying), "{}", params.detail);
+    koda.steer(&turn_id, "And https://steered.invalid", "s1")
+        .await
+        .unwrap();
+    koda.answer(id, json!({"decision": "decline"})).await;
+
+    let messages = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&messages).status, TurnStatus::Completed);
+    let asked = messages
+        .iter()
+        .filter(|m| matches!(m, ServerEvent::Request(_)))
+        .count();
+    assert_eq!(asked, 0, "{}", names(&messages));
+    // The typed ones were tried, and failed by themselves.
+    let requests = chat_requests(&server).await;
+    let told = requests.last().unwrap()["messages"].to_string();
+    assert_eq!(told.matches("User rejected this action").count(), 1);
+    koda.client.shutdown().await;
+}
+
 /// An approval answered in the wrong shape is refused, but as a failed
 /// request, not as the user's no, as Codex refuses it with "approval request
 /// failed": the model is told why, and the client sees it on the tool call.

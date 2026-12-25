@@ -290,7 +290,7 @@ async fn dont_ask_again_saves_the_host_for_good() {
 /// With nobody to ask (`koda exec`), Koda answers a sub-agent as it does
 /// the main agent: commands go ahead where the sandbox holds them, and
 /// are refused on a machine with none; an edit that asks (Koda's
-/// settings, `.git`), a page off WebFetch's documentation list and
+/// settings, `.git`), a page WebFetch asks about and
 /// destructive actions are refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_nobody_to_ask_a_sub_agent_gets_the_policy_answer() {

@@ -71,6 +71,8 @@ pub mod glob_tool;
 pub mod goal;
 /// Recursive text search tool (`Grep`).
 pub mod grep;
+/// The web addresses that open without asking.
+pub mod known_addresses;
 /// Images sent from files: scaled and recompressed to the model's limits.
 pub mod media;
 /// `@` mentions, read under the Read tool's rules.
@@ -305,6 +307,9 @@ pub struct ToolRegistry {
     /// The session's `WebSearch` budget, which its sub-agents' registries
     /// share ([`Self::with_web_search_budget`]).
     web_search_budget: Arc<web_search::WebSearchBudget>,
+    /// The addresses `WebFetch` opens in Auto without asking, which the
+    /// session's sub-agents share ([`Self::with_known_addresses`]).
+    known_addresses: known_addresses::KnownAddresses,
     /// Context-scaled output caps for all tools.
     pub caps: OutputCaps,
     /// Background process registry — tracks processes spawned with `background: true`.
@@ -456,6 +461,7 @@ impl ToolRegistry {
             network: Default::default(),
             session_sink: std::sync::RwLock::new(None),
             web_search_budget: Default::default(),
+            known_addresses: Default::default(),
             caps: OutputCaps::for_context(max_context_tokens),
             bg_registry: bg_process::BgRegistry::new(),
             // Phase 5 PR-2 of #934: seed with strict_default(). Callers
@@ -606,6 +612,18 @@ impl ToolRegistry {
     /// The `WebSearch` budget this registry draws on.
     pub fn web_search_budget(&self) -> Arc<web_search::WebSearchBudget> {
         Arc::clone(&self.web_search_budget)
+    }
+
+    /// Share `known`, the parent's, with a sub-agent's registry.
+    pub fn with_known_addresses(mut self, known: known_addresses::KnownAddresses) -> Self {
+        self.known_addresses = known;
+        self
+    }
+
+    /// The addresses `WebFetch` opens in Auto without asking: what searches
+    /// returned and what the user typed.
+    pub fn known_addresses(&self) -> &known_addresses::KnownAddresses {
+        &self.known_addresses
     }
 
     /// Answer `WebFetch`'s questions with `reader`: Haiku on a Claude model,
@@ -1074,6 +1092,7 @@ impl ToolRegistry {
             web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
             page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
             web_search_budget: Some(&self.web_search_budget),
+            known_addresses: Some(&self.known_addresses),
             max_goal_token_budget: self.max_goal_token_budget,
             takes_images: self.takes_images(),
             takes_pdfs: self.takes_pdfs(),

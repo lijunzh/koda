@@ -405,8 +405,19 @@ fn check_tool_inner(
             // data out, and WebFetch runs in Koda's process, outside the
             // sandbox and its proxy, which asks for the same host from
             // `curl`. "This session" covers the site, where Claude Code
-            // remembers it for the project.
-            ToolEffect::RemoteAction if tool_name == "WebFetch" => ToolApproval::NeedsConfirmation,
+            // remembers it for the project. An address the model didn't
+            // write carries nothing, so one a search returned or the user
+            // typed doesn't ask.
+            ToolEffect::RemoteAction if tool_name == "WebFetch" => {
+                let known = registry
+                    .zip(args["url"].as_str())
+                    .is_some_and(|(registry, url)| registry.known_addresses().contains(url));
+                if known {
+                    ToolApproval::AutoApprove
+                } else {
+                    ToolApproval::NeedsConfirmation
+                }
+            }
             ToolEffect::RemoteAction | ToolEffect::LocalMutation => {
                 // Safety net: if the kernel sandbox is unavailable, Auto mode
                 // loses its perimeter. Downgrade mutating ops to
@@ -2330,6 +2341,36 @@ mod tests {
         // A session whose vault is set elsewhere doesn't get it either.
         let (args, effect) = call("Write", &vault.join("a.md"));
         assert!(!allows.covers("Write", &args, effect, &project, None));
+    }
+
+    /// A page off the documentation list runs in Auto when a search returned
+    /// its address or the user typed it, and only that address. Plan asks.
+    #[test]
+    fn a_known_address_opens_in_auto_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = crate::tools::ToolRegistry::new(dir.path().to_path_buf(), 100_000);
+        tools.known_addresses().add_typed("https://example.com/a");
+        for (url, mode, expected) in [
+            (
+                "https://example.com/a",
+                TrustMode::Auto,
+                ToolApproval::AutoApprove,
+            ),
+            (
+                "https://example.com/a?d=secret",
+                TrustMode::Auto,
+                ToolApproval::NeedsConfirmation,
+            ),
+            (
+                "https://example.com/a",
+                TrustMode::Plan,
+                ToolApproval::NeedsConfirmation,
+            ),
+        ] {
+            let args = serde_json::json!({"url": url, "prompt": "q"});
+            let got = check_tool_with_registry("WebFetch", &args, mode, Some(dir.path()), &tools);
+            assert_eq!(got, expected, "{url} in {mode:?}");
+        }
     }
 
     #[test]
