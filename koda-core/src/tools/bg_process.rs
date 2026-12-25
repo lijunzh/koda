@@ -677,7 +677,7 @@ impl BgRegistry {
             return Ok(output.tail(bytes));
         };
         let (stderr, stderr_cut) = watch.stderr_tail(bytes / 2);
-        let (mut text, cut) = output.tail(bytes - stderr.len());
+        let (mut text, cut) = output.tail(bytes.saturating_sub(stderr.len()));
         if !text.is_empty() && !text.ends_with('\n') && !stderr.is_empty() {
             text.push('\n');
         }
@@ -1155,6 +1155,30 @@ mod tests {
             Err(OutputLookup::NotFound)
         );
         // Forgotten, so the registry's drop has nothing to stop.
+        reg.inner.lock().unwrap().clear();
+    }
+
+    /// Bytes that aren't UTF-8 grow as they become text, past the budget.
+    #[test]
+    fn a_monitor_s_stderr_can_take_all_the_room() {
+        let reg = BgRegistry::new();
+        let group = u32::MAX / 2;
+        reg.adopt(group, "watch".into(), None);
+        let (stdout, stderr) = (BgOutput::new(1), BgOutput::new(1));
+        stdout.push(b"up\n");
+        stderr.push(&[0xE9; 8]);
+        reg.set_output(group, Arc::clone(&stdout));
+        reg.set_monitor(
+            group,
+            crate::tools::monitor::MonitorWatch::new(
+                "test".into(),
+                stdout,
+                stderr,
+                Duration::from_secs(60),
+            ),
+        );
+        let (text, cut) = reg.tail_for_the_user(group, 8).unwrap();
+        assert_eq!((text.as_str(), cut), ("\u{FFFD}".repeat(4).as_str(), true));
         reg.inner.lock().unwrap().clear();
     }
 

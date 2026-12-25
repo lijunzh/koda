@@ -62,12 +62,27 @@ describe.skipIf(!koda)('session extras', () => {
     await output.getByText('line 200').waitFor({ timeout: 30_000 });
     const top = () => output.evaluate((el) => el.scrollTop);
     await expect.poll(top, { timeout: 30_000 }).toBeGreaterThan(1000);
-    await output.evaluate((el) => el.scrollTo(0, 700));
-    await expect.poll(top, { timeout: 30_000 }).toBe(700);
+    // Again if the app read more output before it saw this: that puts it back at its end.
+    const scrolled = () =>
+      output.evaluate(async (el) => {
+        el.scrollTo(0, 700);
+        // The scroll is told in the next frame, before what is asked for in it.
+        for (let n = 0; n < 2; n++) await new Promise((done) => requestAnimationFrame(done));
+        return el.scrollTop;
+      });
+    await expect.poll(scrolled, { timeout: 30_000 }).toBe(700);
     // Its row moves past the one that still runs, to Finished.
     writeFileSync(path.join(project, 'go'), '');
     await pane.getByText('Finished 1').waitFor({ timeout: 30_000 });
     expect(await top()).toBe(700);
+
+    // At its end while another pane is in front, it is there when it shows again.
+    await output.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    const end = await top();
+    const side = page.getByTestId('side-panel');
+    await side.getByRole('button', { name: 'Hide side panel' }).click();
+    await page.getByRole('button', { name: 'Side panel', exact: true }).click();
+    await expect.poll(top, { timeout: 30_000 }).toBe(end);
   });
 
   it('lists a background command by name, shows its output as it comes, and stops it', async () => {

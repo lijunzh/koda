@@ -505,9 +505,18 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
 
   // Kept there as more comes, and as its row moves in the list, which
   // scrolls it back to its start.
-  useLayoutEffect(() => {
+  const settle = () => {
     if (box.current) box.current.scrollTop = atEnd.current ? box.current.scrollHeight : top.current;
-  }, [read, tasks]);
+  };
+  useLayoutEffect(settle, [read, tasks]);
+  // And as its pane shows again: hidden, it has no size and can't be scrolled.
+  const printed = Boolean(read?.output);
+  useEffect(() => {
+    if (!box.current) return;
+    const watch = new ResizeObserver(settle);
+    watch.observe(box.current);
+    return () => watch.disconnect();
+  }, [printed]);
   return (
     <div ref={whole} data-testid="task-output">
       <p className="task-label">
