@@ -49,7 +49,8 @@ unless `--mode plan`:
   search, nor named in the prompt you give as an argument, a host you haven't [allowed in your
   config](./sandbox.md#allowing-or-denying-hosts-in-your-config), an MCP tool
   that may change something. The model is told that no one is there to approve
-  it.
+  it. Pipe in what others wrote, such as an issue, instead of putting it in the
+  prompt: every web address in the prompt opens.
 - **With no sandbox on the machine,** refuses every command and edit.
 - **A question from the model** gets an empty answer.
 - **Nothing limits the steps or tokens** of a run unless you set a

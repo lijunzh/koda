@@ -154,8 +154,8 @@ pub enum UserInput {
         /// Whether the user wrote this text into the client's prompt box, or
         /// gave it as the command's prompt. In Auto a web address in it opens
         /// without asking, so a client leaves this out of text the model or
-        /// anyone else wrote: an answer the model offered, a suggested
-        /// prompt, piped input. Not kept on the item.
+        /// anyone else wrote, such as an answer the model offered or piped
+        /// input. Not kept on the item.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         typed: bool,
     },

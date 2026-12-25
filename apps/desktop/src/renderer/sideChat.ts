@@ -113,7 +113,7 @@ function prepareFor(sessionId: string, input: UserInput[]): UserInput[] {
 export function startSideChat(sessionId: string, question?: string): void {
   const ask = (id: string) => {
     if (!question?.trim()) return;
-    const input = prepareFor(sessionId, [{ type: 'text', text: question.trim() }]);
+    const input = prepareFor(sessionId, [{ type: 'text', text: question.trim(), typed: true }]);
     void call('turn/start', { sessionId: id, input }).catch((e: Error) =>
       setChat(sessionId, (s) => (s.id === id ? { ...s, error: e.message } : s)),
     );

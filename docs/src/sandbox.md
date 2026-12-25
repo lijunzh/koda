@@ -65,8 +65,9 @@ to work, and `cat` could do it anyway. So a hidden instruction could get the mod
 read a secret. What stands in the way is the network: a command reaches only the hosts
 you allowed. The model itself can still send text out without asking: to its provider,
 in a web search, in the address of a [documentation page](./tools.md#fetching-pages), a
-little by which of a search's results it opens, and to an MCP server, through a tool that [doesn't ask](./mcp.md#which-tools-ask) or by reading
-a [resource](./mcp.md#resources).
+little by which of the addresses a search found or you gave it opens, and to an MCP
+server, through a tool that [doesn't ask](./mcp.md#which-tools-ask) or by reading a
+[resource](./mcp.md#resources).
 
 If that isn't enough for your work, run Koda in a container that has only the files
 you mean to expose.

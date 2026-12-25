@@ -93,7 +93,10 @@ export function fixMessage(findings: readonly Finding[], cwd: string | null): st
   return findings.length === 1 ? `Fix this finding from the code review:\n\n${list}` : `Fix these findings from the code review:\n\n${list}`;
 }
 
-/** Send `text` as the user's: into the running turn, or as a new one, as review comments are sent. */
+/**
+ * Send `text` as the user's: into the running turn, or as a new one, as review comments are sent.
+ * Not marked as typed: the reviewer model wrote what is in it, and an address in typed text opens unasked.
+ */
 export async function sendText(sessionId: string, transcript: TranscriptState | null, text: string): Promise<void> {
   const input = [{ type: 'text' as const, text }];
   const running = transcript ? runningTurn(transcript) : null;
