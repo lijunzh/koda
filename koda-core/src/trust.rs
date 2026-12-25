@@ -1188,28 +1188,51 @@ fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
     })
 }
 
-/// Whether a line stages files and then has git look into what it staged: with
-/// another repository among them, whose settings can name programs, that runs
-/// them. `git add … && git commit -m … && git push` doesn't look.
+/// Whether a line stages files and then may have git look into what it staged:
+/// with another repository among them, whose settings can name programs, that
+/// runs them. What is known not to look is one commit with its message, a push
+/// and `git log`; another program's own work with git, but for `gh`'s, is that
+/// program's, which a yes to it covers.
 fn adds_and_looks(commands: &[Vec<String>]) -> bool {
-    let is = |argv: &[String], sub: &str| argv.len() > 1 && argv[0] == "git" && argv[1] == sub;
-    let mut added = false;
+    let (mut added, mut committed) = (false, false);
     commands.iter().any(|argv| {
-        let all = |word: &String| {
-            word.starts_with("--a")
-                || word.starts_with('-') && !word.starts_with("--") && word.contains('a')
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let looks = match words.as_slice() {
+            ["gh", ..] => true,
+            ["git", "push" | "log", ..] => false,
+            ["git", "commit", options @ ..] => {
+                std::mem::replace(&mut committed, true) || !only_gives_a_message(options)
+            }
+            ["git", ..] => true,
+            _ => false,
         };
-        let looks = argv[0] == "gh"
-            || is(argv, "add")
-            || is(argv, "commit") && argv.iter().any(all)
-            || argv[0] == "git"
-                && !["commit", "push", "pull", "fetch", "log", "rev-parse"]
-                    .iter()
-                    .any(|sub| is(argv, sub));
         let found = added && looks;
-        added |= is(argv, "add");
+        added |= words.starts_with(&["git", "add"]);
         found
     })
+}
+
+/// Whether a commit's `options` are its message and nothing that has git look
+/// at the files again, as an editor's text or a dry run does.
+fn only_gives_a_message(options: &[&str]) -> bool {
+    let mut message = false;
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "-m" | "-qm" | "-sm" | "-nm" | "--message" => {
+                message = true;
+                words.next();
+            }
+            "--trailer" => {
+                words.next();
+            }
+            "-q" | "-s" | "-n" | "--quiet" | "--signoff" | "--no-verify" | "--no-gpg-sign" => {}
+            word if word.starts_with("--message=") => message = true,
+            word if word.starts_with("--trailer=") => {}
+            _ => return false,
+        }
+    }
+    message
 }
 
 /// The folder a command line first changes to, and what comes after:
@@ -2579,6 +2602,15 @@ mod tests {
             ("git add a; git add b", &["git", "add"], None),
             ("git add a && git commit -am one", commit, None),
             ("git add a && gh pr create --title x", commit, None),
+            ("git add a && git commit", commit, None),
+            ("git add a && git commit -v -m x", commit, None),
+            ("git add a && git commit --dry-run -m x", commit, None),
+            (
+                "git add a && git commit -m x && git commit -m y",
+                commit,
+                None,
+            ),
+            ("git add a && git commit -m x && git fetch", commit, None),
             (
                 "git add a && git commit -m one && git push origin main",
                 commit,

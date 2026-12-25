@@ -1528,6 +1528,14 @@ struct Heredoc {
     terminated: bool,
 }
 
+/// Whether the `$` at `at` begins a `${`: not the second of a `$$`, which is a
+/// number, and the `{` after it opens nothing.
+fn opens_parameter(chars: &[(usize, char)], at: usize) -> bool {
+    let before = chars[..at].iter().rev();
+    let dollars = before.take_while(|&&(_, c)| c == '$').count();
+    dollars % 2 == 0 && chars.get(at + 1).is_some_and(|&(_, next)| next == '{')
+}
+
 /// [`lex`], plus each heredoc's body.
 fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
     let chars: Vec<(usize, char)> = command.char_indices().collect();
@@ -1591,7 +1599,7 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
                 in_ansi_c = matches!(out.last(), Some((_, '$', Lex::Code)));
             }
             '"' => in_dq = true,
-            '$' if chars.get(i + 1).is_some_and(|&(_, n)| n == '{') => parameters += 1,
+            '$' if opens_parameter(&chars, i) => parameters += 1,
             '}' if parameters > 0 => parameters -= 1,
             '#' if parameters == 0
                 && match out.last() {
@@ -1900,11 +1908,26 @@ pub fn strip_redirections(segment: &str) -> String {
 fn find_unquoted_space(s: &str) -> Option<usize> {
     let mut in_sq = false;
     let mut in_dq = false;
-    for (i, c) in s.char_indices() {
+    // Inside `${…}`: the space in `${a%% *}` is the word's.
+    let mut parameters = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match c {
+            '\\' if !in_sq => {
+                chars.next();
+            }
             '\'' if !in_dq => in_sq = !in_sq,
             '"' if !in_sq => in_dq = !in_dq,
-            ' ' | '\t' if !in_sq && !in_dq => return Some(i),
+            '$' if !in_sq => {
+                // `$$` is a number.
+                if chars.next_if(|&(_, next)| next == '$').is_none()
+                    && chars.next_if(|&(_, next)| next == '{').is_some()
+                {
+                    parameters += 1;
+                }
+            }
+            '}' if parameters > 0 && !in_sq => parameters -= 1,
+            ' ' | '\t' if !in_sq && !in_dq && parameters == 0 => return Some(i),
             _ => {}
         }
     }
@@ -2283,6 +2306,9 @@ mod tests {
             "ls | \\\n  sudo tee x",
             "ls \r#; sudo touch x",
             "v=${line%% #*}; sudo touch x",
+            "v=${line%% #*} \\\n sudo touch x",
+            "v=${line%% #*} sudo touch x",
+            "echo $${ # \"\nsudo touch x",
         ] {
             assert_eq!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
         }
