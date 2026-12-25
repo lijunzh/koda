@@ -2,6 +2,8 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
+import { commentInput, ownWords, placed, promptParts } from './comments';
+import { editDraft, takeComments } from './drafts';
 import { appAction } from './appActions';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
@@ -28,7 +30,7 @@ import { leavePanel, poppedWindow, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
-import { FilesPane } from './FilesPane';
+import { FilesPane, fileText } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
@@ -242,8 +244,7 @@ export function SessionView({
   const [error, setError] = useState<string | null>(null);
   const session = selected.session;
   const firstPrompt = transcript?.turns.flatMap((turn) => turn.items).find((item) => item.type === 'userMessage');
-  const prompted =
-    firstPrompt?.type === 'userMessage' ? (firstPrompt.content.find((p) => p.type === 'text') as { text?: string })?.text : '';
+  const prompted = firstPrompt?.type === 'userMessage' ? ownWords(firstPrompt.content) : '';
   const name = title({
     name: listed?.name ?? session?.name,
     preview: listed?.preview || session?.preview || prompted || '',
@@ -478,6 +479,18 @@ export function SessionView({
    * opening the control the app has for it, as Claude's app runs its own.
    * Returns why it couldn't run, or null.
    */
+  /** Start a turn with the words that followed a command, the comments that wait ahead of them. */
+  const sendWords = async (words: string) => {
+    const id = selected.id;
+    const comments = takeComments(id);
+    try {
+      const said = commentInput(await placed(comments, (file) => fileText(id, file)));
+      await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
+    } catch (e) {
+      editDraft(id, (d) => ({ ...d, comments: [...comments, ...d.comments] }));
+      throw e;
+    }
+  };
   const runCommand = (command: Command, args: string): string | null => {
     const id = selected.id;
     const shown = (p: Promise<unknown>) => void p.catch(failed);
@@ -509,7 +522,7 @@ export function SessionView({
       case 'plan':
         shown(
           window.koda.setMode(id, 'plan').then(() => {
-            if (args) return call('turn/start', { sessionId: id, input: [{ type: 'text', text: args, typed: true }] });
+            if (args) return sendWords(args);
           }),
         );
         return null;

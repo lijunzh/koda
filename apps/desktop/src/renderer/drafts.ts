@@ -118,6 +118,16 @@ export function withQueuedBack(draft: Draft): Draft {
   return { ...draft, queued: [], text, comments: [...draft.queued.flatMap((q) => q.comments ?? []), ...draft.comments] };
 }
 
+/**
+ * Take session `key`'s comments to send them, the one being written with
+ * them: as the box holds them now, since one may have come from Files.
+ */
+export function takeComments(key: string): Comment[] {
+  const { comments } = added(draftOf(key));
+  editDraft(key, (d) => (d.comments.length || d.commenting ? { ...d, comments: [], commenting: null } : d));
+  return comments;
+}
+
 /** How each prompt box on screen sends its comments, by session. */
 const senders = new Map<string, () => void>();
 

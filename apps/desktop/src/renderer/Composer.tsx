@@ -17,10 +17,10 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { added, commentInput, labelOf, placed } from './comments';
+import { commentInput, labelOf, placed } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type Draft, draftOf, onSendComments, queuedId, queuedInput, showDraft, useDraft, withQueuedBack } from './drafts';
+import { type Draft, draftOf, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
@@ -199,17 +199,10 @@ export function Composer({
   const readFile = (path: string) => fileText(sessionId, path);
   const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
-  /** The comments to send, the one being written with them. As the box holds them now: one may have come from Files, or since this was drawn. */
-  const takeComments = () => {
-    const { comments } = added(draftOf(key));
-    edit((d) => (d.comments.length || d.commenting ? { ...d, comments: [], commenting: null } : d));
-    return comments;
-  };
-
   /** Send `prompt`, the comments ahead of it; `alone`, only the comments, and the box keeps its text. */
   const deliver = async (prompt: string, alone = false) => {
     const own = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    const comments = takeComments();
+    const comments = takeComments(key);
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
     setError(null);
@@ -247,7 +240,7 @@ export function Composer({
   /** ⌘↩: hold what is typed for after the running turn. */
   const queue = () => {
     const prompt = text.trim();
-    const comments = takeComments();
+    const comments = takeComments(key);
     const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
     if (!comments.length && !input.length) return;
     if (prompt) recallHistory.remember(prompt, sessionId);

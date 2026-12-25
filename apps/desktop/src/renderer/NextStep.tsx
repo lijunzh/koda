@@ -38,7 +38,7 @@ export function NextStepBox({ sessionId, step, onClose }: Props) {
   const first = step.answers[0];
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
+      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.isComposing || e.repeat) return;
       const column = box.current?.closest('.conversation-column');
       const target = e.target as HTMLElement | null;
       if (!column || !target || !column.contains(target)) return;

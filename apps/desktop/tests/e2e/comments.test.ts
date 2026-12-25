@@ -259,12 +259,13 @@ describe.skipIf(!koda)('comments', () => {
     await note(page).press('Meta+Enter');
     await expect.poll(() => held.waiting(), { timeout: 30_000 }).toBe(1);
     expect(await chips(page).count()).toBe(0);
+    await prompt.fill('typed since');
     await held.fail('no server');
     await expect.poll(() => chips(page).allTextContents(), { timeout: 30_000 }).toEqual(['Which ones?214 tests']);
-    expect(await prompt.inputValue()).toBe('half a thought');
+    expect(await prompt.inputValue()).toBe('half a thought\n\ntyped since');
     await prompt.press('Enter');
     await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
-    expect(asked(model)).toBe('> 214 tests\n\nWhich ones?\n\nhalf a thought');
+    expect(asked(model)).toBe('> 214 tests\n\nWhich ones?\n\nhalf a thought\n\ntyped since');
   });
 
   it('leaves the first click on an approval to the approval, and adds the comment', async () => {
@@ -523,5 +524,35 @@ describe.skipIf(!koda)('comments', () => {
     await held.release();
     await expect.poll(() => model.calls(), { timeout: 30_000 }).toBeGreaterThan(1);
     expect(asked(model)).toContain('Why two?');
+  });
+
+  it('goes with the words after /plan, and in a side chat stays in the side chat', async () => {
+    const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Side answer.' }, { text: 'Side done.' }, { text: 'Planned.' }]);
+    await drag(page, reply, '214 tests');
+    await button(page).click();
+    await note(page).fill('Which ones?');
+    await note(page).press('Enter');
+
+    await prompt.fill('/btw Is it so?');
+    await prompt.press('Escape');
+    await prompt.press('Enter');
+    const side = page.getByTestId('side-chat');
+    const answer = side.getByTestId('agent-message').filter({ hasText: 'Side answer.' });
+    await answer.waitFor({ timeout: 30_000 });
+    await side.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    await drag(page, answer, 'Side answer');
+    await button(page).click();
+    await note(page).fill('Is it?');
+    await note(page).press('Meta+Enter');
+    await side.getByTestId('agent-message').filter({ hasText: 'Side done.' }).waitFor({ timeout: 30_000 });
+    expect(asked(model, 2)).toBe('> Side answer\n\nIs it?');
+    expect(await chips(page).allTextContents()).toEqual(['Which ones?214 tests']);
+
+    await prompt.fill('/plan Do what I say');
+    await prompt.press('Escape');
+    await prompt.press('Enter');
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(4);
+    expect(asked(model, 3)).toContain('> 214 tests\n\nWhich ones?\n\nDo what I say');
+    expect(await chips(page).count()).toBe(0);
   });
 });

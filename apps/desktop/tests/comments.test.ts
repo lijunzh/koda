@@ -13,6 +13,7 @@ import {
   followAll,
   type FileLines,
   locate,
+  ownWords,
   placed,
   type Words,
   promptParts,
@@ -113,6 +114,14 @@ describe('the message', () => {
     for (const where of ['Makefile:3', 'my notes.md:3-4', 'my work/Makefile:3']) expect(typed(`${where}\n> x`), where).toEqual([[`${where}\n> x`, false]]);
     // A line that only looks like a place, in a sentence of the user's, stays theirs.
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
+  });
+
+  it('names a session by what the user wrote, not what they quoted', () => {
+    const parts = commentInput([comment('error: boom', 'What is this?')]) as Array<{ type: string; text: string }>;
+    expect(ownWords(parts)).toBe('What is this?');
+    expect(ownWords([{ type: 'text', text: '> error: boom\n\nWhy?' }])).toBe('Why?');
+    expect(ownWords([{ type: 'text', text: '> only this' }])).toBe('> only this');
+    expect(ownWords([{ type: 'image' }])).toBe('');
   });
 
   it('shows with a blank line between its texts, as the model gets it', () => {

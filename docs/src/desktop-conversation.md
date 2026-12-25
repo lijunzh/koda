@@ -55,7 +55,7 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
   your next message, ahead of what you type.
 - **⌘↵** sends them now, with what is in the prompt box. While a turn runs, they are
   added to it. In a Files window whose session isn't on screen, they wait instead.
-- A click elsewhere keeps what you wrote. Only Esc drops it.
+- A click elsewhere keeps what you wrote; Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 
 Koda gets each one as the words you selected, then your comment. One on a file starts
