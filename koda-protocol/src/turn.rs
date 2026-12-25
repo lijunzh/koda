@@ -142,7 +142,7 @@ pub struct TurnStartParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UserInput {
-    /// Text the user typed.
+    /// Text the user sent.
     Text {
         /// The text.
         text: String,
@@ -151,6 +151,13 @@ pub enum UserInput {
         /// draw again; not sent to the model. Codex's.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         text_elements: Vec<TextElement>,
+        /// Whether the user wrote this text into the client's prompt box, or
+        /// gave it as the command's prompt. In Auto a web address in it opens
+        /// without asking, so a client leaves this out of text the model or
+        /// anyone else wrote: an answer the model offered, a suggested
+        /// prompt, piped input. Not kept on the item.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        typed: bool,
     },
     /// An image, as a `data:` URL (`data:image/png;base64,...`). Codex's
     /// `image` also takes an `https` URL or an uploaded file's id; Koda
@@ -215,6 +222,16 @@ impl UserInput {
         Self::Text {
             text: text.into(),
             text_elements: Vec::new(),
+            typed: false,
+        }
+    }
+
+    /// A text part that the user typed.
+    pub fn typed(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            text_elements: Vec::new(),
+            typed: true,
         }
     }
 

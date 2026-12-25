@@ -443,6 +443,47 @@ fn piped_input_goes_with_the_prompt() {
     }
 }
 
+/// A page named in the prompt opens, though nobody is there to approve it.
+/// One named in what is piped in, which others may have written, is refused,
+/// also when that is the whole prompt.
+#[test]
+fn a_page_named_in_the_prompt_opens_and_one_piped_in_does_not() {
+    use std::io::Write as _;
+    // `.invalid` never resolves, so nothing is fetched.
+    for (args, piped, refused) in [
+        (&["read https://page.invalid/a"][..], "a log", false),
+        (&["read this"], "see https://page.invalid/a", true),
+        (&["-"], "read https://page.invalid/a", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = ScriptedServer::start(
+            r#"[{"tool":"WebFetch","args":{"url":"https://page.invalid/a","prompt":"What?"}},{"text":"ok"}]"#,
+        );
+        let mut child = Command::new(koda_bin())
+            .arg("exec")
+            .args(args)
+            .arg("--project-root")
+            .arg(tmp.path())
+            .args(server.koda_args())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("Failed to run koda");
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(piped.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{args:?} {piped:?}");
+
+        let messages = server.chat_messages();
+        let told = messages[1].iter().rfind(|m| m["role"] == "tool").unwrap();
+        let told = told["content"].to_string();
+        assert_eq!(told.contains("auto-rejected"), refused, "{args:?}: {told}");
+    }
+}
+
 /// `koda` alone opens the TUI, which needs a terminal. A piped prompt is
 /// `koda exec`'s, as `codex` refuses one too.
 #[test]

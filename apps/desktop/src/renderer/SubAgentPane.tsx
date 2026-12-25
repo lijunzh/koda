@@ -49,7 +49,7 @@ export function SubAgentPane({ task, view }: Props) {
     const message = text.trim();
     if (!message || !running) return;
     setError(null);
-    call('turn/steer', { sessionId, expectedTurnId: running.id, input: [{ type: 'text', text: message }] }).then(
+    call('turn/steer', { sessionId, expectedTurnId: running.id, input: [{ type: 'text', text: message, typed: true }] }).then(
       () => {
         setText('');
         setSent(message);

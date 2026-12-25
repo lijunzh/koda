@@ -405,9 +405,9 @@ fn check_tool_inner(
             // data out, and WebFetch runs in Koda's process, outside the
             // sandbox and its proxy, which asks for the same host from
             // `curl`. "This session" covers the site, where Claude Code
-            // remembers it for the project. An address the model didn't
-            // write carries nothing, so one a search returned or the user
-            // typed doesn't ask.
+            // remembers it for the project. The model can't put
+            // anything into an address a search returned or the user typed,
+            // so those don't ask.
             ToolEffect::RemoteAction if tool_name == "WebFetch" => {
                 let known = registry
                     .zip(args["url"].as_str())

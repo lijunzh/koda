@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **In Auto, a web page from a search result opens without asking,** and so does an address you typed in a message with its `https://`. A question answered from eight pages could ask eight times. Koda still asks about an address the model wrote itself, since one can carry what the model has read, and about every page in Plan. `koda exec`, which refuses what would ask, now reads these pages too.
+- **In Auto, a web page from a search result opens without asking,** and so does an address you typed in a message with its `https://`. A question answered from eight pages could ask eight times. Koda still asks about an address the model wrote itself, since one can carry what the model has read, and about every page in Plan. `koda exec`, which refuses what would ask, now reads these pages too, but not one named only in what you pipe in.
 
 ### Fixed
 

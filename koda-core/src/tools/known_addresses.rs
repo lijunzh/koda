@@ -1,9 +1,10 @@
 //! The web addresses `WebFetch` opens in Auto without asking.
 //!
 //! An address can carry data out (`https://host/?d=<what the model read>`),
-//! so a page off the documentation list asks. That holds only for an address
-//! the model wrote: one that a search returned, or that the user typed, was
-//! there before the model could put anything in it. Anthropic's own web fetch
+//! so a page off the documentation list asks. The model can write that into
+//! an address of its own, not into one that a search returned or the user
+//! typed. Which of those it opens, and in what order, can still say a little
+//! to someone who controls several of them. Anthropic's own web fetch
 //! tool draws the same line, opening only addresses that appeared in the
 //! conversation before; Claude Code and Codex, which don't ask, have a
 //! classifier or the provider's servers in the way instead.
@@ -12,9 +13,10 @@
 //!
 //! - **The links of a `WebSearch`,** as the search engine gave them, not the
 //!   result's text, which repeats the model's query.
-//! - **The text the user typed.** Not every message with the user's role:
-//!   Koda's notices, a sub-agent's prompt and a compaction's summary have it
-//!   too, and the model wrote those or what is in them.
+//! - **The text the user typed,** as the client marks it
+//!   (`UserInput::Text::typed`). Not every message with the user's role: a
+//!   sub-agent's prompt, an answer the model offered and the user clicked,
+//!   and what is piped into `koda exec` have it too.
 //!
 //! Command output, files and `WebFetch`'s answers don't count: the model can
 //! make each repeat an address it made up.
@@ -41,8 +43,7 @@ impl KnownAddresses {
 
     /// Add the addresses in `text`, which the user typed.
     pub fn add_typed(&self, text: &str) {
-        self.lock()
-            .extend(addresses_in(text).filter_map(|address| same_page(&address)));
+        self.lock().extend(addresses_in(text).filter_map(same_page));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -61,18 +62,30 @@ fn same_page(url: &str) -> Option<String> {
     Some(parsed.into())
 }
 
+/// The longest address looked for in typed text.
+const LONGEST: usize = 2_048;
+
 /// The web addresses in `text`: from each `http://` or `https://` to the next
 /// character that can't be in one. What follows an address in a sentence
-/// (`…/page).`) can be part of it too (`…/Rust_(film)`), so each is given with
-/// its last punctuation marks and without them.
-fn addresses_in(text: &str) -> impl Iterator<Item = String> + '_ {
+/// (`…/page).`) can be part of it too (`…/Rust_(film)`), so each is given
+/// whole, up to a parenthesis that nothing opened, without its last
+/// punctuation marks, and up to the first mark that separates it from more
+/// text. Each is a start of what the user typed, so none says more.
+fn addresses_in(text: &str) -> impl Iterator<Item = &str> {
     let ends = |c: char| c.is_whitespace() || c.is_control() || "<>\"`{}|\\^".contains(c);
+    let separates = |c: char| ",;']’”»…—。，、；：！？）》」』】".contains(c);
     let starts = text
         .match_indices("http")
         .filter_map(|(at, _)| text.get(at..))
         .filter(|rest| rest.starts_with("http://") || rest.starts_with("https://"));
     starts.flat_map(move |rest| {
-        let whole = rest.split(ends).next().unwrap_or(rest);
+        // Read no further than an address may go, so that a long line of them
+        // isn't read again for each.
+        let read = rest
+            .get(..rest.floor_char_boundary(LONGEST))
+            .unwrap_or(rest);
+        let whole = read.split(ends).next().unwrap_or(read);
+        let cut = whole.len() < rest.len() && whole.len() == read.len();
         // A Markdown link ends at the parenthesis that nothing opened.
         let mut open = 0_usize;
         let closed = whole.find(|c| match c {
@@ -88,8 +101,18 @@ fn addresses_in(text: &str) -> impl Iterator<Item = String> + '_ {
             _ => false,
         });
         let linked = closed.and_then(|at| whole.get(..at)).unwrap_or(whole);
-        let trimmed = linked.trim_end_matches(|c: char| ".,;:!?'\"]*_".contains(c));
-        [whole, linked, trimmed].map(String::from)
+        let trimmed = |address: &'_ str| {
+            address
+                .trim_end_matches(|c: char| ".,;:!?'\"]*_".contains(c))
+                .len()
+        };
+        let first = linked.split(separates).next().unwrap_or(linked);
+        let whole = (!cut).then(|| [whole.len(), linked.len(), trimmed(linked)]);
+        whole
+            .into_iter()
+            .flatten()
+            .chain([trimmed(first)])
+            .filter_map(move |end| rest.get(..end))
     })
 }
 
@@ -124,6 +147,21 @@ mod tests {
                 "https://a.example/1 https://b.example/2",
                 "https://b.example/2",
             ),
+            (
+                "https://a.example/1,https://b.example/2",
+                "https://a.example/1",
+            ),
+            (
+                "['https://a.example/1','https://b.example/2']",
+                "https://a.example/1",
+            ),
+            ("https://example.com/a's title", "https://example.com/a"),
+            ("看 https://example.com/a。谢谢", "https://example.com/a"),
+            (
+                "https://web.example/2020/https://example.com/a",
+                "https://web.example/2020/https://example.com/a",
+            ),
+            ("https://example.com/a,b", "https://example.com/a,b"),
         ] {
             let known = KnownAddresses::default();
             known.add_typed(typed);
@@ -152,6 +190,19 @@ mod tests {
         ] {
             assert!(!known.contains(url), "{url} was never seen");
         }
+    }
+
+    /// A long run without a space is read once, not again for each address.
+    #[test]
+    fn many_addresses_in_one_run_are_all_known() {
+        let typed: Vec<String> = (0..5_000)
+            .map(|n| format!("https://example.com/{n}"))
+            .collect();
+        let known = KnownAddresses::default();
+        known.add_typed(&typed.join(","));
+        assert!(typed.iter().all(|url| known.contains(url)));
+        let kept: usize = known.lock().iter().map(String::len).sum();
+        assert!(kept < 1_000_000, "{kept} bytes");
     }
 
     #[test]

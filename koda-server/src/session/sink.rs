@@ -1144,7 +1144,7 @@ pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineComman
                 // list here, and WebFetch is refused the same way.
                 ApprovalDecision::RejectAuto {
                     reason: "WebFetch auto-rejected: a page that is neither on a documentation \
-                             site, nor a link WebSearch returned, nor named in the prompt \
+                             site, nor a link WebSearch returned, nor typed by the user \
                              needs a person's yes, and headless mode has none. Do \
                              without it, or tell the operator which page to read."
                         .to_string(),

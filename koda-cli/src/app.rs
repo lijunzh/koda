@@ -2206,6 +2206,7 @@ fn exec_run(
         .as_deref()
         .map(crate::output_schema::load)
         .transpose()?;
+    let typed = !matches!(prompt.as_deref(), None | Some("-"));
     let (prompt, piped) = match prompt.as_deref() {
         Some("-") => (read_stdin()?, None),
         Some(prompt) if !prompt.trim().is_empty() => (prompt.to_string(), read_piped()?),
@@ -2218,6 +2219,7 @@ fn exec_run(
     }
     Ok(headless::Run {
         prompt,
+        typed,
         piped,
         images,
         output: if json {
@@ -2240,6 +2242,7 @@ fn exec_run(
 fn exec_fork_only(json: bool) -> headless::Run {
     headless::Run {
         prompt: String::new(),
+        typed: false,
         piped: None,
         images: Vec::new(),
         output: if json {

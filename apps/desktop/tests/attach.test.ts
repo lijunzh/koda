@@ -24,7 +24,7 @@ describe('a prompt with attachments', () => {
       { relative: 'src/gone.rs', path: '/w/koda/src/gone.rs' },
     ];
     expect(inputFor('look at @src/main.rs', [image, notes], mentions)).toEqual([
-      { type: 'text', text: 'look at @src/main.rs' },
+      { type: 'text', text: 'look at @src/main.rs', typed: true },
       { type: 'mention', name: 'src/main.rs', path: '/w/koda/src/main.rs' },
       { type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png' },
       { type: 'mention', name: 'notes.md', path: '/w/notes.md' },

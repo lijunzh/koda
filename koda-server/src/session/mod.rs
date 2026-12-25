@@ -1600,7 +1600,7 @@ impl SessionTask {
     /// Start a turn on `params`, answering `reply` once it has started.
     async fn turn(&mut self, params: TurnStartParams, reply: oneshot::Sender<Answer>) -> Next {
         let TurnStartParams {
-            input,
+            mut input,
             client_user_message_id,
             mode,
             output_schema,
@@ -1620,8 +1620,7 @@ impl SessionTask {
         // parts add (core's `user_message`); the item keeps the parts as
         // sent.
         let text = koda_protocol::turn::text_of(&input);
-        // The text as typed, without what `user_message` adds to it.
-        self.session.agent.tools.known_addresses().add_typed(&text);
+        learn_addresses(self.session.agent.tools.known_addresses(), &mut input);
         let made = self
             .session
             .user_message(
@@ -2034,6 +2033,21 @@ struct TurnLive<'a> {
     keep_running: bool,
 }
 
+/// Let `WebFetch` open the addresses the user typed in `input`. The mark that
+/// says what they typed ends here: an item keeps its parts without it.
+pub(crate) fn learn_addresses(
+    known: &koda_core::tools::known_addresses::KnownAddresses,
+    input: &mut [UserInput],
+) {
+    for part in input {
+        if let UserInput::Text { text, typed, .. } = part
+            && std::mem::take(typed)
+        {
+            known.add_typed(text);
+        }
+    }
+}
+
 impl TurnLive<'_> {
     /// Check a settings update now, to apply once the turn has ended.
     fn queue_settings(
@@ -2089,7 +2103,7 @@ impl TurnLive<'_> {
                     ))));
                 }
             }
-            Some(SessionCommand::Steer { params, reply }) => self.steer(&params, reply),
+            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply),
             // Replaces the running turn, a review's too,
             // as Codex's `thread/compact/start` does.
             Some(SessionCommand::Compact { reply }) => {
@@ -2173,7 +2187,11 @@ impl TurnLive<'_> {
 
 impl TurnLive<'_> {
     /// Queue steering text for the turn, if the request fits it.
-    fn steer(&self, params: &koda_protocol::turn::TurnSteerParams, reply: oneshot::Sender<Answer>) {
+    fn steer(
+        &self,
+        mut params: koda_protocol::turn::TurnSteerParams,
+        reply: oneshot::Sender<Answer>,
+    ) {
         if let Some(why) = self.unsteerable {
             let _ = reply.send(Err(invalid(why)));
             return;
@@ -2199,7 +2217,7 @@ impl TurnLive<'_> {
             return;
         }
         let text = koda_protocol::turn::text_of(&params.input);
-        self.known_addresses.add_typed(&text);
+        learn_addresses(self.known_addresses, &mut params.input);
         // `try_send`: the turn isn't polled while this arm
         // runs, so waiting for room could wait forever.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });

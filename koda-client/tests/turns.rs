@@ -513,8 +513,9 @@ async fn approvals_are_answered_through_the_client() {
 }
 
 /// In Auto an address the user typed opens without asking, in a turn's first
-/// message or while it runs. One the model wrote asks, wherever else it put
-/// it before: it can carry what the model read.
+/// message or while it runs. Any other asks, wherever the model put it before:
+/// one it wrote can carry what it read. So does one in text the client didn't
+/// mark as typed, such as an answer the model offered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_asks_unless_the_user_typed_its_address() {
     let fetch =
@@ -526,39 +527,80 @@ async fn a_page_asks_unless_the_user_typed_its_address() {
         tool_call("call_2", "Read", json!({"file_path": "notes.txt"})),
         fetch("call_3", carrying),
         fetch("call_4", "https://steered.invalid/"),
+        fetch("call_5", "https://offered.invalid/"),
+        fetch("call_6", "https://mentioned.invalid/"),
         text("Done."),
     ])
     .await;
     let mut koda = Koda::start(config(&server)).await;
     std::fs::write(koda.project.join("notes.txt"), carrying).unwrap();
+    std::fs::write(koda.project.join("m.txt"), "https://mentioned.invalid/").unwrap();
+    let input = vec![
+        UserInput::typed("Read https://typed.invalid/page."),
+        UserInput::text("Yes, read https://offered.invalid/ too"),
+        UserInput::mention("m.txt"),
+    ];
     let turn_id = koda
-        .turn_with("Read https://typed.invalid/page.", None)
+        .client
+        .request::<methods::TurnStart>(TurnStartParams {
+            session_id: koda.session.clone(),
+            input,
+            client_user_message_id: None,
+            mode: None,
+            output_schema: None,
+        })
         .await
-        .unwrap();
+        .unwrap()
+        .turn
+        .id;
 
-    // The first request of the client is about the third call.
-    let request = koda.request().await;
-    let ServerRequest::ToolCallApproval { id, params } = &request else {
-        panic!("expected an approval, got {request:?}");
-    };
-    assert_eq!(params.tool, "WebFetch");
-    assert!(params.detail.contains(carrying), "{}", params.detail);
-    koda.steer(&turn_id, "And https://steered.invalid", "s1")
-        .await
-        .unwrap();
-    koda.answer(id, json!({"decision": "decline"})).await;
-
-    let messages = koda.until("turn/completed").await;
-    assert_eq!(turn_completed(&messages).status, TurnStatus::Completed);
-    let asked = messages
-        .iter()
-        .filter(|m| matches!(m, ServerEvent::Request(_)))
-        .count();
-    assert_eq!(asked, 0, "{}", names(&messages));
-    // The typed ones were tried, and failed by themselves.
-    let requests = chat_requests(&server).await;
-    let told = requests.last().unwrap()["messages"].to_string();
-    assert_eq!(told.matches("User rejected this action").count(), 1);
+    let mut messages = Vec::new();
+    for (at, url) in [
+        carrying,
+        "https://offered.invalid/",
+        "https://mentioned.invalid/",
+    ]
+    .iter()
+    .enumerate()
+    {
+        messages.extend(koda.until_request().await);
+        let ServerRequest::ToolCallApproval { id, params } = last_request(&messages).clone() else {
+            panic!("expected an approval about {url}");
+        };
+        assert_eq!(params.tool, "WebFetch");
+        assert!(params.detail.contains(url), "{url}: {}", params.detail);
+        if at == 0 {
+            koda.client
+                .request::<methods::TurnSteer>(TurnSteerParams {
+                    session_id: koda.session.clone(),
+                    expected_turn_id: turn_id.clone(),
+                    input: vec![UserInput::typed("And https://steered.invalid")],
+                    client_user_message_id: None,
+                })
+                .await
+                .unwrap();
+        }
+        koda.answer(&id, json!({"decision": "decline"})).await;
+    }
+    let rest = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&rest).status, TurnStatus::Completed);
+    assert!(
+        !rest.iter().any(|m| matches!(m, ServerEvent::Request(_))),
+        "{}",
+        names(&rest)
+    );
+    // The mark isn't kept on the message.
+    messages.extend(rest);
+    let sent = completed(&messages)
+        .into_iter()
+        .find_map(|item| match item {
+            Item::UserMessage { content, .. } => Some(content.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        sent.unwrap()[0],
+        UserInput::text("Read https://typed.invalid/page.")
+    );
     koda.client.shutdown().await;
 }
 
@@ -6179,6 +6221,12 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
                 }],
             })),
             whole(json!({"role": "assistant", "content": "It says 42."})),
+            // An address typed to the sub-agent is known to the session.
+            tool_call(
+                "call_fetch",
+                "WebFetch",
+                json!({"url": "https://typed.invalid/", "prompt": "What?"}),
+            ),
             text("The notes say 42."),
         ],
         1,
@@ -6196,7 +6244,9 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
         .request::<methods::TurnSteer>(TurnSteerParams {
             session_id: child.clone(),
             expected_turn_id: turn.clone(),
-            input: vec![UserInput::text("Also say how many lines it has.")],
+            input: vec![UserInput::typed(
+                "Also say how many lines it has. See https://typed.invalid",
+            )],
             client_user_message_id: None,
         })
         .await
@@ -6205,6 +6255,7 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
     drop(let_go);
     let done = koda.until("turn/completed").await;
     assert_eq!(turn_completed(&done).status, TurnStatus::Completed);
+    assert!(!done.iter().any(|m| matches!(m, ServerEvent::Request(_))));
     // Its turn shows it as a message of the user's, as it reached it.
     assert!(
         done.iter().any(|m| matches!(m,

@@ -70,6 +70,7 @@
 "SessionSettings.mode" = "Koda's trust mode"
 "SessionSettingsUpdateParams.mode" = "Koda's trust mode"
 "TurnStartParams.mode" = "Koda's trust mode"
+"UserInput.text.typed" = "Whether the user typed the text: WebFetch opens an address in it without asking in Auto; Codex has no fetch tool that asks"
 # Endpoints: Koda runs against local servers and gateways, per session.
 "SessionStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "SessionStartParams.worktree" = "The session in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"

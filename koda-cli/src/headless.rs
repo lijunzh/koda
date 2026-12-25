@@ -70,6 +70,8 @@ pub enum Output {
 pub struct Run {
     /// The prompt.
     pub prompt: String,
+    /// Whether the prompt was an argument, and not read from stdin.
+    pub typed: bool,
     /// What was piped in beside it, sent after it as a `<stdin>` block.
     pub piped: Option<String>,
     /// Images `--image` attached, read already.
@@ -131,7 +133,7 @@ pub async fn run_headless(
         koda_state::db::goals::validate_objective(&with_piped(objective, &run))
             .map_err(|why| anyhow::anyhow!("{why}, what is piped in included"))?;
     }
-    let (user_message, attached) = prompt_inputs(&run);
+    let (texts, attached) = prompt_inputs(&run);
 
     let mut client = InProcessClient::start(StartArgs {
         config_file: koda_tui::user_config::file()?,
@@ -226,7 +228,7 @@ pub async fn run_headless(
             set_goal(&client, &session_id, &with_piped(objective, &run)).await?;
             None
         }
-        None => Some(start_turn(&client, &session_id, &run, user_message, attached).await?),
+        None => Some(start_turn(&client, &session_id, &run, texts, attached).await?),
     };
     let mut stopped_by = None;
     let completed = TurnLoop {
@@ -275,13 +277,21 @@ pub async fn run_headless(
     Ok(stopped_by.map_or(code, Stop::exit_code))
 }
 
-/// The prompt's text and what follows it: mentioned paths, then images.
+/// The prompt's text parts and what follows them: mentioned paths, then
+/// images. What was piped in is a part of its own, not marked as typed.
 /// `@path` mentions go to the host, which reads them; dragged-in images are
 /// loaded here. Neither is looked for in what was piped in: an `@name` in a
 /// diff or a log is no wish to attach a file.
-fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
+fn prompt_inputs(run: &Run) -> (Vec<UserInput>, Vec<UserInput>) {
     let processed = input::process_input(&run.prompt);
-    let user_message = with_piped(&processed.prompt, run);
+    let prompt = if run.typed {
+        UserInput::typed(processed.prompt)
+    } else {
+        UserInput::text(processed.prompt)
+    };
+    let texts = std::iter::once(prompt)
+        .chain(stdin_block(run).map(UserInput::text))
+        .collect();
     let attached: Vec<UserInput> = processed
         .mentions
         .iter()
@@ -294,17 +304,23 @@ fn prompt_inputs(run: &Run) -> (String, Vec<UserInput>) {
                 .map(|image| UserInput::image(&image.media_type, &image.base64)),
         )
         .collect();
-    (user_message, attached)
+    (texts, attached)
 }
 
 /// `text` with what was piped in after it, as `codex exec` puts it
 /// (`prompt_with_stdin_context`).
 fn with_piped(text: &str, run: &Run) -> String {
-    let Some(piped) = &run.piped else {
-        return text.to_string();
-    };
+    match stdin_block(run) {
+        Some(block) => format!("{text}\n\n{block}"),
+        None => text.to_string(),
+    }
+}
+
+/// What was piped in, between its markers.
+fn stdin_block(run: &Run) -> Option<String> {
+    let piped = run.piped.as_ref()?;
     let end = if piped.ends_with('\n') { "" } else { "\n" };
-    format!("{text}\n\n<stdin>\n{piped}{end}</stdin>")
+    Some(format!("<stdin>\n{piped}{end}</stdin>"))
 }
 
 /// The session the run works in: a fork, a resumed one, or a new one.
@@ -414,14 +430,12 @@ async fn start_turn(
     client: &InProcessClient,
     session_id: &str,
     run: &Run,
-    user_message: String,
+    texts: Vec<UserInput>,
     attached: Vec<UserInput>,
 ) -> Result<Turn> {
     let params = TurnStartParams {
         session_id: session_id.to_string(),
-        input: std::iter::once(UserInput::text(user_message.clone()))
-            .chain(attached)
-            .collect(),
+        input: texts.iter().cloned().chain(attached).collect(),
         client_user_message_id: None,
         mode: None,
         output_schema: run.output_schema.clone(),
@@ -433,7 +447,7 @@ async fn start_turn(
             Err(koda_client::RequestError::Server { error, .. })
                 if error.message == "a turn is already running" =>
             {
-                if let Some(turn) = join_goal_turn(client, &params, &user_message).await? {
+                if let Some(turn) = join_goal_turn(client, &params, &texts).await? {
                     return Ok(turn);
                 }
             }
@@ -448,7 +462,7 @@ async fn start_turn(
 async fn join_goal_turn(
     client: &InProcessClient,
     params: &TurnStartParams,
-    text: &str,
+    texts: &[UserInput],
 ) -> Result<Option<Turn>> {
     use koda_client::protocol::session::SessionReadParams;
     use koda_client::protocol::turn::TurnSteerParams;
@@ -460,7 +474,7 @@ async fn join_goal_turn(
              can't join its turn; run again once the goal's turn has ended"
         );
     }
-    if params.input.len() > 1 {
+    if params.input.len() > texts.len() {
         anyhow::bail!(
             "Koda is working on this session's goal, and only text can join its turn; \
              run again without images or @-mentions, or once the goal's turn has ended"
@@ -485,7 +499,7 @@ async fn join_goal_turn(
         .request::<methods::TurnSteer>(TurnSteerParams {
             session_id: params.session_id.clone(),
             expected_turn_id: turn.id.clone(),
-            input: vec![UserInput::text(text.to_string())],
+            input: texts.to_vec(),
             client_user_message_id: None,
         })
         .await;

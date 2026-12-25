@@ -68,13 +68,15 @@ model wrote itself. These don't ask:
 
 - About 90 documentation sites, this manual among them.
 - In Auto, a link that a [web search](#web-search) in this session returned.
-- In Auto, an address you typed in a message, with its `https://`.
+- In Auto, an address in a message you typed, with its `https://`. Text that something else
+  wrote doesn't count: a file you mention, what is piped into `koda exec`, or an answer
+  you picked from the model's.
 
 Only that exact address counts: another page of the site asks, and so does a link found on
-a page or in a file. After you resume a session, earlier links ask again.
+a page or in a file. A session you resume or fork starts without the earlier ones.
 
-Koda never fetches `localhost` or a
-private address. PDFs and downloads aren't read this way; the model uses `curl` and `Read`.
+Koda never fetches `localhost` or a private address. PDFs and downloads aren't read this
+way; the model uses `curl` and `Read`.
 
 ## Web search
 
