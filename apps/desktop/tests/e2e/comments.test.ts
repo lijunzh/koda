@@ -281,7 +281,7 @@ describe.skipIf(!koda)('comments', () => {
     await drag(page, reply, '214 tests');
     await button(page).click();
     await note(page).fill('Which ones?');
-    const yes = (await card.getByRole('button', { name: 'Yes', exact: true }).boundingBox())!;
+    const yes = (await card.getByRole('button', { name: /Yes, delete/ }).boundingBox())!;
     await page.mouse.click(yes.x + yes.width / 2, yes.y + yes.height / 2);
     await page.getByTestId('agent-message').filter({ hasText: 'Removed.' }).waitFor({ timeout: 30_000 });
     expect(await chips(page).allTextContents()).toEqual(['Which ones?214 tests']);
