@@ -379,7 +379,6 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
     enum Ends {
         Answered,
         Refused(&'static str),
-        TooSmall,
     }
     use Ends::*;
     let refusal = |message: &str| MockResponse::Http {
@@ -415,7 +414,7 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
             4,
         ),
         (vec![refusal(SMALL)], Some(32_768), Refused(SMALL), 1),
-        (vec![refusal(TINY)], None, TooSmall, 1),
+        (vec![refusal(TINY)], None, Refused(TINY), 1),
     ] {
         let mut env = Env::builder().max_context_tokens(128_000).build().await;
         env.config.model_settings.max_tokens = own_limit;
@@ -435,12 +434,8 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
 
         let (result, events) = env.run_inference_result(&provider).await;
         assert_eq!(provider.recorded_calls().len(), calls, "{case}");
-        let too_small = events.iter().any(
-            |e| matches!(e, EngineEvent::Warn { message } if message.contains("larger context")),
-        );
         match (&result, &ends) {
-            (Ok(()), Answered) => assert!(!too_small, "{case}"),
-            (Ok(()), TooSmall) => assert!(too_small, "{case}: {events:?}"),
+            (Ok(()), Answered) => {}
             (Err(e), Refused(why)) => assert!(format!("{e:#}").contains(why), "{case}: {e:#}"),
             _ => panic!("{case}: {result:?}"),
         }

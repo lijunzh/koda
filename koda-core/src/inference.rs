@@ -2279,10 +2279,12 @@ async fn recover_from_stream_error(
             let stated = refusal.and_then(|p| p.context_limit);
             let only_the_reply = kind == ProviderErrorKind::ReplyLimit;
             let was_shorter = std::mem::take(&mut st.shorter_reply);
-            if let Some(limit) = stated {
-                let floor =
-                    estimate_subagent_preflight(system_prompt_full, active_tool_defs, "", limit);
-                if floor.is_over_budget() || (only_the_reply && limit < SMALLEST_WINDOW) {
+            let floor = |limit| {
+                estimate_subagent_preflight(system_prompt_full, active_tool_defs, "", limit)
+            };
+            if let Some(limit) = stated.filter(|_| !only_the_reply) {
+                let floor = floor(limit);
+                if floor.is_over_budget() {
                     // Compaction only shortens history; it can't help
                     // when the system prompt and tools alone don't fit.
                     // Checked whether or not the limit is new: a probe
@@ -2302,11 +2304,16 @@ async fn recover_from_stream_error(
             let learned = stated.filter(|&n| n != turn.max_context_tokens);
             if only_the_reply {
                 // Start the step again by the new window: with a shorter
-                // reply, and the usual check of the conversation's size. A
-                // limit the user set is sent as it is, so it has to fit.
+                // reply, and the usual check of the conversation's size.
+                // Not where that can't help: a window too small for Koda,
+                // or below the limit the user set, which is sent as it is.
                 let own_limit = turn.config.model_settings.max_tokens;
-                let fits = |n: &usize| own_limit.is_none_or(|own| own as usize <= *n);
-                let Some(limit) = learned.filter(fits) else {
+                let helps = |&window: &usize| {
+                    window >= SMALLEST_WINDOW
+                        && own_limit.is_none_or(|own| own as usize <= window)
+                        && !floor(window).is_over_budget()
+                };
+                let Some(limit) = learned.filter(helps) else {
                     return Err(e).context("LLM inference failed");
                 };
                 st.learned_context = Some(limit);
