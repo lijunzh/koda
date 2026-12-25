@@ -15,7 +15,7 @@ use serde_json::Value;
 /// Koda takes `model_providers.<id>.<key>` ([`PROVIDERS_KEY`]),
 /// `mcp_servers.<name>`, `tui.<key>` and `sandbox.<key>`; any other is
 /// refused.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "model",
     "model_provider",
     "model_reasoning_effort",
@@ -31,6 +31,7 @@ pub const KEYS: [&str; 15] = [
     "agent",
     "notes_vault",
     "prompt_suggestions",
+    "approvals_reviewer",
 ];
 
 /// The config key that holds per-provider settings:
@@ -148,6 +149,10 @@ pub struct KodaConfigValues {
     /// on when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
+    /// Who answers an approval about a command in Auto: `auto_review`, a
+    /// second model (when unset), or `user`. Codex's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals_reviewer: Option<String>,
     /// Whether Koda keeps an active goal going (`goals`, on when unset), as
     /// Codex's goals feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]

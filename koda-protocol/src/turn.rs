@@ -459,6 +459,65 @@ pub enum LoopCapDecision {
     Stop,
 }
 
+/// A command the second model held back in Auto (`approvals_reviewer`): it
+/// didn't run, and the working model was told why and goes on without it. The
+/// user can still allow it once, as in Claude Code's desktop app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldBackCommand {
+    /// The call's item.
+    pub item_id: String,
+    /// Why it was held back, in the second model's words.
+    pub held_because: String,
+    /// What the working model would have asked the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// Why the working model wanted it run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The command.
+    pub command: String,
+    /// The folder it runs in.
+    pub cwd: String,
+    /// What Koda reads in it.
+    pub reading: crate::item::CommandReading,
+    /// Whether it asked to leave the sandbox.
+    pub outside_sandbox: bool,
+    /// Whether it was to run in the background.
+    pub background: bool,
+}
+
+/// `session/heldBack`: the commands held back that the user can still allow,
+/// whole, the newest last. Sent when the list changes, and to a client that
+/// joins. The user's next prompt empties it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHeldBackNotification {
+    /// The session.
+    pub session_id: String,
+    /// The commands.
+    pub commands: Vec<HeldBackCommand>,
+}
+
+/// `session/heldBack/answer`: allow a command held back, this once, or leave
+/// it. Allowed, the working model is told to run it again, in the running turn
+/// or a new one; that exact command then runs without another check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionHeldBackAnswerParams {
+    /// The session.
+    pub session_id: String,
+    /// The command's item.
+    pub item_id: String,
+    /// Whether it may run once.
+    pub allow: bool,
+}
+
+/// The answer to `session/heldBack/answer`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHeldBackAnswerResponse {}
+
 /// `session/promptSuggestion`: what the user may type next, as Claude
 /// Code's prompt suggestions. Sent after a user's turn ends with a reply,
 /// in a session a client of the server started (not a side chat or a

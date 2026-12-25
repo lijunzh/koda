@@ -1076,6 +1076,11 @@ impl TuiContext {
                 self.unqueue_last();
                 return;
             }
+            TurnCommand::AllowHeldBack => {
+                self.allow_held_back().await;
+                self.frame_requester.schedule_frame();
+                return;
+            }
             // The loop takes it before it gets here.
             // Taken by the loop itself.
             TurnCommand::Side { .. }

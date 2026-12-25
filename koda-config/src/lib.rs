@@ -178,6 +178,12 @@ pub struct ConfigToml {
     /// prompt box. On when unset. Read as a session starts or resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
+    /// Who answers when a command asks to leave the sandbox, or could lose
+    /// work: a second model (`auto_review`, when unset) or you (`user`).
+    /// Codex's key and values. Only a session on a Claude model has the
+    /// second model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals_reviewer: Option<ApprovalsReviewer>,
     /// Who decides a goal is achieved: the working model (`self`, Codex's
     /// way, when unset) or a check after each turn (`evaluator`, Claude
     /// Code's way).
@@ -471,6 +477,18 @@ impl From<MemoriesToml> for MemoriesConfig {
             ),
         }
     }
+}
+
+/// `approvals_reviewer`: who answers an approval about a command in Auto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalsReviewer {
+    /// A second model looks first, and brings the user in when it holds back
+    /// several in a row, as in Claude Code's auto mode and Codex's app.
+    #[default]
+    AutoReview,
+    /// The user.
+    User,
 }
 
 /// `goal_judge`: who decides a goal is achieved.

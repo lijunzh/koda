@@ -143,6 +143,8 @@ server_notifications! {
     /// What the user may type next, after a turn of theirs, as Claude
     /// Code's prompt suggestions.
     SessionPromptSuggestion => "session/promptSuggestion" (crate::turn::SessionPromptSuggestionNotification),
+    /// The commands the second model held back that the user can still allow.
+    SessionHeldBack => "session/heldBack" (crate::turn::SessionHeldBackNotification),
     SessionBackgroundTerminalsExited => "session/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
     /// The session's background processes and agents, whole, after they
     /// changed, or for a client that has just joined.

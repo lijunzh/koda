@@ -112,6 +112,8 @@ pub struct Reading {
     pub unseen: Vec<String>,
     /// The command in steps, one for each statement.
     pub steps: Vec<String>,
+    /// What it moves away from where it was, as named in its findings.
+    pub moved: Vec<String>,
     /// Whether something in it runs without `sudo`.
     beside_sudo: bool,
 }
@@ -132,6 +134,7 @@ pub fn read(command: &str, home: Option<&str>) -> Reading {
             .map(|step| step.trim().to_string())
             .filter(|step| !step.is_empty())
             .collect(),
+        moved: reader.moved,
         beside_sudo: reader.beside_sudo,
     }
 }
@@ -147,11 +150,55 @@ impl Reading {
         self.findings.iter().any(|(found, _)| *found == finding)
     }
 
+    /// The files and folders it was found to do `finding` to, or to do it in,
+    /// without the machine they are on.
+    pub fn hits(&self, finding: Finding) -> Vec<Hit<'_>> {
+        self.findings
+            .iter()
+            .filter(|(found, _)| *found == finding)
+            .flat_map(|(_, what)| what)
+            .flat_map(|name| {
+                let name = name.split(IN_PLACE).next().unwrap_or(name);
+                match name.strip_prefix(PHRASE) {
+                    // Every other part stands in backticks.
+                    Some(words) => {
+                        let found = words.starts_with("what `find` finds");
+                        let names = words.split('`').skip(1).step_by(2);
+                        // The first is `find` itself.
+                        names
+                            .skip(usize::from(found))
+                            .map(|name| Hit { name, found })
+                            .collect()
+                    }
+                    None => vec![Hit { name, found: false }],
+                }
+            })
+            .collect::<Vec<Hit<'_>>>()
+    }
+
+    /// Whether it deletes what a command before it lists: `find … | xargs rm`.
+    pub fn deletes_what_it_is_handed(&self) -> bool {
+        self.findings.iter().any(|(found, what)| {
+            *found == Finding::Deletes
+                && what
+                    .iter()
+                    .any(|name| name.contains(reader::LISTED) || name.contains("what `fd` finds"))
+        })
+    }
+
     /// Whether every program in it is known and none was found to change
     /// anything.
     pub fn found_nothing(&self) -> bool {
         self.findings.is_empty() && self.unseen.is_empty()
     }
+}
+
+/// A file or folder that [`Reading::hits`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit<'a> {
+    pub name: &'a str,
+    /// It is hit by what `find` finds in it, which may not be everything.
+    pub found: bool,
 }
 
 /// One line about a command, for an approval prompt. Names stand in backticks.

@@ -1,7 +1,8 @@
 // What Koda is waiting on you for, above the prompt box: an approval, a
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
-import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react';
+import type { CommandReading, FileUpdateChange, HeldBackCommand } from '../protocol/types.gen';
 import { call } from './bridge';
 import { DiffText } from './Markdown';
 import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending } from './requests';
@@ -138,35 +139,48 @@ function WithCode({ text }: { text: string }) {
   return text.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
 }
 
+interface Answering {
+  /** Above the question: who asks. */
+  agent?: string;
+  question: string;
+  why?: string;
+  reading?: CommandReading;
+  /** Under the command: where it runs. */
+  where?: ReactNode;
+  changes?: readonly FileUpdateChange[];
+  answers: ReadonlyArray<{ label: string; description: string }>;
+  /** The answer Cmd+Enter takes at first, or none (-1). */
+  first: number;
+  /** Whether the last row takes an answer in words. */
+  words: boolean;
+  foot: string;
+  onPick(at: number): void;
+  onTell(text: string): void;
+  onEscape(): void;
+}
+
 /**
- * An approval, as a question with a row for each answer: what the model says
+ * A question about a command with a row for each answer: what the model says
  * it is for, what Koda reads in the command itself, and the command behind a
  * click. A danger is named in what Koda reads, so nobody has to open the
  * command to see it, and then no answer is marked. A click or a letter
  * answers, and Cmd+Enter takes the marked one, as in `Question`.
  */
-function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
+function CommandCard({ agent, question, why, reading, where, changes, answers, first, words, foot, onPick, onTell, onEscape }: Answering) {
   const [open, setOpen] = useState(false);
   const [instead, setInstead] = useState('');
-  const { question, why, answers, marked: first } = approvalQuestion(params);
   const [marked, setMarked] = useState(first);
-  // Esc stops the turn, pausing an active goal first, as the TUI's Esc does
-  // (the turn waits on this answer, so it can't end on its own meanwhile);
-  // for a sub-agent's request it refuses just that call.
-  useEscape(() => {
-    if (params.agent) return void send({ decision: 'decline' });
-    void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'cancel' }));
-  });
+  useEscape(onEscape);
   const tell = () => {
-    if (instead.trim()) void send({ decision: { declineWithFeedback: { feedback: instead.trim() } } });
+    if (instead.trim()) onTell(instead.trim());
   };
   useCardKey(
     (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
-    () => (answers[marked] ? void send(answers[marked].response) : tell()),
+    () => (answers[marked] ? onPick(marked) : tell()),
   );
   const pressed = useRef(-1);
   const box = useRef<HTMLInputElement>(null);
-  const rows = answers.length + (params.agent?.id ? 0 : 1);
+  const rows = answers.length + (words ? 1 : 0);
   useCardKey(
     (e) => {
       // A key still held from the card before this one answers nothing.
@@ -174,17 +188,12 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
       pressed.current = typing ? -1 : Array.from({ length: rows }, (_, i) => letter(i)).indexOf(e.key.toUpperCase());
       return pressed.current >= 0;
     },
-    () => {
-      const answer = answers[pressed.current];
-      if (answer) void send(answer.response);
-      else box.current?.focus();
-    },
+    () => (answers[pressed.current] ? onPick(pressed.current) : box.current?.focus()),
   );
-  const reading = params.reading;
   const danger = reading?.lines.some((line) => line.tone === 'warning');
   return (
     <div className="approval">
-      {params.agent && <div className="request-agent approval-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}
+      {agent && <div className="request-agent approval-agent">🤖 {agent} asks</div>}
       <div className="approval-head">
         <strong>{question}</strong>
         {why && <span className="meta">{why}</span>}
@@ -208,25 +217,12 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
               {reading.steps.map((step, i) => (
                 <pre key={i}>{step}</pre>
               ))}
-              <span className="meta">
-                {params.networkApprovalContext
-                  ? 'It stays inside the sandbox. Only this address opens.'
-                  : params.outsideSandbox
-                    ? 'Outside the sandbox it can reach all your files and the network.'
-                    : 'It runs inside the sandbox.'}
-                {params.background && ' It runs in the background.'}
-                {params.cwd && (
-                  <>
-                    {' '}
-                    It starts in <code>{params.cwd}</code>.
-                  </>
-                )}
-              </span>
+              <span className="meta">{where}</span>
             </div>
           )}
         </div>
       )}
-      {(params.changes ?? []).map((change) => (
+      {(changes ?? []).map((change) => (
         <pre key={change.path} className="tool-diff">
           <DiffText text={change.diff} />
         </pre>
@@ -239,7 +235,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
             aria-current={marked === i ? 'true' : undefined}
             onFocus={() => setMarked(i)}
             // Not a double click's second: the next request may be under the pointer by then.
-            onClick={(e) => e.detail <= 1 && void send(answer.response)}
+            onClick={(e) => e.detail <= 1 && onPick(i)}
           >
             <span className="choice-letter" aria-hidden>
               {letter(i)}
@@ -252,7 +248,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
             </span>
           </button>
         ))}
-        {!params.agent?.id && (
+        {words && (
           <label className="choice other" aria-current={marked === answers.length ? 'true' : undefined}>
             <span className="choice-letter" aria-hidden>
               {letter(answers.length)}
@@ -264,7 +260,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
               value={instead}
               onFocus={() => setMarked(answers.length)}
               onChange={(e) => setInstead(e.target.value)}
-              // Esc leaves the box, as it does any other; a second one stops.
+              // Esc leaves the box, as it does any other; a second one answers.
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) tell();
@@ -277,7 +273,122 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
           </label>
         )}
       </div>
-      <div className="meta approval-esc">Esc {params.agent ? 'refuses it' : 'stops Koda'}</div>
+      <div className="meta approval-esc">{foot}</div>
+    </div>
+  );
+}
+
+/** Where a command runs, under its text. */
+function Where({ outside, background, cwd }: { outside: boolean; background: boolean; cwd?: string | null }) {
+  return (
+    <>
+      {outside ? 'Outside the sandbox it can reach all your files and the network.' : 'It runs inside the sandbox.'}
+      {background && ' It runs in the background.'}
+      {cwd && (
+        <>
+          {' '}
+          It starts in <code>{cwd}</code>.
+        </>
+      )}
+    </>
+  );
+}
+
+/** An approval the turn waits for. */
+function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
+  const { question, why, answers, marked } = approvalQuestion(params);
+  const agent = params.agent && `${params.agent.name}${params.agent.id ? ` ${params.agent.id}` : ''}`;
+  return (
+    <CommandCard
+      agent={agent ?? undefined}
+      question={question}
+      why={why}
+      reading={params.reading ?? undefined}
+      where={
+        params.networkApprovalContext ? (
+          'It stays inside the sandbox. Only this address opens.'
+        ) : (
+          <Where outside={params.outsideSandbox ?? false} background={params.background ?? false} cwd={params.cwd} />
+        )
+      }
+      changes={params.changes}
+      answers={answers}
+      first={marked}
+      words={!params.agent?.id}
+      foot={`Esc ${params.agent ? 'refuses it' : 'stops Koda'}`}
+      onPick={(at) => void send(answers[at].response)}
+      onTell={(feedback) => void send({ decision: { declineWithFeedback: { feedback } } })}
+      // Esc stops the turn, pausing an active goal first, as the TUI's Esc does
+      // (the turn waits on this answer, so it can't end on its own meanwhile);
+      // for a sub-agent's request it refuses just that call.
+      onEscape={() => {
+        if (params.agent) return void send({ decision: 'decline' });
+        void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'cancel' }));
+      }}
+    />
+  );
+}
+
+/** What a held-back command can be answered with. */
+const HELD_ANSWERS = [
+  { label: 'Allow once', description: 'Koda tries this command again' },
+  { label: 'Leave it', description: 'It stays held back' },
+];
+
+/**
+ * A command the second model held back in Auto. Nothing waits for an answer:
+ * Koda was told why and goes on without it. Allowed, that very command runs
+ * once, as "Allow once" in Claude Code's desktop app. The oldest shows first:
+ * Koda goes on meanwhile, and the card mustn't change under the pointer.
+ */
+export function HeldBack({ sessionId, commands, runningTurn }: { sessionId: string; commands: readonly HeldBackCommand[]; runningTurn?: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const element = useRef<HTMLDivElement>(null);
+  const command = commands[0];
+  if (!command) return null;
+  const run = (done: Promise<unknown>) => {
+    setError(null);
+    done.catch((e: Error) => setError(e.message));
+  };
+  const answer = (allow: boolean) => call('session/heldBack/answer', { sessionId, itemId: command.itemId, allow });
+  // Their words empty the list, as any prompt does.
+  const tell = async (text: string) => {
+    const input = [{ type: 'text' as const, text, typed: true }];
+    if (runningTurn) {
+      try {
+        return void (await call('turn/steer', { sessionId, expectedTurnId: runningTurn, input }));
+      } catch {
+        // The turn ended meanwhile: this starts the next one.
+      }
+    }
+    await call('turn/start', { sessionId, input });
+  };
+  return (
+    <div className="requests" data-testid="held-back">
+      {commands.length > 1 && <div className="meta">{commands.length - 1} more held back</div>}
+      <div className="needs-input">
+        <span className="needs-dot" aria-hidden />
+        <span className="needs-label">Held back</span>
+      </div>
+      <div className="request-card asks" ref={element}>
+        <CardElement.Provider value={element}>
+          <CommandCard
+            key={command.itemId}
+            question={command.question ?? 'Run this command?'}
+            why={`Held back by the second model: ${command.heldBecause}`}
+            reading={command.reading}
+            where={<Where outside={command.outsideSandbox} background={command.background} cwd={command.cwd} />}
+            answers={HELD_ANSWERS}
+            first={-1}
+            words
+            foot="Koda already goes on without it. Esc leaves it."
+            onPick={(at) => run(answer(at === 0))}
+            onTell={(text) => run(tell(text))}
+            onEscape={() => run(answer(false))}
+          />
+        </CardElement.Provider>
+        {error && <p className="problem">{error}</p>}
+      </div>
     </div>
   );
 }

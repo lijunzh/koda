@@ -258,6 +258,9 @@ impl TuiContext {
                     tui_output::ok_msg(&mut self.scroll_buffer, line);
                 }
             }
+            ServerNotification::SessionHeldBack(held) if held.session_id == self.session.id => {
+                self.note_held_back(held);
+            }
             ServerNotification::SessionGoalJudged(judged)
                 if judged.session_id == self.session.id =>
             {

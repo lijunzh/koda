@@ -4,7 +4,7 @@
 // question) shows above the box, as in a session.
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
-import { Requests } from './RequestCards';
+import { HeldBack, Requests } from './RequestCards';
 import { asksBeforeCall, type Pending } from './requests';
 import type { SideChat } from './sideChat';
 import { runningTurn, type TurnView, type View } from './transcript';
@@ -34,6 +34,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
       )}
       <div className="bottom">
         <Requests requests={requests} onAnswer={onAnswer} />
+        {requests.length === 0 && chat.id && <HeldBack sessionId={chat.id} commands={transcript?.heldBack ?? []} runningTurn={running?.id} />}
         <Composer
           // Kept as a session's box is, under the fork's id once it exists
           // (`sideChat.ts`), so a switch away and back keeps it.
@@ -44,6 +45,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           failed={Boolean(chat.error) && !chat.id}
           waiting={requests[0]?.method ?? null}
           beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
+          cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
           label="Side chat prompt"
           placeholder="Ask a quick question"
           prepare={chat.prepare}

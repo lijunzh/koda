@@ -252,6 +252,8 @@ pub(crate) struct TuiContext {
     pub(crate) mcp: mcp::McpView,
     /// The MCP view is for a session no longer open: list again.
     pub(crate) mcp_stale: bool,
+    /// The commands held back that Ctrl+X can still allow.
+    pub(crate) held_back: crate::held_back::Offered,
     /// The session's goal as the host last reported it.
     pub(crate) goal: Option<koda_client::protocol::goal::Goal>,
     /// Where the host is, for reconnecting to it.
@@ -947,6 +949,7 @@ impl TuiContext {
             mcp: mcp::McpView::default(),
             mcp_stale: true,
             goal: None,
+            held_back: Default::default(),
             backend,
             offline: false,
             turn_cut: false,

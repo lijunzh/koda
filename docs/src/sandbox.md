@@ -43,8 +43,9 @@ It doesn't protect against:
 
 Six things follow that you may notice:
 
-- **Git commits ask.** `git status`, `diff` and `log` run; `add`, `commit` and
-  `checkout` write to `.git`, so the model asks to run them outside.
+- **Git commits need a yes,** yours or [the second
+  model's](./approval.md#the-second-model). `git status`, `diff` and `log` run; `add`,
+  `commit` and `checkout` write to `.git`, so the model asks to run them outside.
 - **In a repository further down, less is closed on macOS.** If you open a folder that
   holds repositories, commits in them and in their worktrees run there. What git runs
   programs from is closed, since it runs them outside the sandbox: `git config`,
@@ -150,7 +151,9 @@ has a loopback of its own.
 
 ## When a command needs to leave the sandbox
 
-The model asks, with its reason, and Koda adds what it reads in the command itself:
+The model asks, with its reason. In Auto with a Claude model, [a second
+model](./approval.md#the-second-model) answers first. When it's your turn, Koda adds what it
+reads in the command itself:
 
 ```text
   Push the commit to GitHub?

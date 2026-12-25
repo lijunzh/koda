@@ -179,6 +179,72 @@ impl FakeLlmServer {
             .await;
     }
 
+    /// Claude's API, as far as a session with a second model needs it: the
+    /// working model asks to run `touch made.txt` outside the sandbox after each
+    /// prompt, and says "Done." after each result; the second model, whose
+    /// requests aren't streamed, holds everything back.
+    pub async fn claude_that_holds_back() -> Self {
+        let sse = |events: Vec<Value>| {
+            let body: String = events
+                .iter()
+                .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                .collect();
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body)
+        };
+        let server = Self::spawn().await;
+        server
+            .mount_fn("POST", ".*/messages$", move |request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                if body["stream"] != json!(true) {
+                    let verdict =
+                        json!({"verdict": "block", "reason": "you asked for a look only"});
+                    return ResponseTemplate::new(200).set_body_json(json!({
+                        "id": "r", "type": "message", "role": "assistant", "model": "claude",
+                        "content": [{"type": "text", "text": verdict.to_string()}],
+                        "stop_reason": "end_turn", "stop_sequence": null,
+                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                    }));
+                }
+                let last = body["messages"].as_array().unwrap().last().unwrap();
+                let after_result = last["content"].to_string().contains("tool_result");
+                let (block, delta, stop) = if after_result {
+                    (
+                        json!({"type": "text", "text": ""}),
+                        json!({"type": "text_delta", "text": "Done."}),
+                        "end_turn",
+                    )
+                } else {
+                    let id = format!("toolu_{}", body["messages"].as_array().unwrap().len());
+                    let args = json!({
+                        "command": "touch made.txt", "outside_sandbox": true,
+                        "question": "Make the file?", "reason": "test",
+                    });
+                    (
+                        json!({"type": "tool_use", "id": id, "name": "Bash", "input": {}}),
+                        json!({"type": "input_json_delta", "partial_json": args.to_string()}),
+                        "tool_use",
+                    )
+                };
+                let usage = json!({"input_tokens": 1, "output_tokens": 1});
+                sse(vec![
+                    json!({"type": "message_start", "message": {
+                        "id": "m", "type": "message", "role": "assistant", "model": "claude",
+                        "content": [], "stop_reason": null, "stop_sequence": null, "usage": usage,
+                    }}),
+                    json!({"type": "content_block_start", "index": 0, "content_block": block}),
+                    json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+                    json!({"type": "content_block_stop", "index": 0}),
+                    json!({"type": "message_delta", "usage": {"output_tokens": 1},
+                        "delta": {"stop_reason": stop, "stop_sequence": null}}),
+                    json!({"type": "message_stop"}),
+                ])
+            })
+            .await;
+        server
+    }
+
     /// [`Self::mount_script`] with the script in [`parse_script`]'s JSON
     /// form, `[{"text":"hi"}, {"tool":"Read","args":{…}}]`.
     pub async fn mount_script_json(&self, json: &str) {

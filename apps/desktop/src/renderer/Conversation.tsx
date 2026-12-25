@@ -306,6 +306,7 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
           <button className="fold work" aria-expanded={opened} onClick={() => toggle(row.key)}>
             {row.label}
             {row.failed > 0 && <span className="failed"> · {row.failed} failed</span>}
+            {row.notRun > 0 && <span> · {row.notRun} not run</span>}
           </button>
           {row.edits.length > 0 && (
             <ChangeCounts edits={row.edits} path={row.edits.length === 1 ? row.edits[0].path : null} />

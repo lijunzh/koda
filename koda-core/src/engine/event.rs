@@ -388,6 +388,13 @@ pub enum EngineEvent {
         max: usize,
     },
 
+    /// The commands the second model held back that the user can still allow,
+    /// whole ([`crate::auto_review::Reviews::held`]).
+    HeldBack {
+        /// The commands, the newest last.
+        commands: Vec<koda_protocol::turn::HeldBackCommand>,
+    },
+
     /// What the request about to be sent fills the window with, by
     /// category, measured as it was assembled: `session/context/read`
     /// answers with the latest during a turn.

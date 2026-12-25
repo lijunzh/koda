@@ -38,6 +38,8 @@ interface Props {
   waiting: string | null;
   /** What it waits for is asked before a call runs, not by one that runs. */
   beforeCall: boolean;
+  /** A card above that nothing waits for, and that takes Esc first. */
+  cardAbove?: boolean;
   /** The controls under the box: the model and the mode. */
   foot?: ReactNode;
   /** Under the box at the left: the folder. */
@@ -106,6 +108,7 @@ export function Composer({
   failed,
   waiting,
   beforeCall,
+  cardAbove = false,
   foot,
   footLeft,
   label,
@@ -499,11 +502,11 @@ export function Composer({
             } else if (e.key === 'Escape' && pending) {
               e.preventDefault();
               setPending(false);
-            } else if (e.key === 'Escape' && running && !waiting) {
+            } else if (e.key === 'Escape' && running && !waiting && !cardAbove) {
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
-            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any && !commented) {
+            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && !cardAbove && rewind && onCommand && !text.trim() && !attach.any && !commented) {
               // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
               const now = Date.now();
               if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {

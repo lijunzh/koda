@@ -27,6 +27,16 @@ impl SessionTask {
         let Some(set) = set else {
             return;
         };
+        if set.starts || set.objective_changed {
+            hear_goal(
+                self.session.agent.tools.reviews(),
+                &self.sink,
+                &self.session.db,
+                &self.session.id,
+                &set.goal.objective,
+            )
+            .await;
+        }
         if set.starts {
             // What the user stopped before it was another goal's, or no
             // goal's.

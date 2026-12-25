@@ -48,6 +48,11 @@ pub trait Approver: Send + Sync {
     /// client went away, or the request was withdrawn).
     async fn approve(&self, request: AgentApproval) -> Option<ApprovalDecision>;
 
+    /// Whether a person can answer: not in `koda exec`.
+    fn can_ask(&self) -> bool {
+        true
+    }
+
     /// The answer about a host off the proxy's allow-list
     /// ([`crate::network_approval`]), or `None` when nobody can be asked.
     async fn approve_network(

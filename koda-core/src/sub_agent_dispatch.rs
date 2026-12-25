@@ -190,6 +190,7 @@ pub(crate) struct Inherited {
     pub socks5_port: Option<u16>,
     pub approvals: std::sync::Arc<crate::network_approval::NetworkApprovals>,
     pub known_addresses: crate::tools::known_addresses::KnownAddresses,
+    pub reviews: crate::auto_review::Reviews,
     /// The session's time limit for background commands, if it has one.
     pub time_limit: Option<std::time::Duration>,
 }
@@ -201,6 +202,7 @@ impl Inherited {
             socks5_port: tools.socks5_port(),
             approvals: tools.network_approvals(),
             known_addresses: tools.known_addresses().clone(),
+            reviews: tools.reviews().clone(),
             time_limit: tools.bg_registry.time_limit(),
         }
     }
@@ -214,6 +216,7 @@ impl Inherited {
         tools
             .with_network_approvals(self.approvals)
             .with_known_addresses(self.known_addresses)
+            .with_reviews(self.reviews)
     }
 }
 

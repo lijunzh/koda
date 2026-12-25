@@ -106,6 +106,10 @@ const SHORTCUTS: &[ShortcutItem] = &[
         verb: "hide / show the plan",
     },
     ShortcutItem {
+        key: "ctrl+x",
+        verb: "allow what was held back",
+    },
+    ShortcutItem {
         key: "f4",
         verb: "open one folded row",
     },

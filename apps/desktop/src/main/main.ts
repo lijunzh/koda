@@ -50,6 +50,7 @@ import { saveDefaultEffort, saveDefaultModel } from './default-model';
 import { readInstructions, writeInstructions } from './instructions';
 import { appendHistory, historyFile, readHistory } from './history';
 import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
+import { readAutoReview, setAutoReview } from './auto-review';
 import { readAllowedCommands, removeAllowedCommand } from './allowed-commands';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
@@ -340,7 +341,7 @@ async function main() {
         type: 'question',
         message: `Let Koda work in Auto in "${label}"?`,
         detail:
-          'Koda edits files in the project and runs commands in its sandbox without asking. It still asks before a command leaves the sandbox, reaches a new host, or can lose work.',
+          'Koda edits files in the project and runs commands in its sandbox without asking. A command that would leave the sandbox or can lose work goes to a second model, or to you when "Approve for me" is off. Koda still asks before a command reaches a new host.',
         buttons: ['Auto', 'Cancel'],
         defaultId: 0,
         cancelId: 1,
@@ -388,6 +389,21 @@ async function main() {
   // The hosts allowed or refused for good, which Settings lists and removes.
   ipcMain.handle('koda:networkHosts', guarded(() => readNetworkHosts(vaultDeps)));
   ipcMain.handle('koda:removeNetworkHost', guarded((sent: unknown) => removeNetworkHost(vaultDeps, sent)));
+  const confirmAutoReview = async () => {
+    if (!win) return false;
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question',
+      message: 'Let a second model approve commands for you?',
+      detail:
+        'In Auto, it checks each command that would leave the sandbox or can lose work, and runs it if it does what you asked for. What it allows runs with your full access. Each check costs about a cent.',
+      buttons: ['Approve for me', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return answer.response === 0;
+  };
+  ipcMain.handle('koda:autoReview', guarded(() => readAutoReview(vaultDeps)));
+  ipcMain.handle('koda:setAutoReview', guarded((sent: unknown) => setAutoReview({ ...vaultDeps, confirmOn: confirmAutoReview }, sent)));
   ipcMain.handle('koda:allowedCommands', guarded(() => readAllowedCommands(vaultDeps)));
   ipcMain.handle('koda:removeAllowedCommand', guarded((sent: unknown) => removeAllowedCommand(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
