@@ -5,35 +5,45 @@
 //! runs hooks, and programs its settings name, outside the sandbox at the
 //! user's next `git status` or commit, so a command mustn't write those.
 //!
-//! On macOS the rule is that of Claude Code's `sandbox-runtime`: a pattern
-//! covers `.git/hooks` and `.git/config` at any depth, there or not yet, and
-//! the rest stays writable, so that a command can commit. The rules name
-//! paths, so what holds a protected path can't be renamed either: a repository
-//! moved to a temp folder, given a hook and moved back would get past them.
+//! On macOS patterns cover those at any depth, there or not yet, as Claude
+//! Code's `sandbox-runtime` covers `.git/hooks` and `.git/config`: also what
+//! leads git to them from elsewhere, a `.git` that is a file, a worktree's
+//! `commondir` and all of `.git/modules`. The rest stays writable, so that a
+//! command can commit. The rules name paths, so what holds a protected path
+//! can't be renamed either: a repository moved to a temp folder, changed and
+//! moved back would get past them.
 //!
 //! On Linux, where a mount needs something to cover, the repositories already
-//! there are looked up, a few folders deep, and each `.git` is read-only as a
-//! whole. Claude Code covers only the two there as well, and binds the folders
-//! above, writable, to hold them in place. A bind follows a link, and a
-//! command running beside this one can put a link where a folder was a moment
-//! ago: that would open what it leads to, outside the project. A read-only
-//! bind opens nothing.
+//! there are looked up, and each `.git` is read-only as a whole. Claude Code
+//! covers only the two there as well, and binds the folders above, writable, to
+//! hold them in place. A bind follows a link, and a command running beside this
+//! one can put a link where a folder was a moment ago: that would open what it
+//! leads to, outside the project. A read-only bind opens nothing.
 //!
-//! What this doesn't close: on macOS a worktree's `.git` file and a
-//! submodule's settings, as in Claude Code; on Linux a copy of a repository
-//! put in its place.
+//! What this doesn't close, on either: a bare repository, one kept apart from
+//! its `.git` (a link, or `--separate-git-dir`), and a folder that is moved in
+//! with a repository of its own; on Linux also a repository put in another
+//! one's place. Following a `.git` to where it leads was tried and left out: a
+//! command can write what it says, so it would choose what Koda reads and
+//! closes.
 
 use crate::policy::SandboxPolicy;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// How many folders down a repository is looked for: `group/sub/repository`
-/// is found.
+/// How many folders down every repository is found: `group/sub/repository` is.
 const DEPTH: usize = 3;
 
-/// At most this many are looked after, those nearest the top first: bwrap's
-/// start grows with the square of the number of mounts. On macOS each is a few
-/// rules, and past the limit the patterns hold still.
+/// How many files and folders are gone past before the search stops going
+/// deeper than [`DEPTH`], so that a project of usual size is searched whole and
+/// a very large one costs each command little: 30 to 50 ms on a Mac, against 15
+/// for [`DEPTH`] alone.
+const ENTRIES: usize = 10_000;
+
+/// At most this many are looked after, those nearest the top first, and
+/// repositories before worktrees: bwrap's start grows with the square of the
+/// number of mounts. On macOS each is a few rules, and past the limit the
+/// patterns hold still.
 const MOST: usize = 300;
 
 /// The folders whose repositories are looked after: the session's own and the
@@ -58,85 +68,114 @@ fn roots(policy: &SandboxPolicy, project_root: &Path) -> BTreeSet<PathBuf> {
     all.iter().filter(|r| !inside(r)).cloned().collect()
 }
 
-/// The `.git` folders of the repositories below `root`, not its own, down to
-/// [`DEPTH`] and at most [`MOST`], and each folder that can't be looked into,
-/// which stands for what it may hold: a command could take its own permission
-/// away from a folder to hide a repository from the next one. Links aren't
-/// followed: what one leads to may be outside. `node_modules` isn't searched.
-fn repositories(root: &Path) -> Vec<PathBuf> {
+/// The folders in a home folder that macOS asks the user about before a
+/// program may look into them, and that hold no project.
+#[cfg(target_os = "macos")]
+const ASKED_ABOUT: [&str; 10] = [
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    ".Trash",
+];
+
+/// The `.git` of each repository and worktree below `root`, not its own: down to
+/// [`DEPTH`], deeper while no more than `entries` are gone past, and at most
+/// [`MOST`]. Also each folder that can't be looked into, which stands for what
+/// it may hold: a command could take its own permission away from a folder to
+/// hide a repository from the next one. Links aren't followed: what one leads
+/// to may be outside. `node_modules` isn't searched, nor is a folder that `skip`
+/// names.
+fn repositories(root: &Path, entries: usize, skip: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
+    let mut worktrees = Vec::new();
+    let mut past = 0;
+    let mut depth = 0;
     let mut level = vec![root.to_path_buf()];
-    for _ in 0..DEPTH {
+    while !level.is_empty() && found.len() <= MOST && (depth < DEPTH || past < entries) {
         let mut next = Vec::new();
         for folder in level {
-            let Ok(entries) = std::fs::read_dir(&folder) else {
+            if depth >= DEPTH && past >= entries {
+                break;
+            }
+            let Ok(listed) = std::fs::read_dir(&folder) else {
                 continue;
             };
-            for entry in entries.flatten() {
+            for entry in listed.flatten() {
+                past += 1;
                 let name = entry.file_name();
-                if name == ".git" || name == "node_modules" {
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                let path = entry.path();
+                if !is_folder || name == ".git" || name == "node_modules" || skip(&path) {
                     continue;
                 }
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    match holds_repository(&entry.path()) {
-                        Some(true) => found.push(entry.path().join(".git")),
-                        Some(false) => {}
-                        None => {
-                            found.push(entry.path());
-                            continue;
-                        }
+                match git_of(&path) {
+                    Git::None => {}
+                    Git::Repository(git) => found.push(git),
+                    Git::Worktree(git) => worktrees.push(git),
+                    Git::Shut => {
+                        found.push(path);
+                        continue;
                     }
-                    next.push(entry.path());
                 }
+                next.push(path);
             }
         }
-        if found.len() > MOST {
-            tracing::warn!(
-                "{} holds more than {MOST} git repositories: the hooks and settings of some \
-                 aren't closed to commands, or a command can move them",
-                root.display()
-            );
-            found.truncate(MOST);
-            break;
-        }
         level = next;
+        depth += 1;
+    }
+    found.extend(worktrees);
+    if found.len() > MOST {
+        tracing::warn!(
+            "{} holds more than {MOST} git repositories and worktrees: what git runs in some \
+             isn't closed to commands, or a command can move them",
+            root.display()
+        );
+        found.truncate(MOST);
     }
     found
 }
 
-/// Whether `folder` holds a repository; `None` if it, or its `.git`, is the
-/// user's own and closed to them.
-fn holds_repository(folder: &Path) -> Option<bool> {
+/// What a folder has of git's.
+enum Git {
+    None,
+    /// A `.git` folder.
+    Repository(PathBuf),
+    /// A `.git` file, as a worktree and a submodule have.
+    Worktree(PathBuf),
+    /// No telling: it is the user's own, and closed to them.
+    Shut,
+}
+
+fn git_of(folder: &Path) -> Git {
     use std::io::ErrorKind::PermissionDenied;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: `getuid` takes nothing and can't fail.
-    let me = unsafe { libc::getuid() };
-    // Someone else's stays closed: a command can't open it either.
-    let mine = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.uid() == me);
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes());
+    // SAFETY: `access` reads a string that ends, for the time of the call.
+    let shut =
+        path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::X_OK) } != 0);
     let git = folder.join(".git");
-    let closed = {
-        use std::os::unix::ffi::OsStrExt as _;
-        let path = std::ffi::CString::new(folder.as_os_str().as_bytes());
-        // SAFETY: `access` reads a string that ends, for the time of the call.
-        path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::X_OK) } != 0)
-    };
     match git.symlink_metadata() {
-        _ if closed => return if mine(folder) { None } else { Some(false) },
-        Err(e) if e.kind() == PermissionDenied => {
-            return if mine(folder) { None } else { Some(false) };
+        Err(e) if !shut && e.kind() != PermissionDenied => Git::None,
+        Ok(found) if !shut && found.is_dir() => Git::Repository(git),
+        Ok(found) if !shut && found.is_file() => Git::Worktree(git),
+        Ok(_) if !shut => Git::None,
+        // Someone else's stays closed: a command can't open it either.
+        _ => {
+            // SAFETY: `getuid` takes nothing and can't fail.
+            let me = unsafe { libc::getuid() };
+            match folder.symlink_metadata() {
+                Ok(found) if found.uid() == me => Git::Shut,
+                _ => Git::None,
+            }
         }
-        // A worktree's `.git` is a file, and git's to rewrite.
-        Ok(found) if found.is_dir() => {}
-        _ => return Some(false),
     }
-    // Any of them, or no telling, so that a command can't hide a repository
-    // from the next one by moving its `HEAD` away for a moment.
-    let parts = ["HEAD", "config", "hooks"];
-    Some(
-        parts
-            .iter()
-            .any(|part| git.join(part).try_exists().unwrap_or(true)),
-    )
 }
 
 /// The folders from below `root` down to each of `repositories`, its `.git`
@@ -152,44 +191,43 @@ fn holders(root: &Path, repositories: &[PathBuf]) -> BTreeSet<PathBuf> {
 
 /// Seatbelt's rules, to go after every rule that allows a write.
 ///
-/// `home` is where no search is made, nor above it: reading the folders
-/// there makes macOS ask the user about their documents and photos. The
-/// patterns hold there too, and only moving a whole repository out and back
-/// isn't refused.
+/// In a session on the user's `home` the search leaves out the folders macOS
+/// asks about ([`ASKED_ABOUT`]), and above it there is none. The patterns hold
+/// there too, and only moving a whole repository out and back isn't refused.
 #[cfg(target_os = "macos")]
 pub(crate) fn seatbelt_rules(policy: &SandboxPolicy, project_root: &Path, home: &Path) -> String {
     use std::fmt::Write as _;
     let mut rules = String::from("; \u{2500}\u{2500} repositories inside \u{2500}\u{2500}\n");
     let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let git = any_spelling(".git");
     for root in roots(policy, project_root) {
-        let below = format!("{}/(.*/)?", pattern(&root));
-        // In either case: the disk usually takes `.GIT` for `.git`.
-        let git = r"\.[gG][iI][tT]";
-        let hooks = "[hH][oO][oO][kK][sS]";
-        let config = r"[cC][oO][nN][fF][iI][gG](\.[wW][oO][rR][kK][tT][rR][eE][eE])?";
-        // Names the folder git takes the other two from. Only a worktree's
-        // own folder, further down, has one.
-        let common = "[cC][oO][mM][mM][oO][nN][dD][iI][rR]";
-        let closed = format!("^{below}{git}/({hooks}(/|$)|({config}|{common})$)");
-        let folders = format!("^{below}{git}$");
-        if !fits(&closed) || !fits(&folders) {
-            tracing::warn!(
-                "the sandbox can't name {}: hooks and settings of repositories in it aren't \
-                 closed to commands",
-                root.display()
-            );
-            continue;
+        let any_git = format!("{}/(.*/)?{git}", pattern(&root));
+        let mut patterns = vec![format!("{any_git}$")];
+        patterns.extend(closed_in(&any_git));
+        let search = home == root || !home.starts_with(&root);
+        let found = if search {
+            let asked_about = |path: &Path| {
+                root == home
+                    && path.parent() == Some(&root)
+                    && ASKED_ABOUT.iter().any(|name| path.ends_with(name))
+            };
+            repositories(&root, ENTRIES, asked_about)
+        } else {
+            Vec::new()
+        };
+        for closed in patterns {
+            let closed = format!("^{closed}");
+            if fits(&closed) {
+                let _ = writeln!(rules, "(deny file-write* (regex #\"{closed}\"))");
+            } else {
+                tracing::warn!(
+                    "the sandbox can't name {}: hooks and settings of repositories in it \
+                     aren't closed to commands",
+                    root.display()
+                );
+            }
         }
-        let _ = write!(
-            rules,
-            "(deny file-write* (regex #\"{closed}\"))\n\
-             (deny file-write-unlink (require-all (vnode-type DIRECTORY) \
-             (regex #\"{folders}\")))\n"
-        );
-        if home.starts_with(&root) {
-            continue;
-        }
-        for folder in holders(&root, &repositories(&root)) {
+        for folder in holders(&root, &found) {
             // As a pattern, which can name a folder with brackets.
             let folder = format!("^{}$", pattern(&folder));
             if fits(&folder) {
@@ -202,6 +240,53 @@ pub(crate) fn seatbelt_rules(policy: &SandboxPolicy, project_root: &Path, home: 
         }
     }
     rules
+}
+
+/// What git runs, or finds what it runs by, in the repository's own folder that
+/// `git` is the pattern of: its hooks, its settings and the two files that name
+/// another folder for them, there and in a worktree's folder, and submodules
+/// whole. The rest of a worktree's folder is its index and its log.
+#[cfg(target_os = "macos")]
+fn closed_in(git: &str) -> Vec<String> {
+    let names = ["config", "config.worktree", "commondir", "gitdir"].map(any_spelling);
+    let [hooks, modules, worktrees] = ["hooks", "modules", "worktrees"].map(any_spelling);
+    let mut closed = vec![
+        format!("{git}/{hooks}(/|$)"),
+        format!("{git}/{modules}(/|$)"),
+        format!("{git}/{worktrees}(/[^/]+)?$"),
+    ];
+    for name in names {
+        closed.push(format!("{git}/{name}$"));
+        closed.push(format!("{git}/{worktrees}/[^/]+/{name}$"));
+    }
+    closed
+}
+
+/// A pattern for every spelling of `name` that the Mac's disk takes for it: in
+/// either case, and with the three letters that Unicode folds into its own, such
+/// as the long s. A command could make `hooks` by such a name where a repository
+/// has none, and git would find it.
+#[cfg(target_os = "macos")]
+fn any_spelling(name: &str) -> String {
+    let mut pattern = String::new();
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("fi") {
+            pattern.push_str("([fF][iI]|\u{fb01})");
+            rest = after;
+            continue;
+        }
+        match c {
+            's' => pattern.push_str("([sS]|\u{17f})"),
+            'k' => pattern.push_str("([kK]|\u{212a})"),
+            c if c.is_ascii_lowercase() => {
+                pattern.extend(['[', c, c.to_ascii_uppercase(), ']']);
+            }
+            c => pattern.extend(['\\', c]),
+        }
+        rest = rest.strip_prefix(c).unwrap_or_default();
+    }
+    pattern
 }
 
 /// Whether a profile can hold `pattern`: one string in it that is longer than
@@ -225,13 +310,13 @@ fn pattern(path: &Path) -> String {
     pattern
 }
 
-/// The `.git` folders bwrap is to bind read-only, after the binds that make
-/// folders writable.
+/// What bwrap is to bind read-only, after the binds that make folders writable:
+/// each `.git`, a worktree's file included.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_only(policy: &SandboxPolicy, project_root: &Path) -> Vec<PathBuf> {
     roots(policy, project_root)
         .iter()
-        .flat_map(|root| repositories(root))
+        .flat_map(|root| repositories(root, ENTRIES, |_| false))
         .collect()
 }
 
@@ -249,13 +334,15 @@ mod tests {
     fn finds_repositories_below_a_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        for at in ["", "one", "group/two", "one/vendor/three", "a/b/c/deep"] {
+        for at in ["", "one", "group/two", "one/vendor/three", "a/b/c/d/deep"] {
             repository(&root.join(at));
         }
         repository(&root.join("one/node_modules/package"));
         std::fs::create_dir(root.join("worktree")).unwrap();
         std::fs::write(root.join("worktree/.git"), "gitdir: ../one/.git").unwrap();
         std::fs::create_dir_all(root.join("half-made/.git")).unwrap();
+        // Left out by name.
+        repository(&root.join("Documents"));
         std::os::unix::fs::symlink(root.join("one"), root.join("link")).unwrap();
         // One a command hid for the next, in three ways, and a link to one
         // elsewhere.
@@ -274,7 +361,7 @@ mod tests {
         std::fs::create_dir(root.join("linked")).unwrap();
         std::os::unix::fs::symlink("../one/.git", root.join("linked/.git")).unwrap();
 
-        let mut found = repositories(&root);
+        let mut found = repositories(&root, ENTRIES, |path| path.ends_with("Documents"));
         for at in ["shut", "blind", "own/.git"] {
             mode(at, 0o700);
         }
@@ -284,13 +371,16 @@ mod tests {
         }
         found.sort();
         let expected = [
+            "a/b/c/d/deep/.git",
             "blind",
             "group/two/.git",
+            "half-made/.git",
             "hidden/.git",
             "one/.git",
             "one/vendor/three/.git",
             "own/.git",
             "shut",
+            "worktree/.git",
         ];
         assert_eq!(found, expected.map(|git| root.join(git)));
         #[cfg(target_os = "macos")]
@@ -301,10 +391,18 @@ mod tests {
     fn holds_what_is_above(root: &Path, found: &[PathBuf]) {
         let held: Vec<_> = holders(root, found).into_iter().collect();
         let expected = [
+            "a",
+            "a/b",
+            "a/b/c",
+            "a/b/c/d",
+            "a/b/c/d/deep",
+            "a/b/c/d/deep/.git",
             "blind",
             "group",
             "group/two",
             "group/two/.git",
+            "half-made",
+            "half-made/.git",
             "hidden",
             "hidden/.git",
             "one",
@@ -315,8 +413,53 @@ mod tests {
             "own",
             "own/.git",
             "shut",
+            "worktree",
+            "worktree/.git",
         ];
         assert_eq!(held, expected.map(|folder| root.join(folder)));
+    }
+
+    /// Past the limits a repository goes before a worktree, and before one
+    /// further down; three folders down all are found, however much is there.
+    #[test]
+    fn keeps_repositories_before_worktrees_and_near_ones_before_deep_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for n in 0..=MOST {
+            let worktree = root.join(format!("worktree-{n}"));
+            std::fs::create_dir(&worktree).unwrap();
+            std::fs::write(worktree.join(".git"), "gitdir: x").unwrap();
+        }
+        repository(&root.join("a/b/three"));
+        repository(&root.join("a/b/c/four"));
+        let found = repositories(root, 1, |_| false);
+        assert_eq!(found.len(), MOST);
+        assert!(found.contains(&root.join("a/b/three/.git")));
+        assert!(!found.contains(&root.join("a/b/c/four/.git")));
+        let found = repositories(root, ENTRIES, |_| false);
+        assert!(found.contains(&root.join("a/b/c/four/.git")));
+    }
+
+    /// In a session on the home folder what is found is held in place too, but
+    /// nothing looks into the folders macOS asks the user about.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_home_folder_is_searched_but_for_what_macos_asks_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        for at in ["repo/one", "Documents/two", "repo/Documents/three"] {
+            repository(&home.join(at));
+        }
+        let mut policy = SandboxPolicy::strict_default();
+        policy.fs.allow_write = vec![home.clone().into()];
+        let rules = seatbelt_rules(&policy, &home, &home);
+        let held = |at: &str| rules.contains(&format!("^{}$", pattern(&home.join(at))));
+        assert!(held("repo/one") && held("repo/Documents/three"), "{rules}");
+        assert!(!held("Documents/two"), "{rules}");
+        // Nor above it.
+        let above = home.join("repo");
+        let rules = seatbelt_rules(&policy, &home, &above);
+        assert!(!rules.contains(&pattern(&home.join("repo/one"))), "{rules}");
     }
 
     /// A profile with a string `sandbox-exec` can't read runs no command.

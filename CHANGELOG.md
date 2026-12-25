@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.11] - 2026-12-25
+
 ### Added
 
 - **A pull request that Koda opens with `gh pr create` on github.com is in the desktop app's Activity panel,** at the top of the Changes card, with whether its checks run, passed or failed. A click opens it on GitHub. It needs the GitHub CLI, `gh`, signed in, for the title and the checks.
@@ -18,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **A command that prints something other than UTF-8 no longer fails for it.** The bytes that aren't text show as `�`.
+
+### Security
+
+- **More of what git trusts is closed to commands in a session on a folder that holds repositories:** worktrees, submodules and repositories deeper down, not only a repository's own hooks and settings. On macOS `git worktree add`, work in a submodule, and making or copying a `.git` now ask there; commits, in worktrees too, still run without asking. On Linux commits there ask, as before. A `.git` that is a link is closed as well where it is the opened repository's own. The [sandbox page](docs/src/sandbox.md#what-a-command-can-do) has the limits. To be safest, open one repository at a time.
 
 ## [0.9.10] - 2026-12-25
 
