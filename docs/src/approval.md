@@ -47,42 +47,79 @@ runs.
 **With no sandbox on the machine** (Linux without bubblewrap, say), nothing holds a
 command. Auto then asks before every command and edit, and Plan refuses commands.
 
+## What a prompt tells you
+
+For a command, the question and the reason are the model's words. Below them, Koda says
+what it reads in the command itself:
+
+- **⚠ in red:** what can do harm. It deletes, uses `sudo`, forces a push, sends data to
+  another machine, publishes, changes disks, sign-ins or how the computer runs. When the
+  reason leaves out a delete or `sudo`, the line says so.
+- **What else it does:** it commits, pushes, posts on GitHub, installs, or changes files,
+  with their names.
+- **What Koda can't look into:** a script, the project's own code, a program it doesn't
+  know.
+- **The programs it runs,** and whether that is outside the sandbox.
+
+"Found nothing that deletes, changes files or uses `sudo`" means that Koda knows every
+program in the command and none of them was given such work. It reads the text and doesn't
+run it, so it is a help and no guarantee. The command itself is behind `c`, or **Show the
+command** in the desktop app.
+
 ## Answering
 
 | Key | What it does |
 |-------|-------------------------------------------------------------------|
 | `y` | Yes, this once |
 | `s` | Yes, and don't ask again this session for the same kind of thing |
+| `a` | Yes, and never ask again: for these commands in this repository, or for a [host](./sandbox.md#reaching-a-host) |
+| `c` | Print the command in the conversation |
 | `n` | No. The model goes on and tries something else |
 | `f` | No, and tell the model why |
 | `Esc`, `Ctrl+C` | No, and stop the turn |
 
-A question about a host also has `a`: allow it [for good](./sandbox.md#reaching-a-host).
+In the desktop app a click or the answer's letter does the same. `Cmd+Enter` takes the
+marked answer; where Koda found something that can do harm, none is marked.
 
-### Allow for this session
+### Not being asked again
 
-`s` shows only where it can cover something definite:
+`s` and `a` show only where they can cover something definite:
 
-- **A command outside the sandbox:** its prefix, as the prompt shows it. A yes to
-  `git commit …` covers every later `git commit`, whatever its message says in quotes. A
-  prefix that would cover any program (`bash`, `sudo`, `git` alone) isn't offered.
+- **A command outside the sandbox,** as the prompt shows it. A yes to `git commit …`
+  covers every later `git commit`, whatever its message says in quotes; one without `…`
+  covers only that exact command. A prefix that would cover any program (`bash`, `sudo`,
+  `git` alone) isn't offered, and a push to an address instead of a remote always asks.
 - **Commands joined** by `&&`, `||`, `;`, `|` or a line break, outside the sandbox: each
-  command in it, up to five. The prompt lists them. One with `…` covers whatever starts
-  that way, one without only that exact command. A later joined command runs without
-  asking when each of its commands is covered. `s` doesn't show when an entry is longer
-  than 56 characters or has other than ASCII ones, which the prompt might not show whole.
+  command in it, up to five. The prompt lists them, but for a `head`, `tail` or `sort` that
+  only shortens what the others print. A later joined command runs without asking when each
+  of its commands is covered. Nothing is offered when an entry is longer than 56 characters
+  or has other than ASCII ones, which the prompt might not show whole.
 - **A host or a web site:** that host or site.
-- **An edit in the notes vault:** the whole vault, but for its `.git`.
-- **With no sandbox:** that exact command, or that file.
+- **An edit in the notes vault,** with `s` only: the whole vault, but for its `.git`.
+- **With no sandbox,** with `s` only: that exact command, or that file.
 
-Outside the sandbox, a command asks every time when it holds a redirect, a wildcard, a
-bracket, `$`, a backtick, `\`, `~`, `^`, `#` or a single `&` outside quotes, `$` or a
-backtick in double quotes. So does one that sets a variable, changes the shell (`export`,
-`alias`, `source`), uses `if`, a loop or `eval`, or joins a `cd` to another folder with
-other commands.
+**The yes belongs to the repository the command works in:** the project's, or the one it
+changes to first, as in `cd ~/code/app && git push`. Its worktrees count as the same
+repository. Outside a repository, only `s` is offered.
 
-Destructive commands, MCP tools, and edits of `.git`, `.koda/agents` or `.koda/skills`
-ask every time. Nothing is saved: a new session asks again.
+`a` keeps the commands in your own config file, never in the project:
+
+```toml
+# ~/.config/koda/config.toml
+[sandbox.commands]
+"/home/you/code/app" = ["git commit *", "git push"]
+```
+
+The desktop app lists them under **Settings > Permissions**, where you can remove one. A
+command kept there always leaves the sandbox in that repository, with your full access. A
+kept `git commit` also runs the repository's hooks there, and a kept `cargo test` its code.
+
+**These ask every time:** whatever Koda marks with ⚠, destructive commands, MCP tools, and
+edits of `.git`, `.koda/agents` or `.koda/skills`. So does a command outside the sandbox
+that writes to a file with `>`, sets a variable, uses a wildcard, a bracket, `$`, a
+backtick, `\`, `~` (but for the folder it changes to first), `^`, `#` or a single `&`
+outside quotes, `$` or a backtick in double quotes, `if`, a loop or `eval`, changes the
+shell (`export`, `alias`, `source`), or changes the folder a second time.
 
 ## Planning before changing anything
 

@@ -239,15 +239,15 @@ impl Tui {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "timed out:\n{}", self.screen());
-            if self.screen().contains("[y] approve") {
+            if self.screen().contains("[n] reject") {
                 let asked = self.output_len();
                 self.type_text("y");
                 // Until Koda takes the key the dialog stays up, and a second
                 // `y` would land in the input box: wait for the dialog to
                 // close, or for the next one to be drawn.
                 while !done()
-                    && self.screen().contains("[y] approve")
-                    && !self.wrote_since(asked, "approve")
+                    && self.screen().contains("[n] reject")
+                    && !self.wrote_since(asked, "reject")
                 {
                     assert!(Instant::now() < deadline, "timed out:\n{}", self.screen());
                     std::thread::sleep(Duration::from_millis(50));
@@ -565,7 +565,7 @@ async fn stops_at_an_approval(key: &str) {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("first prompt");
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     tui.stop_turn(key);
 
     assert!(!home.path().join("a.txt").exists(), "the tool ran");
@@ -642,17 +642,17 @@ async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     tui.type_text("s");
 
     // `touch b.txt` runs unasked, so the next prompt is another prefix's.
-    tui.wait_for_screen("mkdir build");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("Changes `build`");
+    tui.wait_for_screen("[n] reject");
     assert!(home.path().join("b.txt").exists(), "{}", tui.screen());
     assert_eq!(model_calls(&server).await.len(), 3);
     tui.type_text("y");
 
-    tui.wait_for_screen("rm -rf build");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("Deletes `build`");
+    tui.wait_for_screen("[n] reject");
     assert!(!tui.screen().contains("[s]"), "{}", tui.screen());
     tui.type_text("s");
-    assert!(tui.screen().contains("[y] approve"), "{}", tui.screen());
+    assert!(tui.screen().contains("[n] reject"), "{}", tui.screen());
     assert_eq!(model_calls(&server).await.len(), 4);
 
     tui.type_text("y");
@@ -671,7 +671,7 @@ async fn a_stop_keeps_the_calls_that_already_ran() {
 
     tui.submit("first prompt");
     tui.wait_for_output("a.txt");
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     let start = tui.output_len();
     tui.type_text("y");
     tui.wait_for_output_after(start, "b.txt");
@@ -702,7 +702,7 @@ async fn a_stop_hands_steering_text_back() {
     tui.submit("steering text");
     tui.wait_for_screen("Next: steering text");
     gate.release();
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     tui.stop_turn(CTRL_C);
 
     assert_eq!(model_calls(&server).await.len(), 1);
@@ -1886,7 +1886,7 @@ async fn an_edits_approval_shows_its_diff() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("edit it");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("[n] reject");
     tui.wait_for_screen("1 - old line");
     tui.wait_for_screen("1 + new line");
     tui.type_text("y");

@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Instructions open in a window of the desktop app,** to edit and save, with your personal instructions for every folder a click away. `/memory` opens it too.
 - **The Activity panel lists the session's MCP servers,** those that failed or need a sign-in first.
 - **A question's choices say what they mean,** in the desktop app and the terminal.
+- **An approval says what the command does, as Koda reads it:** what it deletes, whether it uses `sudo`, pushes, posts or sends something, what Koda can't look into, and when the model's reason leaves out a delete or `sudo`. The model asks a short question in plain words, and the command itself is behind **Show the command**, or `c` in the terminal.
+- **"Don't ask again" can last, for a repository.** A command allowed that way leaves the sandbox there without asking, in every session. `[sandbox.commands]` in `config.toml` keeps them, and the desktop app lists them under **Settings > Permissions**, with the hosts. Deletes, forced pushes, `sudo` and the like always ask.
 
 ### Changed
 
@@ -19,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A click answers a question in the desktop app.** Its choices are lettered, and Skip is Esc.
 - **A command alone in its row goes by what it did,** such as "Run the full test suite", in place of "Ran 1 command". The session's folder shows under the prompt box.
 - **For clients of `koda serve`:** the `options` of `item/tool/requestUserInput` are objects with a `label` and a `description`, as Codex's are. They were strings.
+
+- **Koda asks to leave the sandbox only for what needs it.** The model is told to run the rest inside, and a request that carries several parts that only read is sent back to it once instead of coming to you.
+- **"Don't ask again" is offered more often:** without the model naming a prefix, for a command that starts with `cd` into a repository, and past a `2>&1` or a `| tail -3`. The yes belongs to that repository. It no longer covers `git rm`, or a push to an address instead of a remote.
+- **For clients of `koda serve`:** `item/toolCall/requestApproval` has `question`, `reading` and `repository`, and takes `acceptForRepository`.
 
 ### Security
 

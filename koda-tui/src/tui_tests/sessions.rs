@@ -1764,7 +1764,7 @@ async fn a_review_asks_nothing_and_a_turn_woken_after_it_is_followed() {
             driver.wait_for_screen_without(BUSY_PROMPT).await;
 
             go(&driver);
-            driver.wait_for_screen("[y] approve").await;
+            driver.wait_for_screen("[n] reject").await;
             driver.press(KeyCode::Char('y'));
             driver.wait_for_screen("Woke up.").await;
             driver.wait_for_screen_without(BUSY_PROMPT).await;

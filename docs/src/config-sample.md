@@ -213,6 +213,11 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # "github.com" = "allow"
 # "api.github.com" = "allow"
 
+# Commands that leave the sandbox without asking, by repository: word for
+# word, or with " *" at the end every command that starts so.
+# [sandbox.commands]
+# "/home/you/project" = ["git commit *", "git push"]
+
 # ── Memory from past sessions ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
 

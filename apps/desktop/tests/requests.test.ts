@@ -50,7 +50,7 @@ describe('requests', () => {
 describe('an approval', () => {
   type Params = Parameters<typeof approvalQuestion>[0];
   const asks = (extra: Partial<Params>) =>
-    approvalQuestion({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', effect: 'Destructive', allowForSession: false, ...extra } as Params);
+    approvalQuestion({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', effect: 'destructive', allowForSession: false, ...extra } as Params);
   const labels = (extra: Partial<Params>) => asks(extra).answers.map((answer) => answer.label);
   const reading = (tone: 'warning' | 'clear', extra = {}) => ({ lines: [{ tone, text: 'x' }], steps: ['x'], yes: 'Yes, run it', ...extra });
 

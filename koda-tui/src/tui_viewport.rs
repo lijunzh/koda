@@ -1750,7 +1750,7 @@ mod approval_tests {
         };
         let mut params: ToolCallApprovalParams = serde_json::from_value(serde_json::json!({
             "sessionId": "s", "turnId": "t", "itemId": "i", "tool": "Bash", "detail": "x",
-            "effect": "Destructive", "allowForSession": false, "outsideSandbox": true,
+            "effect": "destructive", "allowForSession": false, "outsideSandbox": true,
             "command": "git worktree remove ../old; git worktree list",
             "question": "Remove the finished worktree?", "reason": "Its branch is merged",
             "repository": "/home/me/koda",
