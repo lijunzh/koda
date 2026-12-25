@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Koda reads the context window of a vLLM server,** from `max_model_len` in its model list. It assumed one from its own table, and compacted too early or too late. This also covers other servers that give that field, such as oMLX.
 - **`WebFetch` turns the model's thinking off on vLLM too** while it reads a page, as on the other local servers. A thinking model could spend its whole reply on it and answer nothing. A model that can't stop thinking, such as gpt-oss, still reads the page.
 - **Koda works with a vLLM server whose context window is under 32,768 tokens.** Every request failed: Koda asked for up to 32,768 tokens of reply, and vLLM refuses more than the window. For a local server the limit is now the window, if that is smaller. Where vLLM doesn't report its window, as for a LoRA adapter, Koda learns it from the refusal and asks again.
+- **`/provider` in the TUI keeps the address you saved for a provider.** It offered the provider's usual address instead of `[model_providers.<id>] base_url`, and choosing the provider went there and removed the saved one from `config.toml`. Clear the box to go back to the usual address.
 
 ## [0.9.6] - 2026-12-24
 

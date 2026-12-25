@@ -295,6 +295,22 @@ pub fn mode_config(
     mode.map(|mode| [("mode".to_string(), serde_json::json!(mode))].into())
 }
 
+/// The address `config.toml` gives provider `id`
+/// (`[model_providers.<id>] base_url`), if any. Asked each time, since a
+/// choice made a moment ago, here or in another client, may have changed it.
+pub(crate) async fn saved_base_url(
+    client: &koda_client::InProcessClient,
+    id: &str,
+) -> Option<String> {
+    use koda_client::protocol::config::ConfigReadParams;
+    let read = client
+        .request::<methods::ConfigRead>(ConfigReadParams::default())
+        .await
+        .inspect_err(|e| tracing::warn!("config/read: {e}"))
+        .ok()?;
+    read.config.model_providers.get(id)?.base_url.clone()
+}
+
 /// Save the session's provider and model as the choice a new session
 /// starts from (`config/batchWrite` into config.toml); the model by the
 /// alias it follows, when the host says it follows one, so it follows its

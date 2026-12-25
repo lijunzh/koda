@@ -1555,7 +1555,7 @@ impl TuiContext {
                 self.switch_provider(None, Some(arg.trim_end_matches('/').to_string()), None)
                     .await;
             } else {
-                self.start_provider_wizard(arg);
+                self.start_provider_wizard(arg).await;
             }
             return Some(CommandOutcome::Handled);
         }
