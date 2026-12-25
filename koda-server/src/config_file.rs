@@ -105,6 +105,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         },
         sandbox: SandboxConfigValue {
             allow_local_binding: config.sandbox.allow_local_binding,
+            commands: config.sandbox.commands.clone(),
             network: koda_protocol::config::SandboxNetworkConfigValue {
                 domains: config
                     .sandbox
@@ -293,6 +294,7 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     // map one client sends with `session/start` stays in that session.
     config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
     config.network_domains = file.sandbox.network.split();
+    koda_core::saved_commands::remember(file.sandbox.commands.clone());
 }
 
 /// The notes vault the file names (`notes_vault`), resolved through
@@ -506,6 +508,7 @@ pub(crate) fn write(
         .any(|edit| edit.key_path.starts_with("sandbox.network"))
     {
         remember_hosts(&saved);
+        koda_core::saved_commands::remember(saved.config.sandbox.commands.clone());
     }
     // A `-c` value for a written key wins until Koda restarts, as Codex
     // reports with `okOverridden`.
@@ -595,6 +598,37 @@ pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<()
             edits: vec![ConfigEdit {
                 key_path: "sandbox.network.domains".into(),
                 value: Value::Object(domains),
+                merge_strategy: MergeStrategy::Replace,
+            }],
+            expected_version: None,
+        },
+    )
+    .map(|_| ())
+}
+
+/// Keep `rules` for `repository` in `[sandbox.commands]`, beside what is
+/// there, as a prompt's "don't ask again in this repository" answers. The
+/// table is written whole, as [`save_host`] does: a folder has dots.
+pub(crate) fn save_commands(
+    file: &ConfigFile,
+    repository: &str,
+    rules: Vec<String>,
+) -> Result<(), ErrorObject> {
+    use koda_protocol::config::{ConfigEdit, MergeStrategy};
+    let file = &ConfigFile::new(file.path());
+    let mut commands = load(file)?.config.sandbox.commands;
+    let kept = commands.entry(repository.to_string()).or_default();
+    for rule in rules {
+        if !kept.contains(&rule) {
+            kept.push(rule);
+        }
+    }
+    write(
+        file,
+        ConfigBatchWriteParams {
+            edits: vec![ConfigEdit {
+                key_path: "sandbox.commands".into(),
+                value: json!(commands),
                 merge_strategy: MergeStrategy::Replace,
             }],
             expected_version: None,

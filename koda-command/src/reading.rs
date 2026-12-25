@@ -1437,7 +1437,8 @@ mod tests {
             Admin, ChangesFiles, ChangesGitHub, Commits, Credentials, Deletes, DiscardsWork, Disks,
             ForcesPush, Installs, Machine, Posts, Publishes, Pushes, Sends, Stops,
         };
-        let cases: &[(&str, &[(Finding, &[&str])])] = &[
+        type Expected = [(Finding, &'static [&'static str])];
+        let cases: &[(&str, &Expected)] = &[
             ("rm -rf build", &[(Deletes, &["build"])]),
             ("/bin/rm -rf /Users/me/x", &[(Deletes, &["~/x"])]),
             (

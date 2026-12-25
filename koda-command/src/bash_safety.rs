@@ -1781,7 +1781,7 @@ pub fn strip_env_vars(segment: &str) -> String {
 /// Strip common shell redirections so they don't confuse the allowlist matcher.
 ///
 /// Removes the redirects [`harmless_redirect_len`] accepts, outside quotes.
-fn strip_redirections(segment: &str) -> String {
+pub fn strip_redirections(segment: &str) -> String {
     let lexed = lex(segment);
     let mut result = String::with_capacity(segment.len());
     let mut skip_to = 0;

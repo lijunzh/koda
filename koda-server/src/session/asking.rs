@@ -8,7 +8,7 @@ use super::*;
 /// Claude Code and Codex ask for a sub-agent in the main session.
 pub(super) struct HostApprover {
     pub(super) sink: std::sync::Weak<HostSink>,
-    /// Where a network approval's "don't ask again" saves the host.
+    /// Where "don't ask again" saves a host, or a repository's commands.
     pub(super) config_file: Option<koda_config::ConfigFile>,
 }
 
@@ -69,6 +69,18 @@ impl koda_core::approval_flow::Approver for HostApprover {
             }
         }
         Some(decision)
+    }
+
+    fn save_commands(&self, repository: &std::path::Path, rules: Vec<String>) {
+        let (Some(file), Some(repository)) = (&self.config_file, repository.to_str()) else {
+            return;
+        };
+        if let Err(error) = crate::config_file::save_commands(file, repository, rules) {
+            tracing::warn!(
+                "couldn't keep the commands allowed in {repository}: {}",
+                error.message
+            );
+        }
     }
 }
 

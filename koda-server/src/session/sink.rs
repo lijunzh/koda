@@ -1046,6 +1046,9 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                 Ok(Ok(answer)) => match answer.decision {
                     item::ApprovalDecision::Accept => ApprovalDecision::Approve,
                     item::ApprovalDecision::AcceptForSession => ApprovalDecision::ApproveForSession,
+                    item::ApprovalDecision::AcceptForRepository => {
+                        ApprovalDecision::ApproveForRepository
+                    }
                     item::ApprovalDecision::DeclineWithFeedback { feedback } => {
                         ApprovalDecision::RejectWithFeedback { feedback }
                     }

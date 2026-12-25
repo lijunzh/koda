@@ -1,0 +1,168 @@
+//! Commands the user allowed for good in one repository: a permission
+//! prompt's "don't ask again in this repository".
+//!
+//! Claude Code keeps such a rule per repository (`.claude/settings.local.json`
+//! at its root), and Codex for every project (`~/.codex/rules/default.rules`).
+//! Koda's are per repository, in the user's own `config.toml`:
+//!
+//! ```toml
+//! [sandbox.commands]
+//! "/home/me/koda" = ["git commit *", "git push"]
+//! ```
+//!
+//! Not in the project, where a sandboxed command could add one. A rule only
+//! ever answers the question whether a command may leave the sandbox, and
+//! [`crate::trust`] never asks it about a command that deletes, forces a push
+//! or takes administrator rights.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+/// What ends a rule that covers every command starting with its words.
+const ANY: &str = "*";
+
+/// `[sandbox.commands]` as this process last read or wrote it.
+fn remembered() -> &'static RwLock<BTreeMap<String, Vec<String>>> {
+    static RULES: OnceLock<RwLock<BTreeMap<String, Vec<String>>>> = OnceLock::new();
+    RULES.get_or_init(Default::default)
+}
+
+/// Replace what every session in the process knows of the commands allowed
+/// for good, after `[sandbox.commands]` was read or written.
+pub fn remember(rules: BTreeMap<String, Vec<String>>) {
+    if let Ok(mut known) = remembered().write() {
+        *known = rules;
+    }
+}
+
+/// A rule for `words`: the command itself, or with `any` every command that
+/// starts so.
+pub(crate) fn rule(words: &[String], any: bool) -> Option<String> {
+    let mut rule = shlex::try_join(words.iter().map(String::as_str)).ok()?;
+    if any {
+        rule.push(' ');
+        rule.push_str(ANY);
+    }
+    Some(rule)
+}
+
+/// Whether a rule for `repository` covers `argv`.
+pub(crate) fn covers(repository: &Path, argv: &[String]) -> bool {
+    let Ok(rules) = remembered().read() else {
+        return false;
+    };
+    let Some(rules) = repository.to_str().and_then(|at| rules.get(at)) else {
+        return false;
+    };
+    rules.iter().any(|rule| {
+        let any = rule.strip_suffix(ANY).filter(|rest| rest.ends_with(' '));
+        match (any, shlex::split(any.unwrap_or(rule))) {
+            // ` *` alone would cover everything.
+            (_, None) => false,
+            (Some(_), Some(words)) => !words.is_empty() && argv.starts_with(&words),
+            (None, Some(words)) => argv == words,
+        }
+    })
+}
+
+/// The repository `folder` is in, as its main checkout: a worktree counts as
+/// the repository it belongs to, as in Claude Code. `None` outside one.
+///
+/// Read from the files and not by running git, and a worktree only as far as
+/// the repository knows it: a sandboxed command can write a `.git` file that
+/// names any repository, but not that repository's own list of worktrees.
+pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
+    let folder = folder.canonicalize().ok()?;
+    let root = folder.ancestors().find(|at| at.join(".git").exists())?;
+    let git = root.join(".git");
+    if git.is_dir() {
+        return Some(root.to_path_buf());
+    }
+    let main = || {
+        let file = std::fs::read_to_string(&git).ok()?;
+        let named = root.join(file.strip_prefix("gitdir:")?.trim());
+        let entry = named.canonicalize().ok()?;
+        let worktrees = entry
+            .parent()
+            .filter(|at| at.file_name() == Some("worktrees".as_ref()))?;
+        let back = std::fs::read_to_string(entry.join("gitdir")).ok()?;
+        let back = entry.join(back.trim()).canonicalize().ok()?;
+        let common = worktrees.parent()?;
+        (back == git && common.file_name() == Some(".git".as_ref()))
+            .then(|| common.parent().map(Path::to_path_buf))?
+    };
+    // A submodule, or a worktree its repository doesn't know, is its own.
+    Some(main().unwrap_or_else(|| root.to_path_buf()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(command: &str) -> Vec<String> {
+        shlex::split(command).unwrap()
+    }
+
+    #[test]
+    fn a_rule_covers_its_command_or_what_starts_with_it() {
+        let here = Path::new("/r/here");
+        remember(BTreeMap::from([(
+            "/r/here".to_string(),
+            vec![
+                "git commit *".to_string(),
+                "git push".to_string(),
+                "make 'a b'".to_string(),
+                " *".to_string(),
+                "'open".to_string(),
+            ],
+        )]));
+        for (command, expected) in [
+            ("git commit -m x", true),
+            ("git commit", true),
+            ("git commit-tree x", false),
+            ("git push", true),
+            ("git push origin", false),
+            ("make 'a b'", true),
+            ("make a b", false),
+            ("ls", false),
+        ] {
+            assert_eq!(covers(here, &words(command)), expected, "{command}");
+            assert!(!covers(Path::new("/r/other"), &words(command)), "{command}");
+        }
+        assert_eq!(
+            rule(&words("git commit"), true).as_deref(),
+            Some("git commit *")
+        );
+        assert_eq!(rule(&words("a 'b c'"), false).as_deref(), Some("a 'b c'"));
+    }
+
+    fn git(at: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn a_folder_s_repository_is_the_main_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let repo = top.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&repo, &["worktree", "add", "-q", "../tree"]);
+        assert_eq!(repository_of(&top), None, "no repository");
+        assert_eq!(repository_of(&repo.join("src")), Some(repo.clone()));
+        assert_eq!(repository_of(&top.join("tree")), Some(repo.clone()));
+        // A folder that only claims to be one of its worktrees isn't.
+        let fake = top.join("fake");
+        std::fs::create_dir(&fake).unwrap();
+        std::fs::copy(top.join("tree/.git"), fake.join(".git")).unwrap();
+        assert_eq!(repository_of(&fake), Some(fake.clone()));
+    }
+}

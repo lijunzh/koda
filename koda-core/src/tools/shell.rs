@@ -184,14 +184,21 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "outside_sandbox": {
                     "type": "boolean",
                     "description": "Run this one command outside the sandbox (default: false). \
-                        The user must approve it, every time and in every mode. Only for a \
-                        command the user needs that the sandbox blocks."
+                        The user must approve it, every time and in every mode. Only for what \
+                        the sandbox blocks: run everything else in calls of its own, inside, \
+                        without asking."
+                },
+                "question": {
+                    "type": "string",
+                    "description": "With outside_sandbox: the one short question the user \
+                        answers, in plain words and without command names, e.g. \"Push the \
+                        commit to GitHub?\". Name a delete or sudo."
                 },
                 "reason": {
                     "type": "string",
-                    "description": "With outside_sandbox: what the command does and why it needs \
-                        to leave the sandbox, shown to the user when they approve it, e.g. \
-                        \"Push the commit to origin over SSH, which the sandbox blocks\"."
+                    "description": "With outside_sandbox: in one sentence, why it is needed \
+                        and has to leave the sandbox, shown under the question, e.g. \"The \
+                        push goes over SSH, which the sandbox blocks\"."
                 },
                 "prefix_rule": {
                     "type": "array",

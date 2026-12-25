@@ -962,6 +962,10 @@ pub enum ApprovalDecision {
     /// file. Only valid when the request had `allow_for_session`; otherwise
     /// it counts as [`ApprovalDecision::Approve`].
     ApproveForSession,
+    /// Approve, and never ask again for these commands in the repository the
+    /// request names ([`crate::saved_commands`]). Where it names none, it
+    /// counts as [`ApprovalDecision::ApproveForSession`].
+    ApproveForRepository,
     /// Reject the action (interactive: a human said no).
     Reject,
     /// Reject, and stop: the turn's own call interrupts the turn, and a

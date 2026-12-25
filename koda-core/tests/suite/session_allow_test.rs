@@ -162,9 +162,9 @@ async fn a_session_yes_covers_commands_with_the_same_prefix_only() {
             // Another prefix asks.
             outside("git push origin main", &["git", "push"]),
             // A prefix too broad to allow offers no "this session".
-            outside("git status", &["git"]),
-            // No prefix offered: no "this session" either.
-            outside("git log", &[]),
+            outside("git tag v1", &["git"]),
+            // A delete never does.
+            outside("rm a.txt", &[]),
             done(),
         ],
     )
@@ -208,6 +208,28 @@ async fn a_session_yes_covers_commands_with_the_same_prefix_only() {
     .await;
     let prompts = run(&env, &mut next, vec![Reject]).await;
     assert_eq!(prompts.len(), 1, "a new session should ask again");
+}
+
+/// Most of this command only reads, so the model is told to run that inside
+/// and asked about nothing; what it asks for next goes to the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_with_parts_that_only_read_is_cut_down_before_asking() {
+    if !koda_core::sandbox::is_available() {
+        return koda_sandbox::skip_test("no sandbox to leave");
+    }
+    let env = Env::new().await;
+    let mut session = session(
+        &env,
+        vec![
+            outside("df -h; ls -la; date; uname -a; git tag v1", &[]),
+            outside("git tag v1", &[]),
+            done(),
+        ],
+    )
+    .await;
+    let prompts = run(&env, &mut session, vec![ApprovalDecision::Reject]).await;
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(!prompts[0].1.contains("df"), "{prompts:?}");
 }
 
 /// One yes to `git add … && git commit …` covers the next one, with other

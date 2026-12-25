@@ -913,6 +913,22 @@ async fn admit_call(
         approval = ToolApproval::AutoApprove;
     }
 
+    if tc.function_name == "Bash" {
+        let command = parsed_args["command"].as_str().unwrap_or_default();
+        if !tools::shell::wants_outside_sandbox(parsed_args) {
+            session_allows.ran_inside(command);
+        } else if approval == ToolApproval::NeedsConfirmation
+            && crate::sandbox::is_available()
+            && (ctx.sink.can_ask() || tools.asking_agent().is_some())
+            && let Some(hint) = session_allows.sent_back(command)
+        {
+            // Cut down to what has to leave the sandbox before the person
+            // is asked about it.
+            record_tool_result(tc, &hint, false, None, &[], Ran::default(), ctx).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+    }
+
     match approval {
         ToolApproval::AutoApprove => {
             // Execute without asking
@@ -1053,6 +1069,24 @@ async fn confirm_call(
         Some(ApprovalDecision::ApproveForSession) => {
             if let Some(keys) = session_keys {
                 ctx.session_allows.insert(keys);
+            }
+        }
+        Some(ApprovalDecision::ApproveForRepository) => {
+            if let Some(keys) = session_keys {
+                ctx.session_allows.insert(keys);
+            }
+            let offer = (tc.function_name == "Bash")
+                .then(|| trust::offer(&call.args, ctx.project_root))
+                .flatten();
+            if let Some(trust::Offer {
+                commands,
+                repository: Some(repository),
+                ..
+            }) = offer
+                && let Some(approver) = ctx.tools.approver()
+            {
+                let rules = commands.iter().filter_map(|c| c.rule()).collect();
+                approver.save_commands(&repository, rules);
             }
         }
         Some(ApprovalDecision::Reject) => {
