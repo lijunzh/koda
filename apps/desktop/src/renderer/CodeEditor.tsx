@@ -22,10 +22,11 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { Annotation, Compartment, EditorState, type Extension } from '@codemirror/state';
-import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
+import { Annotation, Compartment, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
+import { Decoration, type DecorationSet, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { FileComments } from './CommentLayer';
 
 /** The colours of code: the same as the conversation's code blocks, and more kinds. */
 export const codeColours = HighlightStyle.define([
@@ -60,6 +61,8 @@ const look = EditorView.theme({
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 4px 0 12px', minWidth: '24px' },
   '.cm-activeLine': { backgroundColor: 'var(--hover)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text)' },
+  '.cm-commented': { backgroundColor: 'var(--comment)' },
+  '.cm-commenting': { backgroundColor: 'var(--commenting)' },
   '.cm-foldPlaceholder': { backgroundColor: 'transparent', border: 'none', color: 'var(--muted)' },
   '.cm-matchingBracket': { backgroundColor: 'var(--selected)', outline: 'none' },
 });
@@ -72,6 +75,26 @@ export function languageFor(path: string): LanguageDescription | null {
 /** Marks the text read again from disk, which isn't an edit. */
 const fromDisk = Annotation.define<boolean>();
 
+/** The commented text to mark, in place of what was marked. */
+export const setMarks = StateEffect.define<Array<{ start: number; end: number; open: boolean }>>();
+
+/** The commented text, marked; it moves with the text around it. */
+const marks = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(now, tr) {
+    let next = now.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setMarks)) continue;
+      const ranges = effect.value
+        .filter((m) => m.end > m.start && m.end <= tr.state.doc.length)
+        .map((m) => Decoration.mark({ class: m.open ? 'cm-commenting' : 'cm-commented' }).range(m.start, m.end));
+      next = Decoration.set(ranges, true);
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 const tabs = (size: number): Extension => [EditorState.tabSize.of(size), indentUnit.of(' '.repeat(size))];
 
 interface Props {
@@ -81,11 +104,16 @@ interface Props {
   wrap: boolean;
   tabSize: number;
   onChange(text: string): void;
+  /** The prompt box that comments on its lines wait in (`drafts.ts`); none, no comments. */
+  commentBox?: string | null;
 }
 
-export function CodeEditor({ path, text, wrap, tabSize, onChange }: Props) {
+export function CodeEditor({ path, text, wrap, tabSize, onChange, commentBox }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  // The same editor, for what is drawn over it; and what it is told of selections and edits.
+  const [editor, setEditor] = useState<EditorView | null>(null);
+  const heard = useRef<(() => void) | null>(null);
   const changed = useRef(onChange);
   changed.current = onChange;
   const parts = useRef({ language: new Compartment(), wrap: new Compartment(), tabs: new Compartment() });
@@ -101,9 +129,11 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange }: Props) {
     mount.style.height = '100%';
     root.replaceChildren(mount);
     view.current = new EditorView({ parent: mount, root });
+    setEditor(view.current);
     return () => {
       view.current?.destroy();
       view.current = null;
+      setEditor(null);
     };
   }, []);
 
@@ -130,9 +160,11 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange }: Props) {
           wrapping.of(settings.current.wrap ? EditorView.lineWrapping : []),
           tabbing.of(tabs(settings.current.tabSize)),
           look,
+          marks,
           EditorView.contentAttributes.of({ 'aria-label': 'File text' }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged && !u.transactions.some((tr) => tr.annotation(fromDisk))) changed.current(u.state.doc.toString());
+            if (u.docChanged || u.selectionSet || u.geometryChanged) heard.current?.();
           }),
         ],
       }),
@@ -166,5 +198,10 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange }: Props) {
     view.current?.dispatch({ effects: parts.current.tabs.reconfigure(tabs(tabSize)) });
   }, [tabSize]);
 
-  return <div ref={host} className="files-text" data-testid="code-editor" />;
+  return (
+    <>
+      <div ref={host} className="files-text" data-testid="code-editor" />
+      {editor && commentBox && <FileComments key={path} editor={editor} heard={heard} path={path} box={commentBox} />}
+    </>
+  );
 }

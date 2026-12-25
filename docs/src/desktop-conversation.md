@@ -46,6 +46,20 @@ app has for them:
 
 **`$`** lists the skills alone.
 
+### Commenting on a reply or a file
+
+Select words in one of Koda's replies, or lines of a file in **Files**, and click
+**Comment** beside them.
+
+- **Enter** adds the comment to the prompt box. Several can wait there, and they go with
+  your next message, ahead of what you type.
+- **⌘↵** sends them now. While a turn runs, they are added to it.
+- A click elsewhere keeps what you wrote. Only Esc drops it.
+- Click a waiting comment to go back to its words and edit it, or **×** to remove it.
+
+Koda gets each one as the words you selected, then your comment; one on a file starts with
+its path and lines. A comment on more than 60 lines quotes the first 60.
+
 ### Attaching files and images
 
 - **The + button** under the box opens the file dialog.
@@ -91,6 +105,7 @@ it has.
 
 To ask for a change, hover a line, click **+** beside its number and write a comment.
 **Send** gives Koda all your comments as one message, each with its file and line.
+Comments you write in **Files** [wait in the prompt box](#commenting-on-a-reply-or-a-file) instead.
 
 ### Code review
 

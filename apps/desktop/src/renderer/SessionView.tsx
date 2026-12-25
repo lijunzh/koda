@@ -28,7 +28,7 @@ import { leavePanel, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
-import { FilesPane } from './FilesPane';
+import { FilesPane, keptFiles } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
@@ -334,6 +334,12 @@ export function SessionView({
   // A file path clicked in the conversation opens in Files, as in Claude
   // Code's desktop app.
   const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
+  /** The file a comment is on, in Files; one open there already stays as it is, its unsaved edits too. */
+  const showCommented = (file: string) => {
+    if (keptFiles.get(selected.id).file?.path !== file) return openInFiles(file);
+    setSideState((state) => withPane(state, 'files'));
+    setSideShown(true);
+  };
   /** `/init`'s prompt, the TUI's words; null, or why it couldn't start. */
   // Code reviews' cards and their walk through Changes, as Claude Code's:
   // the findings dismissed (kept by review), and the review being walked.
@@ -776,6 +782,7 @@ export function SessionView({
                   view={view}
                   at={at}
                   newSince={newSince}
+                  commentBox={archived ? null : selected.id}
                   after={
                     shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
                   }
@@ -812,6 +819,7 @@ export function SessionView({
               commands={COMMANDS}
               onCommand={runCommand}
               refill={refill}
+              onCommentedFile={showCommented}
               onText={closeRewind}
               suggestion={suggestedPrompt(transcript)}
               footLeft={
@@ -878,7 +886,7 @@ export function SessionView({
               kind === 'browser' ? (
                 <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} />
               ) : kind === 'files' ? (
-                <FilesPane key={selected.id} sessionId={selected.id} openPath={filesOpen} />
+                <FilesPane key={selected.id} sessionId={selected.id} openPath={filesOpen} comments={!archived} />
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (

@@ -213,9 +213,11 @@ interface Props {
   sessionId: string;
   /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
   openPath?: { path: string; at: number } | null;
+  /** Whether its lines can be commented on: the session has a prompt box to send from. */
+  comments?: boolean;
 }
 
-export function FilesPane({ sessionId, openPath }: Props) {
+export function FilesPane({ sessionId, openPath, comments }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
   // Each folder's entries, by its path ('' is the session's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
@@ -533,7 +535,14 @@ export function FilesPane({ sessionId, openPath }: Props) {
         {file ? (
           <>
             {!file.readOnly && (
-              <CodeEditor path={file.path} text={file.text} wrap={prefs.wrap} tabSize={prefs.tabSize} onChange={edit} />
+              <CodeEditor
+                path={file.path}
+                text={file.text}
+                wrap={prefs.wrap}
+                tabSize={prefs.tabSize}
+                onChange={edit}
+                commentBox={comments ? sessionId : null}
+              />
             )}
           </>
         ) : (

@@ -41,6 +41,9 @@
   --blue: #2563eb;
   --orange: #e0622d;
   --shadow: 0 8px 28px rgb(0 0 0 / 0.14);
+  /* Words with a comment, waiting and being written */
+  --comment: color-mix(in srgb, var(--accent) 18%, transparent);
+  --commenting: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 /* Dark, when the system is and the user hasn't chosen light; or when they chose dark. */
 @media (prefers-color-scheme: dark) {
@@ -3740,6 +3743,136 @@ button.link {
 }
 ::highlight(koda-find-current) {
   background: rgba(255, 150, 0, 0.75);
+}
+/* Comments on a reply's words or a file's lines (CommentLayer.tsx) */
+::highlight(koda-comment) {
+  background: var(--comment);
+}
+::highlight(koda-commenting) {
+  background: var(--commenting);
+}
+.comment-button,
+.comment-box {
+  position: fixed;
+  z-index: 15;
+  background: var(--menu);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.comment-button {
+  padding: 4px 11px;
+  font-weight: 600;
+}
+.comment-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--menu) 92%, var(--text));
+}
+.comment-box {
+  width: min(330px, calc(100vw - 16px));
+  box-sizing: border-box;
+  border-radius: var(--radius-lg);
+  padding: 7px;
+}
+.comment-box textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  field-sizing: content;
+  min-height: 50px;
+  max-height: 180px;
+  resize: none;
+  background: none;
+  border: none;
+  padding: 4px 5px;
+}
+.comment-box textarea:focus-visible {
+  outline: none;
+}
+.comment-box-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  font-size: 13px;
+}
+.comment-box-foot button:not(.primary) {
+  background: none;
+}
+.comment-box-foot button:not(.primary):hover:not(:disabled) {
+  background: var(--hover);
+}
+.comment-box-foot kbd {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  opacity: 0.7;
+}
+/* The comments waiting, in the prompt box over the text */
+.composer-row.commented {
+  flex-wrap: wrap;
+}
+.comment-chips {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 156px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 3px 3px 4px;
+  list-style: none;
+}
+.comment-chip {
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  width: 232px;
+  max-width: 100%;
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.comment-chip-text {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  padding: 5px 2px 6px 10px;
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.comment-chip-text:hover:not(:disabled) {
+  background: none;
+}
+.comment-chip:hover {
+  background: color-mix(in srgb, var(--raised) 92%, var(--text));
+}
+.comment-chip-text span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comment-chip .chip-remove {
+  margin: 4px 4px 0 0;
+}
+/* A sent message: the words it quotes, then what was written about them */
+.user-text blockquote,
+.user-text p {
+  margin: 0;
+}
+.user-text blockquote {
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+.user-text blockquote + p {
+  margin-top: 3px;
+}
+.user-text p + blockquote {
+  margin-top: 11px;
 }
 
 /* Under the prompt box: the folder at the left; at the right, after the

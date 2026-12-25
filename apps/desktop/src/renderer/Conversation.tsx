@@ -8,6 +8,8 @@ import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEff
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
 import { FileIcon, ImageIcon } from './Icons';
+import { ReplyComments } from './CommentLayer';
+import { quotesIn, shownQuote } from './comments';
 import { ConversationFind } from './ConversationFind';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import { byFile, parseReview, shownPath } from './codeReview';
@@ -126,9 +128,11 @@ interface Props {
   newSince?: string | null;
   /** What goes under the last turn: the next-step box. */
   after?: ReactNode;
+  /** The prompt box that comments on the replies wait in (`drafts.ts`); none, no comments. */
+  commentBox?: string | null;
 }
 
-export function Conversation({ transcript, view, at, newSince, after }: Props) {
+export function Conversation({ transcript, view, at, newSince, after, commentBox }: Props) {
   const newRow = newSince ? firstNewRow(transcript.turns, view, newSince) : null;
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
@@ -164,16 +168,18 @@ export function Conversation({ transcript, view, at, newSince, after }: Props) {
   const release = () => {
     held.current = false;
   };
+  const jumped = () => {
+    pinned.current = false;
+    held.current = true;
+  };
   return (
     <>
       <ConversationFind
         scroller={scroller}
         version={transcript}
-        onJump={() => {
-          pinned.current = false;
-          held.current = true;
-        }}
+        onJump={jumped}
       />
+      {commentBox && <ReplyComments key={commentBox} scroller={scroller} version={transcript} box={commentBox} onJump={jumped} />}
       <div
       className="transcript"
       ref={scroller}
@@ -226,6 +232,17 @@ function betweenTurns(transcript: TranscriptState, turns: number) {
   );
 }
 
+/** A prompt as it was sent, the words it quotes set apart from what was written about them. */
+function UserText({ text }: { text: string }) {
+  const parts = quotesIn(text);
+  if (!parts.some((p) => p.quote)) return <div className="user-text">{text}</div>;
+  return (
+    <div className="user-text">
+      {parts.map((p, i) => (p.quote ? <blockquote key={i}>{shownQuote(p.text)}</blockquote> : <p key={i}>{p.text}</p>))}
+    </div>
+  );
+}
+
 interface RowProps {
   row: Row;
   open: ReadonlySet<string>;
@@ -249,13 +266,15 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
               ))}
             </ul>
           )}
-          {row.text && <div className="user-text">{row.text}</div>}
+          {row.text && <UserText text={row.text} />}
         </div>
       );
     case 'message':
       return (
         <div className={`row message${row.streaming ? ' streaming' : ''}`} data-testid="agent-message" data-item={row.key}>
-          <Markdown text={row.text} />
+          <div data-comment-on={row.key}>
+            <Markdown text={row.text} />
+          </div>
           {!row.streaming && (
             <div className="message-actions">
               <CopyButton text={row.text} label="Copy message" />
