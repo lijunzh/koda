@@ -328,8 +328,8 @@ fn in_koda_worktree(home: &str, project_root: &Path) -> bool {
 fn hide_koda_secrets(cmd: &mut Command, home: &str) {
     for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
-            let p = config.join(rel);
-            if p.exists() {
+            // By its real path: bwrap mounts nothing over a link.
+            if let Ok(p) = config.join(rel).canonicalize() {
                 cmd.arg("--tmpfs").arg(p);
             }
         }
@@ -356,6 +356,8 @@ fn apply_socket_masks(cmd: &mut Command, home: &str) {
     let mut closed: Vec<PathBuf> = Vec::new();
     let paths = folders(home).into_iter().chain(sockets());
     for path in paths.chain(sessions(home)) {
+        // By its real path, as above.
+        let path = path.canonicalize().unwrap_or(path);
         if closed.iter().any(|above| path.starts_with(above)) {
             continue;
         }

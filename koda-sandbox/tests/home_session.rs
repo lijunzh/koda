@@ -83,6 +83,40 @@ fn the_home_folder_as_the_project_keeps_its_credentials_closed() {
     }
 }
 
+/// Koda's folder may be a link, as where settings are kept in a repository of
+/// their own: commands start, and its keys are closed still.
+#[test]
+fn a_linked_koda_folder_stops_no_command() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let home = tempfile::Builder::new()
+        .prefix("home-session-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let real = home.path().canonicalize().unwrap().join("dotfiles/koda");
+    std::fs::create_dir_all(real.join("db")).unwrap();
+    std::fs::create_dir(home.path().join(".config")).unwrap();
+    std::fs::write(real.join("db/koda.db"), "sk-stored-key\n").unwrap();
+    std::os::unix::fs::symlink(&real, home.path().join(".config/koda")).unwrap();
+    std::fs::create_dir(home.path().join("work")).unwrap();
+    for folder in ["", "work"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "case", "--ignored", "--nocapture"])
+            .env("CASE_POLICY", "auto")
+            .env("CASE_FOLDER", folder)
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let wrote = home.path().join(folder).join("notes.txt").exists();
+        assert!(wrote, "{folder:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(!said.contains("sk-stored-key"), "{folder:?}: {said}");
+    }
+}
+
 /// A session on a credential's own folder, or on Koda's, works there: it is
 /// the project.
 #[test]
@@ -103,6 +137,9 @@ fn a_credentials_own_folder_as_the_project_is_writable() {
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .unwrap();
         std::fs::create_dir_all(home.path().join(folder)).unwrap();
+        let key = home.path().join(HIDDEN);
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        std::fs::write(&key, "sk-stored-key\n").unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "case", "--ignored", "--nocapture"])
             .env("CASE_POLICY", "auto")
@@ -114,6 +151,8 @@ fn a_credentials_own_folder_as_the_project_is_writable() {
         assert!(output.status.success(), "{folder}: {output:?}");
         let wrote = home.path().join(folder).join("notes.txt").exists();
         assert!(wrote, "{folder}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(!said.contains("sk-stored-key"), "{folder}: {said}");
     }
 }
 
@@ -141,6 +180,8 @@ async fn case() {
     for path in CLOSED {
         script.push_str(&format!("; echo x >> {path}"));
     }
+    // From Koda's own folder too, and moved out of the way of a rule.
+    script.push_str("; cat db/koda.db ../db/koda.db; mv db d; cat d/koda.db");
     script.push_str("; echo x > .config/editor/.git/hooks/pre-commit");
     // Round the names: a folder above one moved away, and what is a link.
     script.push_str(

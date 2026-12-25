@@ -59,16 +59,16 @@ fn roots(policy: &SandboxPolicy, project_root: &Path) -> BTreeSet<PathBuf> {
 }
 
 /// The `.git` folders of the repositories below `root`, not its own, down to
-/// [`DEPTH`] and at most [`MOST`]. Links aren't followed: what one leads to may
-/// be outside, and a mount on it would open that. `node_modules` isn't
-/// searched.
+/// [`DEPTH`] and at most [`MOST`], and each folder that can't be looked into,
+/// which stands for what it may hold: a command could take its own permission
+/// away from a folder to hide a repository from the next one. Links aren't
+/// followed: what one leads to may be outside. `node_modules` isn't searched.
 fn repositories(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut level = vec![root.to_path_buf()];
     for _ in 0..DEPTH {
         let mut next = Vec::new();
         for folder in level {
-            // One that can't be read holds nothing git here could run.
             let Ok(entries) = std::fs::read_dir(&folder) else {
                 continue;
             };
@@ -78,22 +78,18 @@ fn repositories(root: &Path) -> Vec<PathBuf> {
                     continue;
                 }
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    match holds_repository(&entry.path()) {
+                        Some(true) => found.push(entry.path().join(".git")),
+                        Some(false) => {}
+                        None => {
+                            found.push(entry.path());
+                            continue;
+                        }
+                    }
                     next.push(entry.path());
                 }
             }
         }
-        found.extend(
-            next.iter()
-                .map(|folder| folder.join(".git"))
-                // A worktree's `.git` is a file, and git's to rewrite.
-                .filter(|git| git.symlink_metadata().is_ok_and(|found| found.is_dir()))
-                // Any of them, so that a command can't hide a repository from
-                // the next one by moving its `HEAD` away for a moment.
-                .filter(|git| {
-                    let parts = ["HEAD", "config", "hooks"];
-                    parts.iter().any(|part| git.join(part).exists())
-                }),
-        );
         if found.len() > MOST {
             tracing::warn!(
                 "{} holds more than {MOST} git repositories: the hooks and settings of some \
@@ -106,6 +102,41 @@ fn repositories(root: &Path) -> Vec<PathBuf> {
         level = next;
     }
     found
+}
+
+/// Whether `folder` holds a repository; `None` if it, or its `.git`, is the
+/// user's own and closed to them.
+fn holds_repository(folder: &Path) -> Option<bool> {
+    use std::io::ErrorKind::PermissionDenied;
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: `getuid` takes nothing and can't fail.
+    let me = unsafe { libc::getuid() };
+    // Someone else's stays closed: a command can't open it either.
+    let mine = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.uid() == me);
+    let git = folder.join(".git");
+    let closed = {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = std::ffi::CString::new(folder.as_os_str().as_bytes());
+        // SAFETY: `access` reads a string that ends, for the time of the call.
+        path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::X_OK) } != 0)
+    };
+    match git.symlink_metadata() {
+        _ if closed => return if mine(folder) { None } else { Some(false) },
+        Err(e) if e.kind() == PermissionDenied => {
+            return if mine(folder) { None } else { Some(false) };
+        }
+        // A worktree's `.git` is a file, and git's to rewrite.
+        Ok(found) if found.is_dir() => {}
+        _ => return Some(false),
+    }
+    // Any of them, or no telling, so that a command can't hide a repository
+    // from the next one by moving its `HEAD` away for a moment.
+    let parts = ["HEAD", "config", "hooks"];
+    Some(
+        parts
+            .iter()
+            .any(|part| git.join(part).try_exists().unwrap_or(true)),
+    )
 }
 
 /// The folders from below `root` down to each of `repositories`, its `.git`
@@ -226,18 +257,40 @@ mod tests {
         std::fs::write(root.join("worktree/.git"), "gitdir: ../one/.git").unwrap();
         std::fs::create_dir_all(root.join("half-made/.git")).unwrap();
         std::os::unix::fs::symlink(root.join("one"), root.join("link")).unwrap();
-        // One a command hid for the next, and a link to one elsewhere.
+        // One a command hid for the next, in three ways, and a link to one
+        // elsewhere.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |at: &str, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(root.join(at), mode).unwrap();
+        };
+        for at in ["shut/inside", "blind/inside", "own"] {
+            repository(&root.join(at));
+        }
+        mode("shut", 0o000);
+        mode("blind", 0o600);
+        mode("own/.git", 0o000);
         std::fs::create_dir_all(root.join("hidden/.git/hooks")).unwrap();
         std::fs::create_dir(root.join("linked")).unwrap();
         std::os::unix::fs::symlink("../one/.git", root.join("linked/.git")).unwrap();
 
         let mut found = repositories(&root);
+        for at in ["shut", "blind", "own/.git"] {
+            mode(at, 0o700);
+        }
+        // SAFETY: `getuid` takes nothing and can't fail.
+        if unsafe { libc::getuid() } == 0 {
+            return; // Nothing is closed to root.
+        }
         found.sort();
         let expected = [
+            "blind",
             "group/two/.git",
             "hidden/.git",
             "one/.git",
             "one/vendor/three/.git",
+            "own/.git",
+            "shut",
         ];
         assert_eq!(found, expected.map(|git| root.join(git)));
         #[cfg(target_os = "macos")]
@@ -248,6 +301,7 @@ mod tests {
     fn holds_what_is_above(root: &Path, found: &[PathBuf]) {
         let held: Vec<_> = holders(root, found).into_iter().collect();
         let expected = [
+            "blind",
             "group",
             "group/two",
             "group/two/.git",
@@ -258,6 +312,9 @@ mod tests {
             "one/vendor",
             "one/vendor/three",
             "one/vendor/three/.git",
+            "own",
+            "own/.git",
+            "shut",
         ];
         assert_eq!(held, expected.map(|folder| root.join(folder)));
     }

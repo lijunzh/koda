@@ -218,6 +218,7 @@ fn build_command_inner(
         Path::new(&home),
     ));
     profile.push_str(&home_rules(policy, &canonical, &home));
+    profile.push_str(&secret_deny_rules(&home));
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
 
@@ -635,8 +636,17 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         ));
     }
 
-    // Tier 2 — full read+write deny (koda's own secrets).
-    rules.push_str("; ── strict: full deny for koda-internal secrets ─────────────\n");
+    rules.push_str(&secret_deny_rules(home));
+    rules
+}
+
+/// Close Koda's own secrets, reads included. Also last in a profile, since a
+/// session on Koda's own folder opens that: a command could move them out of
+/// these rules' reach.
+fn secret_deny_rules(home: &str) -> String {
+    let mut rules = String::from(
+        "; \u{2500}\u{2500} strict: full deny for koda-internal secrets \u{2500}\u{2500}\n",
+    );
     for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
             let p = home_path(&config.to_string_lossy(), rel);
@@ -645,7 +655,6 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
             ));
         }
     }
-
     rules
 }
 
