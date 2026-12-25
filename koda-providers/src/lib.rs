@@ -694,6 +694,13 @@ fn provider_http_client(config: &ProviderSettings, default_secs: u64) -> reqwest
     .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Said when a server of the user's own wants a key and `KODA_API_KEY` isn't
+/// set. A gateway given by its address alone counts as one, and may take the
+/// key of a provider that wasn't named.
+const MISSING_KEY_HINT: &str = "Koda sent no API key. If this server takes your OpenAI key, \
+     start Koda with `--provider openai --base-url <address>`; if it has a key of its own, set \
+     KODA_API_KEY.";
+
 /// Create an LLM provider from the given settings.
 pub fn create_provider(config: &ProviderSettings) -> Box<dyn LlmProvider + Send + Sync> {
     let api_key = koda_config::runtime_env::get(config.provider_type.env_key_name());
@@ -738,6 +745,7 @@ pub fn create_provider(config: &ProviderSettings) -> Box<dyn LlmProvider + Send 
                     provider_http_client(config, LOCAL_READ_TIMEOUT_SECS),
                 )
                 .with_default_max_tokens(openai_compat::LOCAL_REPLY_TOKEN_CAP)
+                .with_missing_key_hint(MISSING_KEY_HINT)
             })
         }
     }

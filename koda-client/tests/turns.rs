@@ -2652,19 +2652,19 @@ async fn models_and_providers_are_listed() {
     assert!(!raw.contains("sk-"), "a key leaked: {raw}");
 
     // An endpoint alone names its provider, as `koda --base-url` does: not the
-    // host's, LM Studio, but OpenAI for a host Koda doesn't know. The
-    // `.invalid` name never resolves, so nothing is reached.
+    // host's, LM Studio, but vLLM for its port at a host Koda doesn't know.
+    // The `.invalid` name never resolves, so nothing is reached.
     let by_address = koda
         .client
         .request::<methods::SessionStart>(SessionStartParams {
-            base_url: Some("https://api.deepseek.com.invalid/v1".to_string()),
+            base_url: Some("https://api.deepseek.com.invalid:8000/v1".to_string()),
             model: Some("stub".to_string()),
             ..Default::default()
         })
         .await
         .unwrap()
         .session;
-    assert_eq!(by_address.model_provider.as_deref(), Some("openai"));
+    assert_eq!(by_address.model_provider.as_deref(), Some("vllm"));
     koda.client.shutdown().await;
 }
 

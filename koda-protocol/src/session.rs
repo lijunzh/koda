@@ -144,7 +144,8 @@ pub struct SessionStartParams {
     /// The provider's endpoint, for a local server or a gateway. Without
     /// one, the provider's default, or a resumed session's own. Given
     /// without `modelProvider` for a new session, it names the provider
-    /// too, by its host or local port, as `koda --base-url` does.
+    /// too, as `koda --base-url` does: by its host, else by its port, as a
+    /// server of the user's own, which gets no provider's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// The model: an id, or an alias such as `claude-opus`, which follows
@@ -279,11 +280,13 @@ pub struct SessionResumeParams {
     /// Who answers the session's requests. Without one, the client does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_policy: Option<ApprovalPolicy>,
-    /// Ignored: a session keeps the provider it was started with, as
-    /// Codex's `thread/resume` does. Taken for Codex's shape.
+    /// The provider, by id. Without one, the session's own, which Koda's
+    /// clients keep to, as Codex's `thread/resume` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint. Without one, the session's own.
+    /// The provider's endpoint. Without one, the session's own. Another
+    /// server than that needs `modelProvider` with it when the session's
+    /// provider has a key and the address isn't that provider's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// The model: an id, or an alias. Without one, the session's own
@@ -840,10 +843,13 @@ pub struct SessionForkParams {
     /// The provider, by id, as `session/start` takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint, as `session/start` takes it.
+    /// The provider's endpoint, as `session/start` takes it with
+    /// `modelProvider`, and as `session/resume` does without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// The model: an id or an alias, as `session/start` takes it.
+    /// The model: an id or an alias, as `session/start` takes it. Without
+    /// one, the source's if `modelProvider` isn't given, or is the source's
+    /// own and comes with a `baseUrl`; else the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The folder the copy works in, as `session/start` takes it; the copy

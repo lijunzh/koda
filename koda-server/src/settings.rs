@@ -130,6 +130,30 @@ async fn learn_levels(model: &str, ptype: ProviderType) {
     }
 }
 
+/// Refuse to take a stored session of `provider` from the address it ran on,
+/// `stored`, to `url`, when that would send the provider's key to a host that
+/// isn't its own: nobody named the provider for that address. Another path on
+/// the server it ran on is no other address.
+pub(crate) fn check_moved(
+    provider: &str,
+    stored: Option<&str>,
+    url: &str,
+) -> Result<(), ErrorObject> {
+    let keeps_key_home = ProviderType::from_name(provider)
+        .is_none_or(|p| !p.requires_api_key() || p == ProviderType::from_url(url));
+    let same_server =
+        stored.is_some_and(|stored| koda_core::provider_catalog::same_server(stored, url));
+    if keeps_key_home || same_server {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "this session runs on {provider}, and this address isn't known as {provider}'s. Go on in \
+         a copy that names the provider, too. To send your {provider} key there: koda fork <id> \
+         --provider {provider} --base-url <address>. For a server of your own, name its kind \
+         there instead, such as --provider llama-cpp, and the model"
+    )))
+}
+
 /// Where a session on `ptype` that names no endpoint goes: the one the config
 /// file gives the provider, else the host's for its own provider, else the
 /// provider's default.
@@ -168,11 +192,23 @@ pub(crate) async fn apply_start(
         .as_deref()
         .filter(|m| *m != model_alias::LOCAL_ALIAS)
         .and_then(model_alias::resolve);
-    let ptype = match (&choice.provider, &by_alias, &choice.base_url) {
+    let ptype = match (&choice.provider, &choice.base_url, &by_alias) {
         (Some(id), _, _) => provider(id)?,
-        (None, Some(resolved), _) => resolved.provider,
-        // An endpoint alone names its provider, as `--base-url` does.
-        (None, None, Some(url)) => ProviderType::from_url(url),
+        // An endpoint names its provider, as `--base-url` does. An alias of
+        // another's doesn't send that one's key there.
+        (None, Some(url), alias) => {
+            let named = ProviderType::from_url(url);
+            if let Some(other) = alias.as_ref().filter(|a| a.provider != named) {
+                return Err(invalid(format!(
+                    "{} is a model of {id}, and this address isn't known as {id}'s. To send \
+                     your {id} key there, name the provider: --provider {id}",
+                    other.alias,
+                    id = other.provider
+                )));
+            }
+            named
+        }
+        (None, None, Some(resolved)) => resolved.provider,
         (None, None, None) => config.provider_type,
     };
     let base_url = match &choice.base_url {
@@ -272,9 +308,11 @@ pub(crate) async fn list_models(
     endpoints: &BTreeMap<String, ModelProviderConfigValue>,
     params: ModelListParams,
 ) -> Result<ModelListResponse, ErrorObject> {
-    let ptype = match &params.model_provider {
-        Some(id) => provider(id)?,
-        None => host.provider_type,
+    let ptype = match (&params.model_provider, &params.base_url) {
+        (Some(id), _) => provider(id)?,
+        // As for a session: the host's own provider's key isn't for it.
+        (None, Some(url)) => ProviderType::from_url(url),
+        (None, None) => host.provider_type,
     };
     let mut config = host.clone();
     config.provider_type = ptype;
@@ -654,40 +692,90 @@ mod tests {
     }
 
     /// A provider's models are listed from the endpoint a session started on
-    /// it uses, whichever provider is the host's.
+    /// it uses, whichever provider is the host's. An address given alone names
+    /// its provider: this one isn't Anthropic's, so its key and models stay out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_endpoint_is_asked_for_its_models() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut asked = [0u8; 4096];
-            let read = stream.read(&mut asked).await.unwrap();
-            assert!(asked[..read].starts_with(b"GET /v1/models "));
-            let body = r#"{"data":[{"id":"mine"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
-            let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all((head + body).as_bytes()).await.unwrap();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut asked = [0u8; 4096];
+                let read = stream.read(&mut asked).await.unwrap();
+                assert!(asked[..read].starts_with(b"GET /v1/models "));
+                let body =
+                    r#"{"data":[{"id":"mine"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all((head + body).as_bytes()).await.unwrap();
+            }
         });
 
         let host = KodaConfig::default_for_testing(ProviderType::Anthropic);
         let endpoints = BTreeMap::from([(
             "llama-cpp".to_string(),
             ModelProviderConfigValue {
-                base_url: Some(url),
+                base_url: Some(url.clone()),
                 ..Default::default()
             },
         )]);
-        let params = ModelListParams {
-            model_provider: Some("llama-cpp".into()),
-            base_url: None,
-        };
-        let listed = list_models(&host, &endpoints, params).await.unwrap();
-        let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["mine"], "and no model that can't chat");
+        for (model_provider, base_url) in [(Some("llama-cpp".into()), None), (None, Some(url))] {
+            let params = ModelListParams {
+                model_provider,
+                base_url,
+            };
+            let listed = list_models(&host, &endpoints, params.clone())
+                .await
+                .unwrap();
+            let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["mine"], "and no model that can't chat: {params:?}");
+        }
+    }
+
+    /// A provider's key goes to an address only if the address is the
+    /// provider's or the provider is named with it: neither an alias nor a
+    /// stored session's provider sends it to another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_address_gets_the_key_of_a_provider_named_with_it() {
+        let gateway = "http://gateway.invalid/v1";
+        for (provider, url, refused) in [
+            (None, gateway, true),
+            (None, "https://openrouter.ai/api/v1", true),
+            (Some("gemini"), gateway, false),
+            (None, "https://generativelanguage.googleapis.com", false),
+        ] {
+            let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
+            let choice = choice(provider, Some(url), Some("gemini-flash"));
+            let got = apply_start(&mut config, &choice, &BTreeMap::new()).await;
+            match got {
+                Err(e) => {
+                    assert!(refused, "{provider:?} {url}: {e:?}");
+                    assert!(e.message.contains("--provider gemini"), "{e:?}");
+                }
+                Ok(_) => {
+                    assert!(!refused, "{provider:?} {url}");
+                    assert_eq!(config.provider_type, ProviderType::Gemini, "{url}");
+                }
+            }
+        }
+
+        for (provider, url, refused) in [
+            ("openai", "http://other.invalid/v1", true),
+            ("openai", "http://gateway.invalid:8443/v1", true),
+            ("openai", "https://gateway.invalid/v1", true),
+            // Where it ran, the provider's own, or a server without a key.
+            ("openai", gateway, false),
+            ("openai", "http://gateway.invalid:80/v1/", false),
+            ("openai", "https://api.openai.com/v1", false),
+            ("llama-cpp", "http://other.invalid/v1", false),
+        ] {
+            let got = check_moved(provider, Some(gateway), url);
+            assert_eq!(got.is_err(), refused, "{provider} {url}: {got:?}");
+        }
     }
 
     /// `koda exec --model claude-haiku` runs Anthropic's Haiku whatever

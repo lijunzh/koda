@@ -630,8 +630,15 @@ async fn resume_stored(
     // its stored effort, which was chosen for that model, stays behind.
     let own_model = choice.model.is_none();
     if choice.provider.is_none() {
+        if let (Some(provider), Some(url)) = (&stored.provider, &choice.base_url) {
+            crate::settings::check_moved(provider, stored.base_url.as_deref(), url)?;
+        }
         choice.provider = stored.provider;
         choice.base_url = choice.base_url.take().or(stored.base_url);
+        choice.model = choice.model.take().or(stored.model);
+    } else if choice.provider == stored.provider && choice.base_url.is_some() {
+        // Named with a new address: the provider's default model isn't what
+        // the session ran on.
         choice.model = choice.model.take().or(stored.model);
     }
     // The session's own mode, unless the request's `config` names one, as

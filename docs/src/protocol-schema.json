@@ -3493,7 +3493,7 @@
           ]
         },
         "modelProvider": {
-          "description": "The provider, by id. Without one, the host's.",
+          "description": "The provider, by id. Without one, the one `baseUrl` names, as for\n`session/start`, else the host's.",
           "type": [
             "string",
             "null"
@@ -4637,7 +4637,7 @@
           "description": "Who answers the fork's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint, as `session/start` takes it.",
+          "description": "The provider's endpoint, as `session/start` takes it with\n`modelProvider`, and as `session/resume` does without.",
           "type": [
             "string",
             "null"
@@ -4663,7 +4663,7 @@
           "type": "boolean"
         },
         "model": {
-          "description": "The model: an id or an alias, as `session/start` takes it.",
+          "description": "The model: an id or an alias, as `session/start` takes it. Without\none, the source's if `modelProvider` isn't given, or is the source's\nown and comes with a `baseUrl`; else the provider's default.",
           "type": [
             "string",
             "null"
@@ -5151,7 +5151,7 @@
           "description": "Who answers the session's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint. Without one, the session's own.",
+          "description": "The provider's endpoint. Without one, the session's own. Another\nserver than that needs `modelProvider` with it when the session's\nprovider has a key and the address isn't that provider's.",
           "type": [
             "string",
             "null"
@@ -5180,7 +5180,7 @@
           ]
         },
         "modelProvider": {
-          "description": "Ignored: a session keeps the provider it was started with, as\nCodex's `thread/resume` does. Taken for Codex's shape.",
+          "description": "The provider, by id. Without one, the session's own, which Koda's\nclients keep to, as Codex's `thread/resume` does.",
           "type": [
             "string",
             "null"
@@ -5585,7 +5585,7 @@
           "description": "Who answers the session's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed session's own. Given\nwithout `modelProvider` for a new session, it names the provider\ntoo, by its host or local port, as `koda --base-url` does.",
+          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed session's own. Given\nwithout `modelProvider` for a new session, it names the provider\ntoo, as `koda --base-url` does: by its host, else by its port, as a\nserver of the user's own, which gets no provider's key.",
           "type": [
             "string",
             "null"

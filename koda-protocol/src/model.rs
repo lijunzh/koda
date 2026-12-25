@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelListParams {
-    /// The provider, by id. Without one, the host's.
+    /// The provider, by id. Without one, the one `baseUrl` names, as for
+    /// `session/start`, else the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
     /// The provider's endpoint. Without one, the config file's
