@@ -275,7 +275,8 @@ async function main() {
         win.focus();
         win.webContents.send('koda:openSession', session);
       });
-      note.show();
+      // The tests' window never has the keyboard: each turn they end would notify whoever is at the computer.
+      if (!TEST) note.show();
     }
   });
   // The user's answers about the server, from the window's banners.
