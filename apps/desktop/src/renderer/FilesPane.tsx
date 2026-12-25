@@ -26,6 +26,7 @@ import { keptBySession } from './kept';
 import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
+import { OpenCommented } from './CommentLayer';
 import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
@@ -462,6 +463,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
 
   return (
     <div className="files-pane" data-testid="files-pane" ref={pane}>
+      {comments && <OpenCommented box={sessionId} path={file?.path ?? null} open={(path) => void open(path)} />}
       <Watch sessionId={sessionId} path="" onChange={() => void load('')} />
       {[...expanded].map((dir) => (
         <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />

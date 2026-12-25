@@ -75,6 +75,22 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
   };
 }
 
+/** The box with its comments on the file at `path` where `moved` finds them now; the same box if none moved. */
+export function followComments<T extends Commented>(
+  box: T,
+  path: string,
+  moved: (c: Comment) => Pick<Comment, 'start' | 'end' | 'lines'> | null,
+): T {
+  const follow = (c: Comment): Comment => {
+    const at = c.path === path ? moved(c) : null;
+    return !at || (at.start === c.start && at.lines?.join() === c.lines?.join()) ? c : { ...c, ...at };
+  };
+  const comments = box.comments.map(follow);
+  const commenting = box.commenting && follow(box.commenting);
+  if (commenting === box.commenting && comments.every((c, i) => c === box.comments[i])) return box;
+  return { ...box, comments, commenting };
+}
+
 /** The file and lines a comment is on, "src/dates.ts:9-10"; null for one on a reply. */
 export function whereOf(c: Pick<Comment, 'path' | 'lines'>): string | null {
   if (!c.path || !c.lines) return null;
@@ -82,14 +98,21 @@ export function whereOf(c: Pick<Comment, 'path' | 'lines'>): string | null {
   return `${c.path}:${from}${to > from ? `-${to}` : ''}`;
 }
 
-/** Lines of a file one comment quotes at most: the model can read the rest at the path. */
+/** What one comment quotes of a file at most: the model can read the rest at the path. */
 const QUOTED_LINES = 60;
+const QUOTED_CHARS = 4000;
+
+/** What a comment on whole `lines` of a file quotes: the words `chosen` in them alone when the lines are very long. */
+export function fileQuote(lines: string, chosen: string): string {
+  let quote = lines.length > QUOTED_CHARS && chosen.length < lines.length ? chosen.trim() : lines;
+  const all = quote.split('\n');
+  if (all.length > QUOTED_LINES) quote = [...all.slice(0, QUOTED_LINES), '…'].join('\n');
+  return quote.length > QUOTED_CHARS ? `${quote.slice(0, QUOTED_CHARS)}…` : quote;
+}
 
 function quoted(c: Comment): string {
-  const all = c.quote.split('\n');
-  const lines = c.path && all.length > QUOTED_LINES ? [...all.slice(0, QUOTED_LINES), '…'] : all;
   const where = whereOf(c);
-  return [...(where ? [where] : []), ...lines.map((line) => (line.trim() ? `> ${line}` : '>'))].join('\n');
+  return [...(where ? [where] : []), ...c.quote.split('\n').map((line) => (line.trim() ? `> ${line}` : '>'))].join('\n');
 }
 
 /** The message's parts for `comments`: for each, the quote, then the comment. */
@@ -108,22 +131,38 @@ export function labelOf(comments: readonly Comment[], text: string): string {
 /** The line over a quote that says where it is from; Changes' comments can be on a removed line. */
 const WHERE = /^\S.*:\d+(-\d+)?( \(removed line\))?$/;
 
-/** Whether a paragraph is a quote: every line starts with ">", after its file and lines if it has them. */
-function isQuote(paragraph: string): boolean {
-  const lines = paragraph.split('\n');
-  if (lines.length > 1 && WHERE.test(lines[0])) lines.shift();
-  return lines.every((line) => line.startsWith('>'));
-}
-
-/** Paragraphs of `text`, those next to each other of one kind together; joined by a blank line, they are `text` again. */
+/**
+ * `text` as quotes, each with the line over it that says where it is from,
+ * and what is written around them. A quote is lines that start with "> ", as
+ * comments send them; a blank one is ">" alone. Joined by blank lines, the
+ * pieces are `text` again, with one between a quote and what touched it.
+ */
 export function quotesIn(text: string): Array<{ quote: boolean; text: string }> {
+  const lines = text.split('\n');
   const out: Array<{ quote: boolean; text: string }> = [];
-  for (const paragraph of text.split('\n\n')) {
-    const quote = isQuote(paragraph);
-    const last = out.at(-1);
-    if (last?.quote === quote) last.text += `\n\n${paragraph}`;
-    else out.push({ quote, text: paragraph });
+  let own: string[] = [];
+  const flush = (last: boolean) => {
+    // The blank line beside a quote is the gap between the two.
+    if (out.length && own[0] === '') own.shift();
+    if (!last && own.at(-1) === '') own.pop();
+    if (own.some((line) => line.trim()) || (last && !out.length)) out.push({ quote: false, text: own.join('\n') });
+    own = [];
+  };
+  for (let i = 0; i < lines.length; ) {
+    let end = i;
+    while (end < lines.length && /^>( |$)/.test(lines[end])) end++;
+    if (!lines.slice(i, end).some((line) => line.length > 1)) {
+      // Not a quote, a ">" alone among them (the end of a tag, say).
+      end = Math.max(end, i + 1);
+      own.push(...lines.slice(i, end));
+    } else {
+      const where = WHERE.test(own.at(-1) ?? '') && !own.at(-2) ? [own.pop()!] : [];
+      flush(false);
+      out.push({ quote: true, text: [...where, ...lines.slice(i, end)].join('\n') });
+    }
+    i = end;
   }
+  flush(true);
   return out;
 }
 

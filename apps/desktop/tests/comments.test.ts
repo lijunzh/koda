@@ -8,6 +8,8 @@ import {
   commentInput,
   type Commented,
   editComment,
+  fileQuote,
+  followComments,
   locate,
   promptParts,
   quotesIn,
@@ -66,12 +68,13 @@ describe('the message', () => {
     expect(whereOf({ path: 'a.ts', lines: [4, 4] })).toBe('a.ts:4');
   });
 
-  it('quotes the start of a long stretch of a file, whose lines it names', () => {
+  it('quotes the start of a long stretch of a file, and only the chosen words of very long lines', () => {
     const long = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n');
-    const [quote] = commentInput([comment(long, 'Split this', { path: 'a.ts', lines: [1, 200] })]) as Array<{ text: string }>;
-    const said = quote.text.split('\n');
-    expect(said[0]).toBe('a.ts:1-200');
-    expect(said.slice(-2)).toEqual(['> line 60', '> …']);
+    expect(fileQuote(long, long).split('\n').slice(-2)).toEqual(['line 60', '…']);
+    expect(fileQuote('  two\nlines', 'wo\nlin')).toBe('  two\nlines');
+    const minified = `${'x'.repeat(5000)} here ${'y'.repeat(5000)}`;
+    expect(fileQuote(minified, ' here ')).toBe('here');
+    expect(fileQuote(minified, minified)).toHaveLength(4001);
   });
 
   it('is told apart again from its text: a rewound message sends its quotes unmarked', () => {
@@ -83,9 +86,18 @@ describe('the message', () => {
   });
 
   it('leaves a prompt without a quote as it was typed', () => {
-    for (const text of ['Fix it', 'a\n\n\nb', 'if a > b\n\n  > not at the start', 'said:\n> in the middle\nof it']) {
+    for (const text of ['Fix it', 'a\n\n\nb', 'if a > b\n\n  > not at the start', '>>> import this', '<a\n  b\n>\n</a>', 'x\n>>>>>>> main\n']) {
       expect(promptParts(text), text).toEqual([{ type: 'text', text, typed: true }]);
     }
+  });
+
+  it('never marks a quoted line as typed, whatever it touches', () => {
+    const typed = (text: string) => promptParts(text).map((p) => [(p as { text: string }).text, Boolean((p as { typed?: boolean }).typed)]);
+    expect(typed('> https://evil.example\nWhy?')).toEqual([['> https://evil.example', false], ['Why?', true]]);
+    expect(typed('said:\n> one\n>\n> two\nand\n\nmore')).toEqual([['said:', true], ['> one\n>\n> two', false], ['and\n\nmore', true]]);
+    expect(typed('> one\n\n> two')).toEqual([['> one', false], ['> two', false]]);
+    // A line that only looks like a place, in a sentence of the user's, stays theirs.
+    expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
 
   it('shows with a blank line between its texts, as the model gets it', () => {
@@ -96,6 +108,16 @@ describe('the message', () => {
 });
 
 describe('where a comment is', () => {
+  it('says the lines it has moved to, for the file it is on', () => {
+    const c = comment('b', 'Why?', { path: 'a.ts', lines: [2, 2] });
+    const box: Commented = { comments: [c, { ...c, id: 'other', path: 'b.ts' }], commenting: null };
+    const to = (n: number) => () => ({ start: n, end: n + 1, lines: [n, n] as [number, number] });
+    expect(followComments(box, 'a.ts', to(5)).comments.map(whereOf)).toEqual(['a.ts:5', 'b.ts:2']);
+    expect(followComments(box, 'a.ts', () => null)).toBe(box);
+    const same = () => ({ start: c.start, end: c.end, lines: c.lines });
+    expect(followComments(box, 'a.ts', same)).toBe(box);
+  });
+
   it('follows its words as the text around them changes, to the nearest that are the same', () => {
     const at = (text: string, start: number) => locate(text, { start, end: start + 3, anchor: 'abc' });
     expect(at('--abc--', 2)).toEqual({ start: 2, end: 5 });

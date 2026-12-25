@@ -12,7 +12,7 @@ import { EditorView } from '@codemirror/view';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { setMarks } from './CodeEditor';
-import { added, type Comment, editComment, locate, removeComment, type Selected, startComment, whereOf } from './comments';
+import { added, type Comment, editComment, fileQuote, followComments, locate, removeComment, type Selected, startComment, whereOf } from './comments';
 import { sendComments, useDraft } from './drafts';
 import { CloseIcon } from './Icons';
 
@@ -90,14 +90,27 @@ function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) 
   }, [comment.id]);
   const close = useRef(onClose);
   close.current = onClose;
+  // A click elsewhere adds the comment, once the click is done: added sooner,
+  // it makes the prompt box taller, and what is over the box (a card's
+  // buttons) would move from under the pointer.
   useEffect(() => {
-    const outside = (e: PointerEvent) => {
-      const target = e.target as Element | null;
+    let away = false;
+    const down = (e: PointerEvent) => {
       // The waiting comments open and remove their own.
-      if (!target?.closest?.('[data-comment-ui]')) close.current(true, 'click');
+      away = !(e.target as Element | null)?.closest?.('[data-comment-ui]');
     };
-    doc.addEventListener('pointerdown', outside, true);
-    return () => doc.removeEventListener('pointerdown', outside, true);
+    const up = () => {
+      if (away) setTimeout(() => close.current(true, 'click'));
+      away = false;
+    };
+    doc.addEventListener('pointerdown', down, true);
+    doc.addEventListener('pointerup', up, true);
+    doc.addEventListener('pointercancel', up, true);
+    return () => {
+      doc.removeEventListener('pointerdown', down, true);
+      doc.removeEventListener('pointerup', up, true);
+      doc.removeEventListener('pointercancel', up, true);
+    };
   }, [doc]);
   return createPortal(
     <div ref={box} className="comment-box" data-comment-ui data-testid="comment-box" role="group" aria-label="Comment">
@@ -117,7 +130,10 @@ function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) 
           e.stopPropagation();
           if (e.repeat) return;
           if (!enter) onClose(false, 'key');
-          else if (e.metaKey || e.ctrlKey) onSend();
+          else if (e.metaKey || e.ctrlKey) {
+            // Nothing written: nothing to send, the prompt included.
+            if (comment.note.trim()) onSend();
+          }
           else onClose(true, 'key');
         }}
       />
@@ -135,7 +151,7 @@ function CommentBox({ doc, place, comment, onNote, onClose, onSend }: BoxProps) 
 }
 
 /** The comments waiting in session `box`'s prompt box: a click goes back to one's words to edit it. */
-export function CommentChips({ box, onFile }: { box: string; onFile?(path: string): void }) {
+export function CommentChips({ box, onFile }: { box: string; onFile?(): void }) {
   const [draft, edit] = useDraft(box);
   if (!draft.comments.length) return null;
   return (
@@ -147,7 +163,7 @@ export function CommentChips({ box, onFile }: { box: string; onFile?(path: strin
             title="Edit this comment"
             onClick={() => {
               edit((d) => editComment(d, c.id));
-              if (c.path) onFile?.(c.path);
+              if (c.path) onFile?.();
             }}
           >
             <span>{c.note}</span>
@@ -358,7 +374,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
         comment={open}
         onNote={(note) => edit((d) => (d.commenting ? { ...d, commenting: { ...d.commenting, note } } : d))}
         onClose={(keep, by) => {
-          edit((d) => (keep ? added(d) : { ...d, commenting: null }));
+          edit((d) => (d.commenting?.id !== open.id ? d : keep ? added(d) : { ...d, commenting: null }));
           if (by === 'key') focusPrompt(root);
         }}
         onSend={() => {
@@ -393,13 +409,15 @@ function focusPrompt(root: HTMLElement) {
 function selectedLines(editor: EditorView, path: string): Selected | null {
   const { main } = editor.state.selection;
   const { doc } = editor.state;
-  if (main.empty || !doc.sliceString(main.from, main.to).trim()) return null;
+  const chosen = doc.sliceString(main.from, main.to);
+  // With the keyboard elsewhere, the selection is one left behind.
+  if (!chosen.trim() || (editor.root as ShadowRoot).activeElement !== editor.contentDOM) return null;
   const from = doc.lineAt(main.from);
   const last = doc.lineAt(main.to);
   // A selection that ends where a line begins doesn't hold that line.
   const to = main.to === last.from && last.number > from.number ? doc.line(last.number - 1) : last;
   const anchor = doc.sliceString(from.from, to.to);
-  return { path, lines: [from.number, to.number], start: from.from, end: to.to, anchor, quote: anchor };
+  return { path, lines: [from.number, to.number], start: from.from, end: to.to, anchor, quote: fileQuote(anchor, chosen) };
 }
 
 interface FileProps {
@@ -409,6 +427,17 @@ interface FileProps {
   path: string;
   /** The session whose prompt box the comments wait in. */
   box: string;
+}
+
+/** Opens in Files the file of a comment that is opened from the prompt box. */
+export function OpenCommented({ box, path, open }: { box: string; path: string | null; open(path: string): void }) {
+  const [{ commenting }] = useDraft(box);
+  useEffect(() => {
+    if (commenting?.path && commenting.path !== path) open(commenting.path);
+    // Once per comment opened: another file picked meanwhile stays.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commenting?.id]);
+  return null;
 }
 
 /** Commenting on the lines of the file open in Files. */
@@ -461,6 +490,18 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
     };
   }, [editor, heard, path]);
 
+  // The file changed around the lines: the comments say where they are now.
+  useEffect(() => {
+    const { doc } = editor.state;
+    const now = doc.toString();
+    edit((d) =>
+      followComments(d, path, (c) => {
+        const at = locate(now, c);
+        return at && { ...at, lines: [doc.lineAt(at.start).number, doc.lineAt(at.end).number] };
+      }),
+    );
+  }, [editor, path, text, edit]);
+
   // Mark the lines, found again when the text changes.
   useEffect(() => {
     const all = draft.comments.filter((c) => c.path === path && c.id !== open?.id);
@@ -488,11 +529,16 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
   // A comment opened from the prompt box: its lines come into view.
   useEffect(() => {
     if (!open) return;
-    const { start } = spot(open);
-    const at = editor.coordsAtPos(start);
-    const pane = editor.scrollDOM.getBoundingClientRect();
-    if (at && at.top >= pane.top && at.bottom <= pane.bottom) return;
-    editor.dispatch({ effects: EditorView.scrollIntoView(start, { y: 'center' }) });
+    const view = editor.dom.ownerDocument.defaultView!;
+    // After the editor has the file's text, which it gets as this is first drawn.
+    const asked = view.requestAnimationFrame(() => {
+      const { start } = spot(open);
+      const at = editor.coordsAtPos(start);
+      const pane = editor.scrollDOM.getBoundingClientRect();
+      if (at && at.top >= pane.top && at.bottom <= pane.bottom) return;
+      editor.dispatch({ effects: EditorView.scrollIntoView(start, { y: 'center' }) });
+    });
+    return () => view.cancelAnimationFrame(asked);
     // Once per comment opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, open?.id]);
@@ -519,7 +565,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
         comment={open}
         onNote={(note) => edit((d) => (d.commenting ? { ...d, commenting: { ...d.commenting, note } } : d))}
         onClose={(keep, by) => {
-          edit((d) => (keep ? added(d) : { ...d, commenting: null }));
+          edit((d) => (d.commenting?.id !== open.id ? d : keep ? added(d) : { ...d, commenting: null }));
           if (by === 'key') editor.focus();
         }}
         onSend={() => {

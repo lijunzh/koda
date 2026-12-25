@@ -65,8 +65,8 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
-  /** Show the file a comment is on, to edit the comment there. */
-  onCommentedFile?(path: string): void;
+  /** Show Files, which opens the file of the comment being edited. */
+  onCommentedFile?(): void;
 }
 
 /** How soon a second Esc must follow the first to open the rewind list, as the TUI's. */
@@ -322,8 +322,8 @@ export function Composer({
   // command typed here stays, for its own Enter.
   const sendWithComments = useRef(send);
   sendWithComments.current = () => {
-    if (ready && !attach.any && commandOf(text.trim(), commands)) void deliver('', true);
-    else send();
+    if (attach.any || !commandOf(text.trim(), commands)) send();
+    else if (ready) void deliver('', true);
   };
   useEffect(() => onSendComments(key, () => sendWithComments.current()), [key]);
 

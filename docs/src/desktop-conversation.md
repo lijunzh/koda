@@ -53,12 +53,14 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 
 - **Enter** adds the comment to the prompt box. Several can wait there, and they go with
   your next message, ahead of what you type.
-- **⌘↵** sends them now. While a turn runs, they are added to it.
+- **⌘↵** sends them now, with what is in the prompt box. While a turn runs, they are
+  added to it. In a Files window whose session isn't on screen, they wait instead.
 - A click elsewhere keeps what you wrote. Only Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 
 Koda gets each one as the words you selected, then your comment; one on a file starts with
-its path and lines. A comment on more than 60 lines quotes the first 60.
+its path and lines, and quotes at most the first 60. A paragraph you type with `> ` before
+each line is a quote too.
 
 ### Attaching files and images
 

@@ -24,11 +24,11 @@ import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { FolderMenu, SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
-import { leavePanel, usePanel } from './sidePanels';
+import { leavePanel, poppedWindow, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
-import { FilesPane, keptFiles } from './FilesPane';
+import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
@@ -334,9 +334,10 @@ export function SessionView({
   // A file path clicked in the conversation opens in Files, as in Claude
   // Code's desktop app.
   const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
-  /** The file a comment is on, in Files; one open there already stays as it is, its unsaved edits too. */
-  const showCommented = (file: string) => {
-    if (keptFiles.get(selected.id).file?.path !== file) return openInFiles(file);
+  /** Files, where it is: it opens the file of the comment being edited itself. */
+  const showCommented = () => {
+    const popped = poppedWindow(selected.id, 'files');
+    if (popped) return popped.view.focus();
     setSideState((state) => withPane(state, 'files'));
     setSideShown(true);
   };

@@ -6,7 +6,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
-import { koda, type OpenApp, openApp, shutDown } from './app';
+import { holdRequests, koda, type OpenApp, openApp, shutDown } from './app';
 import { gate, type Model, type Reply, scriptedModel, useModel } from './model';
 
 let open: OpenApp | undefined;
@@ -28,6 +28,7 @@ async function session(replies: Reply[]) {
   mkdirSync(path.join(project, 'src'), { recursive: true });
   writeFileSync(path.join(project, 'src', 'count.ts'), 'const one = 1;\nconst two = 2;\nconst three = 3;\n');
   writeFileSync(path.join(project, 'other.txt'), 'other\n');
+  writeFileSync(path.join(project, 'long.txt'), LONG);
   model = await scriptedModel(replies);
   useModel(home, model);
   open = await openApp(home);
@@ -43,7 +44,24 @@ async function session(replies: Reply[]) {
   const reply = page.getByTestId('agent-message').first();
   await reply.waitFor({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
-  return { page, prompt, reply, model };
+  return { page, prompt, reply, model, project, app };
+}
+
+/** 400 lines, one of them told apart far down. */
+const LONG = Array.from({ length: 400 }, (_, i) => (i === 299 ? 'the deep one\n' : `row ${i + 1}\n`)).join('');
+
+const button = (page: Page) => page.getByRole('button', { name: 'Comment', exact: true });
+const note = (page: Page) => page.getByRole('textbox', { name: 'Comment on the selected words' });
+const chips = (page: Page) => page.getByTestId('comments').getByRole('listitem');
+const lines = (page: Page) => page.getByTestId('code-editor').locator('.cm-line');
+
+/** Drag over the start of `line` in the Files pane's editor. */
+async function dragLine(page: Page, line: Locator) {
+  const at = (await line.boundingBox())!;
+  await page.mouse.move(at.x + 8, at.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 45, at.y + 8, { steps: 4 });
+  await page.mouse.up();
 }
 
 /** Drag the mouse over `words` in `within`, from the start of the first to the end of the last. */
@@ -209,5 +227,97 @@ describe.skipIf(!koda)('comments', () => {
     await expect.poll(() => page.getByTestId('comments').textContent().catch(() => ''), { timeout: 30_000 }).toBe('Which ones?214 tests');
     expect(await prompt.inputValue()).toBe('/context');
     held.open();
+  });
+
+  it('keeps a comment and the prompt when a send fails, and sends neither for an empty comment', async () => {
+    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    await prompt.fill('half a thought');
+    await drag(page, reply, '214 tests');
+    await button(page).click();
+    await note(page).press('Meta+Enter');
+    expect(await note(page).count()).toBe(1);
+    expect(await prompt.inputValue()).toBe('half a thought');
+
+    const held = await holdRequests(app, 'turn/start');
+    await note(page).fill('Which ones?');
+    await note(page).press('Meta+Enter');
+    await expect.poll(() => held.waiting(), { timeout: 30_000 }).toBe(1);
+    expect(await chips(page).count()).toBe(0);
+    await held.fail('no server');
+    await expect.poll(() => chips(page).allTextContents(), { timeout: 30_000 }).toEqual(['Which ones?214 tests']);
+    expect(await prompt.inputValue()).toBe('half a thought');
+    await prompt.press('Enter');
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
+    expect(asked(model)).toBe('> 214 tests\n\nWhich ones?\n\nhalf a thought');
+  });
+
+  it('leaves the first click on an approval to the approval, and adds the comment', async () => {
+    const { page, prompt, reply } = await session([
+      { text: REPLY },
+      { tool: 'Bash', args: { command: 'rm -f other.txt' } },
+      { text: 'Removed.' },
+    ]);
+    await prompt.fill('Remove it');
+    await prompt.press('Enter');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    await drag(page, reply, '214 tests');
+    await button(page).click();
+    await note(page).fill('Which ones?');
+    const yes = (await card.getByRole('button', { name: 'Yes', exact: true }).boundingBox())!;
+    await page.mouse.click(yes.x + yes.width / 2, yes.y + yes.height / 2);
+    await page.getByTestId('agent-message').filter({ hasText: 'Removed.' }).waitFor({ timeout: 30_000 });
+    expect(await chips(page).allTextContents()).toEqual(['Which ones?214 tests']);
+  });
+
+  it('finds a line far down a file again, and says where it has moved to', async () => {
+    const { page, prompt, reply, model, project } = await session([{ text: `${REPLY}\n\nAnd \`long.txt\`.` }, { text: 'Done.' }]);
+    await reply.getByRole('button', { name: 'long.txt' }).click();
+    await lines(page).filter({ hasText: /^row 1$/ }).waitFor({ timeout: 30_000 });
+    const deep = lines(page).filter({ hasText: 'the deep one' });
+    await page.getByTestId('code-editor').locator('.cm-scroller').evaluate((el) => (el.scrollTop = (el.scrollHeight * 299) / 400 - 100));
+    await deep.waitFor({ timeout: 30_000 });
+    await dragLine(page, deep);
+    await button(page).click();
+    await note(page).fill('Why?');
+    await note(page).press('Enter');
+    expect(await chips(page).allTextContents()).toEqual(['Why?long.txt:300']);
+    // The selection left in the file offers nothing once the keyboard is elsewhere.
+    await dragLine(page, deep);
+    await button(page).waitFor();
+    await prompt.click();
+    await expect.poll(() => button(page).count()).toBe(0);
+
+    await page.getByTitle('other.txt').click();
+    await expect.poll(() => lines(page).first().textContent()).toBe('other');
+    await chips(page).first().getByRole('button', { name: /Why/ }).click();
+    await page.getByTestId('code-editor').locator('.cm-commenting').filter({ hasText: 'the deep one' }).waitFor({ timeout: 30_000 });
+    await note(page).press('Enter');
+
+    writeFileSync(path.join(project, 'long.txt'), `new\nlines\n${LONG}`);
+    await expect.poll(() => chips(page).allTextContents(), { timeout: 30_000 }).toEqual(['Why?long.txt:302']);
+    await prompt.press('Enter');
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
+    expect(asked(model)).toBe('long.txt:302\n> the deep one\n\nWhy?');
+  });
+
+  it('comments in a Files window of its own, which a click on the comment leaves open', async () => {
+    const { page, reply, app } = await session([{ text: REPLY }]);
+    await reply.getByRole('button', { name: 'src/count.ts' }).click();
+    const opened = app.waitForEvent('window');
+    await page.getByTestId('side-panel').getByRole('button', { name: 'Pop out Files' }).click();
+    const files = await opened;
+    await lines(files).nth(1).waitFor({ timeout: 30_000 });
+    await dragLine(files, lines(files).nth(1));
+    await button(files).click();
+    await note(files).fill('Why two?');
+    await note(files).press('Enter');
+    await expect.poll(() => chips(page).allTextContents()).toEqual(['Why two?src/count.ts:2']);
+    // Another file is open there: the comment's own comes back, in that window.
+    await files.getByTitle('other.txt').click();
+    await expect.poll(() => lines(files).first().textContent()).toBe('other');
+    await chips(page).first().getByRole('button', { name: /Why two/ }).click();
+    await expect.poll(() => note(files).inputValue().catch(() => ''), { timeout: 30_000 }).toBe('Why two?');
+    expect(files.isClosed()).toBe(false);
   });
 });
