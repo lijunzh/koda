@@ -91,7 +91,7 @@ fn flag_matches(t: &str, flag: &str) -> bool {
 /// any prefix of it (`--force-w` is `--force-with-lease`), with or without
 /// `=value`. An ambiguous prefix is refused by the command, so counting it
 /// costs nothing.
-fn long_option_is(t: &str, full: &str) -> bool {
+pub(crate) fn long_option_is(t: &str, full: &str) -> bool {
     let name = t.split_once('=').map_or(t, |(name, _)| name);
     full.starts_with("--") && name.starts_with("--") && name.len() > 2 && full.starts_with(name)
 }
@@ -351,6 +351,8 @@ const WRAPPERS: &[(&str, &[&str])] = &[
     ("caffeinate", &["-t", "-w"]),
     // `busybox rm -rf x` runs its `rm` applet.
     ("busybox", &[]),
+    // `arch -x86_64 rm -rf x`; without a command it prints the processor.
+    ("arch", &["-arch", "-d", "-e"]),
     (
         "xargs",
         &[
@@ -519,15 +521,17 @@ pub(crate) fn script_command(tokens: &[String]) -> Option<String> {
 }
 
 /// The commands `find` runs: each `-exec … ;` (or `+`), `-execdir`, `-ok`,
-/// `-okdir`.
+/// `-okdir`; and those of `fd`: `-x`, `-X`.
 pub(crate) fn find_exec_commands(tokens: &[String]) -> Vec<&[String]> {
-    if tokens.first().map(String::as_str) != Some("find") {
-        return Vec::new();
-    }
+    let options: &[&str] = match tokens.first().map(|t| basename(t)) {
+        Some("find") => &["-exec", "-execdir", "-ok", "-okdir"],
+        Some("fd" | "fdfind") => &["-x", "-X", "--exec", "--exec-batch"],
+        _ => return Vec::new(),
+    };
     let mut out = Vec::new();
     let mut i = 1;
     while i < tokens.len() {
-        if ["-exec", "-execdir", "-ok", "-okdir"].contains(&tokens[i].as_str()) {
+        if options.contains(&tokens[i].as_str()) {
             let start = i + 1;
             let end = tokens[start..]
                 .iter()
@@ -959,11 +963,13 @@ fn arithmetic_close(chars: &[char], start: usize) -> Option<usize> {
     (matching_paren(chars, start + 2)? + 1 == close).then_some(close)
 }
 
-/// Index of the `)` closing the `(` at `open`, past nested parentheses and
-/// quoted text; `None` if it never closes.
+/// Index of the `)` closing the `(` at `open`, past nested parentheses,
+/// quoted text and heredocs; `None` if it never closes.
 fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
+    // The heredocs whose bodies start at the next line.
+    let mut heredocs: Vec<(String, bool)> = Vec::new();
     let mut i = open;
     while i < chars.len() {
         let c = chars[i];
@@ -972,6 +978,22 @@ fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '<') if chars.get(i + 1) == Some(&'<') => {
+                if chars.get(i + 2) == Some(&'<') {
+                    i += 2; // `<<<` hands over a word
+                } else {
+                    let rest = chars.iter().skip(i + 2).take(200);
+                    let rest: Vec<(usize, char)> = rest.copied().enumerate().collect();
+                    let named = heredoc_delimiter(&rest);
+                    heredocs.extend(named.map(|(word, strip_tabs, _)| (word, strip_tabs)));
+                    i += 1;
+                }
+            }
+            (None, '\n') if !heredocs.is_empty() => {
+                for (word, strip_tabs) in heredocs.drain(..) {
+                    i = heredoc_end(chars, i, &word, strip_tabs).unwrap_or(i);
+                }
+            }
             (None, '(') => depth += 1,
             (None, ')') => {
                 depth -= 1;
@@ -982,6 +1004,29 @@ fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
             _ => {}
         }
         i += 1;
+    }
+    None
+}
+
+/// The end of the line that closes a heredoc whose body starts after the line
+/// break at `at`; `None` when no line does.
+fn heredoc_end(chars: &[char], at: usize, word: &str, strip_tabs: bool) -> Option<usize> {
+    let mut start = at + 1;
+    while start < chars.len() {
+        let end = (start..chars.len())
+            .find(|&k| chars[k] == '\n')
+            .unwrap_or(chars.len());
+        let line: String = chars[start..end].iter().collect();
+        let line = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            &line
+        };
+        if line == word {
+            // The line break after it is still to come: another body starts there.
+            return Some(end.min(chars.len() - 1));
+        }
+        start = end + 1;
     }
     None
 }
@@ -1223,6 +1268,18 @@ pub(crate) fn without_heredocs(command: &str) -> (String, Vec<HeredocBody>) {
         .filter(|(_, _, kind)| *kind != Lex::Heredoc)
         .map(|(_, c, _)| c)
         .collect();
+    // With its body gone, a `<<EOF` left in place would take the next lines
+    // for one. One in quotes, in a `$(…)` there, still has its own.
+    let mut opens = false;
+    let plain: String = lexed
+        .iter()
+        .filter(|(_, _, kind)| *kind != Lex::Heredoc)
+        .map(|&(_, c, kind)| {
+            let second = opens && kind == Lex::Code && c == '<';
+            opens = !second && kind == Lex::Code && c == '<';
+            if second { ' ' } else { c }
+        })
+        .collect();
     let to_shell = feeds_a_shell(&rest);
     let bodies = heredocs
         .into_iter()
@@ -1234,9 +1291,7 @@ pub(crate) fn without_heredocs(command: &str) -> (String, Vec<HeredocBody>) {
             })
         })
         .collect();
-    // With its body gone, a `<<EOF` left in place would take the next
-    // lines for one.
-    (rest.replace("<<", "< "), bodies)
+    (plain, bodies)
 }
 
 /// The command in a `case` arm: `case x in a) rm -f b` and, after `;;`,
@@ -2167,6 +2222,11 @@ mod tests {
         for cmd in [
             "find . -name '*.tmp' -exec rm -f {} ;",
             "find . -execdir rm -rf {} +",
+            "/usr/bin/find . -exec rm -rf {} +",
+            "fd -e log -x rm -f",
+            "fd . --exec-batch rm -rf {}",
+            "arch -x86_64 rm -rf a",
+            "arch -e A=1 rm -rf a",
             // An escaped `\;` used to stop the classifier from reading it.
             "find . -name '*.log' -exec rm -f {} \\;",
             "find . -exec ls {} \\; -exec rm -f {} \\;",

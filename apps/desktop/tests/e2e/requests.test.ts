@@ -114,6 +114,11 @@ describe.skipIf(!koda)('requests', () => {
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
     const instead = card.getByRole('textbox', { name: 'What Koda should do instead' });
+    // Its letter, the last one, goes to the box.
+    await card.getByRole('button', { name: 'Show the command' }).focus();
+    await page.keyboard.press('c');
+    expect(await instead.evaluate((box) => box === document.activeElement)).toBe(true);
+    expect(await instead.inputValue()).toBe('');
     await instead.fill('Move it to old/ instead');
     await instead.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Understood.' }).waitFor({ timeout: 30_000 });
@@ -249,6 +254,26 @@ describe.skipIf(!koda)('requests', () => {
     expect(await card.textContent()).toContain('Second?');
     await card.getByRole('button', { name: 'red' }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
+  });
+
+  it("doesn't take a double click or a held key for the next approval's answer", async () => {
+    const remove = (file: string) => ({ tool: 'Bash', args: { command: `rm -f ${file}` } });
+    const { page, notes } = await turn([remove('other.txt'), remove('notes.txt'), { text: 'Done.' }], 'Clean up');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    const at = (await card.getByRole('button', { name: /Yes, delete/ }).boundingBox())!;
+    const [x, y] = [at.x + 40, at.y + at.height / 2];
+    await page.mouse.click(x, y);
+    await card.filter({ hasText: 'notes.txt' }).waitFor({ timeout: 30_000 });
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', repeat: true, bubbles: true })));
+    await page.waitForTimeout(500);
+    expect(await card.textContent()).toContain('notes.txt');
+    expect(existsSync(notes)).toBe(true);
+    await card.getByRole('button', { name: /^.?No/ }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
+    expect(existsSync(notes)).toBe(true);
   });
 
   it('takes an answer typed in its place, and a letter only outside a text box', async () => {

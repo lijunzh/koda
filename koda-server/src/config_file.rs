@@ -502,10 +502,11 @@ pub(crate) fn write(
             ConfigError::UnknownKey(key) => unknown_key(&key),
             other => internal(format!("couldn't save the config: {other}")),
         })?;
-    // Hosts allowed or refused for good reach every session running now.
+    // Hosts and commands allowed for good, or no longer, reach every session
+    // running now.
     if edits
         .iter()
-        .any(|edit| edit.key_path.starts_with("sandbox.network"))
+        .any(|edit| edit.key_path == "sandbox" || edit.key_path.starts_with("sandbox."))
     {
         remember_hosts(&saved);
         koda_core::saved_commands::remember(saved.config.sandbox.commands.clone());
@@ -861,9 +862,8 @@ mod tests {
         assert_eq!(auto_compact_limit(&load(&file).unwrap().config), None);
     }
 
-    /// A network approval's "don't ask again" saves the host as one key of
     /// "Don't ask again in this repository" keeps the commands beside what is
-    /// there, each once, and every session in the process goes by them.
+    /// there, each once.
     #[test]
     fn allowed_commands_are_kept_by_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -878,6 +878,30 @@ mod tests {
         assert_eq!(kept["/r/b.c"], ["make"]);
     }
 
+    /// A session that is open goes by a command allowed for good at once, and
+    /// asks again as soon as it is removed.
+    #[test]
+    fn a_kept_command_reaches_open_sessions_and_so_does_its_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(repository.join(".git")).unwrap();
+        let file = ConfigFile::new(repository.join("config.toml"));
+        std::fs::write(file.path(), "").unwrap();
+        let session = koda_core::trust::SessionAllows::default();
+        let covered = || {
+            let args = json!({"command": "make test", "outside_sandbox": true});
+            let effect = koda_core::trust::resolve_tool_effect("Bash", &args);
+            session.covers("Bash", &args, effect, &repository, None)
+        };
+        assert!(!covered());
+        let name = repository.to_str().unwrap();
+        save_commands(&file, name, vec!["make test".into()]).unwrap();
+        assert!(covered(), "allowed for good");
+        write(&file, batch(&[("sandbox.commands", json!({}))], None)).unwrap();
+        assert!(!covered(), "removed");
+    }
+
+    /// A network approval's "don't ask again" saves the host as one key of
     /// `[sandbox.network.domains]` (its dots kept), next to what was there,
     /// and every session in the process takes it.
     #[tokio::test]

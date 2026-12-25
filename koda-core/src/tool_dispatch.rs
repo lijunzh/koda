@@ -1072,13 +1072,10 @@ async fn confirm_call(
             }
         }
         Some(ApprovalDecision::ApproveForRepository) => {
-            if let Some(keys) = session_keys {
-                ctx.session_allows.insert(keys);
-            }
             let offer = (tc.function_name == "Bash")
                 .then(|| trust::offer(&call.args, ctx.project_root))
                 .flatten();
-            if let Some(trust::Offer {
+            let saved = if let Some(trust::Offer {
                 commands,
                 repository: Some(repository),
                 ..
@@ -1086,7 +1083,14 @@ async fn confirm_call(
                 && let Some(approver) = ctx.tools.approver()
             {
                 let rules = commands.iter().filter_map(|c| c.rule()).collect();
-                approver.save_commands(&repository, rules);
+                approver.save_commands(&repository, rules)
+            } else {
+                false
+            };
+            // The saved rule covers it from here on, and only it: once the
+            // person removes it, this session asks again too.
+            if !saved && let Some(keys) = session_keys {
+                ctx.session_allows.insert(keys);
             }
         }
         Some(ApprovalDecision::Reject) => {

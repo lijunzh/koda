@@ -53,19 +53,24 @@ impl AboutCommand {
         })
     }
 
-    /// The rows above the keys, and above what `s` covers.
-    pub fn rows(&self) -> Vec<Line<'static>> {
+    /// The rows above the keys, and above what `s` covers. Dangers come before
+    /// the model's own reason, which can be long. `short` leaves that out, for
+    /// a small screen, and most of a long question.
+    pub fn rows(&self, short: bool) -> Vec<Line<'static>> {
         let dim = Style::default().fg(Color::DarkGray);
         let mut rows = vec![Line::from(Span::styled(
-            format!("  {}", self.question),
+            format!(
+                "  {}",
+                cut(
+                    &self.question,
+                    if short { SHORT_QUESTION } else { MAX_QUESTION }
+                )
+            ),
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ))];
-        if let Some(why) = &self.why {
-            rows.push(Line::from(Span::styled(format!("  why: {why}"), dim)));
-        }
-        rows.extend(self.lines.iter().map(|(tone, text)| match tone {
+        let line = |(tone, text): &(CommandReadingTone, String)| match tone {
             CommandReadingTone::Warning => Line::from(Span::styled(
                 format!("  \u{26a0} {text}"),
                 Style::default().fg(Color::Red),
@@ -76,7 +81,15 @@ impl AboutCommand {
             CommandReadingTone::Clear => {
                 Line::from(Span::styled(format!("  \u{2713} {text}"), dim))
             }
-        }));
+        };
+        let danger =
+            |(tone, _): &&(CommandReadingTone, String)| *tone == CommandReadingTone::Warning;
+        rows.extend(self.lines.iter().filter(danger).map(line));
+        if let Some(why) = self.why.as_ref().filter(|_| !short) {
+            let why = format!("  why: {}", cut(why, MAX_WHY));
+            rows.push(Line::from(Span::styled(why, dim)));
+        }
+        rows.extend(self.lines.iter().filter(|l| !danger(l)).map(line));
         rows
     }
 
@@ -91,6 +104,20 @@ impl AboutCommand {
             .map(|line| Line::from(format!("    {line}")))
             .collect()
     }
+}
+
+/// How much of the model's question and reason is shown, in characters.
+const MAX_QUESTION: usize = 240;
+const SHORT_QUESTION: usize = 70;
+const MAX_WHY: usize = 480;
+
+fn cut(text: &str, most: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= most {
+        return text;
+    }
+    let start: String = text.chars().take(most).collect();
+    format!("{}\u{2026}", start.trim_end())
 }
 
 /// The last part of a folder's path, as a person names it.

@@ -47,6 +47,31 @@ pub(crate) fn rule(words: &[String], any: bool) -> Option<String> {
     Some(rule)
 }
 
+/// Whether every command that starts with `start`, allowed for `repository`,
+/// covers `argv`: not when its other words make it something else.
+pub(crate) fn start_covers(start: &[String], argv: &[String], repository: Option<&Path>) -> bool {
+    !start.is_empty()
+        && argv.starts_with(start)
+        && koda_command::reading::lasting::stays_what_it_is(argv, &|name| {
+            repository.is_some_and(|at| has_remote(at, name))
+        })
+}
+
+/// Whether `repository`'s own settings have a remote called `name`. Read from
+/// the file, which no sandboxed command can write. Git takes any other name
+/// for a folder, and a push to one runs that folder's hooks.
+fn has_remote(repository: &Path, name: &str) -> bool {
+    let Ok(config) = std::fs::read_to_string(repository.join(".git/config")) else {
+        return false;
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    !name.is_empty()
+        && name.chars().all(plain)
+        && config
+            .lines()
+            .any(|line| line.trim() == format!("[remote \"{name}\"]"))
+}
+
 /// Whether a rule for `repository` covers `argv`.
 pub(crate) fn covers(repository: &Path, argv: &[String]) -> bool {
     let Ok(rules) = remembered().read() else {
@@ -60,7 +85,7 @@ pub(crate) fn covers(repository: &Path, argv: &[String]) -> bool {
         match (any, shlex::split(any.unwrap_or(rule))) {
             // ` *` alone would cover everything.
             (_, None) => false,
-            (Some(_), Some(words)) => !words.is_empty() && argv.starts_with(&words),
+            (Some(_), Some(words)) => start_covers(&words, argv, Some(repository)),
             (None, Some(words)) => argv == words,
         }
     })
@@ -72,9 +97,21 @@ pub(crate) fn covers(repository: &Path, argv: &[String]) -> bool {
 /// Read from the files and not by running git, and a worktree only as far as
 /// the repository knows it: a sandboxed command can write a `.git` file that
 /// names any repository, but not that repository's own list of worktrees.
+///
+/// `None` too where git would find a bare repository first: a folder with a
+/// repository's files in it, whose settings a sandboxed command can write.
 pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
     let folder = folder.canonicalize().ok()?;
-    let root = folder.ancestors().find(|at| at.join(".git").exists())?;
+    let is_bare = |at: &Path| {
+        at.join("HEAD").symlink_metadata().is_ok()
+            && ["objects", "commondir"]
+                .iter()
+                .any(|part| at.join(part).exists())
+    };
+    let root = folder
+        .ancestors()
+        .find(|at| at.join(".git").exists() || is_bare(at))
+        .filter(|at| !is_bare(at))?;
     let git = root.join(".git");
     if git.is_dir() {
         return Some(root.to_path_buf());
@@ -121,6 +158,7 @@ mod tests {
             ("git commit -m x", true),
             ("git commit", true),
             ("git commit-tree x", false),
+            ("git commit -t /x", false),
             ("git push", true),
             ("git push origin", false),
             ("make 'a b'", true),
@@ -164,5 +202,21 @@ mod tests {
         std::fs::create_dir(&fake).unwrap();
         std::fs::copy(top.join("tree/.git"), fake.join(".git")).unwrap();
         assert_eq!(repository_of(&fake), Some(fake.clone()));
+        // Nor does a bare repository in one, or the `.git` folder, count as it.
+        git(&repo, &["init", "-q", "--bare", "src/bare"]);
+        assert_eq!(repository_of(&repo.join("src/bare")), None);
+        assert_eq!(repository_of(&repo.join("src/bare/refs")), None);
+        assert_eq!(repository_of(&repo.join(".git")), None);
+        assert_eq!(repository_of(&repo.join("src")), Some(repo.clone()));
+
+        assert!(!has_remote(&repo, "origin"));
+        git(
+            &repo,
+            &["remote", "add", "origin", "https://x.example/a.git"],
+        );
+        assert!(has_remote(&repo, "origin"));
+        for name in ["src", "", "origin\"]", "."] {
+            assert!(!has_remote(&repo, name), "{name}");
+        }
     }
 }

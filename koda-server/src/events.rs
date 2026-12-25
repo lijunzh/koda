@@ -2212,6 +2212,8 @@ mod tests {
     /// shows it, and only when that answer is offered.
     #[test]
     fn a_joined_command_s_approval_lists_what_the_session_answer_covers() {
+        let repository = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repository.path().join(".git")).unwrap();
         for (allow_for_session, listed) in [
             (true, json!(["git add …", "git commit …"])),
             (false, serde_json::Value::Null),
@@ -2228,7 +2230,7 @@ mod tests {
                         "command": "git add a && git commit -m x", "outside_sandbox": true,
                         "prefix_rule": ["git", "commit"],
                     }),
-                    std::path::Path::new("/work"),
+                    repository.path(),
                 )
                 .map(Box::new),
                 preview: None,

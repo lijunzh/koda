@@ -57,9 +57,11 @@ pub trait Approver: Send + Sync {
         None
     }
 
-    /// Keep `rules` for `repository` for good ([`crate::saved_commands`]).
-    /// By default nothing is kept beyond the session.
-    fn save_commands(&self, _repository: &std::path::Path, _rules: Vec<String>) {}
+    /// Keep `rules` for `repository` for good ([`crate::saved_commands`]);
+    /// whether they were. By default nothing is kept beyond the session.
+    fn save_commands(&self, _repository: &std::path::Path, _rules: Vec<String>) -> bool {
+        false
+    }
 }
 
 /// The sub-agent a session's turns run for. Its approvals go to the

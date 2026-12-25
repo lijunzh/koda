@@ -71,16 +71,18 @@ impl koda_core::approval_flow::Approver for HostApprover {
         Some(decision)
     }
 
-    fn save_commands(&self, repository: &std::path::Path, rules: Vec<String>) {
+    fn save_commands(&self, repository: &std::path::Path, rules: Vec<String>) -> bool {
         let (Some(file), Some(repository)) = (&self.config_file, repository.to_str()) else {
-            return;
+            return false;
         };
-        if let Err(error) = crate::config_file::save_commands(file, repository, rules) {
+        let saved = crate::config_file::save_commands(file, repository, rules);
+        if let Err(error) = &saved {
             tracing::warn!(
                 "couldn't keep the commands allowed in {repository}: {}",
                 error.message
             );
         }
+        saved.is_ok()
     }
 }
 

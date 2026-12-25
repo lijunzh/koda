@@ -199,13 +199,9 @@ fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
     match menu {
         MenuContent::None => 0u16,
         MenuContent::Approval { .. } => {
-            let rows = approval_rows(menu)
-                .iter()
-                .map(|line| {
-                    crate::wrap_util::visual_line_count(&line.to_string(), area.width.into())
-                })
-                .sum::<usize>();
-            u16::try_from(rows).unwrap_or(u16::MAX)
+            let most = area.height.saturating_sub(AROUND_APPROVAL);
+            let rows = approval_rows(menu, area.width, most);
+            u16::try_from(wrapped_height(&rows, area.width)).unwrap_or(u16::MAX)
         }
         MenuContent::LoopCap { .. } => 2,
         MenuContent::AskUser {
@@ -501,7 +497,8 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
         }
         // Wrapped, so that nothing Koda read in the command is cut off.
         MenuContent::Approval { .. } => frame.render_widget(
-            Paragraph::new(approval_rows(menu)).wrap(Wrap { trim: false }),
+            Paragraph::new(approval_rows(menu, menu_area.width, menu_area.height))
+                .wrap(Wrap { trim: false }),
             menu_area,
         ),
         MenuContent::LoopCap { .. } => draw_lines(frame, loop_cap_lines(), menu_area),
@@ -567,8 +564,22 @@ fn wizard_trail_lines(trail: &[(String, String)]) -> Vec<Line<'static>> {
     lines
 }
 
+/// How many rows `lines` take once wrapped to `width`.
+fn wrapped_height(lines: &[Line<'_>], width: u16) -> usize {
+    lines
+        .iter()
+        .map(|line| crate::wrap_util::visual_line_count(&line.to_string(), width.into()))
+        .sum()
+}
+
+/// The rows the screen keeps around an approval: a line of the conversation,
+/// the prompt box with its rules, and the status bar.
+const AROUND_APPROVAL: u16 = 6;
+
 /// An approval's rows: what is asked, what a lasting yes covers, the keys.
-fn approval_rows(menu: &MenuContent) -> Vec<Line<'static>> {
+/// With more than fit in `most` rows the last ones before the keys go, and a
+/// line says so: the keys always show, and the dangers stand first.
+fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>> {
     let MenuContent::Approval {
         tool_name,
         detail,
@@ -584,14 +595,19 @@ fn approval_rows(menu: &MenuContent) -> Vec<Line<'static>> {
     else {
         return Vec::new();
     };
-    let mut lines = approval_request_lines(tool_name, detail, about.as_ref(), agent.as_deref());
-    lines.extend(session_commands.iter().map(|command| {
-        Line::from(vec![
-            Span::styled("  [s] ", Style::default().fg(Color::Green)),
-            Span::styled(format!("`{command}`"), Style::default().fg(Color::DarkGray)),
-        ])
-    }));
-    lines.push(approval_keys_line(
+    let request =
+        |short| approval_request_lines(tool_name, detail, about.as_ref(), agent.as_deref(), short);
+    let mut lines = request(false);
+    let mut keys: Vec<Line<'static>> = session_commands
+        .iter()
+        .map(|command| {
+            Line::from(vec![
+                Span::styled("  [s] ", Style::default().fg(Color::Green)),
+                Span::styled(format!("`{command}`"), Style::default().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+    keys.push(approval_keys_line(
         about.as_ref(),
         *allow_for_session,
         session_label.as_deref(),
@@ -599,6 +615,18 @@ fn approval_rows(menu: &MenuContent) -> Vec<Line<'static>> {
         agent.is_some(),
         *background,
     ));
+    let room = usize::from(most).saturating_sub(wrapped_height(&keys, width));
+    if about.is_some() && wrapped_height(&lines, width) > room {
+        lines = request(true);
+        while lines.len() > 1 && wrapped_height(&lines, width) + 1 > room {
+            lines.pop();
+        }
+        lines.push(Line::from(Span::styled(
+            "  \u{2026} [c] shows the whole command",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.extend(keys);
     lines
 }
 
@@ -609,13 +637,14 @@ fn approval_request_lines(
     detail: &str,
     about: Option<&crate::approval_menu::AboutCommand>,
     agent: Option<&str>,
+    short: bool,
 ) -> Vec<Line<'static>> {
     // A request to leave the sandbox gets the warning and the
     // model's reason on lines of their own, so neither is cut off
     // behind a long command.
     let outside = outside_sandbox_request(detail);
     let mut lines = match (about, outside) {
-        (Some(about), _) => about.rows(),
+        (Some(about), _) => about.rows(short),
         (None, Some((command, reason))) => vec![
             Line::from(vec![
                 Span::styled("  ", Style::default()),
@@ -1817,5 +1846,32 @@ mod approval_tests {
         }
         assert_eq!(about.print().len(), 2);
         assert!(about.print().is_empty(), "once");
+
+        // However long the model's words are, the danger and the keys show.
+        params.question = Some("Remove it? ".repeat(100));
+        params.reason = Some("Because it is merged. ".repeat(200));
+        for (width, height) in [(80, 24), (40, 16)] {
+            let screen = Rect::new(0, 0, width, height);
+            let menu = menu(crate::approval_menu::AboutCommand::of(&params));
+            let rows = menu_height(&menu, screen);
+            assert!(rows <= height - AROUND_APPROVAL, "{rows} of {height}");
+            let mut terminal = Terminal::new(TestBackend::new(width, rows)).expect("terminal");
+            terminal
+                .draw(|frame| render_menu(frame, &menu, frame.area()))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let row = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+            let shown = (0..rows).map(row).collect::<Vec<_>>().join(" ");
+            let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            for text in [
+                "Deletes `../old`",
+                "[y] delete",
+                "[n] reject",
+                "[c] command",
+                "[esc] stop",
+            ] {
+                assert!(shown.contains(text), "{width}: {text:?} in {shown:?}");
+            }
+        }
     }
 }

@@ -141,6 +141,7 @@ fn init_repo(env: &Env) {
     git(env, &["init", "-q"]);
     git(env, &["config", "user.name", "t"]);
     git(env, &["config", "user.email", "t@t"]);
+    git(env, &["remote", "add", "origin", "nowhere"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

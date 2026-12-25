@@ -23,7 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **For clients of `koda serve`:** the `options` of `item/tool/requestUserInput` are objects with a `label` and a `description`, as Codex's are. They were strings.
 
 - **Koda asks to leave the sandbox only for what needs it.** The model is told to run the rest inside, and a request that carries several parts that only read is sent back to it once instead of coming to you.
-- **"Don't ask again" is offered more often:** without the model naming a prefix, for a command that starts with `cd` into a repository, and past a `2>&1` or a `| tail -3`. The yes belongs to that repository. It no longer covers `git rm`, or a push to an address instead of a remote.
+- **"Don't ask again" is offered more often:** without the model naming a prefix, for a command that starts with `cd` into a repository, and past a `2>&1` or a `| tail -3`. The yes belongs to that repository. It no longer covers `git rm`, a push or fetch with an address instead of a remote, or a word that makes the command something else, such as `git fetch --upload-pack=…`.
+- **A forced `rm` run by `fd -x` or `arch` asks,** as one run by `find -exec` or `env` does. A text with a lone bracket in a heredoc, as in `gh pr create --body "$(cat <<'EOF' …)"`, no longer makes a command ask.
 - **For clients of `koda serve`:** `item/toolCall/requestApproval` has `question`, `reading` and `repository`, and takes `acceptForRepository`.
 
 ### Security

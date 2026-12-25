@@ -161,17 +161,24 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
     if (instead.trim()) void send({ decision: { declineWithFeedback: { feedback: instead.trim() } } });
   };
   useCardKey(
-    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey),
+    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
     () => (answers[marked] ? void send(answers[marked].response) : tell()),
   );
   const pressed = useRef(-1);
+  const box = useRef<HTMLInputElement>(null);
+  const rows = answers.length + (params.agent?.id ? 0 : 1);
   useCardKey(
     (e) => {
-      const typing = e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
-      pressed.current = typing ? -1 : answers.findIndex((_, i) => letter(i) === e.key.toUpperCase());
+      // A key still held from the card before this one answers nothing.
+      const typing = e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
+      pressed.current = typing ? -1 : Array.from({ length: rows }, (_, i) => letter(i)).indexOf(e.key.toUpperCase());
       return pressed.current >= 0;
     },
-    () => void send(answers[pressed.current].response),
+    () => {
+      const answer = answers[pressed.current];
+      if (answer) void send(answer.response);
+      else box.current?.focus();
+    },
   );
   const reading = params.reading;
   const danger = reading?.lines.some((line) => line.tone === 'warning');
@@ -231,7 +238,8 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
             className="choice"
             aria-current={marked === i ? 'true' : undefined}
             onFocus={() => setMarked(i)}
-            onClick={() => void send(answer.response)}
+            // Not a double click's second: the next request may be under the pointer by then.
+            onClick={(e) => e.detail <= 1 && void send(answer.response)}
           >
             <span className="choice-letter" aria-hidden>
               {letter(i)}
@@ -250,6 +258,7 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
               {letter(answers.length)}
             </span>
             <input
+              ref={box}
               aria-label="What Koda should do instead"
               placeholder="Tell Koda what to do instead"
               value={instead}

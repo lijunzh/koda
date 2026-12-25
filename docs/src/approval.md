@@ -55,14 +55,14 @@ what it reads in the command itself:
 - **⚠ in red:** what can do harm. It deletes, uses `sudo`, forces a push, sends data to
   another machine, publishes, changes disks, sign-ins or how the computer runs. When the
   reason leaves out a delete or `sudo`, the line says so.
-- **What else it does:** it commits, pushes, posts on GitHub, installs, or changes files,
-  with their names.
-- **What Koda can't look into:** a script, the project's own code, a program it doesn't
-  know.
+- **What else it does:** it commits, pushes, posts on GitHub, installs, works on another
+  computer, or changes files, with their names.
+- **What Koda can't look into:** a script, the project's own code, a program or an option
+  it doesn't know, a variable that decides what programs run.
 - **The programs it runs,** and whether that is outside the sandbox.
 
 "Found nothing that deletes, changes files or uses `sudo`" means that Koda knows every
-program in the command and none of them was given such work. It reads the text and doesn't
+program in the command, with the options it is given, and none of them does such work. It reads the text and doesn't
 run it, so it is a help and no guarantee. The command itself is behind `c`, or **Show the
 command** in the desktop app.
 
@@ -88,7 +88,12 @@ marked answer; where Koda found something that can do harm, none is marked.
 - **A command outside the sandbox,** as the prompt shows it. A yes to `git commit …`
   covers every later `git commit`, whatever its message says in quotes; one without `…`
   covers only that exact command. A prefix that would cover any program (`bash`, `sudo`,
-  `git` alone) isn't offered, and a push to an address instead of a remote always asks.
+  `git` alone) isn't offered.
+- **What `…` leaves out.** `git add`, `commit`, `fetch`, `pull` and `push` ask again with an
+  option Koda doesn't know to be harmless, or with an address instead of one of the
+  repository's remotes. No other `git` command is allowed by its start. Any other program
+  asks again when a word leads out of the folder (`..`, a path from `/`), to an address or
+  another repository, or to settings of its own (`--config`).
 - **Commands joined** by `&&`, `||`, `;`, `|` or a line break, outside the sandbox: each
   command in it, up to five. The prompt lists them, but for a `head`, `tail` or `sort` that
   only shortens what the others print. A later joined command runs without asking when each
@@ -100,7 +105,7 @@ marked answer; where Koda found something that can do harm, none is marked.
 
 **The yes belongs to the repository the command works in:** the project's, or the one it
 changes to first, as in `cd ~/code/app && git push`. Its worktrees count as the same
-repository. Outside a repository, only `s` is offered.
+repository. Outside a repository, only `s` is offered, and nothing for `git`.
 
 `a` keeps the commands in your own config file, never in the project:
 
@@ -110,9 +115,10 @@ repository. Outside a repository, only `s` is offered.
 "/home/you/code/app" = ["git commit *", "git push"]
 ```
 
-The desktop app lists them under **Settings > Permissions**, where you can remove one. A
-command kept there always leaves the sandbox in that repository, with your full access. A
-kept `git commit` also runs the repository's hooks there, and a kept `cargo test` its code.
+The desktop app lists them under **Settings > Permissions**, where you can remove one; Koda
+then asks again at once, in open sessions too. A command kept there always leaves the
+sandbox in that repository, with your full access. A kept `git commit` also runs the
+repository's hooks there, and a kept `cargo test` its code.
 
 **These ask every time:** whatever Koda marks with ⚠, destructive commands, MCP tools, and
 edits of `.git`, `.koda/agents` or `.koda/skills`. So does a command outside the sandbox
