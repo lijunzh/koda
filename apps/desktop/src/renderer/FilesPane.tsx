@@ -322,9 +322,12 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   );
 
   // Asked from elsewhere, as the Environment card's Instructions.
+  const drawn = useRef(false);
   useEffect(() => {
-    // Not when a comment opened from the prompt box brought the pane up: its file is the one to show.
-    const commented = draftOf(sessionId).commenting;
+    // A comment opened from the prompt box may have brought the pane up: its
+    // file is the one to show, not what was asked for before.
+    const commented = drawn.current ? null : draftOf(sessionId).commenting;
+    drawn.current = true;
     if (openPath && !(commented && 'path' in commented)) void open(openPath.path);
     // `open` reads only the session, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps

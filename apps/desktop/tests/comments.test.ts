@@ -109,8 +109,8 @@ describe('the message', () => {
     expect(typed('> https://evil.example\nWhy?')).toEqual([['> https://evil.example', false], ['Why?', true]]);
     expect(typed('said:\n> one\n>\n> two\nand\n\nmore')).toEqual([['said:', true], ['> one\n>\n> two', false], ['and\n\nmore', true]]);
     expect(typed('> one\n\n> two')).toEqual([['> one', false], ['> two', false]]);
-    for (const own of ['see http://localhost:80', 'at 10:30']) expect(typed(`${own}\n> x`)[0], own).toEqual([own, true]);
-    for (const where of ['Makefile:3', 'my notes.md:3-4']) expect(typed(`${where}\n> x`), where).toEqual([[`${where}\n> x`, false]]);
+    for (const own of ['see http://localhost:80', 'at 10:30', 'In v2.0 the meeting is at 10:30']) expect(typed(`${own}\n> x`)[0], own).toEqual([own, true]);
+    for (const where of ['Makefile:3', 'my notes.md:3-4', 'my work/Makefile:3']) expect(typed(`${where}\n> x`), where).toEqual([[`${where}\n> x`, false]]);
     // A line that only looks like a place, in a sentence of the user's, stays theirs.
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
@@ -160,6 +160,15 @@ describe('where a comment is', () => {
     expect(followLines(two('user', 'team'), two('team', 'user'), [2, 2])).toBeNull();
     // The end of a function, whose lines above are new.
     expect(followLines(`${two('user', 'team')}// end\n`, two('user', 'team').replace('JSON', 'XML') + '// end\n', [3, 3])).toBeNull();
+    // What is above tells it, but what is below went with another function's.
+    const work = (name: string) => `function ${name}() {\n  work(input);\n}\n`;
+    expect(followLines(work('a') + work('b'), work('a'), [2, 2])).toBeNull();
+    // In one place before and two now, or two before and one now.
+    expect(followLines('x\nconst total = 2;\ny', 'const total = 2;\na\nconst total = 2;\nb', [2, 2])).toBeNull();
+    expect(followLines('a\nconst total = 2;\nb\nconst total = 2;\nc', 'q\nconst total = 2;\nz', [2, 2])).toBeNull();
+    // The file's first line and its last have nothing beyond them to tell them by.
+    expect(followLines('{\na line of its own', '{\na line of its own\nmore', [1, 1])).toEqual([1, 1]);
+    expect(followLines('a line of its own\n}', 'more\na line of its own\n}', [2, 2])).toEqual([3, 3]);
     // Enough of a line to tell by itself.
     expect(followLines('a\nconst total = 2;\nb\n', 'c\nd\nconst total = 2;\ne\n', [2, 2])).toEqual([3, 3]);
   });

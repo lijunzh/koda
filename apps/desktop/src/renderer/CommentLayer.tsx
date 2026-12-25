@@ -450,13 +450,23 @@ export function OpenCommented({ box, path, open }: { box: string; path: string |
   return null;
 }
 
+/** How long typing rests before the comments on the file follow it; until then the editor moves their marks. */
+const SETTLED_MS = 100;
+
 /** Commenting on the lines of the file open in Files. */
 export function FileComments({ editor, heard, path, box }: FileProps) {
   const [draft, edit] = useDraft(box);
   const [selected, setSelected] = useState<FileLines | null>(null);
   const [, redraw] = useState(0);
   const open = draft.commenting && 'path' in draft.commenting && draft.commenting.path === path ? draft.commenting : null;
-  const text = editor.state.doc;
+  // The text once typing rests: finding every comment's lines in a long file takes a moment.
+  const [text, setText] = useState(editor.state.doc);
+  const latest = editor.state.doc;
+  useEffect(() => {
+    if (latest === text) return;
+    const timer = setTimeout(() => setText(latest), SETTLED_MS);
+    return () => clearTimeout(timer);
+  }, [latest, text]);
 
   useEffect(() => {
     const doc = editor.dom.ownerDocument;

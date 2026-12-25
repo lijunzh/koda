@@ -162,7 +162,8 @@ const WHERE = /^(\S.*):\d+(-\d+)?( \((removed line|changed since)\))?$/;
 /** Whether `line` is a file and its lines, and not words of the user's that end alike ("at 10:30", a web address). */
 function isWhere(line: string): boolean {
   const path = WHERE.exec(line)?.[1];
-  return path !== undefined && !path.includes('://') && (/[./]/.test(path) || !/\s/.test(path));
+  // A path with a space in it has an extension, or a folder before its last name.
+  return path !== undefined && !path.includes('://') && (!/\s/.test(path) || /\.\w+$|\/[^/\s]+$/.test(path));
 }
 
 /**

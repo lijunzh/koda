@@ -363,6 +363,9 @@ describe.skipIf(!koda)('comments', () => {
     await note(page).press('Enter');
     expect(await chips(page).allTextContents()).toEqual(['Why?many.ts:12']);
 
+    // A link opens its file with one click, a comment's box open or not.
+    await chips(page).first().getByRole('button', { name: /Why/ }).click();
+    await note(page).waitFor({ timeout: 30_000 });
     await show('few.ts', 'if (a) {');
     await show('many.ts', 'function f0() {');
     const commented = page.getByTestId('code-editor').locator('.cm-commented');
@@ -485,5 +488,40 @@ describe.skipIf(!koda)('comments', () => {
     expect(asked(model, 3)).toBe(
       'src/count.ts:2\n> const one = 1;\n\nWhy?\n\nsrc/count.ts:5 (changed since)\n> const three = 3;\n\nWhy?',
     );
+  });
+
+  it('sends the comments that wait on ⌘↵, not the answer to the next step', async () => {
+    const step = { tool: 'WrapUp', args: { recap: 'It is counted.', ask: 'Commit it?', answers: ['Yes, commit', 'Not yet'] } };
+    const { page, prompt, reply, model } = await session([step, { text: 'Counted them all.' }, { text: 'Done.' }]);
+    await page.getByTestId('next-step').waitFor({ timeout: 30_000 });
+    await drag(page, reply, 'them all');
+    await button(page).click();
+    await note(page).fill('Not the last');
+    await note(page).press('Enter');
+    await prompt.press('Meta+Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
+    expect(asked(model, 2)).toBe('> them all\n\nNot the last');
+  });
+
+  it('sends messages in order, one that waits for its file ahead of the next', async () => {
+    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    await reply.getByRole('button', { name: 'src/count.ts' }).click();
+    await lines(page).nth(1).waitFor({ timeout: 30_000 });
+    await dragLine(page, lines(page).nth(1));
+    await button(page).click();
+    await note(page).fill('Why two?');
+    await note(page).press('Enter');
+    const held = await holdRequests(app, 'fs/readFile');
+    await prompt.press('Enter');
+    await expect.poll(() => held.waiting(), { timeout: 30_000 }).toBe(1);
+    await prompt.fill('And then?');
+    await prompt.press('Enter');
+    await expect.poll(() => prompt.inputValue()).toBe('');
+    // Time for the second to have gone, had it not waited.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    expect(model.calls()).toBe(1);
+    await held.release();
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBeGreaterThan(1);
+    expect(asked(model)).toContain('Why two?');
   });
 });
