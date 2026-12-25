@@ -23,7 +23,9 @@ that is running keeps the mode it started in; `Esc` stops it.
 | A command outside the sandbox | **asks** | refused |
 | Reach a host you haven't allowed | **asks** | no network |
 | Search the web | runs | runs |
-| Fetch a web page that isn't from a known documentation site | **asks** | **asks** |
+| Fetch a web page from a known documentation site | runs | runs |
+| Fetch a page [a search found, or whose address you typed](./tools.md#fetching-pages) | runs | **asks** |
+| Fetch any other web page | **asks** | **asks** |
 | Edit `.git`, `.koda/agents` or `.koda/skills` in the project | **asks** | refused |
 | Edit your [notes vault](#the-notes-vault) | **asks** | refused |
 | Edit any other file outside the project, Koda's own settings included | refused | refused |

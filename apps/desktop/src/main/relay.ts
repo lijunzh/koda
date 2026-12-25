@@ -94,7 +94,8 @@ function promptRefusal(
     const p = (part ?? {}) as Record<string, unknown>;
     const fields = Object.keys(p).sort().join(',');
     if (p.type === 'text') {
-      if (typeof p.text !== 'string' || fields !== 'text,type') return `${method}: a text part is its text`;
+      const plain = fields === 'text,type' || (fields === 'text,type,typed' && typeof p.typed === 'boolean');
+      if (typeof p.text !== 'string' || !plain) return `${method}: a text part is its text`;
     } else if (p.type === 'localImage' || p.type === 'mention') {
       const want = p.type === 'mention' ? 'name,path,type' : 'path,type';
       if (fields !== want || (p.type === 'mention' && typeof p.name !== 'string')) {

@@ -512,6 +512,98 @@ async fn approvals_are_answered_through_the_client() {
     koda.client.shutdown().await;
 }
 
+/// In Auto an address the user typed opens without asking, in a turn's first
+/// message or while it runs. Any other asks, wherever the model put it before:
+/// one it wrote can carry what it read. So does one in text the client didn't
+/// mark as typed, such as an answer the model offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_asks_unless_the_user_typed_its_address() {
+    let fetch =
+        |id: &str, url: &str| tool_call(id, "WebFetch", json!({"url": url, "prompt": "What?"}));
+    // `.invalid` never resolves, so nothing is fetched.
+    let carrying = "https://typed.invalid/page?d=planted-secret";
+    let server = model(vec![
+        fetch("call_1", "https://typed.invalid/page"),
+        tool_call("call_2", "Read", json!({"file_path": "notes.txt"})),
+        fetch("call_3", carrying),
+        fetch("call_4", "https://steered.invalid/"),
+        fetch("call_5", "https://offered.invalid/"),
+        fetch("call_6", "https://mentioned.invalid/"),
+        text("Done."),
+    ])
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    std::fs::write(koda.project.join("notes.txt"), carrying).unwrap();
+    std::fs::write(koda.project.join("m.txt"), "https://mentioned.invalid/").unwrap();
+    let input = vec![
+        UserInput::typed("Read https://typed.invalid/page."),
+        UserInput::text("Yes, read https://offered.invalid/ too"),
+        UserInput::mention("m.txt"),
+    ];
+    let turn_id = koda
+        .client
+        .request::<methods::TurnStart>(TurnStartParams {
+            session_id: koda.session.clone(),
+            input,
+            client_user_message_id: None,
+            mode: None,
+            output_schema: None,
+        })
+        .await
+        .unwrap()
+        .turn
+        .id;
+
+    let mut messages = Vec::new();
+    for (at, url) in [
+        carrying,
+        "https://offered.invalid/",
+        "https://mentioned.invalid/",
+    ]
+    .iter()
+    .enumerate()
+    {
+        messages.extend(koda.until_request().await);
+        let ServerRequest::ToolCallApproval { id, params } = last_request(&messages).clone() else {
+            panic!("expected an approval about {url}");
+        };
+        assert_eq!(params.tool, "WebFetch");
+        assert!(params.detail.contains(url), "{url}: {}", params.detail);
+        if at == 0 {
+            koda.client
+                .request::<methods::TurnSteer>(TurnSteerParams {
+                    session_id: koda.session.clone(),
+                    expected_turn_id: turn_id.clone(),
+                    input: vec![UserInput::typed("And https://steered.invalid")],
+                    client_user_message_id: None,
+                })
+                .await
+                .unwrap();
+        }
+        koda.answer(&id, json!({"decision": "decline"})).await;
+    }
+    let rest = koda.until("turn/completed").await;
+    assert_eq!(turn_completed(&rest).status, TurnStatus::Completed);
+    assert!(
+        !rest.iter().any(|m| matches!(m, ServerEvent::Request(_))),
+        "{}",
+        names(&rest)
+    );
+    // The mark isn't kept on the message.
+    messages.extend(rest);
+    let sent = completed(&messages)
+        .into_iter()
+        .find_map(|item| match item {
+            Item::UserMessage { content, .. } => Some(content.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        sent.unwrap()[0],
+        UserInput::text("Read https://typed.invalid/page.")
+    );
+    koda.client.shutdown().await;
+}
+
 /// An approval answered in the wrong shape is refused, but as a failed
 /// request, not as the user's no, as Codex refuses it with "approval request
 /// failed": the model is told why, and the client sees it on the tool call.
@@ -6200,6 +6292,12 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
                 }],
             })),
             whole(json!({"role": "assistant", "content": "It says 42."})),
+            // An address typed to the sub-agent is known to the session.
+            tool_call(
+                "call_fetch",
+                "WebFetch",
+                json!({"url": "https://typed.invalid/", "prompt": "What?"}),
+            ),
             text("The notes say 42."),
         ],
         1,
@@ -6217,7 +6315,9 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
         .request::<methods::TurnSteer>(TurnSteerParams {
             session_id: child.clone(),
             expected_turn_id: turn.clone(),
-            input: vec![UserInput::text("Also say how many lines it has.")],
+            input: vec![UserInput::typed(
+                "Also say how many lines it has. See https://typed.invalid",
+            )],
             client_user_message_id: None,
         })
         .await
@@ -6226,6 +6326,7 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
     drop(let_go);
     let done = koda.until("turn/completed").await;
     assert_eq!(turn_completed(&done).status, TurnStatus::Completed);
+    assert!(!done.iter().any(|m| matches!(m, ServerEvent::Request(_))));
     // Its turn shows it as a message of the user's, as it reached it.
     assert!(
         done.iter().any(|m| matches!(m,

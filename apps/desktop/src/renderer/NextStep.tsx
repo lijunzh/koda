@@ -24,6 +24,7 @@ export function NextStepBox({ sessionId, step, onClose }: Props) {
     setSending(true);
     setError(null);
     try {
+      // Not marked as typed: the model wrote it, and an address in typed text opens unasked.
       await call('turn/start', { sessionId, input: [{ type: 'text', text }] });
     } catch (e) {
       setError((e as Error).message);

@@ -552,7 +552,7 @@ impl TuiContext {
                 session_id: self.session.id.clone(),
                 // The text, then what it mentioned and pasted, the
                 // order the model is sent them in.
-                input: std::iter::once(UserInput::text(input.clone()))
+                input: std::iter::once(UserInput::typed(input.clone()))
                     .chain(mentions.into_iter().map(UserInput::mention))
                     .chain(
                         images
@@ -889,7 +889,7 @@ impl TuiContext {
             .request::<methods::TurnSteer>(TurnSteerParams {
                 session_id: self.session.id.clone(),
                 expected_turn_id: turn_id.to_string(),
-                input: vec![UserInput::text(input)],
+                input: vec![UserInput::typed(input)],
                 client_user_message_id: None,
             })
             .await
@@ -1098,7 +1098,7 @@ impl TuiContext {
             .request::<methods::TurnSteer>(TurnSteerParams {
                 session_id: self.session.id.clone(),
                 expected_turn_id: turn,
-                input: vec![UserInput::text(text)],
+                input: vec![UserInput::typed(text)],
                 client_user_message_id,
             })
             .await;

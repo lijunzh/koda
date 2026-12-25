@@ -1153,12 +1153,9 @@ impl Host {
             .contains_key(id)
     }
 
-    /// The agents table of the open session that started sub-agent session
-    /// `id`, where its run's mailbox and stop are.
-    async fn sub_agents_of(
-        &self,
-        id: &str,
-    ) -> Result<Arc<koda_core::tools::bg_agents::BgAgents>, ErrorObject> {
+    /// The agent of the open session that started sub-agent session `id`,
+    /// whose agents table has the run's mailbox and stop.
+    async fn starter_of(&self, id: &str) -> Result<Arc<koda_core::agent::KodaAgent>, ErrorObject> {
         use koda_state::session_store::SessionStore;
         let parent = self
             .context
@@ -1168,12 +1165,11 @@ impl Host {
             .map_err(|e| internal(format!("couldn't read session {id}: {e:#}")))?
             .and_then(|session| session.parent_session_id)
             .ok_or_else(|| invalid(format!("no open session {id:?}")))?;
-        let agent = self.agent(&parent).map_err(|_| {
+        self.agent(&parent).map_err(|_| {
             invalid(format!(
                 "sub-agent session {id:?} isn't running: its parent isn't open"
             ))
-        })?;
-        Ok(Arc::clone(agent.tools.bg_registry.agents()))
+        })
     }
 
     /// `turn/steer` to a sub-agent's session: its run reads the text at its
@@ -1181,14 +1177,17 @@ impl Host {
     /// id is the one answered: a blocking run's is its call's.
     async fn steer_sub_agent(
         &self,
-        params: koda_protocol::turn::TurnSteerParams,
+        mut params: koda_protocol::turn::TurnSteerParams,
     ) -> Result<koda_protocol::turn::TurnSteerResponse, ErrorObject> {
         use koda_core::tools::bg_agents::SessionSteer;
         let text = koda_protocol::turn::text_of(&params.input);
         if text.trim().is_empty() {
             return Err(invalid("turn/steer needs text"));
         }
-        let agents = self.sub_agents_of(&params.session_id).await?;
+        let tools = &self.starter_of(&params.session_id).await?.tools;
+        // Shared with the sub-agent.
+        crate::session::learn_addresses(tools.known_addresses(), &mut params.input);
+        let agents = tools.bg_registry.agents();
         match agents.steer_session(&params.session_id, &text) {
             SessionSteer::Queued => Ok(koda_protocol::turn::TurnSteerResponse {
                 turn_id: params.expected_turn_id,
@@ -1209,8 +1208,8 @@ impl Host {
         &self,
         session: &str,
     ) -> Result<koda_protocol::turn::TurnInterruptResponse, ErrorObject> {
-        let agents = self.sub_agents_of(session).await?;
-        if agents.stop_session(session) {
+        let agent = self.starter_of(session).await?;
+        if agent.tools.bg_registry.agents().stop_session(session) {
             Ok(koda_protocol::turn::TurnInterruptResponse {})
         } else {
             Err(invalid(format!(
@@ -1686,9 +1685,9 @@ impl Host {
         // child thread with `thread/read`, which is what this serves.
         let running = open
             || self
-                .sub_agents_of(id)
+                .starter_of(id)
                 .await
-                .is_ok_and(|agents| agents.session_running(id));
+                .is_ok_and(|agent| agent.tools.bg_registry.agents().session_running(id));
         if running && !open {
             live = self.child_turn(id).await;
         }

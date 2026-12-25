@@ -1603,7 +1603,7 @@ impl SessionTask {
     /// Start a turn on `params`, answering `reply` once it has started.
     async fn turn(&mut self, params: TurnStartParams, reply: oneshot::Sender<Answer>) -> Next {
         let TurnStartParams {
-            input,
+            mut input,
             client_user_message_id,
             mode,
             output_schema,
@@ -1623,6 +1623,7 @@ impl SessionTask {
         // parts add (core's `user_message`); the item keeps the parts as
         // sent.
         let text = koda_protocol::turn::text_of(&input);
+        learn_addresses(self.session.agent.tools.known_addresses(), &mut input);
         let made = self
             .session
             .user_message(
@@ -1794,6 +1795,8 @@ impl SessionTask {
         } = self;
         // For `session/name/set` during the turn, which holds the session.
         let (db, session_id) = (session.db.clone(), session.id.clone());
+        // For steering text, which the user types too.
+        let known_addresses = session.agent.tools.known_addresses().clone();
         let mut live = TurnLive {
             turn_id,
             cancel,
@@ -1804,6 +1807,7 @@ impl SessionTask {
             engine_tx,
             db: &db,
             session_id: &session_id,
+            known_addresses: &known_addresses,
             pending_settings,
             reload_mcp,
             auto_compact_limit,
@@ -2020,6 +2024,7 @@ struct TurnLive<'a> {
     engine_tx: &'a mpsc::Sender<EngineCommand>,
     db: &'a Database,
     session_id: &'a str,
+    known_addresses: &'a koda_core::tools::known_addresses::KnownAddresses,
     pending_settings: &'a mut Vec<SessionSettingsUpdateParams>,
     reload_mcp: &'a mut bool,
     auto_compact_limit: &'a mut Option<Option<usize>>,
@@ -2029,6 +2034,21 @@ struct TurnLive<'a> {
     interrupts: Vec<oneshot::Sender<Answer>>,
     closing: Vec<oneshot::Sender<()>>,
     keep_running: bool,
+}
+
+/// Let `WebFetch` open the addresses the user typed in `input`. The mark that
+/// says what they typed ends here: an item keeps its parts without it.
+pub(crate) fn learn_addresses(
+    known: &koda_core::tools::known_addresses::KnownAddresses,
+    input: &mut [UserInput],
+) {
+    for part in input {
+        if let UserInput::Text { text, typed, .. } = part
+            && std::mem::take(typed)
+        {
+            known.add_typed(text);
+        }
+    }
 }
 
 impl TurnLive<'_> {
@@ -2086,7 +2106,7 @@ impl TurnLive<'_> {
                     ))));
                 }
             }
-            Some(SessionCommand::Steer { params, reply }) => self.steer(&params, reply),
+            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply),
             // Replaces the running turn, a review's too,
             // as Codex's `thread/compact/start` does.
             Some(SessionCommand::Compact { reply }) => {
@@ -2170,7 +2190,11 @@ impl TurnLive<'_> {
 
 impl TurnLive<'_> {
     /// Queue steering text for the turn, if the request fits it.
-    fn steer(&self, params: &koda_protocol::turn::TurnSteerParams, reply: oneshot::Sender<Answer>) {
+    fn steer(
+        &self,
+        mut params: koda_protocol::turn::TurnSteerParams,
+        reply: oneshot::Sender<Answer>,
+    ) {
         if let Some(why) = self.unsteerable {
             let _ = reply.send(Err(invalid(why)));
             return;
@@ -2196,6 +2220,7 @@ impl TurnLive<'_> {
             return;
         }
         let text = koda_protocol::turn::text_of(&params.input);
+        learn_addresses(self.known_addresses, &mut params.input);
         // `try_send`: the turn isn't polled while this arm
         // runs, so waiting for room could wait forever.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });

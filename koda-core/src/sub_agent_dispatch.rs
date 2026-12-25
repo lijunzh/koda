@@ -181,12 +181,14 @@ pub(crate) struct Parent<'a> {
     pub mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
 
-/// The session's egress proxies and the questions they ask.
+/// The session's egress proxies and the questions they ask, and the web
+/// addresses that don't.
 #[derive(Clone)]
 pub(crate) struct Network {
     pub proxy_port: Option<u16>,
     pub socks5_port: Option<u16>,
     pub approvals: std::sync::Arc<crate::network_approval::NetworkApprovals>,
+    pub known_addresses: crate::tools::known_addresses::KnownAddresses,
 }
 
 impl Network {
@@ -195,14 +197,18 @@ impl Network {
             proxy_port: tools.proxy_port(),
             socks5_port: tools.socks5_port(),
             approvals: tools.network_approvals(),
+            known_addresses: tools.known_addresses().clone(),
         }
     }
 
-    /// Route `tools`' commands through these proxies.
+    /// Route `tools`' commands through these proxies, and share the known
+    /// addresses with it.
     fn attach(self, tools: ToolRegistry) -> ToolRegistry {
         tools.set_proxy_port(self.proxy_port);
         tools.set_socks5_port(self.socks5_port);
-        tools.with_network_approvals(self.approvals)
+        tools
+            .with_network_approvals(self.approvals)
+            .with_known_addresses(self.known_addresses)
     }
 }
 
@@ -2391,7 +2397,8 @@ mod network_tests {
 
     /// A sub-agent's commands go through the session's proxies, and its
     /// network questions go where the parent's do: with no proxy its Bash
-    /// had the network unfiltered.
+    /// had the network unfiltered. What one agent's search found, the others
+    /// may open.
     #[test]
     fn a_sub_agent_uses_the_sessions_proxies() {
         let dir = tempfile::tempdir().unwrap();
@@ -2406,6 +2413,8 @@ mod network_tests {
             &child.network_approvals(),
             &parent.network_approvals()
         ));
+        child.known_addresses().add_links(["https://example.com/a"]);
+        assert!(parent.known_addresses().contains("https://example.com/a"));
     }
 }
 

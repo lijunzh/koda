@@ -39,11 +39,13 @@ function stillMentioned(text: string, relative: string): boolean {
  * The input parts for `text` and its attachments: the text first, then each
  * file `@` mentioned that the text still names, then the attached files in
  * the order they were added. An image goes as `localImage`, anything else
- * as a `mention`, which the server reads and puts after the text.
+ * as a `mention`, which the server reads and puts after the text. `typed`
+ * says that the user wrote the text: in Auto, Koda opens a web address in it
+ * without asking.
  */
 export function inputFor(text: string, attachments: readonly Attachment[], mentions: readonly Mentioned[]): UserInput[] {
   const input: UserInput[] = [];
-  if (text) input.push({ type: 'text', text });
+  if (text) input.push({ type: 'text', text, typed: true });
   const seen = new Set<string>();
   for (const mention of mentions) {
     if (seen.has(mention.path) || !stillMentioned(text, mention.relative)) continue;

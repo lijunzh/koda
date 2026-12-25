@@ -477,7 +477,7 @@ export function SessionView({
       case 'plan':
         shown(
           window.koda.setMode(id, 'plan').then(() => {
-            if (args) return call('turn/start', { sessionId: id, input: [{ type: 'text', text: args }] });
+            if (args) return call('turn/start', { sessionId: id, input: [{ type: 'text', text: args, typed: true }] });
           }),
         );
         return null;

@@ -5,7 +5,7 @@
 //! the [`ToolApproval`] `check_tool()` returns for it. Approvals follow
 //! Codex's sandbox: in Auto what the kernel sandbox contains runs without
 //! asking, and only leaving the sandbox, a destructive command, a file
-//! outside the project or a page off WebFetch's documentation list asks. Plan runs commands in a read-only sandbox and
+//! outside the project or a page whose address the model wrote asks. Plan runs commands in a read-only sandbox and
 //! refuses edits.
 //!
 //! Without a kernel sandbox, Auto asks before every command and edit, and Plan
@@ -191,8 +191,8 @@ fn matrix() -> Vec<(&'static str, &'static str, serde_json::Value, Exp, Exp)> {
             Run,
             Run,
         ),
-        // A fetch asks in Plan, as Claude Code asks; a preapproved
-        // documentation site is read-only.
+        // A fetch asks, unless in Auto its address is known (`check_tool`
+        // knows none); a preapproved documentation site is read-only.
         (
             "web fetch",
             "WebFetch",

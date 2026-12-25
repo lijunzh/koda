@@ -65,9 +65,20 @@ more to do. What needs your approval asks in your session, even after the turn h
 doesn't fill the conversation. On a Claude model Haiku reads it; elsewhere, the session's own
 model does.
 
-Koda asks before it fetches a page, because an address can carry data out. About 90
-documentation sites don't ask, this manual among them. It never fetches `localhost` or a
-private address. PDFs and downloads aren't read this way; the model uses `curl` and `Read`.
+An address can carry data out, so Koda asks before it fetches a page whose address the
+model wrote itself. These don't ask:
+
+- About 90 documentation sites, this manual among them.
+- In Auto, a link that a [web search](#web-search) in this session returned.
+- In Auto, an address in a message you typed, with its `https://`. Text that something else
+  wrote doesn't count: a file you mention, what is piped into `koda exec`, or an answer
+  you picked from the model's.
+
+Only that exact address counts: another page of the site asks, and so does a link found on
+a page or in a file. A session you resume or fork starts without the earlier ones.
+
+Koda never fetches `localhost` or a private address. PDFs and downloads aren't read this
+way; the model uses `curl` and `Read`.
 
 A web page with no text to read fails, with a note that the site may block automated requests
 or need JavaScript. One call reads up to 100,000 characters, fewer on a model with a small

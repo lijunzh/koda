@@ -7418,7 +7418,7 @@
       "description": "One part of what the user sends, Codex's `UserInput`, with its names\n(`text_elements` in snake case, as Codex spells it). A prompt is a list\nof these in the order the user composed it, as Codex's, the Agent Client\nProtocol's and Claude's are.\n\nKoda keeps the order on the `userMessage` item. The model is sent one\nmessage as before the list: the text parts in order with each mention's\ncontents and each skill's instructions after them, and the images, which\ngo before the text for Claude (as Anthropic recommends) and after it for\nan OpenAI-compatible model. Images aren't placed between text parts.",
       "oneOf": [
         {
-          "description": "Text the user typed.",
+          "description": "Text the user sent.",
           "properties": {
             "text": {
               "description": "The text.",
@@ -7434,6 +7434,10 @@
             "type": {
               "const": "text",
               "type": "string"
+            },
+            "typed": {
+              "description": "Whether the user wrote this text into the client's prompt box, or\ngave it as the command's prompt. In Auto a web address in it opens\nwithout asking, so a client leaves this out of text the model or\nanyone else wrote, such as an answer the model offered or piped\ninput. Not kept on the item.",
+              "type": "boolean"
             }
           },
           "required": [

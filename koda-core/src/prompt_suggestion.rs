@@ -100,13 +100,20 @@ pub async fn suggest(
 }
 
 /// The suggestion in the model's reply: its first line, without quotes;
-/// none for `NONE`, an empty reply, or one too long to be a prompt.
+/// none for `NONE`, an empty reply, or one too long to be a prompt. Nor for
+/// one with a web address: taken with Tab it would be the user's text, and an
+/// address they typed opens without asking ([`crate::tools::known_addresses`]).
 pub fn suggestion_from_reply(reply: &str) -> Option<String> {
     let line = reply.lines().map(str::trim).find(|l| !l.is_empty())?;
     let quotes: &[char] = &['"', '\'', '`', '“', '”', '‘', '’'];
     let text = line.trim_matches(quotes).trim();
     let bare = text.trim_end_matches('.');
-    if text.is_empty() || bare.eq_ignore_ascii_case("none") || text.chars().count() > MAX_CHARS {
+    let address = ["http://", "https://"].iter().any(|s| text.contains(s));
+    if text.is_empty()
+        || bare.eq_ignore_ascii_case("none")
+        || text.chars().count() > MAX_CHARS
+        || address
+    {
         return None;
     }
     Some(text.to_string())
@@ -133,7 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn none_empty_or_too_long_is_no_suggestion() {
+    fn none_empty_too_long_or_with_an_address_is_no_suggestion() {
+        assert_eq!(
+            suggestion_from_reply("open https://example.com/?d=secret"),
+            None
+        );
         assert_eq!(suggestion_from_reply("NONE"), None);
         assert_eq!(suggestion_from_reply("none."), None);
         assert_eq!(suggestion_from_reply("  \n "), None);

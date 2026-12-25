@@ -117,6 +117,9 @@ describe('relay', () => {
     // Parts the page doesn't send at all: an inline image, extra fields.
     expect(start({ type: 'image', url: 'data:image/png;base64,AA' })).toMatch(/text, attached files and skills/);
     expect(start({ type: 'text', text: 'x', text_elements: [] })).toMatch(/a text part is its text/);
+    // Whether the user typed the text goes with it.
+    expect(start({ type: 'text', text: 'x', typed: true })).toBeNull();
+    expect(start({ type: 'text', text: 'x', typed: 'yes' })).toMatch(/a text part is its text/);
     expect(start({ type: 'mention', path: '/w/koda/src/main.rs' })).toMatch(/name and path/);
     expect(start({ type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png', detail: 'high' })).toMatch(/path/);
     // With nothing vouched for, as before attachments: text only.

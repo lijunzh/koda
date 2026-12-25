@@ -265,6 +265,10 @@ pub struct ToolExecCtx<'a> {
     /// The session's `WebSearch` budget, shared by every agent in it;
     /// `None` searches without one. Other tools ignore this.
     pub web_search_budget: Option<&'a crate::tools::web_search::WebSearchBudget>,
+
+    /// Where `WebSearch` puts the links it found, which `WebFetch` then
+    /// opens in Auto without asking. Other tools ignore this.
+    pub known_addresses: Option<&'a crate::tools::known_addresses::KnownAddresses>,
 }
 
 /// A self-contained built-in tool.
@@ -491,6 +495,7 @@ impl<'a> ToolExecCtx<'a> {
             web_searcher: None,
             page_reader: None,
             web_search_budget: None,
+            known_addresses: None,
         }
     }
 }
@@ -638,6 +643,7 @@ mod tests {
             web_searcher: None,
             page_reader: None,
             web_search_budget: None,
+            known_addresses: None,
         }
     }
 
