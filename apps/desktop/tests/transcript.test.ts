@@ -233,6 +233,14 @@ describe('events', () => {
     expect(commandStartedAt(on(call('Read', { status: 'inProgress', startedAtMs: 20 })))).toBeNull();
   });
 
+  it('names a command alone in its row by what it does, and counts several', () => {
+    const named = (description: string, extra: object = {}) => call('Bash', { arguments: { command: 'x', description }, ...extra });
+    const label = (...calls: object[]) => turnRows(turn(calls), 'normal').map((row) => row.kind === 'lookups' && row.label);
+    expect(label(named('Run the full test suite'))).toEqual(['Run the full test suite']);
+    expect(label(named('Run the full test suite', { status: 'inProgress' }))).toEqual(['Run the full test suite…']);
+    expect(label(named('Run the tests'), named('Check the types'))).toEqual(['Ran 2 commands']);
+  });
+
   it('gives a command moved to the background a row of its own', () => {
     const said = 'Command did not complete within its 600s timeout (the most a foreground command gets; 900s was asked for) and was moved to the background, where it goes on.\n  PID:     7';
     const moved = (output: string, args: object = { description: 'Run all tests' }) =>

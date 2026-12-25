@@ -267,3 +267,11 @@ export const MoreIcon = () => (
     <circle cx="12.5" cy="8" r="0.75" fill="currentColor" stroke="none" />
   </Icon>
 );
+/** An MCP server: two boxes, one on the other. */
+export const ServerIcon = () => (
+  <Icon>
+    <rect x="2.5" y="3" width="11" height="4" rx="1" />
+    <rect x="2.5" y="9" width="11" height="4" rx="1" />
+    <path d="M5 5h.3M5 11h.3" />
+  </Icon>
+);

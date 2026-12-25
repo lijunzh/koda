@@ -4,7 +4,7 @@
 // session and a path inside its folder, which it checks after following
 // links, so the page can't reach a file outside the folder the session
 // works in.
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { folderFor, type FolderDeps } from './folders';
 
@@ -39,8 +39,13 @@ export function relative(rel: unknown): string {
   return normal === '.' ? '' : normal;
 }
 
+/** Refuse to make a file at `full`, which can't be resolved, when a link is there: the write would follow it and make the file it names. */
+export async function refuseDangling(full: string): Promise<void> {
+  if (await lstat(full).then(() => true, () => false)) throw new Error('refused: a link whose file is missing');
+}
+
 /** The absolute path of `rel` in the session's folder, after following links; refused outside it. */
-async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
+export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const s = sent as Record<string, unknown> | null;
   const folder = await folderFor(deps, { sessionId: s?.sessionId, folder: 'project' });
   const real = deps.realpath ?? realpath;
@@ -50,6 +55,7 @@ async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mus
   // A file being made: its folder must be inside.
   const resolved = await real(full).catch(async (e) => {
     if (mustExist) throw e;
+    await refuseDangling(full);
     return path.join(await real(path.dirname(full)), path.basename(full));
   });
   if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('refused: the path leads out of the folder');
@@ -71,6 +77,11 @@ export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEn
 /** A file in the session's folder, as text when it is. */
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
   const { full, rel } = await inside(deps, sent, 'path', true);
+  return readText(deps, full, rel);
+}
+
+/** The file at `full`, checked by the caller, as the pane shows `rel`. */
+export async function readText(deps: Pick<FilesDeps, 'request'>, full: string, rel: string): Promise<OpenedFile> {
   const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number };
   if (!meta.isFile) throw new Error('refused: not a file');
   if ((meta.sizeBytes ?? 0) > MAX_EDIT_BYTES) return { path: rel, text: '', readOnly: 'tooLarge' };
@@ -92,7 +103,12 @@ export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<boole
   if (typeof text !== 'string') throw new Error('refused: a file is saved as text');
   if (base !== undefined && typeof base !== 'string') throw new Error('refused: the text the edits were made against is text');
   const { full } = await inside(deps, sent, 'path', false);
-  if (typeof base === 'string') {
+  return saveText(deps, full, text, base);
+}
+
+/** Write `text` to `full`, checked by the caller; with `base`, only while the file still has it (null: while there is none). */
+export async function saveText(deps: Pick<FilesDeps, 'request'>, full: string, text: string, base?: string | null): Promise<boolean> {
+  if (base !== undefined) {
     const now = await deps.request('fs/readFile', { path: full }).then(
       (answer) => Buffer.from((answer as { dataBase64: string }).dataBase64, 'base64').toString('utf8'),
       () => null,

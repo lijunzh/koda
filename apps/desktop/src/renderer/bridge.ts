@@ -70,6 +70,20 @@ interface KodaBridge {
   }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
   /** Save a file; with `base`, only while the file on disk still has it: false, nothing written, if not. */
   fileWrite(target: { sessionId: string; path: string; text: string; base?: string }): Promise<boolean>;
+  /** The instruction file Koda reads in the session's folder, or the user's own; `text` null when there is none. */
+  instructions(target: { sessionId: string; scope: 'folder' | 'personal' }): Promise<{
+    file: string;
+    text: string | null;
+    readOnly: 'binary' | 'tooLarge' | null;
+  }>;
+  /** Save it while it still says `base` (null: isn't there); false, nothing written, if not. */
+  saveInstructions(target: {
+    sessionId: string;
+    scope: 'folder' | 'personal';
+    file: string;
+    text: string;
+    base: string | null;
+  }): Promise<boolean>;
   /** Watch a folder ('' is the session's) or a file in the session's folder; `fs/changed` comes with the id. */
   filesWatch(target: { sessionId: string; path: string }): Promise<string>;
   filesUnwatch(watchId: string): Promise<void>;

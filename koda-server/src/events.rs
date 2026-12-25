@@ -946,7 +946,7 @@ impl EventProjector {
         id: String,
         tool_call_id: String,
         question: String,
-        options: Vec<String>,
+        options: Vec<koda_protocol::item::UserInputOption>,
     ) {
         let request_id = self.request_id(id);
         out.push(Outgoing::Request(ServerRequest::UserInput {

@@ -36,6 +36,8 @@ interface Props {
   beforeCall: boolean;
   /** The controls under the box: the model and the mode. */
   foot?: ReactNode;
+  /** Under the box at the left: the folder. */
+  footLeft?: ReactNode;
   /** The box's name, for a second one on screen (the side chat's). */
   label?: string;
   /** What the empty box says while no turn runs. */
@@ -99,6 +101,7 @@ export function Composer({
   waiting,
   beforeCall,
   foot,
+  footLeft,
   label,
   placeholder,
   prepare,
@@ -482,6 +485,7 @@ export function Composer({
       </div>
       {foot && (
         <div className="composer-foot">
+          <div className="foot-left">{footLeft}</div>
           <div className="foot-right">{foot}</div>
         </div>
       )}

@@ -12,6 +12,7 @@ use crate::widgets::status_bar::StatusBar;
 
 use crate::composer::textarea::TextArea;
 use anyhow::Result;
+use koda_client::protocol::item::UserInputOption;
 use koda_client::protocol::state::TrustMode;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -533,7 +534,10 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             form,
             ..
         } => {
-            let lines = ask_user_lines(question, options, ask_user_suffix(form.as_deref()));
+            let suffix = ask_user_suffix(form.as_deref());
+            let hints =
+                ask_user_hints(question, options, suffix, menu_area.width, menu_area.height);
+            let lines = ask_user_lines(question, hints, suffix);
             // `Wrap { trim: false }` mirrors the height calculation in
             // `ask_user_menu_height` so what we draw matches what we
             // reserved space for. See #1024.
@@ -719,29 +723,23 @@ fn loop_cap_lines() -> Vec<Line<'static>> {
 }
 
 /// The question, and its choices or how to answer.
-fn ask_user_lines(question: &str, options: &[String], suffix: &'static str) -> Vec<Line<'static>> {
-    let hint = if options.is_empty() {
-        "Type your answer and press Enter".to_string()
-    } else {
-        let choices = options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| format!("[{}] {}", i + 1, o))
-            .collect::<Vec<_>>()
-            .join("  ");
-        format!("Choices: {choices}")
-    };
-    let lines = vec![
-        Line::from(vec![
-            Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
-            Span::styled(question.to_string(), Style::default().fg(Color::White)),
-        ]),
-        Line::from(vec![
+fn ask_user_lines(question: &str, hints: Vec<String>, suffix: &'static str) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
+        Span::styled(question.to_string(), Style::default().fg(Color::White)),
+    ])];
+    for hint in hints {
+        lines.push(Line::from(vec![
             Span::styled("  ", Style::default()),
             Span::styled(hint, Style::default().fg(Color::DarkGray)),
-            Span::styled(suffix, Style::default().fg(Color::Rgb(80, 80, 80))),
-        ]),
-    ];
+        ]));
+    }
+    if let Some(last) = lines.last_mut() {
+        last.push_span(Span::styled(
+            suffix,
+            Style::default().fg(Color::Rgb(80, 80, 80)),
+        ));
+    }
     lines
 }
 
@@ -788,19 +786,56 @@ fn history_search_lines<'a>(
 
 // ── AskUser dynamic height (#1024) ─────────────────────
 
-/// Build the hint text for an AskUser menu, matching the renderer.
-fn build_ask_user_hint(options: &[String]) -> String {
+/// The lines under an AskUser menu's question: how to answer, or the
+/// choices, one to a line where the model says what they mean and `max_rows`
+/// has room for that; else the choices alone, so that none is cut off.
+fn ask_user_hints(
+    question: &str,
+    options: &[UserInputOption],
+    suffix: &str,
+    width: u16,
+    max_rows: u16,
+) -> Vec<String> {
     if options.is_empty() {
-        "Type your answer and press Enter".to_string()
-    } else {
-        let choices = options
+        return vec!["Type your answer and press Enter".to_string()];
+    }
+    if options.iter().any(|option| !option.description.is_empty()) {
+        let explained: Vec<String> = options
             .iter()
             .enumerate()
-            .map(|(i, o)| format!("[{}] {}", i + 1, o))
-            .collect::<Vec<_>>()
-            .join("  ");
-        format!("Choices: {choices}")
+            .map(|(i, option)| match option.description.as_str() {
+                "" => format!("[{}] {}", i + 1, option.label),
+                means => format!("[{}] {}: {means}", i + 1, option.label),
+            })
+            .collect();
+        if ask_user_rows(question, &explained, suffix, width) <= max_rows.into() {
+            return explained;
+        }
     }
+    let choices: Vec<String> = options
+        .iter()
+        .enumerate()
+        .map(|(i, option)| format!("[{}] {}", i + 1, option.label))
+        .collect();
+    vec![format!("Choices: {}", choices.join("  "))]
+}
+
+/// The rows the question and `hints` wrap to at `width`, `suffix` after the last.
+fn ask_user_rows(question: &str, hints: &[String], suffix: &str, width: u16) -> usize {
+    use crate::wrap_util::visual_line_count;
+
+    // The Paragraph wraps each `Line` independently, so we measure
+    // each line's full text (prefix + content + suffix) at viewport
+    // width \u2014 not at "width minus prefix". Continuation rows wrap to
+    // column 0 just like ratatui does.
+    let rows = |text: String| visual_line_count(&text, width as usize);
+    let last = hints.len().saturating_sub(1);
+    let hint_rows: usize = hints
+        .iter()
+        .enumerate()
+        .map(|(i, hint)| rows(format!("  {hint}{}", if i == last { suffix } else { "" })))
+        .sum();
+    rows(format!("  \u{2753} {question}")) + hint_rows
 }
 
 /// Compute the dynamic height for an AskUser menu so the question (and
@@ -808,10 +843,11 @@ fn build_ask_user_hint(options: &[String]) -> String {
 /// screen edge. Capped at half the viewport so the menu can never
 /// crowd out the history panel.
 ///
-/// The two rendered lines are:
+/// The rendered lines are:
 /// - `"  ❓ " + question` (prefix is 5 visual cols: 2 spaces + wide
 ///   emoji + 1 space).
-/// - `"  " + hint + "  · Esc to stop"` (prefix is 2 visual cols).
+/// - `"  " + hint`, one or a line per choice, `"  · Esc to stop"` after the
+///   last (prefix is 2 visual cols).
 ///
 /// We compute the wrap count of each by reusing
 /// [`crate::wrap_util::visual_line_count`] \u2014 the same word-wrap
@@ -846,29 +882,16 @@ fn ask_user_suffix(form: Option<&crate::elicitation_form::ElicitationForm>) -> &
 
 fn ask_user_menu_height(
     question: &str,
-    options: &[String],
+    options: &[UserInputOption],
     suffix: &str,
     viewport_width: u16,
     viewport_height: u16,
 ) -> u16 {
-    use crate::wrap_util::visual_line_count;
-
-    // The Paragraph wraps each `Line` independently, so we measure
-    // each line's full text (prefix + content + suffix) at viewport
-    // width \u2014 not at "width minus prefix". Continuation rows wrap to
-    // column 0 just like ratatui does.
-    let q_text = format!("  \u{2753} {question}");
-    let q_rows = visual_line_count(&q_text, viewport_width as usize);
-
-    let hint = build_ask_user_hint(options);
-    let h_text = format!("  {hint}{suffix}");
-    let h_rows = visual_line_count(&h_text, viewport_width as usize);
-
-    let total = (q_rows + h_rows) as u16;
-
     // Cap at half the viewport (min 2) so the menu can't eat the
     // history panel on a tiny terminal or with a giant question.
     let cap = (viewport_height / 2).max(2);
+    let hints = ask_user_hints(question, options, suffix, viewport_width, cap);
+    let total = ask_user_rows(question, &hints, suffix, viewport_width) as u16;
     total.clamp(2, cap)
 }
 
@@ -1331,7 +1354,10 @@ mod panic_hook_tests {
 
 #[cfg(test)]
 mod ask_user_height_tests {
-    use super::{ask_user_menu_height, ask_user_suffix, outside_sandbox_request};
+    use super::{
+        UserInputOption, ask_user_hints, ask_user_lines, ask_user_menu_height, ask_user_suffix,
+        outside_sandbox_request,
+    };
 
     #[test]
     fn an_outside_sandbox_request_splits_into_command_and_reason() {
@@ -1394,11 +1420,41 @@ mod ask_user_height_tests {
     /// to the total height.
     #[test]
     fn many_options_grow_the_hint_row() {
-        let opts: Vec<String> = (0..12).map(|i| format!("option-{i}")).collect();
+        let opts: Vec<UserInputOption> = (0..12)
+            .map(|i| format!("option-{i}").as_str().into())
+            .collect();
         let h = ask_user_menu_height("Pick one:", &opts, ask_user_suffix(None), 80, 24);
         // Hint becomes "Choices: [1] option-0  [2] option-1  …" which is
         // > 80 chars → at least 2 hint rows + 1 question row.
         assert!(h >= 3, "many options must wrap the hint row, got {h}");
+    }
+
+    /// Choices the model explains go one to a line, each with what it means.
+    #[test]
+    fn explained_choices_take_a_line_each() {
+        let option = |label: &str, description: &str| UserInputOption {
+            label: label.into(),
+            description: description.into(),
+        };
+        let opts = [option("Keep it", "Nothing changes."), option("Drop it", "")];
+        let suffix = ask_user_suffix(None);
+        let hints = |rows| ask_user_hints("Which?", &opts, suffix, 80, rows);
+        let lines: Vec<String> = ask_user_lines("Which?", hints(12), suffix)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            lines[1..],
+            [
+                "  [1] Keep it: Nothing changes.",
+                "  [2] Drop it  \u{00b7} Esc to stop"
+            ]
+        );
+        let h = ask_user_menu_height("Which?", &opts, suffix, 80, 24);
+        assert_eq!(h, 3);
+        // No room for that: every choice, without what it means.
+        assert_eq!(hints(2), ["Choices: [1] Keep it  [2] Drop it"]);
+        assert_eq!(ask_user_menu_height("Which?", &opts, suffix, 80, 4), 2);
     }
 
     /// Hard cap: menu can never exceed half the viewport height, even

@@ -6,7 +6,7 @@
 // A model or effort picked here is also saved as the default for new
 // sessions, as Codex's /model and Koda's TUI picker save it (and Claude
 // Code's /model writes its default).
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import type { Model, ModelProviderSummary, Session } from '../protocol/types.gen';
 import { call } from './bridge';
 import type { ControlsState } from './controls';
@@ -167,10 +167,12 @@ interface Props {
   /** Open the session started on another provider. */
   onOpen(session: Session): void;
   onError(message: string | null): void;
+  /** The context meter, after the mode. */
+  children?: ReactNode;
 }
 
 /** The open session's model, effort and mode, under its prompt box. */
-export function SessionControls({ sessionId, controls, folder, onOpen, onError }: Props) {
+export function SessionControls({ sessionId, controls, folder, onOpen, onError, children }: Props) {
   const settings = controls.settings;
   if (!settings) return null;
   const update = (change: { model?: string; effort?: string }) =>
@@ -206,6 +208,7 @@ export function SessionControls({ sessionId, controls, folder, onOpen, onError }
         mode={settings.mode === 'plan' ? 'plan' : 'auto'}
         onMode={(mode) => void window.koda.setMode(sessionId, mode).catch((e: Error) => onError(e.message))}
       />
+      {children}
     </>
   );
 }

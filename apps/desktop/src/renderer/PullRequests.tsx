@@ -161,10 +161,13 @@ function usePrintedInBackground(sessionId: string): Iterable<string> {
   return printedBySession.get(sessionId)?.values() ?? [];
 }
 
-export function PullRequests({ sessionId, transcript }: { sessionId: string; transcript: TranscriptState | null }) {
+/** The addresses of the pull requests a session opened, its background commands' too. */
+export function useOpenedPullRequests(sessionId: string, transcript: TranscriptState | null): string[] {
+  return openedPullRequests(transcript?.turns ?? [], usePrintedInBackground(sessionId));
+}
+
+export function PullRequests({ urls, transcript }: { urls: string[]; transcript: TranscriptState | null }) {
   const turnRunning = Boolean(transcript && runningTurn(transcript));
-  const background = usePrintedInBackground(sessionId);
-  const urls = openedPullRequests(transcript?.turns ?? [], background);
   const known = usePullRequests(urls, turnRunning);
   if (!urls.length) return null;
   return (

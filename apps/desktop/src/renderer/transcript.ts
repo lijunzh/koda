@@ -741,7 +741,9 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     const closeGroup = () => {
       if (group) {
         group.edits = editsOf(group.calls);
-        group.label = lookupLabel(counts, groupRunning, group.edits);
+        // A command alone goes by what it does, in the model's words, as Claude Code's row does.
+        const only = group.calls.length === 1 && group.calls[0].tool === 'Bash' ? commandName(group.calls[0]) : null;
+        group.label = only ? `${only}${groupRunning ? '…' : ''}` : lookupLabel(counts, groupRunning, group.edits);
       }
       group = null;
     };

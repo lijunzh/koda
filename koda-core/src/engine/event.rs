@@ -360,7 +360,7 @@ pub enum EngineEvent {
         /// The question to ask.
         question: String,
         /// Optional answer choices (empty = freeform).
-        options: Vec<String>,
+        options: Vec<koda_protocol::item::UserInputOption>,
     },
 
     /// An action was refused by the mode, Plan's read-only rule (shown but not executed).

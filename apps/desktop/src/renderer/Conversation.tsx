@@ -11,6 +11,7 @@ import { FileIcon, ImageIcon } from './Icons';
 import { ConversationFind } from './ConversationFind';
 import { CopyButton, DiffText, Markdown } from './Markdown';
 import { byFile, parseReview, shownPath } from './codeReview';
+import { firstNewRow } from './seen';
 import {
   diffCounts,
   type FileEdit,
@@ -121,11 +122,14 @@ interface Props {
   view: View;
   /** The item to show, when a search result opened the session. */
   at?: Place;
+  /** The last item seen before this visit: the "New" line goes after it (`seen.ts`). */
+  newSince?: string | null;
   /** What goes under the last turn: the next-step box. */
   after?: ReactNode;
 }
 
-export function Conversation({ transcript, view, at, after }: Props) {
+export function Conversation({ transcript, view, at, newSince, after }: Props) {
+  const newRow = newSince ? firstNewRow(transcript.turns, view, newSince) : null;
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = (key: string) =>
     setOpen((before) => {
@@ -188,7 +192,14 @@ export function Conversation({ transcript, view, at, after }: Props) {
         <Fragment key={turn.id}>
           <section className="turn">
             {turnRows(turn, view).map((row) => (
-              <RowView key={row.key} row={row} open={open} toggle={toggle} full={view === 'verbose'} />
+              <Fragment key={row.key}>
+                {row.key === newRow && (
+                  <div className="new-line" role="separator" aria-label="New since you last looked" data-testid="new-line">
+                    New
+                  </div>
+                )}
+                <RowView row={row} open={open} toggle={toggle} full={view === 'verbose'} />
+              </Fragment>
             ))}
           </section>
           {betweenTurns(transcript, i + 1)}
