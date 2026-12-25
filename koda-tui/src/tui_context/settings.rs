@@ -295,12 +295,30 @@ pub fn mode_config(
     mode.map(|mode| [("mode".to_string(), serde_json::json!(mode))].into())
 }
 
+/// The address the config gives provider `id` (`[model_providers.<id>]
+/// base_url` in `config.toml`, or `-c` for this run), if any. Asked each time, since a
+/// choice made a moment ago, here or in another client, may have changed it.
+pub(crate) async fn saved_base_url(
+    client: &koda_client::InProcessClient,
+    id: &str,
+) -> Option<String> {
+    use koda_client::protocol::config::ConfigReadParams;
+    let read = client
+        .request::<methods::ConfigRead>(ConfigReadParams::default())
+        .await
+        .inspect_err(|e| tracing::warn!("config/read: {e}"))
+        .ok()?;
+    read.config.model_providers.get(id)?.base_url.clone()
+}
+
 /// Save the session's provider and model as the choice a new session
 /// starts from (`config/batchWrite` into config.toml); the model by the
 /// alias it follows, when the host says it follows one, so it follows its
 /// line. The endpoint is saved as the provider's
 /// `[model_providers.<id>] base_url` when it isn't the provider's default,
-/// and removed when it is, so the file stays short.
+/// and removed when it is, so the file stays short. An address the config
+/// gives already is left alone: it is in the file, or `-c` gave it, for this
+/// run only.
 pub(crate) async fn save_choice(
     client: &koda_client::InProcessClient,
     settings: &SessionSettings,
@@ -315,19 +333,25 @@ pub(crate) async fn save_choice(
     };
     let id = &settings.model_provider;
     let default = providers.find(id).map(|p| p.base_url.as_str());
-    let endpoint = if default == Some(settings.base_url.as_str()) {
-        Value::Null
+    let configured = saved_base_url(client, id).await;
+    let endpoint = if configured.as_deref() == Some(settings.base_url.as_str()) {
+        None
+    } else if default == Some(settings.base_url.as_str()) {
+        Some(Value::Null)
     } else {
-        Value::String(settings.base_url.clone())
+        Some(Value::String(settings.base_url.clone()))
     };
     let model = settings.alias.as_deref().unwrap_or(&settings.model);
     let saved = client
         .request::<methods::ConfigBatchWrite>(ConfigBatchWriteParams {
-            edits: vec![
-                edit("model_provider".into(), Value::String(id.clone())),
-                edit(format!("model_providers.{id}.base_url"), endpoint),
-                edit("model".into(), Value::String(model.to_string())),
-            ],
+            edits: [
+                Some(edit("model_provider".into(), Value::String(id.clone()))),
+                endpoint.map(|url| edit(format!("model_providers.{id}.base_url"), url)),
+                Some(edit("model".into(), Value::String(model.to_string()))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             expected_version: None,
         })
         .await;

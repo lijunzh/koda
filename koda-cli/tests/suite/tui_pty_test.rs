@@ -1035,6 +1035,34 @@ async fn a_model_choice_is_the_next_starts_choice() {
     assert!(sent.contains(r#""model":"stub-local""#), "{sent}");
 }
 
+/// An address `-c` gives a provider is this run's: `/provider` goes there,
+/// and the one saved in `config.toml` stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_choice_leaves_a_one_run_address_out_of_the_file() {
+    let server = scripted_model(vec![]).await;
+    let models = json!({"object": "list", "data": [{"id": "stub-local", "object": "model"}]});
+    server.mount_ok("GET", r".*/models$", models).await;
+    let home = home();
+    let config = home.path().join(".config/koda/config.toml");
+    let saved = format!("[model_providers.llama-cpp]\nbase_url = \"{NO_SERVER}\"\n");
+    std::fs::write(&config, &saved).unwrap();
+    let this_run = format!("model_providers.llama-cpp.base_url={}", server.url());
+    let flags = ["--provider", "lmstudio", "-c", &this_run];
+    let mut tui = Tui::start_with_flags(home.path(), &server.url(), &flags, IDLE_HINT);
+
+    run_command(&mut tui, "/provider llama-cpp");
+    tui.wait_for_screen("llama-cpp URL");
+    tui.wait_for_screen(&server.url());
+    tui.type_text("\r");
+    tui.wait_for_screen("New session on llama.cpp (stub-local)");
+    quit_and_read_session_id(&mut tui);
+
+    let file = std::fs::read_to_string(&config).unwrap();
+    assert!(file.contains("model_provider = \"llama-cpp\""), "{file}");
+    assert!(file.contains(NO_SERVER), "the saved one is gone: {file}");
+    assert!(!file.contains(&server.url()), "a flag was saved: {file}");
+}
+
 /// Flags are for one run, as Codex's are: a `--base-url` and `--model` given
 /// at startup are never written into config.toml; only `/model` and
 /// `/provider` save a choice.

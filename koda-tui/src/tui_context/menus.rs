@@ -308,7 +308,7 @@ impl TuiContext {
 
     /// `/provider <name>`: a provider that takes a key asks for it (Enter
     /// keeps one already set); a local one asks for its address.
-    pub(crate) fn start_provider_wizard(&mut self, name: &str) {
+    pub(crate) async fn start_provider_wizard(&mut self, name: &str) {
         let Some(provider) = self.providers.find(name).cloned() else {
             let known: Vec<&str> = self.providers.all().iter().map(|p| p.id.as_str()).collect();
             crate::tui_output::err_msg(
@@ -336,27 +336,30 @@ impl TuiContext {
                 label: format!("{} URL", provider.id),
                 mask: false,
             };
-            self.textarea.insert_str(&provider.base_url);
+            let base_url = self.base_url_for(&provider).await;
+            self.textarea.insert_str(&base_url);
             self.provider_wizard = Some(ProviderWizard::Url { provider });
         }
     }
 
     /// Where to reach `provider`: the address the session runs with when
     /// it's the session's provider (`--base-url`, or one saved earlier),
-    /// else the provider's default. Always taking the default listed and
-    /// switched to the default port's server, not the one the user pointed
-    /// Koda at.
-    fn base_url_for(&self, provider: &ModelProviderSummary) -> String {
+    /// else the one the config gives it, else the provider's default.
+    /// Always taking the default listed and switched to the default port's
+    /// server, not the one the user pointed Koda at, and removed the saved
+    /// address, since [`super::settings::save_choice`] saves no default.
+    async fn base_url_for(&self, provider: &ModelProviderSummary) -> String {
         if provider.id == self.settings.model_provider {
-            self.settings.base_url.clone()
-        } else {
-            provider.base_url.clone()
+            return self.settings.base_url.clone();
         }
+        super::settings::saved_base_url(&self.client, &provider.id)
+            .await
+            .unwrap_or_else(|| provider.base_url.clone())
     }
 
     /// List a provider's models (`model/list`) to pick one from.
     async fn open_provider_model_list(&mut self, provider: ModelProviderSummary) {
-        let base_url = self.base_url_for(&provider);
+        let base_url = self.base_url_for(&provider).await;
         let models = self.list_models(&provider.id, &base_url).await;
         if models.is_empty() {
             self.scroll_buffer.push(Line::styled(
@@ -896,7 +899,7 @@ impl TuiContext {
                 if let Some(item) = dd.selected_item() {
                     let choice = item.label.clone();
                     let provider = provider.clone();
-                    let base_url = self.base_url_for(&provider);
+                    let base_url = self.base_url_for(&provider).await;
                     self.switch_provider(Some(&provider), Some(base_url), Some(choice))
                         .await;
                 }
@@ -936,7 +939,7 @@ impl TuiContext {
         if let Some(provider) = picked {
             if provider.requires_api_key && !provider.has_api_key {
                 // Need API key first — enter wizard
-                self.start_provider_wizard(&provider.id);
+                self.start_provider_wizard(&provider.id).await;
             } else {
                 // Key is set (or not needed) — list models from this provider
                 self.open_provider_model_list(provider).await;
@@ -1114,7 +1117,7 @@ impl TuiContext {
                         self.menu = MenuContent::None;
                         return;
                     }
-                    let base_url = provider.base_url.clone();
+                    let base_url = self.base_url_for(&provider).await;
                     self.switch_provider(Some(&provider), Some(base_url), None)
                         .await;
                 }

@@ -36,7 +36,8 @@ The address alone is enough for a server on your own machine, where Koda goes by
 9931 or 8080 is llama.cpp, 11434 Ollama, 8000 vLLM, and any other LM Studio. Elsewhere, an address
 Koda doesn't know counts as OpenAI, and gets your OpenAI key.
 
-In the TUI, `/provider llama-cpp` asks for the address and remembers it. To set it by hand:
+In the TUI, `/provider llama-cpp` asks for the address and remembers it; clear it to go back to the
+usual one. To set it by hand:
 
 ```toml
 model_provider = "llama-cpp"
