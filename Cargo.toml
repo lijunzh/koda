@@ -99,6 +99,11 @@ string_slice = "warn"
 # kept whole with an `expect` when it is a table that reads best as one.
 too_many_lines = "warn"
 
+# Backtraces keep file and line numbers, and `target/` stays smaller than with
+# full debug info; `CARGO_PROFILE_DEV_DEBUG=2` brings that back for a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 strip = true
 lto = true
