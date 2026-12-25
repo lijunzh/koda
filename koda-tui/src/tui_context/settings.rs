@@ -205,11 +205,12 @@ impl TuiContext {
                 .as_deref()
                 .is_none_or(|url| url == self.settings.base_url);
         if same && provider.is_some() {
+            let at = self.other_address();
             match model {
                 Some(model) => self.change_model(&model, ModelScope::Default).await,
                 None => crate::tui_output::dim_msg(
                     &mut self.scroll_buffer,
-                    format!("Already on {}.", self.settings.model_provider),
+                    format!("Already on {}{at}.", self.settings.model_provider),
                 ),
             }
             return;
@@ -261,15 +262,41 @@ impl TuiContext {
         self.opened(started.session.settings).await;
         // Saved by the alias the host says it follows, if any.
         save_choice(&self.client, &self.settings, &self.providers).await;
+        let at = self.other_address();
         crate::tui_output::ok_msg(
             &mut self.scroll_buffer,
             format!(
-                "New session on {} ({}). The one you left is in /resume.",
+                "New session on {} ({}){at}. The one you left is in /resume.",
                 self.providers.name(&self.settings.model_provider),
                 self.settings.model
             ),
         );
     }
+
+    /// ` at <address>` when the session's isn't its provider's usual one: a
+    /// saved address is used without asking, and the provider's key goes there.
+    fn other_address(&self) -> String {
+        let usual = self.providers.find(&self.settings.model_provider);
+        match usual.is_some_and(|p| p.base_url == self.settings.base_url) {
+            true => String::new(),
+            false => format!(" at {}", without_login(&self.settings.base_url)),
+        }
+    }
+}
+
+/// `address` as a message may show it: without a user name, a password or a
+/// query, which can hold a key.
+fn without_login(address: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(address) else {
+        return address.to_string();
+    };
+    if url.username().is_empty() && url.password().is_none() && url.query().is_none() {
+        return address.to_string();
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.to_string()
 }
 
 /// What the command line named for a new session (`--provider`,
@@ -433,4 +460,28 @@ pub(crate) async fn set_web_search_key(
         .await
         .map(|_| ())
         .map_err(host_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_login;
+
+    #[test]
+    fn a_shown_address_has_no_login() {
+        for (address, shown) in [
+            ("http://localhost:9944/v1", "http://localhost:9944/v1"),
+            ("http://localhost:9944", "http://localhost:9944"),
+            (
+                "https://me:secret@proxy.example/v1",
+                "https://proxy.example/v1",
+            ),
+            ("https://token@proxy.example/v1", "https://proxy.example/v1"),
+            (
+                "https://proxy.example/v1?key=secret",
+                "https://proxy.example/v1",
+            ),
+        ] {
+            assert_eq!(without_login(address), shown);
+        }
+    }
 }
