@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-25
+
 ### Fixed
 
 - **`--last` no longer opens a sub-agent's session.** With `koda resume`, `koda fork` and `koda exec resume`, a sub-agent that ended last was taken for your latest session, and your prompt went to it.
-- **A sub-agent's session opened by its ID stays on the provider it ran on.** It stored none, so its history went to LM Studio's address, or the one `config.toml` gives for it. One from before this version still does. Go on in a copy instead: `koda exec fork <id> --provider <name> --model <model>`.
+- **A sub-agent's session opened by its ID stays on the provider it ran on.** It stored none, so its history went to LM Studio's address, or the one `config.toml` gives for it. One from before this version still does. Go on in a copy instead: `koda exec fork <id> --provider <name> --model <model>`, with `--base-url <address>` if it ran on an address you had given. Without that, the copy goes to the provider's usual one.
 
 ## [0.9.8] - 2026-12-24
 
