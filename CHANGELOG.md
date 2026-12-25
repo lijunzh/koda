@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-24
+
 ### Added
 
 - **The desktop app says how to start a local model.** With no local server running, **More models** in the model menu had nothing about local models. It now has the commands that start LM Studio, Ollama and llama.cpp, to copy, and a link to the manual.
@@ -21,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`WebFetch` turns the model's thinking off on vLLM too** while it reads a page, as on the other local servers. A thinking model could spend its whole reply on it and answer nothing. A model that can't stop thinking, such as gpt-oss, still reads the page.
 - **Koda works with a vLLM server whose context window is under 32,768 tokens.** Every request failed: Koda asked for up to 32,768 tokens of reply, and vLLM refuses more than the window. For a local server the limit is now the window, if that is smaller. Where vLLM doesn't report its window, as for a LoRA adapter, Koda learns it from the refusal and asks again.
 - **Switching to another provider with `/provider` in the TUI uses the address you saved for it.** Koda went to the provider's usual address instead and removed yours, `[model_providers.<id>] base_url`, from `config.toml`. For a local server, `/provider <name>` shows the address: clear it to go back to the usual one.
+- **An address given with `-c` for one run is no longer saved.** With `-c model_providers.<id>.base_url=…`, choosing a model in `/model` wrote that address to `config.toml`, over the one saved there.
+- **`Read` refuses `offset` and `limit`, which are other agents' names for its `start_line` and `num_lines`.** It ignored them and returned the file from the first line, so a model such as DeepSeek's read the wrong lines and had to read again. A Claude model's reads mostly run while its reply is still being written, and those aren't checked yet.
 
 ## [0.9.6] - 2026-12-24
 
