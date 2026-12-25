@@ -1175,12 +1175,40 @@ fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
     let in_project = resolve_through_links(&folder) == resolve_through_links(project_root);
     // Outside a repository git goes by one a command could make there.
     let git = commands.iter().any(|argv| argv[0] == "git");
-    if git && crate::saved_commands::git_goes_further(&folder) {
+    // `gh` runs git for itself.
+    let gh = commands.iter().any(|argv| argv[0] == "gh");
+    if (git || gh && repository.is_some())
+        && (crate::saved_commands::git_goes_further(&folder) || adds_and_looks(&commands))
+    {
         return None;
     }
     (repository.is_some() || in_project && !git).then_some(Placed {
         repository,
         commands,
+    })
+}
+
+/// Whether a line stages files and then has git look into what it staged: with
+/// another repository among them, whose settings can name programs, that runs
+/// them. `git add … && git commit -m … && git push` doesn't look.
+fn adds_and_looks(commands: &[Vec<String>]) -> bool {
+    let is = |argv: &[String], sub: &str| argv.len() > 1 && argv[0] == "git" && argv[1] == sub;
+    let mut added = false;
+    commands.iter().any(|argv| {
+        let all = |word: &String| {
+            word.starts_with("--a")
+                || word.starts_with('-') && !word.starts_with("--") && word.contains('a')
+        };
+        let looks = argv[0] == "gh"
+            || is(argv, "add")
+            || is(argv, "commit") && argv.iter().any(all)
+            || argv[0] == "git"
+                && !["commit", "push", "pull", "fetch", "log", "rev-parse"]
+                    .iter()
+                    .any(|sub| is(argv, sub));
+        let found = added && looks;
+        added |= is(argv, "add");
+        found
     })
 }
 
@@ -1218,8 +1246,16 @@ fn leading_cd<'a>(command: &'a str, project_root: &Path) -> Option<(std::path::P
     if folder.starts_with('-') || folder.split('/').any(|part| part == "..") {
         return None;
     }
-    let base = home.map_or_else(|| project_root.to_path_buf(), Into::into);
+    let base: std::path::PathBuf = home.map_or_else(|| project_root.to_path_buf(), Into::into);
+    // Not through a link: a command running beside this one could lead it
+    // somewhere else before the shell gets there. The system's own is fine.
+    let base = base.canonicalize().ok()?;
     let folder = base.join(folder);
+    let real = folder.canonicalize().ok()?;
+    let straight = folder.components().collect::<std::path::PathBuf>();
+    if real != straight && real.strip_prefix("/private").ok() != straight.strip_prefix("/").ok() {
+        return None;
+    }
     folder
         .is_dir()
         .then_some((folder, command.get(at + sep..)?))
@@ -2538,10 +2574,15 @@ mod tests {
                 &["git", "push"][..],
                 Some(vec!["git add …", "git commit …", "git push …"]),
             ),
+            ("git add a b", &["git", "add"], Some(vec!["git add …"])),
+            // The second looks into what the first staged.
+            ("git add a; git add b", &["git", "add"], None),
+            ("git add a && git commit -am one", commit, None),
+            ("git add a && gh pr create --title x", commit, None),
             (
-                "git add a; git add b",
-                &["git", "add"],
-                Some(vec!["git add …"]),
+                "git add a && git commit -m one && git push origin main",
+                commit,
+                Some(vec!["git add …", "git commit …", "git push origin main"]),
             ),
             (
                 "ssh myhost 'cd app && make'",
@@ -2585,7 +2626,7 @@ mod tests {
 
         let allows = SessionAllows::default();
         let asked = args(
-            "git add a.rs && git commit -m one && git status --short",
+            "git add a.rs && git commit -m one && git log --oneline",
             commit,
         );
         let effect = resolve_tool_effect("Bash", &asked);
@@ -2603,9 +2644,9 @@ mod tests {
         allows.insert(session_allow_keys("Bash", &asked, effect, root, None).unwrap());
         for (command, covered) in [
             ("git add b.rs c.rs && git commit -m 'two && three'", true),
-            ("git status --short; git add b.rs", true),
+            ("git log --oneline; git add b.rs", true),
             ("git commit -m two", true),
-            ("git status --short --branch", false),
+            ("git log --oneline --branch", false),
             ("git add b.rs && git commit -m two && git push", false),
             ("git add b.rs && git commit -m two && rm -rf /", false),
             ("git add b.rs & git commit -m two", false),

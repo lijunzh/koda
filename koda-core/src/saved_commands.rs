@@ -55,11 +55,43 @@ pub(crate) fn start_covers(start: &[String], argv: &[String], repository: Option
     })
 }
 
+/// The most that is read of a repository's settings, and of its index (about a
+/// million files).
+const MAX_TEXT: u64 = 1024 * 1024;
+const MAX_INDEX: u64 = 128 * 1024 * 1024;
+
+/// The file at `path`, when it is one and no larger than `most`. A sandboxed
+/// command can put a pipe there, which would never end, or a file without end.
+fn bytes_of(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let refused = |why| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // Opening a pipe waits for its other end.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(refused("not a file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(refused("too large"));
+    }
+    Ok(bytes)
+}
+
+fn text_of(path: &Path) -> std::io::Result<String> {
+    let bytes = bytes_of(path, MAX_TEXT)?;
+    String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Whether `repository`'s own settings have a remote called `name`. Read from
 /// the file, which no sandboxed command can write. Git takes any other name
 /// for a folder, and a push to one runs that folder's hooks.
 fn has_remote(repository: &Path, name: &str) -> bool {
-    let Ok(config) = std::fs::read_to_string(repository.join(".git/config")) else {
+    let Ok(config) = text_of(&repository.join(".git/config")) else {
         return false;
     };
     let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
@@ -115,13 +147,13 @@ pub(crate) fn repository_of(folder: &Path) -> Option<PathBuf> {
         return Some(root.to_path_buf());
     }
     let main = || {
-        let file = std::fs::read_to_string(&git).ok()?;
+        let file = text_of(&git).ok()?;
         let named = root.join(file.strip_prefix("gitdir:")?.trim());
         let entry = named.canonicalize().ok()?;
         let worktrees = entry
             .parent()
             .filter(|at| at.file_name() == Some("worktrees".as_ref()))?;
-        let back = std::fs::read_to_string(entry.join("gitdir")).ok()?;
+        let back = text_of(&entry.join("gitdir")).ok()?;
         let back = entry.join(back.trim()).canonicalize().ok()?;
         let common = worktrees.parent()?;
         (back == git && common.file_name() == Some(".git".as_ref()))
@@ -145,14 +177,17 @@ pub(crate) fn git_goes_further(folder: &Path) -> bool {
         let own = if git.is_dir() {
             git
         } else {
-            let file = std::fs::read_to_string(&git).ok()?;
+            let file = text_of(&git).ok()?;
             root.join(file.strip_prefix("gitdir:")?.trim())
         };
-        let common = match std::fs::read_to_string(own.join("commondir")) {
+        let common = match text_of(&own.join("commondir")) {
             Ok(at) => own.join(at.trim()),
             Err(_) => own.clone(),
         };
-        let settings = std::fs::read_to_string(common.join("config")).unwrap_or_default();
+        let settings = match text_of(&common.join("config")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            read => read.ok()?,
+        };
         let includes = settings
             .lines()
             .any(|line| line.trim_start().to_lowercase().starts_with("[include"));
@@ -160,7 +195,7 @@ pub(crate) fn git_goes_further(folder: &Path) -> bool {
             std::fs::read_dir(common.join(name)).is_ok_and(|mut entries| entries.next().is_some())
         });
         let others = root.join(".gitmodules").symlink_metadata().is_ok()
-            || match std::fs::read(own.join("index")) {
+            || match bytes_of(&own.join("index"), MAX_INDEX) {
                 Ok(index) => holds_repositories(&index).unwrap_or(true),
                 // Nothing was ever added.
                 Err(e) => e.kind() != std::io::ErrorKind::NotFound,
@@ -327,6 +362,19 @@ mod tests {
         assert!(git_goes_further(&repo));
         git(&repo, &["config", "--unset", "include.path"]);
         assert!(!git_goes_further(&repo));
+
+        // A pipe in the place of a file isn't waited for.
+        #[cfg(unix)]
+        {
+            let trap = repo.join("src/trap");
+            std::fs::create_dir_all(trap.join(".git")).unwrap();
+            for (pipe, folder) in [(trap.join(".git/index"), &trap), (top.join("p"), &top)] {
+                let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+                assert!(made.unwrap().success());
+                assert!(bytes_of(&pipe, 10).is_err());
+                assert!(git_goes_further(folder));
+            }
+        }
 
         assert!(!has_remote(&repo, "origin"));
         git(

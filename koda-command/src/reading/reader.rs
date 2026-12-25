@@ -285,7 +285,8 @@ impl Reader {
         };
         for command in &inner {
             // Where a `case a in a)` ends depends on the shell.
-            if command.trim_start().starts_with("case ") && !command.contains("esac") {
+            let mut words = command.split(|c: char| c.is_whitespace() || ";&|(".contains(c));
+            if words.any(|word| word == "case") && !command.contains("esac") {
                 self.cannot_see(phrase("a `case` inside brackets"));
             }
             self.subshell(command, depth + 1);

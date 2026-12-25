@@ -254,6 +254,16 @@ fn leads_elsewhere(program: &str, word: &str) -> bool {
             || place.split('/').any(|part| part == "..")
             || place.contains("://")
     };
+    if program == "gh" {
+        // `-dR a/b`, up to the first that takes the rest for its value:
+        // `-bReady`. It takes no option cut short.
+        let own = |c: char| "btBFTml".contains(c);
+        let repository = !word.starts_with("--")
+            && word
+                .strip_prefix('-')
+                .is_some_and(|flags| flags.chars().take_while(|c| !own(*c)).any(|c| c == 'R'));
+        return out(word) || out(value) || repository || word.starts_with("--repo");
+    }
     // `-kC`: one of a few, the last with its value.
     let clustered = |c: char| word.starts_with('-') && !word.starts_with("--") && word.contains(c);
     let long = word.split('=').next().unwrap_or(word);
@@ -261,7 +271,6 @@ fn leads_elsewhere(program: &str, word: &str) -> bool {
         || out(value)
         || attached("-C")
         || program == "make" && clustered('C')
-        || program == "gh" && clustered('R')
         // `-I/usr`, `-f../b`: an option with its value attached.
         || (word.starts_with('-') && word.contains('/'))
         || [

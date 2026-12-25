@@ -485,7 +485,8 @@ fn sed(name: &str, args: &[String]) -> Act {
         }
         return Act::touches(Finding::ChangesFiles, files);
     }
-    let quiet = ["-n", "-E", "-r", "-u", "-z", "-s", "-l", "-a", "-e"];
+    // Not `-l`: with some it takes a number, and with some it doesn't.
+    let quiet = ["-n", "-E", "-r", "-u", "-z", "-s", "-a", "-e"];
     let quiet_long = [
         "--expression",
         "--quiet",
@@ -875,7 +876,9 @@ fn git(all: &[String]) -> Act {
             "format-patch",
             "log",
             "range-diff",
+            "shortlog",
             "show",
+            "stash",
             "whatchanged",
         ]
         .contains(&sub)

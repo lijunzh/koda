@@ -417,6 +417,11 @@ fn a_reader_s_other_uses_aren_t_called_harmless() {
         "git range-diff --output=x a b",
         "declare -x PATH=x; ls",
         "echo $(case a in a) touch x;; esac)",
+        "echo $(ls; case a in a) touch x;; esac)",
+        "v=${line%% #*}; sudo touch x",
+        "git stash show --output=x",
+        "git shortlog --output=x",
+        "sed -l 5 'w out' f",
     ] {
         let reading = read(command, None);
         assert!(!reading.found_nothing(), "{command}: {reading:?}");
@@ -722,6 +727,7 @@ fn an_allowed_start_covers_only_what_it_was_about() {
             "cargo test -p a --lib --target x86_64-apple-darwin --release",
         ),
         ("gh pr create", "gh pr create --title x"),
+        ("gh pr create", "gh pr create -bReady --project X"),
         ("npm run build", "npm run build -- --fast"),
         ("make", "make test"),
         ("pip install", "pip install requests"),

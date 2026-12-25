@@ -1503,8 +1503,9 @@ pub(crate) enum Lex {
     Heredoc,
 }
 
-/// Characters after which an unquoted `#` starts a comment.
-const WORD_BREAKS: &str = ";|&()<> \t\r\n";
+/// Characters after which an unquoted `#` starts a comment. Not a carriage
+/// return, which is part of a word to the shell.
+const WORD_BREAKS: &str = ";|&()<> \t\n";
 
 /// Classify every character of `command` as `(byte offset, char, Lex)`.
 ///
@@ -1538,6 +1539,8 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
     let mut in_dq = false;
     // Inside `((…))` or `$((…))`, where `<<` is a shift, not a heredoc.
     let mut arithmetic = 0usize;
+    // Inside `${…}`, where a `#` cuts a start off (`${a%% #*}`).
+    let mut parameters = 0usize;
     // Heredocs opened on the current line: (delimiter, strip leading tabs,
     // quoted).
     let mut pending_heredocs: Vec<(String, bool, bool)> = Vec::new();
@@ -1555,12 +1558,8 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             continue;
         }
         if in_sq {
-            let kind = if c == '\'' {
-                in_sq = false;
-                Lex::Code
-            } else {
-                Lex::Quoted
-            };
+            in_sq = c != '\'';
+            let kind = if in_sq { Lex::Quoted } else { Lex::Code };
             out.push((b, c, kind));
             i += 1;
             continue;
@@ -1592,14 +1591,13 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
                 in_ansi_c = matches!(out.last(), Some((_, '$', Lex::Code)));
             }
             '"' => in_dq = true,
-            '#' if match out.last() {
-                None | Some((_, _, Lex::Heredoc)) => true,
-                // Only what the shell takes for blank: after a carriage
-                // return it is part of a word.
-                Some(&(_, prev, kind)) => {
-                    kind == Lex::Code && WORD_BREAKS.contains(prev) && prev != '\r'
-                }
-            } =>
+            '$' if chars.get(i + 1).is_some_and(|&(_, n)| n == '{') => parameters += 1,
+            '}' if parameters > 0 => parameters -= 1,
+            '#' if parameters == 0
+                && match out.last() {
+                    None | Some((_, _, Lex::Heredoc)) => true,
+                    Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
+                } =>
             {
                 while i < chars.len() && chars[i].1 != '\n' {
                     out.push((chars[i].0, chars[i].1, Lex::Comment));
@@ -2284,6 +2282,7 @@ mod tests {
             "ls && \\\n  git push --force origin main",
             "ls | \\\n  sudo tee x",
             "ls \r#; sudo touch x",
+            "v=${line%% #*}; sudo touch x",
         ] {
             assert_eq!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
         }
