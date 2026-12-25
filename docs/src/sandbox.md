@@ -60,8 +60,8 @@ Six things follow that you may notice:
     Desktop, Documents, Downloads and the like. On macOS what git runs programs from is
     closed in the others, too, but a command can move them.
   - **Not covered:** a bare repository, one that keeps its data apart from its `.git`, one
-    that a command brings into the folder, and on macOS a path of more than about 800
-    characters. **To be safest, open one repository at a time:** all of its `.git` is
+    that a command brings into the folder, on macOS a path of more than about 800
+    characters, and on Linux any repository whose `.git` is a link. **To be safest, open one repository at a time:** all of its `.git` is
     closed then.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.

@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
-- **More of what git trusts is closed to commands in a session on a folder that holds repositories:** worktrees, submodules and repositories deeper down, not only a repository's own hooks and settings. On macOS `git worktree add`, work in a submodule, and making or copying a `.git` now ask there; commits, in worktrees too, still run without asking. On Linux commits there ask, as before. A `.git` that is a link is closed as well where it is the opened repository's own. The [sandbox page](docs/src/sandbox.md#what-a-command-can-do) has the limits. To be safest, open one repository at a time.
+- **More of what git trusts is closed to commands in a session on a folder that holds repositories:** worktrees, submodules and repositories deeper down, not only a repository's own hooks and settings. On macOS `git worktree add`, work in a submodule, and making or copying a `.git` now ask there; commits, in worktrees too, still run without asking. On Linux commits there ask, as before. On macOS a `.git` that is a link is closed as well where it is the opened repository's own. The [sandbox page](docs/src/sandbox.md#what-a-command-can-do) has the limits. To be safest, open one repository at a time.
 
 ## [0.9.10] - 2026-12-25
 

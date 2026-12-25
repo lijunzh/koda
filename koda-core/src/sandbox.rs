@@ -450,6 +450,7 @@ pub fn with_writable_vault(policy: &SandboxPolicy, vault: &Path) -> SandboxPolic
 
 /// A `.git` folder, and where it leads when it is a link: Seatbelt judges a
 /// write by the real path, so a rule on the link's own name closes only that.
+/// On Linux the link itself can still be replaced: there is no mounting over it.
 fn git_folder_denies(git: std::path::PathBuf) -> Vec<std::path::PathBuf> {
     let real = git.canonicalize().ok().filter(|real| *real != git);
     std::iter::once(git).chain(real).collect()
