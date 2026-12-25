@@ -86,6 +86,7 @@ describe('background tasks', () => {
   it('opens the row of a task picked in the Activity panel, in its session alone', () => {
     const picked = task('7', 5);
     showTask('session-picked', picked);
+    showTask('session-picked', null);
     expect([...openRowsOf('session-picked')]).toEqual([rowKey(picked)]);
     expect([...openRowsOf('session-other')]).toEqual([]);
   });
@@ -106,6 +107,24 @@ describe('background tasks', () => {
     ]) {
       expect(homeShort(path), path).toBe(shown);
     }
+  });
+
+  it('takes no ending of an earlier task for a later one with its process id', () => {
+    const s = 'session-reused';
+    const command = (startedAt: number) => ({ processId: '7', command: 'x', cwd: '/p', osPid: 7, startedAt });
+    const changed = (data: object[]) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/changed',
+      params: { sessionId: s, data, waiting: false },
+    });
+    applyMessages(s, [changed([command(5)])], 10);
+    stopTask(s, tasksOf(s).running[0]);
+    // Stopped and its id taken by another between two lists: both are kept.
+    applyMessages(s, [changed([command(900)])], 1000);
+    expect(tasksOf(s).finished.map((t) => [t.startedAt, endLabel(t)])).toEqual([[5, 'Stopped']]);
+    applyMessages(s, [changed([])], 61_000);
+    expect(tasksOf(s).finished.map((t) => t.startedAt)).toEqual([900, 5]);
+    expect(endLabel(tasksOf(s).finished[0])).toBe('1m 0s');
   });
 
   it('says why there is no output to show', () => {
@@ -153,6 +172,7 @@ describe('background tasks', () => {
 
   it("follows the server's notifications, asking nothing", () => {
     const s = 'session-notified';
+    calls.length = 0;
     const changed = (agents: object[], data: object[] = []) => ({
       jsonrpc: '2.0' as const,
       method: 'session/backgroundTerminals/changed',

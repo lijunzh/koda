@@ -130,9 +130,9 @@ function set(sessionId: string, tasks: Tasks) {
 /** The list now has `running`: the tasks that left it finished, ending as `endings` say. */
 export function update(sessionId: string, running: Task[], endings: ReadonlyMap<string, FinishedTask['ending']>, now = Date.now()) {
   const before = bySession.get(sessionId) ?? NONE;
-  const ids = new Set(running.map((t) => t.id));
+  const rows = new Set(running.map(rowKey));
   const ended = before.running
-    .filter((t) => !t.blocking && !ids.has(t.id))
+    .filter((t) => !t.blocking && !rows.has(rowKey(t)))
     .map((t): FinishedTask => ({ ...t, endedAt: now, ending: endings.get(t.id) ?? { kind: 'done' } }));
   const blocking = before.running.filter((t) => t.blocking);
   set(sessionId, { running: [...blocking, ...running], finished: [...ended, ...before.finished] });
@@ -189,8 +189,13 @@ export function useTasks(sessionId: string): Tasks {
 /** The rows open in each session's Background tasks, by `rowKey`. */
 const openRows = new Map<string, ReadonlySet<string>>();
 const NO_ROWS: ReadonlySet<string> = new Set();
-/** How many tasks were picked in each session's Activity panel. */
-const picks = new Map<string, number>();
+/** What was last picked in each session's Activity panel, until Background tasks has shown it. */
+interface Pick {
+  /** Its row; null for what finished. */
+  row: string | null;
+  shown: boolean;
+}
+const picks = new Map<string, Pick>();
 
 /** A task's row: a process's id can come back in a long session, for another command. */
 export function rowKey(task: Task): string {
@@ -214,10 +219,11 @@ function setRow(sessionId: string, row: string, open: boolean) {
   for (const watch of watchers) watch();
 }
 
-/** Open `task`'s row in Background tasks: it was picked in the Activity panel. */
-export function showTask(sessionId: string, task: Task) {
-  picks.set(sessionId, (picks.get(sessionId) ?? 0) + 1);
-  setRow(sessionId, rowKey(task), true);
+/** Show `task` in Background tasks, its row open, or what finished: it was picked in the Activity panel. */
+export function showTask(sessionId: string, task: Task | null) {
+  picks.set(sessionId, { row: task && rowKey(task), shown: false });
+  if (task) setRow(sessionId, rowKey(task), true);
+  else for (const watch of watchers) watch();
 }
 
 /** How the session's tasks ended, as the server said or this window did, by id. */
@@ -228,10 +234,17 @@ function endings(sessionId: string) {
   return map;
 }
 
+/** Take the server's list, `running`. How an id's last task ended says nothing of a new one with that id. */
+function take(sessionId: string, running: Task[], now = Date.now()) {
+  const before = new Set(tasksOf(sessionId).running.map(rowKey));
+  update(sessionId, running, endings(sessionId), now);
+  for (const t of running) if (!before.has(rowKey(t))) endings(sessionId).delete(t.id);
+}
+
 /** Read the list now: once as the session opens, or the connection comes back. */
 function refresh(sessionId: string) {
   call('session/backgroundTerminals/list', { sessionId }).then(
-    (list) => update(sessionId, runningTasks(list), endings(sessionId)),
+    (list) => take(sessionId, runningTasks(list)),
     () => {},
   );
 }
@@ -262,7 +275,7 @@ export function applyMessages(sessionId: string, batch: RpcMessage[], now = Date
       const ended = m.params as BackgroundAgentEndedNotification;
       endings(sessionId).set(ended.agentId, ended.status === 'completed' ? { kind: 'done' } : { kind: ended.status });
     } else if (m.method === 'session/backgroundTerminals/changed') {
-      update(sessionId, runningTasks(m.params as BackgroundTerminalsChangedNotification), endings(sessionId), now);
+      take(sessionId, runningTasks(m.params as BackgroundTerminalsChangedNotification), now);
     }
   }
 }
@@ -316,11 +329,18 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
 
   const stop = (task: Task) => stopTask(sessionId, task);
   const toggle = (task: Task) => setRow(sessionId, rowKey(task), !open.has(rowKey(task)));
-  // A task picked in the Activity panel shows even if its group was folded.
-  const picked = useSyncExternalStore(watchStore, () => picks.get(sessionId) ?? 0);
+  // What was picked in the Activity panel is brought to the top, once, its
+  // group unfolded first.
+  const pick = useSyncExternalStore(watchStore, () => picks.get(sessionId));
+  const list = useRef<HTMLUListElement>(null);
   useEffect(() => {
-    if (picked) setGroups((g) => (g.running ? g : { ...g, running: true }));
-  }, [sessionId, picked]);
+    if (!pick || pick.shown) return;
+    const group = pick.row === null || finished.some((t) => rowKey(t) === pick.row) ? 'finished' : 'running';
+    if (!groups[group]) return setGroups({ ...groups, [group]: true });
+    pick.shown = true;
+    const rows = [...(list.current?.children ?? [])] as HTMLElement[];
+    rows.find((li) => li.dataset.row === (pick.row ?? 'finished'))?.scrollIntoView({ block: 'start' });
+  }, [pick, groups, finished]);
 
   if (!running.length && !finished.length) {
     return <EmptyPane title="Nothing is running in the background." />;
@@ -330,7 +350,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
     const agent = task.kind === 'agent' && task.sessionId && onOpenAgent;
     const opened = !agent && open.has(rowKey(task));
     return (
-      <li key={rowKey(task)} className="task" data-testid="background-task">
+      <li key={rowKey(task)} data-row={rowKey(task)} className="task" data-testid="background-task">
         <button
           className="task-row"
           aria-expanded={agent ? undefined : opened}
@@ -351,7 +371,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
         {opened && (
           <div className="task-detail">
             <TaskCommand task={task} />
-            {task.kind === 'command' && <TaskOutput sessionId={sessionId} id={task.id} live={live} gone={replaced(task, tasks)} />}
+            {task.kind === 'command' && <TaskOutput sessionId={sessionId} task={task} tasks={tasks} live={live} />}
             {/* A blocking agent isn't the server's to stop: its own pane has its Stop. */}
             {live && !task.blocking && <button onClick={() => stop(task)}>Stop</button>}
           </div>
@@ -362,7 +382,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
   return (
     // One list, so a task that ends moves to Finished as it is: what it
     // printed, and how far that is scrolled back, stay as they were.
-    <ul className="tasks" data-testid="background-pane">
+    <ul ref={list} className="tasks" data-testid="background-pane">
       {running.length > 0 && (
         <li key="running">
           <button className="task-group" aria-expanded={groups.running} onClick={() => setGroups({ ...groups, running: !groups.running })}>
@@ -373,7 +393,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
       {[
         ...(groups.running ? running.map((t) => row(t, workedFor(Math.max(0, now - t.startedAt)), false, true)) : []),
         finished.length > 0 && (
-          <li key="finished">
+          <li key="finished" data-row="finished">
             <button className="task-group" aria-expanded={groups.finished} onClick={() => setGroups({ ...groups, finished: !groups.finished })}>
               {groups.finished ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />} Finished {finished.length}
             </button>
@@ -440,20 +460,35 @@ const READ_AGAIN_MS = 1000;
 /**
  * The end of what a command printed (`session/backgroundTerminals/read`):
  * read again each second while it runs, and twice once it has ended, a
- * second apart, for the last of it. Only the rows that are open are read.
+ * second apart, for the last of it. Only the rows that are open are read,
+ * and while the command runs only when the pane is in view.
  */
-function TaskOutput({ sessionId, id, live, gone: noLonger }: { sessionId: string; id: string; live: boolean; gone: boolean }) {
+function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task: Task; tasks: Tasks; live: boolean }) {
+  const { id } = task;
+  const noLonger = replaced(task, tasks);
   const [read, setRead] = useState<BackgroundTerminalsReadResponse | null>(null);
   const [failed, setFailed] = useState(false);
+  const whole = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // Where it is scrolled to: at its end, unless scrolled back to read.
+  const atEnd = useRef(true);
+  const top = useRef(0);
   useEffect(() => {
     if (noLonger) return setFailed(true);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let gone = false;
     const next = async (again: boolean) => {
-      try {
+      // Behind another pane, or in the hidden panel, nobody sees it.
+      const seen = !live || whole.current?.offsetParent != null;
+      if (seen) try {
         const answer = await call('session/backgroundTerminals/read', { sessionId, processId: id });
         if (gone) return;
-        setRead(answer);
+        // New text would clear a selection, and once the start is left out
+        // it would move what is being read: that waits.
+        const selection = getSelection();
+        const selecting = selection && !selection.isCollapsed && box.current?.contains(selection.anchorNode);
+        const reading = live && (selecting || (answer.truncated && !atEnd.current));
+        if (!reading) setRead(answer);
         setFailed(false);
       } catch {
         if (gone) return;
@@ -468,14 +503,13 @@ function TaskOutput({ sessionId, id, live, gone: noLonger }: { sessionId: string
     };
   }, [sessionId, id, live, noLonger]);
 
-  // Kept at its end as more comes, unless scrolled up to read.
-  const box = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
+  // Kept there as more comes, and as its row moves in the list, which
+  // scrolls it back to its start.
   useLayoutEffect(() => {
-    if (box.current && atEnd.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [read]);
+    if (box.current) box.current.scrollTop = atEnd.current ? box.current.scrollHeight : top.current;
+  }, [read, tasks]);
   return (
-    <div data-testid="task-output">
+    <div ref={whole} data-testid="task-output">
       <p className="task-label">
         <span>Output{read?.truncated && ' · the start is left out'}</span>
         {live && <span>Live</span>}
@@ -489,6 +523,7 @@ function TaskOutput({ sessionId, id, live, gone: noLonger }: { sessionId: string
           aria-label="Output"
           onScroll={(e) => {
             const el = e.currentTarget;
+            top.current = el.scrollTop;
             atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
           }}
         >

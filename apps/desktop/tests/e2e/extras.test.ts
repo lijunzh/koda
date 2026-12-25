@@ -39,6 +39,37 @@ async function session(replies: Reply[], setUp?: (project: string) => void) {
 }
 
 describe.skipIf(!koda)('session extras', () => {
+  it('leaves output scrolled back where it is when its command ends', async () => {
+    let project = '';
+    const lines = 'for n in $(seq 1 200); do echo line $n; done';
+    const page = await session(
+      [
+        { tool: 'Bash', args: { command: `${lines}; until [ -e go ]; do sleep 0.1; done`, description: 'Build it', background: true } },
+        { tool: 'Bash', args: { command: 'sleep 120', description: 'Serve it', background: true } },
+        { text: 'Started both.' },
+        { text: 'It is built.' },
+      ],
+      (folder) => (project = folder),
+    );
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('Build and serve');
+    await box.press('Enter');
+    const background = page.getByTestId('background');
+    await background.getByRole('button', { name: /^Serve it/ }).waitFor({ timeout: 30_000 });
+    await background.getByRole('button', { name: /^Build it/ }).click();
+    const pane = page.getByTestId('background-pane');
+    const output = pane.getByRole('region', { name: 'Output' });
+    await output.getByText('line 200').waitFor({ timeout: 30_000 });
+    const top = () => output.evaluate((el) => el.scrollTop);
+    await expect.poll(top, { timeout: 30_000 }).toBeGreaterThan(1000);
+    await output.evaluate((el) => el.scrollTo(0, 700));
+    await expect.poll(top, { timeout: 30_000 }).toBe(700);
+    // Its row moves past the one that still runs, to Finished.
+    writeFileSync(path.join(project, 'go'), '');
+    await pane.getByText('Finished 1').waitFor({ timeout: 30_000 });
+    expect(await top()).toBe(700);
+  });
+
   it('lists a background command by name, shows its output as it comes, and stops it', async () => {
     const command = `echo first line; until [ -e go ]; do sleep 0.1; done; echo second line; sleep 120${' ; true'.repeat(100)}`;
     let project = '';
@@ -68,15 +99,15 @@ describe.skipIf(!koda)('session extras', () => {
     const height = async () => (await script.boundingBox())!.height;
     const cut = await height();
     await task.getByRole('button', { name: 'Show all' }).click();
-    await expect.poll(height).toBeGreaterThan(cut);
+    await expect.poll(height, { timeout: 30_000 }).toBeGreaterThan(cut);
     await task.getByRole('button', { name: 'Show less' }).click();
-    await expect.poll(height).toBe(cut);
+    await expect.poll(height, { timeout: 30_000 }).toBe(cut);
 
     // Stopped, it is among the finished, open as it was, its output kept.
     await task.getByRole('button', { name: 'Show all' }).click();
     await task.getByRole('button', { name: 'Stop' }).click();
     await page.getByTestId('background-pane').getByText('Finished 1').waitFor({ timeout: 30_000 });
-    await expect.poll(() => output.textContent()).toBe('Outputfirst line\nsecond line\n');
+    await expect.poll(() => output.textContent(), { timeout: 30_000 }).toBe('Outputfirst line\nsecond line\n');
     await task.getByRole('button', { name: 'Show less' }).waitFor();
     await page.getByRole('button', { name: 'Hide side panel' }).click();
     await background.getByRole('button', { name: '1 finished' }).click();

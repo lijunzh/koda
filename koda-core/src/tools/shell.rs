@@ -171,8 +171,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "description": {
                     "type": "string",
                     "description": "With background or tty: what the command does, in a few words \
-                        in active voice. The user sees it as the command's name in the list of \
-                        what runs, e.g. \"Run the test suite\"."
+                        in active voice, e.g. \"Run the test suite\". Koda's desktop app lists the \
+                        command by it."
                 },
                 "outside_sandbox": {
                     "type": "boolean",

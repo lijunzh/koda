@@ -663,7 +663,7 @@ impl BgRegistry {
 
     /// The end of what `pid` printed, for the user ([`BgOutput::tail`]):
     /// any process's, whoever started it, running or not. A monitor's
-    /// stderr, which is kept apart, comes after its stdout, half each.
+    /// stderr, which is kept apart, comes after its stdout, in half of it at most.
     /// [`OutputLookup::NoOutput`] for one a foreground call left running.
     pub fn tail_for_the_user(
         &self,
@@ -676,8 +676,8 @@ impl BgRegistry {
         let Some(watch) = &entry.monitor else {
             return Ok(output.tail(bytes));
         };
-        let (mut text, cut) = output.tail(bytes / 2);
         let (stderr, stderr_cut) = watch.stderr_tail(bytes / 2);
+        let (mut text, cut) = output.tail(bytes - stderr.len());
         if !text.is_empty() && !text.ends_with('\n') && !stderr.is_empty() {
             text.push('\n');
         }
