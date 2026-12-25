@@ -102,23 +102,31 @@ async fn chat_omits_authorization_header_when_no_api_key() {
     );
 }
 
-/// The `max_tokens` a provider sent on its first request.
+/// The `max_tokens` a provider sends, the same with and without streaming.
 async fn sent_max_tokens(
     provider: &OpenAiCompatProvider,
     server: &FakeLlmServer,
     s: &ModelSettings,
 ) -> Value {
     provider.chat(&[user_msg("hi")], &[], s).await.unwrap();
-    let reqs = server.received_requests().await;
-    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
-    body["max_tokens"].clone()
+    let _ = provider.chat_stream(&[user_msg("hi")], &[], s).await;
+    let sent: Vec<Value> = server
+        .received_requests()
+        .await
+        .iter()
+        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["max_tokens"].clone())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "without and with streaming");
+    sent[0].clone()
 }
 
 #[tokio::test]
 async fn a_local_server_gets_the_default_reply_cap() {
     use koda_providers::openai_compat::LOCAL_REPLY_TOKEN_CAP;
-    // Never more than the window: vLLM refuses such a request.
-    for (window, cap) in [(131_072, 32_768), (16_384, 16_384)] {
+    // Never more than the window: vLLM refuses such a request. One too small
+    // for Koda is a guess, and doesn't count.
+    for (window, cap) in [(131_072, 32_768), (20_000, 20_000), (4_096, 16_384)] {
         let server = FakeLlmServer::spawn().await;
         server.mount_chat_ok(ok_chat_body()).await;
         let provider = OpenAiCompatProvider::new(&server.url(), None)
