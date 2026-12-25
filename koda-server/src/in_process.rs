@@ -182,6 +182,7 @@ pub async fn launch(
             }),
     };
     let config_warnings = config_file::warnings(&args.config_file, &loaded);
+    let config_file = config_file::with_agents_address(args.config_file, &loaded, &config);
     // Stored API keys reach the sessions through the environment; one
     // already set there wins.
     if let Err(e) = koda_core::keystore::inject_into_env(&db).await {
@@ -190,7 +191,7 @@ pub async fn launch(
     let (events_tx, events) = mpsc::unbounded_channel();
     let (commands, host) = host::spawn(HostArgs {
         config,
-        config_file: args.config_file,
+        config_file,
         config_warnings,
         project_root: args.project_root,
         db,

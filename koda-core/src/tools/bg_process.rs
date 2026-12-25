@@ -82,6 +82,9 @@ pub struct BgProcessSnapshot {
     /// The original shell command string. Surfaced verbatim by the
     /// TUI; truncation is the renderer's job.
     pub command: String,
+    /// What it does in a few words, when the model said
+    /// ([`BgRegistry::set_description`]), or what a monitor watches for.
+    pub description: Option<String>,
     /// Wall-clock duration since insert. Computed at snapshot time,
     /// so successive snapshots of the same process report different
     /// ages.
@@ -104,6 +107,8 @@ pub struct BgProcessSnapshot {
 struct BgEntry {
     /// The original shell command string.
     command: String,
+    /// What the model said it does, in a few words.
+    description: Option<String>,
     /// The spawned child process handle (used for `start_kill` on
     /// kill-paths and `try_wait` on reap). `None` for a group taken over
     /// from a foreground call, whose leader that call already reaped.
@@ -292,6 +297,7 @@ impl BgRegistry {
             pid,
             BgEntry {
                 command,
+                description: None,
                 child: Some(child),
                 leader_code: None,
                 started_at: Instant::now(),
@@ -327,6 +333,7 @@ impl BgRegistry {
             group,
             BgEntry {
                 command,
+                description: None,
                 child: None,
                 leader_code: None,
                 started_at: Instant::now(),
@@ -392,6 +399,10 @@ impl BgRegistry {
             .map(|(pid, e)| BgProcessSnapshot {
                 pid: *pid,
                 command: e.command.clone(),
+                description: match &e.monitor {
+                    Some(watch) => Some(watch.description.clone()),
+                    None => e.description.clone(),
+                },
                 age: now.saturating_duration_since(e.started_at),
                 started: e.started_wall,
                 status: e.status,
@@ -640,6 +651,38 @@ impl BgRegistry {
         if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
             entry.output = Some(output);
         }
+    }
+
+    /// Record what `pid` does, in the model's words: its name in a client's
+    /// list.
+    pub fn set_description(&self, pid: u32, description: String) {
+        if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
+            entry.description = Some(description);
+        }
+    }
+
+    /// The end of what `pid` printed, for the user ([`BgOutput::tail`]):
+    /// any process's, whoever started it, running or not. A monitor's
+    /// stderr, which is kept apart, comes after its stdout, in half of it at most.
+    /// [`OutputLookup::NoOutput`] for one a foreground call left running.
+    pub fn tail_for_the_user(
+        &self,
+        pid: u32,
+        bytes: usize,
+    ) -> Result<(String, bool), OutputLookup> {
+        let guard = self.inner.lock().unwrap();
+        let entry = guard.get(&pid).ok_or(OutputLookup::NotFound)?;
+        let output = entry.output.as_ref().ok_or(OutputLookup::NoOutput)?;
+        let Some(watch) = &entry.monitor else {
+            return Ok(output.tail(bytes));
+        };
+        let (stderr, stderr_cut) = watch.stderr_tail(bytes / 2);
+        let (mut text, cut) = output.tail(bytes.saturating_sub(stderr.len()));
+        if !text.is_empty() && !text.ends_with('\n') && !stderr.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
+        Ok((text, cut || stderr_cut))
     }
 
     /// The model's own commands (not a sub-agent's) that have exited by
@@ -1095,6 +1138,48 @@ mod tests {
         let output = BgOutput::new(1);
         output.drain(reader).unwrap();
         (child.id().expect("pid"), child, output)
+    }
+
+    #[test]
+    fn the_user_is_told_apart_no_output_kept_and_no_such_process() {
+        let reg = BgRegistry::new();
+        // A group no process has: nothing here signals it.
+        let group = u32::MAX / 2;
+        reg.adopt(group, "serve &".into(), None);
+        assert_eq!(
+            reg.tail_for_the_user(group, 10),
+            Err(OutputLookup::NoOutput)
+        );
+        assert_eq!(
+            reg.tail_for_the_user(group + 1, 10),
+            Err(OutputLookup::NotFound)
+        );
+        // Forgotten, so the registry's drop has nothing to stop.
+        reg.inner.lock().unwrap().clear();
+    }
+
+    /// Bytes that aren't UTF-8 grow as they become text, past the budget.
+    #[test]
+    fn a_monitor_s_stderr_can_take_all_the_room() {
+        let reg = BgRegistry::new();
+        let group = u32::MAX / 2;
+        reg.adopt(group, "watch".into(), None);
+        let (stdout, stderr) = (BgOutput::new(1), BgOutput::new(1));
+        stdout.push(b"up\n");
+        stderr.push(&[0xE9; 8]);
+        reg.set_output(group, Arc::clone(&stdout));
+        reg.set_monitor(
+            group,
+            crate::tools::monitor::MonitorWatch::new(
+                "test".into(),
+                stdout,
+                stderr,
+                Duration::from_secs(60),
+            ),
+        );
+        let (text, cut) = reg.tail_for_the_user(group, 8).unwrap();
+        assert_eq!((text.as_str(), cut), ("\u{FFFD}".repeat(4).as_str(), true));
+        reg.inner.lock().unwrap().clear();
     }
 
     /// A process that left the group can hold the output open after the

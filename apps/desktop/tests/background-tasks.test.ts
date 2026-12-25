@@ -18,8 +18,14 @@ import {
   endLabel,
   failed,
   type FinishedTask,
+  homeShort,
   modeLabel,
+  openRowsOf,
+  outputNote,
+  replaced,
+  rowKey,
   runningTasks,
+  showTask,
   stopTask,
   type Task,
   tasksOf,
@@ -70,6 +76,76 @@ describe('background tasks', () => {
     expect(modeLabel('auto')).toBe('Auto');
   });
 
+  it("names a command by the model's description, else its first line", () => {
+    const command = { processId: '7', command: '\n cargo fmt\ncargo test', cwd: '/p', osPid: 7, startedAt: 5 };
+    const [named, unnamed] = runningTasks({ data: [{ ...command, description: 'Run the tests' }, command] });
+    expect(named).toMatchObject({ title: 'Run the tests', detail: command.command, cwd: '/p' });
+    expect(unnamed.title).toBe('cargo fmt');
+  });
+
+  it('opens the row of a task picked in the Activity panel, in its session alone', () => {
+    const picked = task('7', 5);
+    showTask('session-picked', picked);
+    showTask('session-picked', null);
+    expect([...openRowsOf('session-picked')]).toEqual([rowKey(picked)]);
+    expect([...openRowsOf('session-other')]).toEqual([]);
+  });
+
+  it('keeps a task apart from a later one with the same process id', () => {
+    const [first, later] = [task('7', 5), task('7', 900)];
+    expect(rowKey(first)).not.toBe(rowKey(later));
+    const tasks = { running: [later], finished: [{ ...first, endedAt: 10, ending: { kind: 'done' as const } }] };
+    expect([replaced(first, tasks), replaced(later, tasks)]).toEqual([true, false]);
+  });
+
+  it('shortens a home folder', () => {
+    for (const [path, shown] of [
+      ['/Users/ana/repo/koda', '~/repo/koda'],
+      ['/home/ana', '~'],
+      ['/tmp/home/ana', '/tmp/home/ana'],
+      ['/Users/Shared/x', '/Users/Shared/x'],
+    ]) {
+      expect(homeShort(path), path).toBe(shown);
+    }
+  });
+
+  it('takes no ending of an earlier task for a later one with its process id', () => {
+    const s = 'session-reused';
+    const command = (startedAt: number) => ({ processId: '7', command: 'x', cwd: '/p', osPid: 7, startedAt });
+    const changed = (data: object[]) => ({
+      jsonrpc: '2.0' as const,
+      method: 'session/backgroundTerminals/changed',
+      params: { sessionId: s, data, waiting: false },
+    });
+    applyMessages(s, [changed([command(5)])], 10);
+    stopTask(s, tasksOf(s).running[0]);
+    // Stopped and its id taken by another between two lists: both are kept.
+    applyMessages(s, [changed([command(900)])], 1000);
+    expect(tasksOf(s).finished.map((t) => [t.startedAt, endLabel(t)])).toEqual([[5, 'Stopped']]);
+    applyMessages(s, [changed([])], 61_000);
+    expect(tasksOf(s).finished.map((t) => t.startedAt)).toEqual([900, 5]);
+    expect(endLabel(tasksOf(s).finished[0])).toBe('1m 0s');
+  });
+
+  it('keeps an agent that goes on with a new prompt as one running task', () => {
+    const s = 'session-resumed';
+    const agent = (startedAt: number): Task => ({ ...task('a1', startedAt), kind: 'agent' });
+    update(s, [agent(5)], new Map(), 10);
+    update(s, [agent(900)], new Map(), 1000);
+    expect(tasksOf(s).running.map((t) => t.startedAt)).toEqual([900]);
+    expect(tasksOf(s).finished).toEqual([]);
+  });
+
+  it('says why there is no output to show', () => {
+    const none = { output: '', truncated: false };
+    expect(outputNote(null, false, true)).toBe('Reading…');
+    // The server started again since: what the command printed went with it.
+    expect(outputNote(null, true, false)).toBe("Koda doesn't have its output any more.");
+    expect(outputNote({ truncated: false }, false, true)).toContain('Koda kept no output');
+    expect(outputNote(none, false, true)).toBe('Nothing printed yet.');
+    expect(outputNote(none, false, false)).toBe('It printed nothing.');
+  });
+
   it('moves what left the list to Finished, with how it ended', () => {
     const s = 'session-a';
     update(s, [task('a', 1000), task('b', 2000), task('c', 3000)], new Map(), 4000);
@@ -105,6 +181,7 @@ describe('background tasks', () => {
 
   it("follows the server's notifications, asking nothing", () => {
     const s = 'session-notified';
+    calls.length = 0;
     const changed = (agents: object[], data: object[] = []) => ({
       jsonrpc: '2.0' as const,
       method: 'session/backgroundTerminals/changed',

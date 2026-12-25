@@ -30,12 +30,12 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(10);
 const SQLX_TARGETS: [&str; 3] = ["sqlx", "sqlx_core", "sqlx_sqlite"];
 
 /// What the log database records, as Codex's `log_db::default_filter`:
-/// everything Koda logs, down to `TRACE`, except what would flood it.
+/// everything Koda logs, down to `TRACE`, except what would flood it. Lines
+/// that come through the `log` crate are left out by the layer itself.
 pub fn default_filter() -> Targets {
     Targets::new()
         .with_default(LevelFilter::TRACE)
         .with_targets(SQLX_TARGETS.map(|t| (t, LevelFilter::OFF)))
-        .with_target("log", LevelFilter::OFF)
         .with_target("h2", LevelFilter::WARN)
         .with_target("hyper", LevelFilter::WARN)
         .with_target("hyper_util", LevelFilter::WARN)
@@ -215,6 +215,13 @@ where
         if SQLX_TARGETS.contains(&root) {
             return;
         }
+        // Lines of libraries that use the `log` crate, as Codex leaves them
+        // out: the HTML parser alone writes a thousand for one page, all a
+        // session keeps. No filter can say so: it is asked with the library's
+        // own target, and only the event has this one.
+        if target == "log" {
+            return;
+        }
         // The queue's own channel and timer polls, with Tokio tracing on.
         if *metadata.level() == tracing::Level::TRACE && matches!(root, "tokio" | "runtime") {
             return;
@@ -353,6 +360,29 @@ mod tests {
                 .render()
                 .contains(" INFO koda_state::log_db::layer::tests: session{")
         );
+    }
+
+    /// A library that logs through the `log` crate, as the HTML parser does
+    /// at `TRACE` for every token, stores nothing: one page of its lines
+    /// pushed a session's own out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lines_from_the_log_crate_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LogStore::open_in(dir.path()).await.unwrap());
+        let layer = LogDbLayer::start(store.clone());
+        // As `koda` starts it: `init` sends the `log` crate's lines here too.
+        let _ = tracing_log::LogTracer::init();
+        let subscriber =
+            tracing_subscriber::registry().with(layer.clone().with_filter(default_filter()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!("kept");
+            log::trace!(target: "html5ever::tokenizer", "processing in state Data");
+            log::debug!(target: "html5ever::tree_builder", "foster parenting");
+        });
+        layer.flush().await;
+        let rows = store.query(&LogQuery::default()).await.unwrap();
+        let bodies: Vec<_> = rows.iter().filter_map(|r| r.body.as_deref()).collect();
+        assert_eq!(bodies, ["kept"]);
     }
 
     /// The panic hook's flush stores what's queued without `.await`.

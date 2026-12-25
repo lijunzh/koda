@@ -124,6 +124,40 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
     }
 }
 
+/// `file` with the address the agent's own file names, if it does, for its
+/// provider in this run, as if `-c` gave it: it wins over the one saved in the
+/// config file, and saving a choice leaves that one alone. A `-c` of the user's
+/// wins over the agent's. The saved address won once, and the prompt went to
+/// another server than the agent names.
+pub(crate) fn with_agents_address(
+    file: ConfigFile,
+    loaded: &Loaded,
+    host: &KodaConfig,
+) -> ConfigFile {
+    let key = base_url_key(&host.provider_type.to_string());
+    if !host.agent_base_url || loaded.flag_value(&key).is_some() {
+        return file;
+    }
+    file.with_more_overrides(vec![koda_config::Override::new(key, host.base_url.clone())])
+}
+
+/// The model the agent's file names, where a session on `provider` runs at the
+/// address it names ([`with_agents_address`]) and `-c` gives no model: one
+/// saved for another address isn't what that server has.
+pub(crate) fn agents_model(loaded: &Loaded, host: &KodaConfig, provider: &str) -> Option<String> {
+    let at = loaded.flag_value(&base_url_key(provider))?.as_str()?;
+    let agents = host.agent_base_url
+        && host.agent_model
+        && provider == host.provider_type.to_string()
+        && at == host.base_url
+        && loaded.flag_value("model").is_none();
+    agents.then(|| host.model.clone())
+}
+
+fn base_url_key(provider: &str) -> String {
+    format!("model_providers.{provider}.base_url")
+}
+
 /// The mode the file gives a new session, if any.
 pub(crate) fn mode(loaded: &Loaded) -> Option<koda_core::trust::TrustMode> {
     loaded.config.mode

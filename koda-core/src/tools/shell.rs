@@ -124,6 +124,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
             — returns immediately with the PID; read its output with WriteStdin{bg_localhost}. \
             Run a command whose result you need, such as tests, in the foreground \
             with a longer timeout instead. \
+            Waiting for something that runs elsewhere, such as a pull request's CI \
+            checks, goes in the background too, and you are told when it ends: first tell \
+            the user what is already done, such as the pull request's link. \
             Set tty=true for a program that waits for typed input (a REPL, a debugger, \
             a confirmation prompt): it runs in the background with a terminal, and \
             WriteStdin types into it. \
@@ -167,6 +170,12 @@ pub fn definitions() -> Vec<ToolDefinition> {
                         for typed input: a REPL, a debugger, a prompt that asks to confirm (default: \
                         false). Implies background=true. Returns the PID and the first second of \
                         output; type into it and read what follows with WriteStdin."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "With background or tty: what the command does, in a few words \
+                        in active voice, e.g. \"Run the test suite\". Koda's desktop app lists the \
+                        command by it."
                 },
                 "outside_sandbox": {
                     "type": "boolean",
@@ -278,6 +287,9 @@ pub async fn run_shell_command(
             },
             caller_spawner,
         )?;
+        if let Some(description) = background_description(args) {
+            bg.set_description(pid, description);
+        }
         note_background_limit(bg, pid, args["timeout"].as_u64(), &mut msg);
         if let Some(output) = terminal {
             let output = output.read(FIRST_OUTPUT_WAIT).await;
@@ -762,6 +774,13 @@ async fn read_streams(
     }
     *uncaptured += stdout_tail.finish(stdout_lines) + stderr_tail.finish(stderr_lines);
     Ok(())
+}
+
+/// What the model says a background command does, on one line: the name a
+/// client lists it by.
+fn background_description(args: &Value) -> Option<String> {
+    let words: Vec<&str> = args["description"].as_str()?.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// Whether a Bash call asks to run outside the sandbox. The user approves
@@ -2257,6 +2276,18 @@ mod tests {
         assert_eq!(last.stderr, None, "it sent events");
         assert!(registry.take_exits().is_empty(), "no second, exit notice");
         assert!(!registry.has_monitor_notices(), "told once");
+
+        // The user reads both, stderr last: they come through two pipes.
+        let wanted = ("ready\nERROR disk full\nnoise\n".to_string(), false);
+        let start = std::time::Instant::now();
+        while registry.tail_for_the_user(pid, 1_000).as_ref() != Ok(&wanted) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "{:?}",
+                registry.tail_for_the_user(pid, 1_000)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

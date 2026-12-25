@@ -44,6 +44,8 @@ is idle, that starts a turn. `/stop` stops them all, and they stop when the sess
 closes.
 
 The output is kept in memory, never in a file. Past a megabyte, the middle is left out.
+The [desktop app](./desktop-conversation.md) shows the end of it, live, while the session
+is open.
 
 A command that needs someone to type, such as `python3` or a debugger, gets a terminal of
 its own, and the model types into it. In Plan it can't.
@@ -77,6 +79,11 @@ a page or in a file. A session you resume or fork starts without the earlier one
 
 Koda never fetches `localhost` or a private address. PDFs and downloads aren't read this
 way; the model uses `curl` and `Read`.
+
+A web page with no text to read fails, with a note that the site may block automated requests
+or need JavaScript. One call reads up to 100,000 characters, fewer on a model with a small
+context window. A longer web page is read without the addresses of its links and images, and
+what still doesn't fit takes another call.
 
 ## Web search
 

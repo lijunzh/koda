@@ -221,6 +221,11 @@ pub struct KodaConfig {
     pub provider_type: ProviderType,
     /// API base URL.
     pub base_url: String,
+    /// Whether the agent's file names `base_url`: then it wins over the one
+    /// the config file gives the provider.
+    pub agent_base_url: bool,
+    /// Whether the agent's file names `model`.
+    pub agent_model: bool,
     /// Model identifier.
     pub model: String,
     /// Max context window tokens.
@@ -407,6 +412,8 @@ impl KodaConfig {
             }
         };
 
+        let agent_base_url = agent.base_url.is_some();
+        let agent_model = agent.model.is_some();
         // A local server's address comes from the agent, else the config
         // file's `[model_providers.<id>] base_url`, which the host applies.
         let base_url = agent
@@ -519,6 +526,8 @@ impl KodaConfig {
             disallowed_tools,
             provider_type,
             base_url,
+            agent_base_url,
+            agent_model,
             model: model.clone(),
             max_context_tokens,
             context_override,
@@ -974,6 +983,8 @@ impl KodaConfig {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             base_url: provider_type.default_base_url().to_string(),
+            agent_base_url: false,
+            agent_model: false,
             model,
             provider_type,
             max_context_tokens,

@@ -55,6 +55,7 @@
 # and task_notification do.
 "session/backgroundTerminals/changed" = "Koda sends the background list whole each time it changes, as Claude Code's background_tasks_changed; Codex has no notification for background terminals"
 "session/backgroundTerminals/agentEnded" = "Koda says how a background agent ended as it ends, as Claude Code's task_notification; Codex adds a subAgentActivity item to the parent thread"
+"session/backgroundTerminals/read" = "The end of a background command's output, for the desktop app to show, as Claude Code's; Codex's clients can't ask for it"
 "turn/loopGuard" = "Koda's loop guard: the model repeated itself"
 "turn/loopCap/requestDecision" = "Koda's loop cap: whether to go on past the tool-call limit"
 "exec/summary" = "koda exec's last line: the run as a whole"
@@ -152,6 +153,7 @@
 "UserInputParams.options" = "One question's options"
 "UserInputResponse.answer" = "One answer"
 # Background terminals: Koda's are broader than Codex's.
+"BackgroundTerminal.description" = "What the command does, in the model's words, as Claude Code names its background commands"
 "BackgroundTerminal.startedAt" = "When it started"
 "BackgroundTerminalsListResponse.agents" = "Background agents are listed beside background commands, as in Claude Code"
 "BackgroundTerminalsListResponse.waiting" = "Background agents waiting on an approval"

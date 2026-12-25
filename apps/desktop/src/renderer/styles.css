@@ -573,7 +573,7 @@ textarea {
   margin: 0;
 }
 
-/* The goal and what runs in the background, in the details panel */
+/* The goal, in the details panel */
 .goal {
   display: flex;
   flex-wrap: wrap;
@@ -592,26 +592,6 @@ textarea {
 .goal-set:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
-}
-.background {
-  position: relative;
-}
-.background-list {
-  position: absolute;
-  z-index: 2;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 360px;
-  list-style: none;
-  margin: 0;
-  padding: 8px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  background: var(--menu);
-  box-shadow: var(--shadow);
-}
-.background-list li {
-  margin: 4px 0;
 }
 
 /* The conversation, in one column */
@@ -1721,17 +1701,6 @@ textarea {
   margin-top: 8px !important;
   font-size: 12px;
 }
-.background-card:not(:has(.background)) {
-  display: none;
-}
-.details .background-list {
-  position: static;
-  min-width: 0;
-  box-shadow: none;
-  border: none;
-  background: none;
-  padding: 4px 0 0;
-}
 .details .goal {
   align-items: flex-start;
 }
@@ -2833,14 +2802,11 @@ button.link {
 }
 /* Background tasks: groups of rows, as Claude's pane has them */
 .tasks {
+  list-style: none;
+  margin: 0;
   flex: 1;
   overflow-y: auto;
   padding: 8px 10px;
-}
-.tasks ul {
-  list-style: none;
-  margin: 0 0 8px;
-  padding: 0;
 }
 .task-group {
   display: flex;
@@ -2901,29 +2867,139 @@ button.link {
   color: var(--danger);
 }
 .task-detail {
-  padding: 0 10px 10px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0 14px 12px 34px;
 }
-.task-detail code {
+.task-detail > div {
+  width: 100%;
+}
+.task-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-label span {
+  overflow-wrap: anywhere;
+}
+.task-label .link {
+  flex: none;
+  font-size: 12px;
+}
+.task-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 10px 12px;
+}
+.task-box.output {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.task-box code {
   display: block;
+  font-size: 12px;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.task-detail button {
+.task-box code.clipped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-detail p.meta {
+  margin: 0;
+}
+/* The Activity panel's Background card: a filled row a task, as the pane's */
+.card-tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.card-tasks li {
+  position: relative;
+}
+.card-task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 8px 9px 12px;
+  border-radius: 10px;
+  background: var(--task-fill);
+  text-align: left;
+}
+.card-task > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.card-task-spinner {
+  flex: none;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--selected);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-task-spinner {
+    animation: none;
+  }
+}
+.card-task-text {
+  flex: 1;
+  min-width: 0;
+  /* Room for Stop, which sits over the row. */
+  padding-right: 28px;
+}
+.card-task-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.card-task-text .meta {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.card-task-stop {
+  position: absolute;
+  top: 50%;
+  right: 26px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  padding: 5px;
+  background: none;
+  color: var(--muted);
+}
+.card-finished {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-top: 6px;
+  padding: 4px 8px 4px 12px;
+  background: none;
+  color: var(--muted);
 }
 .task-more {
   background: none;
   color: var(--muted);
   font-size: 12px;
   padding: 4px 2px;
-}
-.background.as-pane .background-list {
-  position: static;
-  min-width: 0;
-  box-shadow: none;
-  border: none;
-  background: none;
-  padding: 0;
 }
 
 /* Archive: the sidebar's list of sessions put away, and one opened to read */

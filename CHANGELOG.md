@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop app shows what a background command prints, as it comes.** Click the command under **Background tasks** in the side panel. Its last 64 KB can still be read after it ends, while the session is open.
+- **Background commands have names.** The model says in a few words what a command does when it starts one in the background, and the app lists it by that. Without it, the app takes the command's first line.
+- **For clients of `koda serve`:** `session/backgroundTerminals/read` answers with the end of what a background command printed, and `session/backgroundTerminals/list` and `changed` have its `description`.
+
 ### Changed
 
 - **In Auto, a web page from a search result opens without asking,** and so does an address you typed in a message with its `https://`. A question answered from eight pages could ask eight times. Koda still asks about an address the model wrote itself, since one can carry what the model has read, and about every page in Plan. `koda exec`, which refuses what would ask, now reads these pages too, but not one named only in what you pipe in.
+- **The Activity panel's Background section is a short row for each running task,** with its name, its time and Stop, in place of the whole script. A click opens the task in the side panel. Under the rows it says how many have finished.
 
 ### Fixed
 
@@ -18,6 +25,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   - **A model alias or a saved session no longer sends its provider's key to another address.** `--base-url <address> --model claude-opus` sent your Anthropic key there, and `koda exec resume <id> --base-url <address>` the key of the session's provider. Both now stop and say what to add. Another path on the server a session ran on is still taken.
   - **A copy that names the session's own provider keeps its model:** `koda fork <id> --provider openai --base-url <address>` went to OpenAI's default model.
   - **What was saved before still sends the key:** a session started that way, when you reopen it, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key. `/provider <address>` now saves under the kind of server Koda takes it for, in place of the address saved there: `lm-studio`, unless the port says otherwise.
+
+- **An agent's own `base_url` wins over the address saved for its provider.** With `koda --agent`, an address in `config.toml` for the same provider won over the one in the agent's file, so your prompt went to another server than the file names. The agent now runs there, on the `model` its file names. As before, `--base-url`, `--model` and `-c` win over the file, and so does a saved `model_provider` that is another provider.
+- **Koda gives you a pull request's link before it waits for CI,** and waits in the background, so you can go on. It watched the checks first, without a word. Models differ: in our tries Opus always does so now, and Haiku sometimes still waits.
+- **A read-only sub-agent's session stays read-only when you open it by its ID.** It went on in Auto. Its effort is kept now, too. A session from before this version still opens in Auto: add `--mode plan`.
+- **A web page with nothing to read is reported as one that couldn't be read.** A site that blocks Koda often answers with only a script, and the model took that for a blank page.
+- **A long web page is read further.** Link and image addresses could be most of a page and push its text past the 100,000 characters one call reads. A page too long to read whole is now read without them.
+- **Reading a web page no longer fills the session's log.** The HTML parser's own lines, up to a thousand for one page, pushed out everything a debug report needs.
 
 ## [0.9.9] - 2026-12-25
 

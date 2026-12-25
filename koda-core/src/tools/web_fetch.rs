@@ -411,6 +411,9 @@ where
 struct Page {
     /// Its text: Markdown, or the body as it came.
     text: String,
+    /// An HTML page's text without the addresses of its links and images, for
+    /// a reader the whole doesn't fit.
+    without_addresses: Option<String>,
     /// The response's `Content-Type`.
     content_type: String,
     /// Whether it is binary, kept only to say so.
@@ -491,13 +494,61 @@ fn is_text(content_type: &str) -> bool {
 /// HTML as Markdown, keeping headings, links, lists and code; scripts,
 /// styles and other non-content elements dropped.
 pub(crate) fn html_to_markdown(html: &str) -> String {
-    let converter = htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec![
-            "script", "style", "noscript", "template", "svg", "head", "iframe", "form", "button",
-            "input", "select", "textarea", "nav",
-        ])
-        .build();
-    converter.convert(html).unwrap_or_default()
+    markdown_converter()
+        .build()
+        .convert(html)
+        .unwrap_or_default()
+}
+
+/// [`html_to_markdown`], with a link's text in brackets but not its address,
+/// and an image's description alone.
+fn html_without_addresses(html: &str) -> String {
+    use htmd::element_handler::{Element, Handlers};
+    markdown_converter()
+        .add_handler(vec!["a"], |handlers: &dyn Handlers, link: &Element| {
+            let text = handlers.walk_children(link.node, link.context).content;
+            (!text.trim().is_empty()).then(|| format!("[{text}]").into())
+        })
+        .add_handler(vec!["img"], |handlers: &dyn Handlers, image: &Element| {
+            // `![description](address)`, as the usual handler writes it.
+            let image = handlers.fallback(image)?.content;
+            let (description, _) = image.strip_prefix("![")?.split_once("](")?;
+            Some(description.to_string().into())
+        })
+        .build()
+        .convert(html)
+        .unwrap_or_default()
+}
+
+fn markdown_converter() -> htmd::HtmlToMarkdownBuilder {
+    htmd::HtmlToMarkdown::builder().skip_tags(vec![
+        "script", "style", "noscript", "template", "svg", "head", "iframe", "form", "button",
+        "input", "select", "textarea", "nav",
+    ])
+}
+
+/// A page's text from its body, and an HTML page's [`html_without_addresses`].
+///
+/// An HTML page with nothing to read fails, as an HTTP error does: a site that
+/// blocks Koda often answers 200 with only a script and a frame, which was
+/// taken for a page that says nothing.
+fn readable(body: String, html: bool, status: u16) -> Result<(String, Option<String>)> {
+    if !html {
+        return Ok((body, None));
+    }
+    let words = html_without_addresses(&body);
+    if words.trim().is_empty() {
+        anyhow::bail!(
+            "The server returned HTTP {status}, but there is no text to read in the {} bytes of \
+             HTML it sent, only things such as scripts, frames or images. The site may be \
+             blocking automated requests, or the page may need JavaScript to show its text. \
+             Don't take it for a blank page, or for a page that doesn't have what you looked \
+             for: it couldn't be read. Try another source, and say so if the answer needed \
+             this one.",
+            body.len()
+        );
+    }
+    Ok((html_to_markdown(&body), Some(words)))
 }
 
 /// Download `url`'s page, or what stands in for it.
@@ -563,6 +614,7 @@ async fn fetch(url: &str) -> Result<Fetched> {
         if !is_text(&content_type) {
             return Ok(Fetched::Page(Page {
                 text: String::new(),
+                without_addresses: None,
                 content_type,
                 binary: true,
                 bytes,
@@ -572,9 +624,10 @@ async fn fetch(url: &str) -> Result<Fetched> {
         let raw = String::from_utf8_lossy(&body).into_owned();
         let html = content_type.to_ascii_lowercase().contains("html")
             || (content_type.is_empty() && raw.trim_start().starts_with('<'));
-        let text = if html { html_to_markdown(&raw) } else { raw };
+        let (text, without_addresses) = readable(raw, html, status.as_u16())?;
         anyhow::Ok(Fetched::Page(Page {
             text,
+            without_addresses,
             content_type,
             binary: false,
             bytes,
@@ -987,6 +1040,9 @@ async fn answer(
         }
         Fetched::Page(page) => page,
     };
+    if page.bytes == 0 {
+        return Ok(("The URL returned an empty file: 0 bytes.".to_string(), None));
+    }
     if page.binary {
         return Ok((
             format!(
@@ -1003,7 +1059,14 @@ async fn answer(
             None,
         ));
     }
-    let total = page.text.chars().count();
+    let size = reader.map_or(PAGE_CHARS, |r| page_chars_for(r.window()));
+    // A page too long to read whole gives up its links' addresses first: they
+    // can be most of it, and pushed the text itself past the end.
+    let whole = page.text.chars().count();
+    let (text, total, shortened) = match &page.without_addresses {
+        Some(shorter) if whole > size => (shorter, shorter.chars().count(), true),
+        _ => (&page.text, whole, false),
+    };
     if offset > 0 && offset >= total {
         return Ok((
             format!(
@@ -1013,8 +1076,7 @@ async fn answer(
         ));
     }
     let preapproved = is_preapproved(url);
-    let size = reader.map_or(PAGE_CHARS, |r| page_chars_for(r.window()));
-    let part: String = page.text.chars().skip(offset).take(size).collect();
+    let part: String = text.chars().skip(offset).take(size).collect();
     let end = offset + part.chars().count();
     let markdown = page
         .content_type
@@ -1035,6 +1097,12 @@ async fn answer(
             None => (part, None),
         }
     };
+    if shortened {
+        answer.push_str(
+            "\n[WebFetch note: this page is long, so it was read without the addresses of its \
+             links and images. For those, use curl through Bash.]",
+        );
+    }
     if end < total {
         answer.push_str(&format!(
             "\n[WebFetch note: this page's text is {total} characters long and the answer above \
@@ -1158,6 +1226,7 @@ mod tests {
     fn page(text: &str, content_type: &str) -> Fetched {
         Fetched::Page(Page {
             text: text.into(),
+            without_addresses: None,
             content_type: content_type.into(),
             binary: false,
             bytes: text.len(),
@@ -1178,6 +1247,75 @@ mod tests {
         assert!(md.contains("& more"), "{md}");
         assert!(!md.contains("alert"), "{md}");
         assert!(!md.contains("menu"), "{md}");
+    }
+
+    /// A page with nothing to read says that it may be blocked: Incapsula's
+    /// block page is a script and a frame, and it passed for a blank page.
+    /// One that says little is still read, and an empty file is just that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_with_nothing_to_read_says_it_may_be_blocked() {
+        let blocked = "<html><head><script src=\"/_Incapsula_Resource?x=1\"></script></head>\
+             <body style=\"margin:0px\"><iframe id=\"main-iframe\" src=\"/_Incapsula_Resource?y=2\">\
+             Request unsuccessful. Incapsula incident ID: 1</iframe></body></html>";
+        let app = "<html><body><div id=\"root\"></div><noscript>Turn on JavaScript</noscript>\
+             <img src=\"https://x.dev/pixel1.png\"></body></html>";
+        for body in [blocked, app, ""] {
+            let refused = readable(body.into(), true, 200).unwrap_err().to_string();
+            assert!(refused.contains("HTTP 200"), "{body}: {refused}");
+            assert!(refused.contains("may be blocking"), "{body}: {refused}");
+        }
+        for (body, html) in [("<p>\u{2714}</p>", true), ("[]", false), ("", false)] {
+            assert!(readable(body.into(), html, 200).is_ok(), "{body}");
+        }
+        let empty = page("", "text/plain");
+        let (said, _) = answer("https://x.dev/__init__.py", "q", 0, empty, None)
+            .await
+            .unwrap();
+        assert!(said.contains("empty file"), "{said}");
+    }
+
+    /// A page too long for its reader is read without its links' addresses,
+    /// and says so: they were most of a news page, whose end was cut off. One
+    /// that fits keeps them, as Claude Code's reader has them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_page_gives_up_its_link_addresses_first() {
+        let link = |n: usize| {
+            let path = "a".repeat(900);
+            format!(
+                "<li><a href=\"https://x.dev/{path}\">store {n}</a> <img alt=\"logo\" src=\"https://x.dev/{path}\"></li>"
+            )
+        };
+        let read = async |links: usize| {
+            let items: String = (0..links).map(link).collect();
+            let html = format!("<ul>{items}</ul><p>closed on Friday</p>");
+            let (text, without_addresses) = readable(html, true, 200).unwrap();
+            let page = Fetched::Page(Page {
+                text,
+                without_addresses,
+                content_type: "text/html".into(),
+                binary: false,
+                bytes: 1,
+                cut: false,
+            });
+            let reader = Reading::new(200_000);
+            let (answer, _) = answer("https://x.dev", "q", 0, page, Some(&reader))
+                .await
+                .unwrap();
+            (answer, reader.asked().remove(0))
+        };
+
+        let (answer, asked) = read(5).await;
+        assert_eq!(answer, "the answer");
+        assert!(asked.contains("[store 4](https://x.dev/aaa"), "{asked}");
+
+        let (answer, asked) = read(100).await;
+        assert!(answer.contains("without the addresses"), "{answer}");
+        assert!(answer.contains("use curl"), "{answer}");
+        assert!(!answer.contains("were not read"), "{answer}");
+        assert!(!asked.contains("x.dev/aaa"), "an address was kept");
+        for kept in ["[store 99]", "logo", "closed on Friday"] {
+            assert!(asked.contains(kept), "{kept} is gone");
+        }
     }
 
     /// A page the reading model's safety checks decline fails the call with
@@ -1445,6 +1583,7 @@ mod tests {
     async fn binary_content_isnt_read_as_text() {
         let pdf = Fetched::Page(Page {
             text: String::new(),
+            without_addresses: None,
             content_type: "application/pdf".into(),
             binary: true,
             bytes: 2048,

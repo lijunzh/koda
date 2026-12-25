@@ -440,6 +440,7 @@ mod tests {
         BackgroundTerminal {
             process_id: pid.to_string(),
             command: command.to_string(),
+            description: None,
             cwd: "/tmp".into(),
             os_pid: pid,
             started_at: now_ms - age_secs * 1000,

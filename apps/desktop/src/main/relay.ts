@@ -25,6 +25,7 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'session/revert',
   'session/unsubscribe',
   'session/backgroundTerminals/list',
+  'session/backgroundTerminals/read',
   'session/backgroundTerminals/clean',
   'session/backgroundTerminals/terminate',
   'session/context/read',
