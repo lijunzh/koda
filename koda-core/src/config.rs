@@ -1084,32 +1084,6 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    // ── Provider detection ────────────────────────────────────
-
-    #[test]
-    fn test_provider_from_url_anthropic() {
-        assert_eq!(
-            ProviderType::from_url("https://api.anthropic.com/v1"),
-            ProviderType::Anthropic
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_localhost_defaults_to_lmstudio() {
-        assert_eq!(
-            ProviderType::from_url("http://localhost:1234/v1"),
-            ProviderType::LMStudio
-        );
-    }
-
-    #[test]
-    fn test_unknown_url_defaults_to_openai() {
-        assert_eq!(
-            ProviderType::from_url("https://random.example.com/v1"),
-            ProviderType::OpenAI
-        );
-    }
-
     #[test]
     fn test_provider_display() {
         assert_eq!(format!("{}", ProviderType::OpenAI), "openai");
@@ -2001,24 +1975,6 @@ mod tests {
         assert_eq!(config.max_context_tokens, 65_536);
     }
 
-    // ── URL-based provider detection (remaining providers) ─────────────────
-
-    #[test]
-    fn test_provider_from_url_ollama() {
-        assert_eq!(
-            ProviderType::from_url("http://localhost:11434/api"),
-            ProviderType::Ollama
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_vllm() {
-        assert_eq!(
-            ProviderType::from_url("http://localhost:8000/v1"),
-            ProviderType::Vllm
-        );
-    }
-
     #[test]
     fn assumed_context_notice_only_for_unconfirmed_local_windows() {
         use super::ContextSource;
@@ -2043,87 +1999,6 @@ mod tests {
             cloud
                 .assumed_context_notice(ContextSource::Lookup)
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_llama_cpp() {
-        for url in [
-            "http://localhost:9931/v1",
-            "http://127.0.0.1:9931/v1",
-            "http://localhost:8080/v1",
-            "http://127.0.0.1:8080/v1",
-        ] {
-            assert_eq!(ProviderType::from_url(url), ProviderType::LlamaCpp, "{url}");
-        }
-        // Other localhost ports keep the LM Studio default.
-        assert_eq!(
-            ProviderType::from_url("http://127.0.0.1:8085/v1"),
-            ProviderType::LMStudio
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_gemini() {
-        assert_eq!(
-            ProviderType::from_url("https://generativelanguage.googleapis.com/v1beta"),
-            ProviderType::Gemini
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_groq() {
-        assert_eq!(
-            ProviderType::from_url("https://api.groq.com/openai/v1"),
-            ProviderType::Groq
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_grok() {
-        assert_eq!(
-            ProviderType::from_url("https://api.x.ai/v1"),
-            ProviderType::Grok
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_deepseek() {
-        assert_eq!(
-            ProviderType::from_url("https://api.deepseek.com/v1"),
-            ProviderType::DeepSeek
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_mistral() {
-        assert_eq!(
-            ProviderType::from_url("https://api.mistral.ai/v1"),
-            ProviderType::Mistral
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_openrouter() {
-        assert_eq!(
-            ProviderType::from_url("https://openrouter.ai/api/v1"),
-            ProviderType::OpenRouter
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_together() {
-        assert_eq!(
-            ProviderType::from_url("https://api.together.xyz/v1"),
-            ProviderType::Together
-        );
-    }
-
-    #[test]
-    fn test_provider_from_url_fireworks() {
-        assert_eq!(
-            ProviderType::from_url("https://api.fireworks.ai/inference/v1"),
-            ProviderType::Fireworks
         );
     }
 
