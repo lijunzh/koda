@@ -53,6 +53,7 @@ use crate::loop_guard::{
 use crate::providers::{
     ChatMessage, ImageData, LlmProvider, StreamChunk, TokenUsage, ToolCall, ToolDefinition,
     error::{ProviderError, ProviderErrorKind, stream_error_is_final},
+    openai_compat::SMALLEST_WINDOW,
     stream_collector::SseCollector,
 };
 use crate::tool_dispatch::{execute_tools_split_batch, runs_alone, until_stopped};
@@ -1871,8 +1872,8 @@ struct LoopState {
     /// (`ProviderError::context_limit`). Replaces
     /// `config.max_context_tokens` for the rest of the turn.
     learned_context: Option<usize>,
-    /// The request going out is asked again for a shorter reply. Refused
-    /// too, it ends the turn.
+    /// The request going out is one asked again for a shorter reply, by the
+    /// window its refusal stated.
     shorter_reply: bool,
     iteration: u32,
     made_tool_calls: bool,
@@ -2189,7 +2190,7 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
 }
 
 /// The model call, retried on rate limits, and recovered once from a
-/// context overflow.
+/// context overflow or a reply limit above the window.
 async fn open_stream(
     env: &LoopEnv<'_>,
     st: &mut LoopState,
@@ -2236,7 +2237,13 @@ async fn open_stream(
     // Handle cancellation during rate limit retries
     match stream_result {
         Ok(Some(c)) => {
-            st.shorter_reply = false;
+            // The window learned from a refused reply limit has proved
+            // itself: the session keeps it.
+            if std::mem::take(&mut st.shorter_reply) {
+                sink.emit(EngineEvent::ContextWindowChanged {
+                    tokens: turn.max_context_tokens,
+                });
+            }
             Ok(Step::Go(c))
         }
         Ok(None) => {
@@ -2268,14 +2275,14 @@ async fn recover_from_stream_error(
     // compact and retry once before giving up.
     match ProviderError::kind_of(&e) {
         kind @ (ProviderErrorKind::ContextOverflow | ProviderErrorKind::ReplyLimit) => {
-            let stated = ProviderError::of(&e).and_then(|p| p.context_limit);
-            // Not for a reply limit: the server hasn't looked at the prompt.
-            if kind == ProviderErrorKind::ContextOverflow
-                && let Some(limit) = stated
-            {
+            let refusal = ProviderError::of(&e);
+            let stated = refusal.and_then(|p| p.context_limit);
+            let only_the_reply = kind == ProviderErrorKind::ReplyLimit;
+            let was_shorter = std::mem::take(&mut st.shorter_reply);
+            if let Some(limit) = stated {
                 let floor =
                     estimate_subagent_preflight(system_prompt_full, active_tool_defs, "", limit);
-                if floor.is_over_budget() {
+                if floor.is_over_budget() || (only_the_reply && limit < SMALLEST_WINDOW) {
                     // Compaction only shortens history; it can't help
                     // when the system prompt and tools alone don't fit.
                     // Checked whether or not the limit is new: a probe
@@ -2287,28 +2294,32 @@ async fn recover_from_stream_error(
                     return Ok(Step::Stop);
                 }
             }
-            let learned = stated.filter(|&n| n != turn.max_context_tokens);
-            if let Some(limit) = learned {
-                sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
-                st.learned_context = Some(limit);
-            }
-            // vLLM 0.31 counts the reply asked for on top of the prompt, so
-            // compacting wouldn't help: the history stays as it is.
-            if std::mem::take(&mut st.shorter_reply) {
+            // A shorter reply didn't help, and neither would compacting: the
+            // history stays as it is.
+            if was_shorter && (only_the_reply || refusal.is_some_and(|p| p.counts_the_reply())) {
                 return Err(e).context("LLM inference failed");
             }
-            if kind == ProviderErrorKind::ReplyLimit {
+            let learned = stated.filter(|&n| n != turn.max_context_tokens);
+            if only_the_reply {
                 // Start the step again by the new window: with a shorter
-                // reply, and the usual check of the conversation's size.
-                let Some(limit) = learned else {
+                // reply, and the usual check of the conversation's size. A
+                // limit the user set is sent as it is, so it has to fit.
+                let own_limit = turn.config.model_settings.max_tokens;
+                let fits = |n: &usize| own_limit.is_none_or(|own| own as usize <= *n);
+                let Some(limit) = learned.filter(fits) else {
                     return Err(e).context("LLM inference failed");
                 };
+                st.learned_context = Some(limit);
                 st.shorter_reply = true;
                 sink.emit(EngineEvent::SpinnerStop);
                 sink.emit(EngineEvent::Warn {
                     message: learned_window_message(limit, turn.max_context_tokens),
                 });
                 return Ok(Step::Again);
+            }
+            if let Some(limit) = learned.or(was_shorter.then_some(turn.max_context_tokens)) {
+                sink.emit(EngineEvent::ContextWindowChanged { tokens: limit });
+                st.learned_context = Some(limit);
             }
             match try_overflow_recovery(turn, e, learned).await? {
                 Some((rx, _updated)) => Ok(Step::Go(rx)),

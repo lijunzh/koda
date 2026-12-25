@@ -358,29 +358,67 @@ async fn test_overflow_with_stated_limit_adopts_it_and_retries() {
     assert!(last.contains("recovered after compaction"), "{last}");
 }
 
-/// vLLM refuses a reply limit above its window. The conversation fits, so the
-/// request goes out again by the window it stated, with nothing compacted.
-/// Refused again, whatever the reason, the turn ends with the server's words
-/// and the history as it was.
+/// vLLM refuses a reply limit above its window, which says nothing about the
+/// conversation: the request goes out once more, by the window it stated. The
+/// session keeps that window once such a request is taken. Nothing is
+/// compacted unless the server then finds the prompt itself too long, and
+/// nothing is sent again where that couldn't help.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_reply_limit_teaches_the_window_and_retries() {
+    const SMALL: &str = "max_tokens=32768 cannot be greater than max_model_len=20000.";
+    // Another replica behind the same address.
+    const SMALLER: &str = "max_tokens=20000 cannot be greater than max_model_len=18000.";
+    // Too small for Koda, whatever it asks for.
+    const TINY: &str = "max_tokens=32768 cannot be greater than max_model_len=12000.";
+    // vLLM 0.31, which adds the reply asked for to the prompt.
+    const TOTAL: &str = "This model's maximum context length is 20000 tokens. However, you \
+        requested 20000 output tokens and your prompt contains at least 1 input tokens.";
+    const LONG: &str = "This model's maximum context length is 20000 tokens. However, your \
+        prompt contains 20100 input tokens, which exceeds this limit even without any output \
+        tokens.";
+    enum Ends {
+        Answered,
+        Refused(&'static str),
+        TooSmall,
+    }
+    use Ends::*;
     let refusal = |message: &str| MockResponse::Http {
         status: 400,
         body: format!(r#"{{"error":{{"message":"{message}","code":400}}}}"#),
     };
-    const SMALL: &str = "max_tokens=32768 cannot be greater than max_model_len=20000.";
-    // Another replica behind the same address.
-    const SMALLER: &str = "max_tokens=20000 cannot be greater than max_model_len=18000.";
-    // vLLM 0.31, which adds the reply asked for to the prompt.
-    const TOTAL: &str = "This model's maximum context length is 20000 tokens. However, you \
-        requested 20000 output tokens and your prompt contains at least 1 input tokens.";
-    for (second, ends_with) in [
-        (MockResponse::Text("hello".into()), None),
-        (refusal(SMALL), Some(SMALL)),
-        (refusal(SMALLER), Some(SMALLER)),
-        (refusal(TOTAL), Some(TOTAL)),
+    let text = |text: &str| MockResponse::Text(text.into());
+    for (script, own_limit, ends, calls) in [
+        (vec![refusal(SMALL)], None, Answered, 2),
+        (
+            vec![refusal(SMALL), refusal(SMALL)],
+            None,
+            Refused(SMALL),
+            2,
+        ),
+        (
+            vec![refusal(SMALL), refusal(SMALLER)],
+            None,
+            Refused(SMALLER),
+            2,
+        ),
+        (
+            vec![refusal(SMALL), refusal(TOTAL)],
+            None,
+            Refused(TOTAL),
+            2,
+        ),
+        // The summary is the third call.
+        (
+            vec![refusal(SMALL), refusal(LONG), text("a summary")],
+            None,
+            Answered,
+            4,
+        ),
+        (vec![refusal(SMALL)], Some(32_768), Refused(SMALL), 1),
+        (vec![refusal(TINY)], None, TooSmall, 1),
     ] {
-        let env = Env::builder().max_context_tokens(128_000).build().await;
+        let mut env = Env::builder().max_context_tokens(128_000).build().await;
+        env.config.model_settings.max_tokens = own_limit;
         for (role, text) in [
             (Role::User, "first question"),
             (Role::Assistant, "first answer"),
@@ -390,29 +428,38 @@ async fn a_refused_reply_limit_teaches_the_window_and_retries() {
         ] {
             env.insert_message(&role, text).await;
         }
-        let more = MockResponse::Text("must not be requested".into());
-        let provider = MockProvider::new(vec![refusal(SMALL), second, more]);
+        let case = format!("{script:?}, own limit {own_limit:?}");
+        let mut script = script;
+        script.extend([text("hello"), text("not requested")]);
+        let provider = MockProvider::new(script);
 
         let (result, events) = env.run_inference_result(&provider).await;
-        match (&result, ends_with) {
-            (Ok(()), None) => {}
-            (Err(e), Some(why)) => assert!(format!("{e:#}").contains(why), "{e:#}"),
-            _ => panic!("{ends_with:?}: {result:?}"),
-        }
-        let windows: Vec<_> = provider
-            .recorded_settings()
-            .iter()
-            .map(|s| s.max_context_tokens)
-            .collect();
-        assert_eq!(windows[1..], [20_000], "one retry, by the stated window");
-        let calls = provider.recorded_calls();
-        assert_eq!(calls[0].len(), calls[1].len(), "nothing compacted");
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, EngineEvent::ContextWindowChanged { tokens: 20_000 })),
-            "{events:?}"
+        assert_eq!(provider.recorded_calls().len(), calls, "{case}");
+        let too_small = events.iter().any(
+            |e| matches!(e, EngineEvent::Warn { message } if message.contains("larger context")),
         );
+        match (&result, &ends) {
+            (Ok(()), Answered) => assert!(!too_small, "{case}"),
+            (Ok(()), TooSmall) => assert!(too_small, "{case}: {events:?}"),
+            (Err(e), Refused(why)) => assert!(format!("{e:#}").contains(why), "{case}: {e:#}"),
+            _ => panic!("{case}: {result:?}"),
+        }
+        for sent in &provider.recorded_settings()[1..] {
+            assert_eq!(sent.max_context_tokens, 20_000, "{case}");
+        }
+        let kept: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ContextWindowChanged { tokens } => Some(*tokens),
+                _ => None,
+            })
+            .collect();
+        let want: &[usize] = if matches!(ends, Answered) {
+            &[20_000]
+        } else {
+            &[]
+        };
+        assert_eq!(kept, want, "{case}");
     }
 }
 

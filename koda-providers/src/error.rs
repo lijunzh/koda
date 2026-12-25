@@ -104,6 +104,13 @@ impl ProviderError {
         }
     }
 
+    /// Whether an overflow counts the longest reply asked for on top of the
+    /// prompt, which may fit: vLLM before 0.32 says "you requested 20000
+    /// output tokens and your prompt contains at least 9000 input tokens".
+    pub fn counts_the_reply(&self) -> bool {
+        self.message.contains("output tokens and your prompt")
+    }
+
     /// The provider failure behind `err`, if it is one.
     pub fn of(err: &anyhow::Error) -> Option<&Self> {
         err.chain().find_map(|cause| cause.downcast_ref())

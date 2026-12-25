@@ -94,7 +94,7 @@ pub const LOCAL_REPLY_TOKEN_CAP: u32 = 32_768;
 /// The smallest context window Koda is said to work with. Less is a guess
 /// for a server that reports none (4,096 for an unknown Llama), which must
 /// not cut the replies.
-const SMALLEST_WINDOW: usize = 16_384;
+pub const SMALLEST_WINDOW: usize = 16_384;
 
 /// The JSON key an OpenAI-compatible server uses for a model's reasoning.
 ///
