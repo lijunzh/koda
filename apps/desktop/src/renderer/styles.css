@@ -3962,7 +3962,7 @@ button.link {
   margin: 4px 10px 6px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--raised);
+  background: color-mix(in srgb, var(--raised) 55%, transparent);
   font-size: 13px;
   line-height: 1.45;
 }
@@ -3998,6 +3998,10 @@ button.link {
   overflow-y: auto;
   border-top: 1px solid var(--border);
   padding-top: 10px;
+}
+.approval-command code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .approval-command pre {
   margin: 0;

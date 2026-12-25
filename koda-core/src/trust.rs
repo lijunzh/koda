@@ -767,8 +767,8 @@ impl SessionAllows {
             );
         } else {
             hint.push_str(&format!(
-                "\nThen ask to run only the rest outside, one purpose at a time, with variables \
-                 written out:{}",
+                "\nThen ask to run only the rest outside, one purpose at a time, each with a question \
+                 for the user in plain words, and with variables written out:{}",
                 list(&parts.outside)
             ));
         }

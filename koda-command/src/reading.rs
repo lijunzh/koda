@@ -1226,7 +1226,10 @@ fn git(args: &[String]) -> Act {
         "stash" if has(&["drop", "clear"]) => Act::Does(F::DiscardsWork, vec!["git stash".into()]),
         "push" => {
             let to = names();
-            let place = to.first().cloned().unwrap_or_else(|| "its remote".into());
+            let place = to
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "the branch's remote".into());
             if safety::is_dangerous(&whole) {
                 Act::Does(F::ForcesPush, vec![place])
             } else {
@@ -1477,7 +1480,7 @@ mod tests {
             ("sudo -n true", &[(Admin, &["sudo"])]),
             ("ls; sudo rm x", &[(Admin, &["sudo"])]),
             ("git reset --hard", &[(DiscardsWork, &["git reset"])]),
-            ("git push", &[(Pushes, &["its remote"])]),
+            ("git push", &[(Pushes, &["the branch's remote"])]),
             ("git push -u origin a", &[(Pushes, &["origin"])]),
             ("git push --force origin a", &[(ForcesPush, &["origin"])]),
             ("git push origin :old", &[(ForcesPush, &["origin"])]),
