@@ -131,6 +131,8 @@ pub use koda_providers::{model_alias, model_context, model_effort, provider_cata
 pub mod review;
 /// Process sandboxing for the Bash tool (macOS seatbelt / Linux bwrap).
 pub mod sandbox;
+/// Commands allowed for good in one repository.
+pub mod saved_commands;
 /// Session lifecycle — create, resume, list, delete.
 pub mod session;
 /// Search through the shell, as Claude Code does (an experiment).

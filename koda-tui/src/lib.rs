@@ -26,6 +26,7 @@ compile_error!(
 );
 
 pub(crate) mod ansi_parse;
+pub(crate) mod approval_menu;
 pub mod backend;
 pub(crate) mod child_activity;
 pub(crate) mod clipboard;

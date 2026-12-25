@@ -131,6 +131,9 @@ async-trait = { workspace = true }
 # Cancellation tokens
 tokio-util = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 # MCP HTTP integration test: rmcp server-side HTTP transport + axum
 rmcp = { version = "3", features = [

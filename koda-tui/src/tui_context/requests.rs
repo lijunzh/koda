@@ -94,10 +94,11 @@ impl TuiContext {
         use crossterm::event::KeyCode;
         let MenuContent::Approval {
             id,
+            about,
             allow_for_session,
             always,
             ..
-        } = &self.menu
+        } = &mut self.menu
         else {
             return false;
         };
@@ -109,7 +110,7 @@ impl TuiContext {
         {
             return false;
         }
-        let decision = match (key.code, always) {
+        let decision = match (key.code, always.as_ref()) {
             // A host for good: Claude Code's "Yes, and don't ask again".
             (KeyCode::Char('a' | 'A'), Some(amendment)) => {
                 ApprovalDecision::ApplyNetworkPolicyAmendment {
@@ -122,6 +123,18 @@ impl TuiContext {
                     ApprovalDecision::AcceptForSession
                 }
 
+                KeyCode::Char('a' | 'A')
+                    if about
+                        .as_ref()
+                        .is_some_and(|about| about.repository.is_some()) =>
+                {
+                    ApprovalDecision::AcceptForRepository
+                }
+                KeyCode::Char('c' | 'C') => {
+                    let command = about.as_mut().map(|a| a.print()).unwrap_or_default();
+                    self.scroll_buffer.push_lines(command);
+                    return true;
+                }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => ApprovalDecision::Decline,
                 // Anything else is held, so a stray key can't type into the
                 // prompt behind the dialog.

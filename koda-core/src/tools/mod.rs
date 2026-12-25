@@ -2635,17 +2635,56 @@ pub struct ApprovalCommand {
     pub command: String,
     /// The folder it runs in.
     pub cwd: std::path::PathBuf,
+    /// What the user is asked, when the model said: a `Bash` call's
+    /// `question`.
+    #[serde(default)]
+    pub question: Option<String>,
     /// Why the model wants it run, when it said: a `Bash` call's `reason`.
     pub reason: Option<String>,
+    /// What Koda reads in the command itself.
+    #[serde(default)]
+    pub reading: Option<koda_protocol::item::CommandReading>,
     /// Whether it asks to run outside the sandbox. Koda's own: Codex asks
     /// for more than the sandbox gives with `additionalPermissions`.
     pub outside_sandbox: bool,
     /// Whether it runs in the background.
     pub background: bool,
-    /// What a yes for the session would cover, for a command leaving the
-    /// sandbox with a valid `prefix_rule`, as a prompt names it
-    /// ([`crate::trust::session_commands`]).
+    /// What a yes that lasts would cover, for a command leaving the
+    /// sandbox, as a prompt names it ([`crate::trust::offer`]).
     pub session_commands: Option<Vec<String>>,
+    /// The repository such a yes can be kept for, by its folder.
+    #[serde(default)]
+    pub repository: Option<std::path::PathBuf>,
+}
+
+/// What Koda reads in `command` for its approval prompt. `outside` is whether
+/// it leaves the sandbox, `said` the model's own words for it.
+pub fn command_reading(
+    command: &str,
+    outside: bool,
+    said: &str,
+) -> koda_protocol::item::CommandReading {
+    use koda_command::reading::Tone;
+    use koda_protocol::item::{CommandReading, CommandReadingLine, CommandReadingTone};
+    let home = std::env::var("HOME").ok();
+    let reading = koda_command::reading::read(command, home.as_deref());
+    CommandReading {
+        lines: reading
+            .lines(outside, said)
+            .into_iter()
+            .map(|line| CommandReadingLine {
+                tone: match line.tone {
+                    Tone::Warning => CommandReadingTone::Warning,
+                    Tone::Plain => CommandReadingTone::Plain,
+                    Tone::Clear => CommandReadingTone::Clear,
+                },
+                text: line.text,
+            })
+            .collect(),
+        yes: reading.yes().to_string(),
+        leave_out: reading.can_leave_out_sudo().then(|| "sudo".to_string()),
+        steps: reading.steps,
+    }
 }
 
 /// [`ApprovalCommand`] for a call of `tool_name` run in `cwd`; `None` for
@@ -2673,16 +2712,23 @@ pub fn approval_command(
         ),
         _ => return None,
     };
-    let session_commands = outside_sandbox
-        .then(|| crate::trust::session_commands(args, cwd))
+    let offer = outside_sandbox
+        .then(|| crate::trust::offer(args, cwd))
+        .flatten();
+    let session_commands = offer.as_ref().map(|offer| {
+        let shown = crate::trust::SessionCommand::shown;
+        offer.commands.iter().map(shown).collect()
+    });
+    let question = text("question");
+    let said = [question.as_deref(), reason.as_deref()]
+        .into_iter()
         .flatten()
-        .map(|commands| {
-            commands
-                .iter()
-                .map(crate::trust::SessionCommand::shown)
-                .collect()
-        });
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(ApprovalCommand {
+        reading: Some(command_reading(&command, outside_sandbox, &said)),
+        question,
+        repository: offer.and_then(|offer| offer.repository),
         command,
         cwd: cwd.to_path_buf(),
         reason,

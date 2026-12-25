@@ -334,9 +334,9 @@ impl Driver {
         let deadline = Instant::now() + WAIT;
         while !done() {
             assert!(Instant::now() < deadline, "timed out:\n{}", self.screen());
-            if self.screen().contains("[y] approve") {
+            if self.screen().contains("[n] reject") {
                 self.press(KeyCode::Char('y'));
-                self.wait_for_screen_without("[y] approve").await;
+                self.wait_for_screen_without("[n] reject").await;
             } else {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

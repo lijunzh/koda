@@ -11,6 +11,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
 import { CloseIcon } from './Icons';
 import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
+import { folderName } from './requests';
 import { SHORTCUTS } from './shortcuts';
 
 interface Props {
@@ -30,7 +31,7 @@ const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
   { id: 'notes', label: 'Notes' },
-  { id: 'network', label: 'Network' },
+  { id: 'network', label: 'Permissions' },
   { id: 'keys', label: 'API keys' },
   { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
@@ -186,6 +187,55 @@ function NotesVault() {
 }
 
 /**
+ * The commands that leave the sandbox without asking, by repository: what an
+ * approval's "don't ask again in …" kept, and any set in config.toml.
+ */
+function AllowedCommands() {
+  const [allowed, setAllowed] = useState<Array<{ repository: string; command: string }> | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: () => Promise<Array<{ repository: string; command: string }>>) => {
+    setError(null);
+    action().then(setAllowed, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  useEffect(() => run(() => window.koda.allowedCommands()), []);
+  return (
+    <>
+      <Setting
+        label="Commands allowed outside the sandbox"
+        description="These run outside the sandbox without asking, each in its own repository. “Yes, and don't ask again” in a repository adds them here. A star stands for whatever follows. Deletes, forced pushes and sudo always ask."
+      >
+        {allowed === undefined ? (
+          <span className="meta">…</span>
+        ) : allowed.length === 0 ? (
+          <span className="meta" data-testid="allowed-commands-empty">
+            None yet
+          </span>
+        ) : (
+          <ul className="network-hosts" data-testid="allowed-commands">
+            {allowed.map((one) => (
+              <li key={`${one.repository}\n${one.command}`}>
+                <code>{one.command}</code>
+                <span className="meta" title={one.repository}>
+                  {folderName(one.repository)}
+                </span>
+                <button aria-label={`Remove ${one.command} in ${folderName(one.repository)}`} onClick={() => run(() => window.koda.removeAllowedCommand(one))}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Setting>
+      {error && (
+        <p className="meta" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
  * The hosts commands reach or are refused without asking: what a network
  * approval's "Yes, and don't ask again" saved, and any set in config.toml.
  * Removing one makes commands ask about it again.
@@ -202,7 +252,7 @@ function NetworkHosts() {
     <>
       <Setting
         label="Allowed and refused hosts"
-        description="Sandboxed commands reach an allowed host without asking, and never reach a refused one. “Yes, and don't ask again” on a network request adds a host here. Remove one to be asked again; sessions that are open keep it until they end."
+        description="Sandboxed commands reach an allowed host without asking, and never reach a refused one. “Yes, always” on a request to reach one adds it here. Remove one to be asked again; sessions that are open keep it until they end."
       >
         {hosts === undefined ? (
           <span className="meta">…</span>
@@ -299,7 +349,8 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
           )}
           {section === 'network' && (
             <section>
-              <h2>Network</h2>
+              <h2>Permissions</h2>
+              <AllowedCommands />
               <NetworkHosts />
             </section>
           )}

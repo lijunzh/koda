@@ -293,7 +293,7 @@ impl NetworkApprovals {
             None => question.await,
         };
         match decision {
-            Some(ApprovalDecision::ApproveForSession) => {
+            Some(ApprovalDecision::ApproveForSession | ApprovalDecision::ApproveForRepository) => {
                 if let Ok(mut hosts) = self.session_hosts.lock() {
                     hosts.insert(key.to_string());
                 }

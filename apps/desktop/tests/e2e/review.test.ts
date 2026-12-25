@@ -52,7 +52,7 @@ describe.skipIf(!koda)('reviewing changes', () => {
     const done = page.getByTestId('agent-message').filter({ hasText: 'Changed the greeting.' });
     const asked = page.getByTestId('request');
     await expect.poll(async () => (await done.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
-    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    if (await asked.count()) await asked.getByRole('button', { name: /^. ?Yes|^Yes/ }).click();
     await done.waitFor({ timeout: 30_000 });
     // The turn has ended (Send is back in place of Stop): comments sent while it
     // still ran would be added to it as it ends, and go nowhere.
@@ -153,7 +153,7 @@ describe.skipIf(!koda)('reviewing changes', () => {
     const done = page.getByTestId('agent-message').filter({ hasText: 'Ran it.' });
     const asked = page.getByTestId('request');
     await expect.poll(async () => (await done.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
-    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    if (await asked.count()) await asked.getByRole('button', { name: /^. ?Yes|^Yes/ }).click();
     await done.waitFor({ timeout: 30_000 });
 
     // The Changes card lists both files, against the last commit (no remote).

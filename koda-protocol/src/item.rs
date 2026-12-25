@@ -458,6 +458,15 @@ pub struct ToolCallApprovalParams {
     /// `reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What the user is asked, in the model's words, for a command that asks
+    /// to leave the sandbox: Codex's `justification`, a short question. Not
+    /// checked against the command, which `reading` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// What Koda found by reading the command itself, to show beside the
+    /// model's words. Koda's own: Claude Code shows a line of its checks'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<CommandReading>,
     /// Whether the command asks to run outside the sandbox, with the
     /// user's yes for this one call. Koda's own: Codex asks for more than
     /// the sandbox gives with `additionalPermissions`. `detail` then starts
@@ -474,10 +483,15 @@ pub struct ToolCallApprovalParams {
     /// What `acceptForSession` covers for a command leaving the sandbox, one
     /// entry for each command joined in it, ready to show: a prefix
     /// (`git commit …`) or one command word for word (`git status --short`).
-    /// Koda's own: Codex proposes an exec-policy amendment it writes to a
-    /// file, while Koda's yes lasts the session.
+    /// `acceptForRepository` covers the same. Koda's own: Codex proposes an
+    /// exec-policy amendment for every project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_commands: Option<Vec<String>>,
+    /// The repository `acceptForRepository` keeps the `sessionCommands` for,
+    /// by its folder: later sessions don't ask there either. Absent when
+    /// that answer isn't offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     /// What `acceptForSession` covers for an edit in the user's notes vault:
     /// the vault's folder, every later Write and Edit under which (outside
     /// its `.git`) runs without asking for the rest of the session. Codex's
@@ -501,6 +515,41 @@ pub struct ToolCallApprovalParams {
     /// then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<ApprovalAgent>,
+}
+
+/// What Koda found by reading a command. Names stand in backticks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandReading {
+    /// What it does, dangers first.
+    pub lines: Vec<CommandReadingLine>,
+    /// The command, a statement each.
+    pub steps: Vec<String>,
+    /// What the answer that runs it says: `Yes, delete`.
+    pub yes: String,
+    /// What it could be asked for again without: `sudo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leave_out: Option<String>,
+}
+
+/// One line of a [`CommandReading`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandReadingLine {
+    pub tone: CommandReadingTone,
+    pub text: String,
+}
+
+/// How a [`CommandReadingLine`] is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandReadingTone {
+    /// A danger: shown so that nobody has to open anything to see it.
+    Warning,
+    /// What it does.
+    Plain,
+    /// Nothing was found that changes anything.
+    Clear,
 }
 
 /// The host a command asks to reach, as Codex's `NetworkApprovalContext`.
@@ -569,8 +618,10 @@ pub struct ToolCallApprovalResponse {
 /// Koda's own `{"declineWithFeedback": {"feedback": "..."}}`, or for a
 /// network request Codex's `{"applyNetworkPolicyAmendment":
 /// {"networkPolicyAmendment": {"host": "...", "action": "allow"}}}`, which
-/// saves the host for good. Codex's `acceptWithExecpolicyAmendment` isn't
-/// taken: a command's yes for the session covers its prefix instead.
+/// saves the host for good. In place of Codex's
+/// `acceptWithExecpolicyAmendment`, which holds in every project, Koda's own
+/// `"acceptForRepository"` keeps a command's yes for one repository, as
+/// Claude Code does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalDecision {
@@ -579,6 +630,9 @@ pub enum ApprovalDecision {
     /// Run it, and the same command or file again this session; only when
     /// the request says `allowForSession`.
     AcceptForSession,
+    /// Run it, and never ask again for its `sessionCommands` in the
+    /// request's `repository`; only when the request names one.
+    AcceptForRepository,
     /// Save the host's rule for good, as Codex's
     /// `applyNetworkPolicyAmendment`: allowing it runs the command, refusing
     /// it declines. Only for a network request, with one of its

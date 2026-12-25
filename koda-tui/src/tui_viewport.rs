@@ -198,15 +198,10 @@ pub(crate) fn draw_viewport(
 fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
     match menu {
         MenuContent::None => 0u16,
-        MenuContent::Approval {
-            detail,
-            agent,
-            session_commands,
-            ..
-        } => {
-            2 + u16::from(outside_sandbox_request(detail).is_some())
-                + u16::from(agent.is_some())
-                + u16::try_from(session_commands.len()).unwrap_or(u16::MAX)
+        MenuContent::Approval { .. } => {
+            let most = area.height.saturating_sub(AROUND_APPROVAL);
+            let rows = approval_rows(menu, area.width, most);
+            u16::try_from(wrapped_height(&rows, area.width)).unwrap_or(u16::MAX)
         }
         MenuContent::LoopCap { .. } => 2,
         MenuContent::AskUser {
@@ -500,33 +495,12 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
         MenuContent::WizardTrail(trail) => {
             draw_lines(frame, wizard_trail_lines(trail), menu_area);
         }
-        MenuContent::Approval {
-            tool_name,
-            detail,
-            allow_for_session,
-            session_label,
-            session_commands,
-            always,
-            agent,
-            background,
-            ..
-        } => {
-            let mut lines = approval_request_lines(tool_name, detail, agent.as_deref());
-            lines.extend(session_commands.iter().map(|command| {
-                Line::from(vec![
-                    Span::styled("  [s] ", Style::default().fg(Color::Green)),
-                    Span::styled(format!("`{command}`"), Style::default().fg(Color::DarkGray)),
-                ])
-            }));
-            lines.push(approval_keys_line(
-                *allow_for_session,
-                session_label.as_deref(),
-                always.as_ref(),
-                agent.is_some(),
-                *background,
-            ));
-            draw_lines(frame, lines, menu_area);
-        }
+        // Wrapped, so that nothing Koda read in the command is cut off.
+        MenuContent::Approval { .. } => frame.render_widget(
+            Paragraph::new(approval_rows(menu, menu_area.width, menu_area.height))
+                .wrap(Wrap { trim: false }),
+            menu_area,
+        ),
         MenuContent::LoopCap { .. } => draw_lines(frame, loop_cap_lines(), menu_area),
         MenuContent::AskUser {
             question,
@@ -590,18 +564,102 @@ fn wizard_trail_lines(trail: &[(String, String)]) -> Vec<Line<'static>> {
     lines
 }
 
-/// The rows saying what is asked: the tool and what it would do, with the
-/// agent asking on top when it is a sub-agent.
+/// How many rows `lines` take once wrapped to `width`.
+fn wrapped_height(lines: &[Line<'_>], width: u16) -> usize {
+    lines
+        .iter()
+        .map(|line| crate::wrap_util::visual_line_count(&line.to_string(), width.into()))
+        .sum()
+}
+
+/// The rows the screen keeps around an approval: a line of the conversation,
+/// the prompt box with its rules, and the status bar.
+const AROUND_APPROVAL: u16 = 6;
+
+/// An approval's rows: what is asked, what a lasting yes covers, the keys.
+/// With more than fit in `most` rows the last ones before the keys go, and a
+/// line says so: the keys always show, and the dangers stand first.
+fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>> {
+    let MenuContent::Approval {
+        tool_name,
+        detail,
+        about,
+        allow_for_session,
+        session_label,
+        session_commands,
+        always,
+        agent,
+        background,
+        ..
+    } = menu
+    else {
+        return Vec::new();
+    };
+    let request = |short, most_danger| {
+        let limits = (short, most_danger);
+        approval_request_lines(tool_name, detail, about.as_ref(), agent.as_deref(), limits)
+    };
+    let mut lines = request(false, usize::MAX);
+    let mut keys: Vec<Line<'static>> = session_commands
+        .iter()
+        .map(|command| {
+            Line::from(vec![
+                Span::styled("  [s] ", Style::default().fg(Color::Green)),
+                Span::styled(format!("`{command}`"), Style::default().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+    keys.push(approval_keys_line(
+        about.as_ref(),
+        *allow_for_session,
+        session_label.as_deref(),
+        always.as_ref(),
+        agent.is_some(),
+        *background,
+    ));
+    let room = usize::from(most).saturating_sub(wrapped_height(&keys, width));
+    if let Some(about) = about
+        && wrapped_height(&lines, width) > room
+    {
+        // Each danger keeps its place: a long one is cut, and never left out.
+        let first = lines.len() - about.rows(false, usize::MAX).len();
+        let keep = first + 1 + about.dangers();
+        let mut most_danger = 2_000;
+        lines = request(true, most_danger);
+        while lines.len() > keep && wrapped_height(&lines, width) + 1 > room {
+            lines.pop();
+        }
+        while most_danger > 40 && wrapped_height(&lines, width) + 1 > room {
+            most_danger = most_danger * 3 / 4;
+            let kept = lines.len();
+            lines = request(true, most_danger);
+            lines.truncate(kept);
+        }
+        lines.push(Line::from(Span::styled(
+            "  \u{2026} [c] shows the whole command",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.extend(keys);
+    lines
+}
+
+/// The rows saying what is asked: what a command does, or the tool and what
+/// it would do, with the agent asking on top when it is a sub-agent.
 fn approval_request_lines(
     tool_name: &str,
     detail: &str,
+    about: Option<&crate::approval_menu::AboutCommand>,
     agent: Option<&str>,
+    (short, most_danger): (bool, usize),
 ) -> Vec<Line<'static>> {
     // A request to leave the sandbox gets the warning and the
     // model's reason on lines of their own, so neither is cut off
     // behind a long command.
-    let mut lines = match outside_sandbox_request(detail) {
-        Some((command, reason)) => vec![
+    let outside = outside_sandbox_request(detail);
+    let mut lines = match (about, outside) {
+        (Some(about), _) => about.rows(short, most_danger),
+        (None, Some((command, reason))) => vec![
             Line::from(vec![
                 Span::styled("  ", Style::default()),
                 Span::styled(
@@ -623,7 +681,7 @@ fn approval_request_lines(
                 Span::styled(reason.to_string(), Style::default().fg(Color::DarkGray)),
             ]),
         ],
-        None => vec![Line::from(vec![
+        (None, None) => vec![Line::from(vec![
             Span::styled("  ", Style::default()),
             Span::styled(
                 tool_name.to_string(),
@@ -655,6 +713,7 @@ fn approval_request_lines(
 
 /// The keys an approval offers.
 fn approval_keys_line(
+    about: Option<&crate::approval_menu::AboutCommand>,
     allow_for_session: bool,
     session_label: Option<&str>,
     always: Option<&koda_client::protocol::item::NetworkPolicyAmendment>,
@@ -663,7 +722,10 @@ fn approval_keys_line(
 ) -> Line<'static> {
     let mut keys = vec![
         Span::styled("  [y]", Style::default().fg(Color::Green)),
-        Span::styled(" approve  ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" {}  ", about.map_or("approve", |about| about.yes.as_str())),
+            Style::default().fg(Color::DarkGray),
+        ),
     ];
     if allow_for_session {
         keys.extend([
@@ -683,10 +745,26 @@ fn approval_keys_line(
             ),
         ]);
     }
+    if let Some(repository) = about.and_then(|about| about.repository.as_deref()) {
+        let name = crate::approval_menu::folder_name(repository);
+        keys.extend([
+            Span::styled("[a]", Style::default().fg(Color::Green)),
+            Span::styled(
+                format!(" always in {name}  "),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]);
+    }
     keys.extend([
         Span::styled("[n]", Style::default().fg(Color::Red)),
         Span::styled(" reject  ", Style::default().fg(Color::DarkGray)),
     ]);
+    if about.is_some_and(|about| !about.printed) {
+        keys.extend([
+            Span::styled("[c]", Style::default().fg(Color::Yellow)),
+            Span::styled(" command  ", Style::default().fg(Color::DarkGray)),
+        ]);
+    }
     if !background {
         keys.extend([
             Span::styled("[f]", Style::default().fg(Color::Yellow)),
@@ -1676,6 +1754,7 @@ mod approval_tests {
             id: koda_client::protocol::rpc::RequestId::Integer(1),
             tool_name: "Bash".into(),
             detail: "git add a && git commit -m x && git status --short".into(),
+            about: None,
             allow_for_session: true,
             session_label: Some("these 3 this session".into()),
             session_commands: covered.map(String::from).to_vec(),
@@ -1699,5 +1778,136 @@ mod approval_tests {
         let keys = rows.last().expect("a row of keys");
         assert!(keys.contains("[s] these 3 this session"), "{rows:#?}");
         assert!(keys.contains("[n] reject"), "{rows:#?}");
+    }
+
+    /// A command's prompt says what Koda read in it, a danger whole however
+    /// narrow the terminal, and leaves the command itself to `c`.
+    #[test]
+    fn a_command_s_prompt_names_its_dangers_and_not_its_text() {
+        use koda_client::protocol::item::{
+            CommandReading, CommandReadingLine, CommandReadingTone, ToolCallApprovalParams,
+        };
+        let line = |tone, text: &str| CommandReadingLine {
+            tone,
+            text: text.into(),
+        };
+        let mut params: ToolCallApprovalParams = serde_json::from_value(serde_json::json!({
+            "sessionId": "s", "turnId": "t", "itemId": "i", "tool": "Bash", "detail": "x",
+            "effect": "destructive", "allowForSession": false, "outsideSandbox": true,
+            "command": "git worktree remove ../old; git worktree list",
+            "question": "Remove the finished worktree?", "reason": "Its branch is merged",
+            "repository": "/home/me/koda",
+        }))
+        .expect("an approval");
+        params.reading = Some(CommandReading {
+            lines: vec![
+                line(
+                    CommandReadingTone::Warning,
+                    "Deletes `../old`. Koda can't bring that back",
+                ),
+                line(
+                    CommandReadingTone::Plain,
+                    "Runs `git worktree` outside the sandbox",
+                ),
+            ],
+            steps: vec![
+                "git worktree remove ../old".into(),
+                "git worktree list".into(),
+            ],
+            yes: "Yes, delete".into(),
+            leave_out: None,
+        });
+        let menu = |about| MenuContent::Approval {
+            id: koda_client::protocol::rpc::RequestId::Integer(1),
+            tool_name: "Bash".into(),
+            detail: "x".into(),
+            about,
+            allow_for_session: false,
+            session_label: None,
+            session_commands: Vec::new(),
+            always: None,
+            agent: None,
+            background: false,
+        };
+        let mut about = crate::approval_menu::AboutCommand::of(&params).expect("a reading");
+        for width in [80, 30] {
+            let menu = menu(Some(about.clone()));
+            let height = menu_height(&menu, Rect::new(0, 0, width, 40));
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+            terminal
+                .draw(|frame| render_menu(frame, &menu, frame.area()))
+                .expect("draw");
+            let shown = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol());
+            let shown = shown.collect::<String>();
+            let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            for text in [
+                "Remove the finished worktree?",
+                "why: Its branch is merged",
+                "\u{26a0} Deletes `../old`. Koda can't bring that back",
+                "[y] delete",
+                "[a] always in koda",
+                "[c] command",
+                "[esc] stop",
+            ] {
+                assert!(shown.contains(text), "{width}: {text:?} in {shown:?}");
+            }
+            assert!(!shown.contains("worktree list"), "{shown}");
+        }
+        assert_eq!(about.print().len(), 2);
+        assert!(about.print().is_empty(), "once");
+
+        // A delete of many long names is cut, not left out.
+        let reading = params.reading.as_mut().expect("a reading");
+        let short = reading.lines[0].text.clone();
+        let names: Vec<String> = (0..30)
+            .map(|n| format!("`/a/long/folder/name/{n}`"))
+            .collect();
+        reading.lines[0].text = format!("Deletes {}", names.join(", "));
+        let long = menu(crate::approval_menu::AboutCommand::of(&params));
+        let rows = approval_rows(&long, 80, 24 - AROUND_APPROVAL);
+        assert!(wrapped_height(&rows, 80) <= usize::from(24 - AROUND_APPROVAL));
+        let text: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        assert!(
+            text.iter()
+                .any(|row| row.contains("Deletes `/a/long/folder/name/0`")),
+            "{text:?}"
+        );
+        assert!(
+            text.last().is_some_and(|row| row.contains("[y] delete")),
+            "{text:?}"
+        );
+        params.reading.as_mut().expect("a reading").lines[0].text = short;
+
+        // However long the model's words are, the danger and the keys show.
+        params.question = Some("Remove it? ".repeat(100));
+        params.reason = Some("Because it is merged. ".repeat(200));
+        for (width, height) in [(80, 24), (40, 16)] {
+            let screen = Rect::new(0, 0, width, height);
+            let menu = menu(crate::approval_menu::AboutCommand::of(&params));
+            let rows = menu_height(&menu, screen);
+            assert!(rows <= height - AROUND_APPROVAL, "{rows} of {height}");
+            let mut terminal = Terminal::new(TestBackend::new(width, rows)).expect("terminal");
+            terminal
+                .draw(|frame| render_menu(frame, &menu, frame.area()))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let row = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+            let shown = (0..rows).map(row).collect::<Vec<_>>().join(" ");
+            let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+            for text in [
+                "Deletes `../old`",
+                "[y] delete",
+                "[n] reject",
+                "[c] command",
+                "[esc] stop",
+            ] {
+                assert!(shown.contains(text), "{width}: {text:?} in {shown:?}");
+            }
+        }
     }
 }

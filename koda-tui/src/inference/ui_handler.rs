@@ -71,6 +71,7 @@ pub(crate) fn show_request(
                 id: id.clone(),
                 tool_name: params.tool.clone(),
                 detail: params.detail.clone(),
+                about: crate::approval_menu::AboutCommand::of(params),
                 allow_for_session: params.allow_for_session,
                 session_label: session_label(params),
                 session_commands: joined_commands(params).to_vec(),

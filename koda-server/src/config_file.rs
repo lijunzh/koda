@@ -105,6 +105,7 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         },
         sandbox: SandboxConfigValue {
             allow_local_binding: config.sandbox.allow_local_binding,
+            commands: config.sandbox.commands.clone(),
             network: koda_protocol::config::SandboxNetworkConfigValue {
                 domains: config
                     .sandbox
@@ -293,6 +294,7 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     // map one client sends with `session/start` stays in that session.
     config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
     config.network_domains = file.sandbox.network.split();
+    koda_core::saved_commands::remember(file.sandbox.commands.clone());
 }
 
 /// The notes vault the file names (`notes_vault`), resolved through
@@ -500,12 +502,14 @@ pub(crate) fn write(
             ConfigError::UnknownKey(key) => unknown_key(&key),
             other => internal(format!("couldn't save the config: {other}")),
         })?;
-    // Hosts allowed or refused for good reach every session running now.
+    // Hosts and commands allowed for good, or no longer, reach every session
+    // running now.
     if edits
         .iter()
-        .any(|edit| edit.key_path.starts_with("sandbox.network"))
+        .any(|edit| edit.key_path == "sandbox" || edit.key_path.starts_with("sandbox."))
     {
         remember_hosts(&saved);
+        koda_core::saved_commands::remember(saved.config.sandbox.commands.clone());
     }
     // A `-c` value for a written key wins until Koda restarts, as Codex
     // reports with `okOverridden`.
@@ -601,6 +605,44 @@ pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<()
         },
     )
     .map(|_| ())
+}
+
+/// Keep `rules` for `repository` in `[sandbox.commands]`, beside what is
+/// there, as a prompt's "don't ask again in this repository" answers. The
+/// table is written whole, as [`save_host`] does: a folder has dots.
+pub(crate) fn save_commands(
+    file: &ConfigFile,
+    repository: &str,
+    rules: Vec<String>,
+) -> Result<(), ErrorObject> {
+    use koda_protocol::config::{ConfigEdit, MergeStrategy};
+    let file = &ConfigFile::new(file.path());
+    // Another write in between is taken in, not written over.
+    for last in [false, false, true] {
+        let loaded = load(file)?;
+        let mut commands = loaded.config.sandbox.commands;
+        let kept = commands.entry(repository.to_string()).or_default();
+        for rule in &rules {
+            if !kept.contains(rule) {
+                kept.push(rule.clone());
+            }
+        }
+        let written = write(
+            file,
+            ConfigBatchWriteParams {
+                edits: vec![ConfigEdit {
+                    key_path: "sandbox.commands".into(),
+                    value: json!(commands),
+                    merge_strategy: MergeStrategy::Replace,
+                }],
+                expected_version: Some(loaded.version),
+            },
+        );
+        if written.is_ok() || last {
+            return written.map(|_| ());
+        }
+    }
+    Ok(())
 }
 
 fn unknown_key(key_path: &str) -> ErrorObject {
@@ -825,6 +867,45 @@ mod tests {
         .unwrap();
         assert_eq!(cleared.config.model_auto_compact_token_limit, None);
         assert_eq!(auto_compact_limit(&load(&file).unwrap().config), None);
+    }
+
+    /// "Don't ask again in this repository" keeps the commands beside what is
+    /// there, each once.
+    #[test]
+    fn allowed_commands_are_kept_by_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[sandbox.commands]\n\"/r/b.c\" = [\"make\"]\n").unwrap();
+        let file = ConfigFile::new(&path);
+        let rules = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        save_commands(&file, "/r/a.b", rules(&["git push", "git commit *"])).unwrap();
+        save_commands(&file, "/r/a.b", rules(&["git push", "git fetch *"])).unwrap();
+        let kept = load(&file).unwrap().config.sandbox.commands;
+        assert_eq!(kept["/r/a.b"], ["git push", "git commit *", "git fetch *"]);
+        assert_eq!(kept["/r/b.c"], ["make"]);
+    }
+
+    /// A session that is open goes by a command allowed for good at once, and
+    /// asks again as soon as it is removed.
+    #[test]
+    fn a_kept_command_reaches_open_sessions_and_so_does_its_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(repository.join(".git")).unwrap();
+        let file = ConfigFile::new(repository.join("config.toml"));
+        std::fs::write(file.path(), "").unwrap();
+        let session = koda_core::trust::SessionAllows::default();
+        let covered = || {
+            let args = json!({"command": "make test", "outside_sandbox": true});
+            let effect = koda_core::trust::resolve_tool_effect("Bash", &args);
+            session.covers("Bash", &args, effect, &repository, None)
+        };
+        assert!(!covered());
+        let name = repository.to_str().unwrap();
+        save_commands(&file, name, vec!["make test".into()]).unwrap();
+        assert!(covered(), "allowed for good");
+        write(&file, batch(&[("sandbox.commands", json!({}))], None)).unwrap();
+        assert!(!covered(), "removed");
     }
 
     /// A network approval's "don't ask again" saves the host as one key of

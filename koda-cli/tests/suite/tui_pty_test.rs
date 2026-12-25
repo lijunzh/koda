@@ -239,15 +239,15 @@ impl Tui {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "timed out:\n{}", self.screen());
-            if self.screen().contains("[y] approve") {
+            if self.screen().contains("[n] reject") {
                 let asked = self.output_len();
                 self.type_text("y");
                 // Until Koda takes the key the dialog stays up, and a second
                 // `y` would land in the input box: wait for the dialog to
                 // close, or for the next one to be drawn.
                 while !done()
-                    && self.screen().contains("[y] approve")
-                    && !self.wrote_since(asked, "approve")
+                    && self.screen().contains("[n] reject")
+                    && !self.wrote_since(asked, "reject")
                 {
                     assert!(Instant::now() < deadline, "timed out:\n{}", self.screen());
                     std::thread::sleep(Duration::from_millis(50));
@@ -565,7 +565,7 @@ async fn stops_at_an_approval(key: &str) {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("first prompt");
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     tui.stop_turn(key);
 
     assert!(!home.path().join("a.txt").exists(), "the tool ran");
@@ -627,8 +627,8 @@ fn outside_bash(command: &str, prefix_rule: &[&str]) -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread")]
 async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     let server = scripted_model(vec![
-        outside_bash("touch a.txt", &["touch"]),
-        outside_bash("touch b.txt", &["touch"]),
+        outside_bash("make a.txt", &["make"]),
+        outside_bash("make b.txt", &["make"]),
         outside_bash("mkdir build", &["mkdir"]),
         bash("rm -rf build"),
     ])
@@ -636,23 +636,24 @@ async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
+    std::fs::write(home.path().join("Makefile"), "%.txt:\n\ttouch $@\n").unwrap();
     tui.submit("first prompt");
     // `s` says what it covers: the prefix.
-    tui.wait_for_screen("[s] `touch …` this session");
+    tui.wait_for_screen("[s] `make …` this session");
     tui.type_text("s");
 
-    // `touch b.txt` runs unasked, so the next prompt is another prefix's.
-    tui.wait_for_screen("mkdir build");
-    tui.wait_for_screen("[y] approve");
+    // `make b.txt` runs unasked, so the next prompt is another prefix's.
+    tui.wait_for_screen("Changes `build`");
+    tui.wait_for_screen("[n] reject");
     assert!(home.path().join("b.txt").exists(), "{}", tui.screen());
     assert_eq!(model_calls(&server).await.len(), 3);
     tui.type_text("y");
 
-    tui.wait_for_screen("rm -rf build");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("Deletes `build`");
+    tui.wait_for_screen("[n] reject");
     assert!(!tui.screen().contains("[s]"), "{}", tui.screen());
     tui.type_text("s");
-    assert!(tui.screen().contains("[y] approve"), "{}", tui.screen());
+    assert!(tui.screen().contains("[n] reject"), "{}", tui.screen());
     assert_eq!(model_calls(&server).await.len(), 4);
 
     tui.type_text("y");
@@ -671,7 +672,7 @@ async fn a_stop_keeps_the_calls_that_already_ran() {
 
     tui.submit("first prompt");
     tui.wait_for_output("a.txt");
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     let start = tui.output_len();
     tui.type_text("y");
     tui.wait_for_output_after(start, "b.txt");
@@ -702,7 +703,7 @@ async fn a_stop_hands_steering_text_back() {
     tui.submit("steering text");
     tui.wait_for_screen("Next: steering text");
     gate.release();
-    tui.wait_for_output("approve");
+    tui.wait_for_output("reject");
     tui.stop_turn(CTRL_C);
 
     assert_eq!(model_calls(&server).await.len(), 1);
@@ -741,23 +742,30 @@ async fn a_pasted_question_mark_reaches_the_model() {
     assert!(sent.contains("is it ok? yes, and why? because"), "{sent}");
 }
 
-/// A request to run outside the sandbox says so, with the model's reason,
-/// and `n` refuses it.
+/// A request to run outside the sandbox says so, with the model's question
+/// and reason; `c` prints the command and `n` refuses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outside_sandbox_request_shows_its_warning_and_reason() {
     let server = scripted_model(vec![tool_calls(&[(
         "Bash",
-        json!({"command": "echo hi", "outside_sandbox": true, "reason": "Testing the prompt"}),
+        json!({"command": "echo hi; frobnicate", "outside_sandbox": true,
+               "question": "Say hi?", "reason": "Testing the prompt"}),
     )])])
     .await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("go");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("[c] command");
     let screen = tui.screen();
-    assert!(screen.contains("outside the sandbox"), "{screen}");
+    assert!(screen.contains("Say hi?"), "{screen}");
+    assert!(
+        screen.contains("`frobnicate` outside the sandbox"),
+        "{screen}"
+    );
     assert!(screen.contains("why: Testing the prompt"), "{screen}");
+    tui.type_text("c");
+    tui.wait_for_screen("    echo hi");
     tui.type_text("n");
 
     let sent = wait_for_model_call(&server, 2).await;
@@ -1879,7 +1887,7 @@ async fn an_edits_approval_shows_its_diff() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
     tui.submit("edit it");
-    tui.wait_for_screen("[y] approve");
+    tui.wait_for_screen("[n] reject");
     tui.wait_for_screen("1 - old line");
     tui.wait_for_screen("1 + new line");
     tui.type_text("y");

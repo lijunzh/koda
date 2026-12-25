@@ -90,7 +90,7 @@ async fn esc_stops_the_turn_while_typing_feedback() {
     .await;
     tui.run(async |driver: Driver| {
         driver.submit("first prompt").await;
-        driver.wait_for_screen("approve").await;
+        driver.wait_for_screen("[n] reject").await;
         driver.press(KeyCode::Char('f'));
         driver.type_keys("half a reason");
         driver.stop_turn(esc()).await;
@@ -183,7 +183,7 @@ async fn a_stop_hands_queued_text_back() {
         driver.wait_for_screen("Queued:").await;
         // Queued: now the turn may go on to its approval.
         go(&driver);
-        driver.wait_for_screen("approve").await;
+        driver.wait_for_screen("[n] reject").await;
         driver.stop_turn(ctrl('c')).await;
 
         // The turn's two steps, and nothing after the stop.

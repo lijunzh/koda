@@ -150,7 +150,7 @@ async fn a_background_agent_asks_while_the_tui_is_idle() {
         go(&driver);
         // The request itself: a bare "asks" is also in a path with
         // "tasks" in it, such as the folder the TUI shows at the top.
-        driver.wait_for_screen("[y] approve").await;
+        driver.wait_for_screen("[n] reject").await;
         let screen = driver.screen();
         assert!(
             screen.contains("All done.") && !screen.contains(BUSY_PROMPT),
@@ -224,7 +224,7 @@ async fn a_background_agents_request_as_a_prompt_goes_out_is_shown() {
     tui.ctx.pending_command = Some("second prompt".to_string());
 
     tui.run(async |driver: Driver| {
-        driver.wait_for_screen("[y] approve").await;
+        driver.wait_for_screen("[n] reject").await;
         driver.press(KeyCode::Char('y'));
         let written = driver.project.path().join("a.txt");
         driver
@@ -266,7 +266,7 @@ async fn a_background_agents_request_while_joining_a_turn_is_shown() {
     tui.ctx.hold_first(sent);
 
     tui.run(async |driver: Driver| {
-        driver.wait_for_screen("[y] approve").await;
+        driver.wait_for_screen("[n] reject").await;
         driver.press(KeyCode::Char('y'));
         let written = driver.project.path().join("a.txt");
         driver

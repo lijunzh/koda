@@ -926,6 +926,9 @@ impl EventProjector {
                     allow_for_session,
                     agent: None,
                     command: None,
+                    question: None,
+                    reading: None,
+                    repository: None,
                     cwd: None,
                     reason: None,
                     outside_sandbox: false,
@@ -935,7 +938,7 @@ impl EventProjector {
                     network_approval_context: None,
                     proposed_network_policy_amendments: Vec::new(),
                 },
-                command,
+                command.map(|command| *command),
             ),
         }));
     }
@@ -1287,6 +1290,9 @@ impl EventProjector {
         let id = self.new_request_id();
         let params = ToolCallApprovalParams {
             command: None,
+            question: None,
+            reading: None,
+            repository: None,
             cwd: None,
             reason: None,
             outside_sandbox: false,
@@ -1340,6 +1346,12 @@ impl EventProjector {
                     request.host, request.port
                 ),
                 changes: Vec::new(),
+                question: None,
+                reading: request
+                    .command
+                    .as_deref()
+                    .map(|command| koda_core::tools::command_reading(command, false, "")),
+                repository: None,
                 command: Some(request.command.unwrap_or_else(|| {
                     format!("network-access {}:{}", request.host, request.port)
                 })),
@@ -1692,11 +1704,16 @@ fn with_command(
     if let Some(command) = command {
         params.command = Some(command.command);
         params.cwd = Some(command.cwd.to_string_lossy().into_owned());
+        params.question = command.question;
+        params.reading = command.reading;
         params.reason = command.reason;
         params.outside_sandbox = command.outside_sandbox;
         params.background = command.background;
         if params.allow_for_session {
             params.session_commands = command.session_commands;
+            params.repository = command
+                .repository
+                .map(|at| at.to_string_lossy().into_owned());
         }
     }
     params
@@ -2153,7 +2170,8 @@ mod tests {
                             "Bash",
                             &json!({"command": "rm -rf build", "reason": "stale"}),
                             std::path::Path::new("/work/app"),
-                        ),
+                        )
+                        .map(Box::new),
                         preview: None,
                         effect: koda_core::tools::ToolEffect::Destructive,
                         allow_for_session: false,
@@ -2194,6 +2212,8 @@ mod tests {
     /// shows it, and only when that answer is offered.
     #[test]
     fn a_joined_command_s_approval_lists_what_the_session_answer_covers() {
+        let repository = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repository.path().join(".git")).unwrap();
         for (allow_for_session, listed) in [
             (true, json!(["git add …", "git commit …"])),
             (false, serde_json::Value::Null),
@@ -2210,8 +2230,9 @@ mod tests {
                         "command": "git add a && git commit -m x", "outside_sandbox": true,
                         "prefix_rule": ["git", "commit"],
                     }),
-                    std::path::Path::new("/work"),
-                ),
+                    repository.path(),
+                )
+                .map(Box::new),
                 preview: None,
                 effect: koda_core::tools::ToolEffect::Destructive,
                 allow_for_session,

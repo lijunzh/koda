@@ -97,8 +97,10 @@ No host is allowed at first, GitHub and the package registries included. The fir
 time a command reaches for one, Koda asks:
 
 ```
-  Bash  Network access to docs.rs:443 (not on the allow-list)
-  [y] approve  [s] docs.rs this session  [a] docs.rs always  [n] reject  [f] feedback  [esc] stop
+  Let Koda's commands reach docs.rs?
+  › Changes `page.html`
+  › Runs `curl` inside the sandbox
+  [y] approve  [s] docs.rs this session  [a] docs.rs always  [n] reject  [c] command  [f] feedback  [esc] stop
 ```
 
 `y` lets this connection through, `s` the host on this port for the session, and `a` the
@@ -106,8 +108,9 @@ host for good. `n` stops the command. When several commands run at once, a new h
 refused without asking, because Koda can't tell which one wants it. So is one that a
 background command reaches for while no turn runs.
 
-The desktop app asks the same, and lists the hosts you settled for good under
-**Settings > Network**.
+A host you allow for good is open to every later command, also to send something there,
+such as a comment with `gh`. The desktop app asks about the session or for good, and lists
+the hosts you settled for good under **Settings > Permissions**.
 
 ### Allowing or denying hosts in your config
 
@@ -147,17 +150,26 @@ has a loopback of its own.
 
 ## When a command needs to leave the sandbox
 
-The model asks, with its reason:
+The model asks, with its reason, and Koda adds what it reads in the command itself:
 
 ```text
-  Bash  ⚠ outside the sandbox  git push origin main
-  why: Push the commit to origin over SSH, which the sandbox blocks
-  [y] approve  [n] reject  [f] feedback  [esc] stop
+  Push the commit to GitHub?
+  why: The push goes over SSH, which the sandbox blocks
+  › Pushes to `origin`
+  › Runs `git push` outside the sandbox
+  [y] push  [s] `git push origin main` this session  [a] always in project  [n] reject  [c] command  [f] feedback  [esc] stop
 ```
+
+[What a prompt tells you](./approval.md#what-a-prompt-tells-you) explains the lines.
+
+Only what the sandbox blocks should come to you. When a request also holds several parts
+that only read and work inside, such as `ls`, `df` or `git status`, Koda sends it back to
+the model once, to run those inside and ask for the rest.
 
 The command then runs with no sandbox, but still sees only [a few of your environment
 variables](./environment.md#what-commands-see). Each one asks again, unless you answer `s`
-where the prompt offers it ([Allow for this session](./approval.md#allow-for-this-session)).
+or `a` where the prompt offers it ([Not being asked
+again](./approval.md#not-being-asked-again)).
 
 ## Platforms
 

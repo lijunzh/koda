@@ -929,7 +929,7 @@ impl HostSink {
                 tool_name: request.tool_name,
                 detail: request.detail,
                 // The policy reads whether it asks to leave the sandbox.
-                command: request.command,
+                command: request.command.map(Box::new),
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,
@@ -1046,6 +1046,9 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                 Ok(Ok(answer)) => match answer.decision {
                     item::ApprovalDecision::Accept => ApprovalDecision::Approve,
                     item::ApprovalDecision::AcceptForSession => ApprovalDecision::ApproveForSession,
+                    item::ApprovalDecision::AcceptForRepository => {
+                        ApprovalDecision::ApproveForRepository
+                    }
                     item::ApprovalDecision::DeclineWithFeedback { feedback } => {
                         ApprovalDecision::RejectWithFeedback { feedback }
                     }

@@ -5872,6 +5872,84 @@ async fn an_unlisted_host_asks_and_the_answer_decides() {
     }
 }
 
+/// "Don't ask again in this repository" lets the same command leave the
+/// sandbox in a later session, there and in no other repository, and its
+/// request says what Koda read in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_allowed_in_a_repository_doesn_t_ask_there_again() {
+    if !koda_core::sandbox::is_available() {
+        koda_sandbox::skip_test("no sandbox to leave");
+        return;
+    }
+    let outside = |id: &str, repo: &str| {
+        let command = format!("cd {repo} && git branch -f kept");
+        tool_call(
+            id,
+            "Bash",
+            json!({"command": command, "outside_sandbox": true, "question": "Mark it?"}),
+        )
+    };
+    let server = model(vec![
+        outside("call_1", "one"),
+        text("Marked."),
+        outside("call_2", "one"),
+        outside("call_3", "two"),
+        text("Done."),
+    ])
+    .await;
+    let mut koda = Koda::start(config(&server)).await;
+    for repo in ["one", "two"] {
+        for args in [
+            &["init", "-q", repo][..],
+            &[
+                "-C",
+                repo,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&koda.project)
+                .status()
+                .unwrap();
+            assert!(done.success(), "git {args:?}");
+        }
+    }
+    koda.turn("Mark it").await;
+    let request = koda.request().await;
+    let ServerRequest::ToolCallApproval { id, params } = &request else {
+        panic!("expected an approval, got {request:?}");
+    };
+    assert_eq!(params.question.as_deref(), Some("Mark it?"));
+    let read = &params.reading.as_ref().expect("a reading").lines;
+    assert!(read[0].text.contains("git branch"), "{read:?}");
+    let one = koda.project.join("one").canonicalize().unwrap();
+    assert_eq!(params.repository.as_deref(), one.to_str());
+    koda.answer(id, json!({"decision": "acceptForRepository"}))
+        .await;
+    koda.until("turn/completed").await;
+
+    koda.switch_to_new_session().await;
+    koda.turn("Mark both").await;
+    // The first ran without asking; the other repository asks.
+    let request = koda.request().await;
+    let ServerRequest::ToolCallApproval { id, params } = &request else {
+        panic!("expected an approval, got {request:?}");
+    };
+    assert_eq!(params.item_id, "call_3");
+    koda.answer(id, json!({"decision": "decline"})).await;
+    koda.until("turn/completed").await;
+    koda.client.shutdown().await;
+}
+
 /// The time a command waits for the user to allow a host isn't its own: past
 /// its limit it is still in the foreground, and has its result there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

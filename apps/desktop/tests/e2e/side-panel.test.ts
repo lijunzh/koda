@@ -46,7 +46,7 @@ describe.skipIf(!koda)('the side panel', () => {
     const started = page.getByTestId('agent-message').filter({ hasText: 'Started it' });
     const asked = page.getByTestId('request');
     await expect.poll(async () => (await started.count()) + (await asked.count()), { timeout: 30_000 }).toBeGreaterThan(0);
-    if (await asked.count()) await asked.getByRole('button', { name: 'Yes', exact: true }).click();
+    if (await asked.count()) await asked.getByRole('button', { name: /^. ?Yes|^Yes/ }).click();
     await started.waitFor({ timeout: 30_000 });
 
     // The "+" lists every pane, Changes apart from the side chat and Background tasks.

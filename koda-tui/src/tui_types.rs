@@ -219,6 +219,8 @@ pub enum MenuContent {
         id: koda_client::protocol::rpc::RequestId,
         tool_name: String,
         detail: String,
+        /// What it says about a command, when it is about one.
+        about: Option<crate::approval_menu::AboutCommand>,
         /// Whether `s` (yes for the rest of the session) is offered.
         allow_for_session: bool,
         /// What `s` covers, when it's more than the call itself: a command

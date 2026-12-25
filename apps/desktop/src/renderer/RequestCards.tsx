@@ -1,10 +1,10 @@
 // What Koda is waiting on you for, above the prompt box: an approval, a
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
-import { createContext, Fragment, type RefObject, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, type RefObject, useContext, useEffect, useRef, useState } from 'react';
 import { call } from './bridge';
 import { DiffText } from './Markdown';
-import { elicitationEscape, formContent, formFields, networkAnswers, sessionGrant, type Pending } from './requests';
+import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending } from './requests';
 import { pauseActiveGoal } from './stop';
 
 interface Props {
@@ -46,13 +46,16 @@ function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result:
         <span className="needs-dot" aria-hidden />
         <span className="needs-label">Needs your input</span>
       </div>
-      <div className={request.method === 'item/tool/requestUserInput' ? 'request-card asks' : 'request-card'} ref={element}>
+      <div className={ASKS.has(request.method) ? 'request-card asks' : 'request-card'} ref={element}>
         <CardElement.Provider value={element}>{card}</CardElement.Provider>
         {error && <p className="problem">{error}</p>}
       </div>
     </>
   );
 }
+
+/** The requests drawn as a question with a row for each answer. */
+const ASKS = new Set<Pending['method']>(['item/tool/requestUserInput', 'item/toolCall/requestApproval']);
 
 type Send = (result: unknown) => Promise<void>;
 
@@ -129,8 +132,24 @@ function useEscape(onEscape: () => void) {
   useCardKey((e) => e.key === 'Escape', onEscape);
 }
 
+/** `text` with what stands in backticks as code. */
+function WithCode({ text }: { text: string }) {
+  // Every other part was between two backticks.
+  return text.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+}
+
+/**
+ * An approval, as a question with a row for each answer: what the model says
+ * it is for, what Koda reads in the command itself, and the command behind a
+ * click. A danger is named in what Koda reads, so nobody has to open the
+ * command to see it, and then no answer is marked. A click or a letter
+ * answers, and Cmd+Enter takes the marked one, as in `Question`.
+ */
 function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [instead, setInstead] = useState('');
+  const { question, why, answers, marked: first } = approvalQuestion(params);
+  const [marked, setMarked] = useState(first);
   // Esc stops the turn, pausing an active goal first, as the TUI's Esc does
   // (the turn waits on this answer, so it can't end on its own meanwhile);
   // for a sub-agent's request it refuses just that call.
@@ -138,87 +157,128 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
     if (params.agent) return void send({ decision: 'decline' });
     void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'cancel' }));
   });
-  const what = params.command ?? params.detail;
-  const grant = sessionGrant(params);
-  const network = networkAnswers(params);
+  const tell = () => {
+    if (instead.trim()) void send({ decision: { declineWithFeedback: { feedback: instead.trim() } } });
+  };
+  useCardKey(
+    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
+    () => (answers[marked] ? void send(answers[marked].response) : tell()),
+  );
+  const pressed = useRef(-1);
+  const box = useRef<HTMLInputElement>(null);
+  const rows = answers.length + (params.agent?.id ? 0 : 1);
+  useCardKey(
+    (e) => {
+      // A key still held from the card before this one answers nothing.
+      const typing = e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
+      pressed.current = typing ? -1 : Array.from({ length: rows }, (_, i) => letter(i)).indexOf(e.key.toUpperCase());
+      return pressed.current >= 0;
+    },
+    () => {
+      const answer = answers[pressed.current];
+      if (answer) void send(answer.response);
+      else box.current?.focus();
+    },
+  );
+  const reading = params.reading;
+  const danger = reading?.lines.some((line) => line.tone === 'warning');
   return (
-    <>
-      {params.agent && <div className="request-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}
-      <div className="request-head">
-        <strong>{params.tool}</strong> <code>{what}</code>
+    <div className="approval">
+      {params.agent && <div className="request-agent approval-agent">🤖 {params.agent.name}{params.agent.id ? ` ${params.agent.id}` : ''} asks</div>}
+      <div className="approval-head">
+        <strong>{question}</strong>
+        {why && <span className="meta">{why}</span>}
       </div>
-      {params.outsideSandbox && (
-        <div className="request-warning">
-          ⚠ outside the sandbox{params.reason ? <span className="meta"> · why: {params.reason}</span> : null}
+      {reading && (
+        <div className={danger ? 'approval-reading danger' : 'approval-reading'} data-testid="approval-reading">
+          <span className="meta">Koda read the command</span>
+          {reading.lines.map((line) => (
+            <div key={line.text} className={`approval-line ${line.tone}`}>
+              <span aria-hidden>{line.tone === 'warning' ? '⚠' : line.tone === 'clear' ? '✓' : '›'}</span>
+              <span>
+                <WithCode text={line.text} />
+              </span>
+            </div>
+          ))}
+          <button className="approval-show" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? 'Hide the command' : 'Show the command'}
+          </button>
+          {open && (
+            <div className="approval-command" data-testid="approval-command">
+              {reading.steps.map((step, i) => (
+                <pre key={i}>{step}</pre>
+              ))}
+              <span className="meta">
+                {params.networkApprovalContext
+                  ? 'It stays inside the sandbox. Only this address opens.'
+                  : params.outsideSandbox
+                    ? 'Outside the sandbox it can reach all your files and the network.'
+                    : 'It runs inside the sandbox.'}
+                {params.background && ' It runs in the background.'}
+                {params.cwd && (
+                  <>
+                    {' '}
+                    It starts in <code>{params.cwd}</code>.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
         </div>
       )}
-      {params.networkApprovalContext && (
-        <div className="request-warning">
-          Wants to reach <code>{params.networkApprovalContext.host}</code>, which isn't on the allowed list
-        </div>
-      )}
-      {!params.outsideSandbox && params.reason && <div className="meta">why: {params.reason}</div>}
       {(params.changes ?? []).map((change) => (
         <pre key={change.path} className="tool-diff">
           <DiffText text={change.diff} />
         </pre>
       ))}
-      {feedback === null ? (
-        <div className="actions">
-          <button className="primary" onClick={() => void send(network ? network.yes : { decision: 'accept' })}>
-            Yes
+      <div role="group" aria-label={question}>
+        {answers.map((answer, i) => (
+          <button
+            key={answer.label}
+            className="choice"
+            aria-current={marked === i ? 'true' : undefined}
+            onFocus={() => setMarked(i)}
+            // Not a double click's second: the next request may be under the pointer by then.
+            onClick={(e) => e.detail <= 1 && void send(answer.response)}
+          >
+            <span className="choice-letter" aria-hidden>
+              {letter(i)}
+            </span>
+            <span className="choice-text">
+              {answer.label}
+              <span className="choice-description">
+                <WithCode text={answer.description} />
+              </span>
+            </span>
           </button>
-          {network ? (
-            <button onClick={() => void send(network.always)}>
-              Yes, and don't ask again for <code>{network.host}</code>
-            </button>
-          ) : params.allowForSession && (
-            <button onClick={() => void send({ decision: 'acceptForSession' })}>
-              Yes, and don't ask again for {grant.before}
-              {grant.code?.map((name, i) => (
-                <Fragment key={name}>
-                  {i > 0 && ', '}
-                  <code>{name}</code>
-                </Fragment>
-              ))}
-              {grant.after}
-            </button>
-          )}
-          <button onClick={() => void send({ decision: 'decline' })}>No</button>
-          {!params.background && <button onClick={() => setFeedback('')}>No, and tell Koda what to do instead</button>}
-          <span className="meta">esc to {params.agent ? 'refuse' : 'stop'}</span>
-        </div>
-      ) : (
-        <div className="actions column">
-          <textarea
-            autoFocus
-            rows={2}
-            aria-label="What Koda should do instead"
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-            // Esc leaves the text box, as it does any other, and goes Back to
-            // the choices; the TUI's feedback line stops the turn instead,
-            // which a second Esc, back at the choices, does here.
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                setFeedback(null);
-              }
-            }}
-          />
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={!feedback.trim()}
-              onClick={() => void send({ decision: { declineWithFeedback: { feedback: feedback.trim() } } })}
-            >
-              Send
-            </button>
-            <button onClick={() => setFeedback(null)}>Back</button>
-          </div>
-        </div>
-      )}
-    </>
+        ))}
+        {!params.agent?.id && (
+          <label className="choice other" aria-current={marked === answers.length ? 'true' : undefined}>
+            <span className="choice-letter" aria-hidden>
+              {letter(answers.length)}
+            </span>
+            <input
+              ref={box}
+              aria-label="What Koda should do instead"
+              placeholder="Tell Koda what to do instead"
+              value={instead}
+              onFocus={() => setMarked(answers.length)}
+              onChange={(e) => setInstead(e.target.value)}
+              // Esc leaves the box, as it does any other; a second one stops.
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) tell();
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+          </label>
+        )}
+      </div>
+      <div className="meta approval-esc">Esc {params.agent ? 'refuses it' : 'stops Koda'}</div>
+    </div>
   );
 }
 

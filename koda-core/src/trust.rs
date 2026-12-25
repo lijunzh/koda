@@ -637,15 +637,30 @@ pub(crate) fn resolve_through_links(path: &Path) -> std::path::PathBuf {
 
 /// What the user allowed "for this session" at an approval prompt.
 ///
-/// Codex's model, not Claude Code's: an allow is held in memory for one
-/// session and never written to config or the database, so Koda behaves the
-/// same on every machine and a new session asks again. It doesn't add a
+/// As Codex's `ApprovedForSession`, an allow is held in memory for one
+/// session and never written down; what is kept for good is per repository
+/// ([`crate::saved_commands`]). It doesn't add a
 /// second gating mechanism beside [`TrustMode`]; it only remembers a yes the
 /// mode asked for. A clone shares the set, so the main agent and every
 /// sub-agent, background ones included, read and add to one set, as Claude
 /// Code applies a sub-agent's "allow for session" to the whole session.
 #[derive(Debug, Default, Clone)]
-pub struct SessionAllows(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+pub struct SessionAllows(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    std::sync::Arc<std::sync::Mutex<Requests>>,
+);
+
+/// What [`SessionAllows::sent_back`] goes by.
+#[derive(Debug, Default)]
+struct Requests {
+    /// The last request to leave the sandbox was sent back.
+    sent_back: bool,
+    /// Commands that ran inside the sandbox, the newest last.
+    ran_inside: std::collections::VecDeque<String>,
+}
+
+/// How many commands that ran inside are remembered.
+const MAX_RAN_INSIDE: usize = 100;
 
 impl SessionAllows {
     /// Whether every one of `wanted` (from [`session_allow_keys`]) was
@@ -680,29 +695,92 @@ impl SessionAllows {
             return session_allow_keys(tool_name, args, effect, project_root, notes_vault)
                 .is_some_and(|keys| self.contains(&keys));
         }
-        if is_dangerous_in_itself(args) {
+        if always_asks(args) {
             return false;
         }
-        let Some(commands) = args
+        let Some(placed) = args
             .get("command")
             .and_then(|v| v.as_str())
-            .and_then(|command| plain_commands(command, project_root))
+            .and_then(|command| placed_commands(command, project_root))
         else {
             return false;
         };
         let Ok(keys) = self.0.lock() else {
             return false;
         };
-        commands.iter().all(|argv| {
-            keys.contains(&SessionCommand::Exact(argv.clone()).key())
+        let scope = placed.scope();
+        let start = SessionCommand::Prefix(Vec::new()).key(&scope);
+        let repository = placed.repository.as_deref();
+        placed.commands.iter().all(|argv| {
+            keys.contains(&SessionCommand::Exact(argv.clone()).key(&scope))
                 || keys
                     .iter()
-                    .filter_map(|key| key.strip_prefix(PREFIX_KEY))
+                    .filter_map(|key| key.strip_prefix(&start))
                     .any(|prefix| {
                         let words: Vec<String> = prefix.split('\0').map(String::from).collect();
-                        argv.starts_with(&words)
+                        crate::saved_commands::start_covers(&words, argv, repository)
                     })
+                || repository.is_some_and(|at| crate::saved_commands::covers(at, argv))
         })
+    }
+
+    /// A command that ran inside the sandbox: asking to run it outside is
+    /// then a real need ([`Self::sent_back`]).
+    pub(crate) fn ran_inside(&self, command: &str) {
+        if let Ok(mut requests) = self.1.lock() {
+            if requests.ran_inside.len() >= MAX_RAN_INSIDE {
+                requests.ran_inside.pop_front();
+            }
+            requests.ran_inside.push_back(command.trim().to_string());
+        }
+    }
+
+    /// What to answer the model instead of asking the user, for a command
+    /// that asks to leave the sandbox with parts that needn't
+    /// ([`koda_command::reading::sent_back`]). Never twice in a row, so a
+    /// part that did fail inside, or can't be cut off, still gets asked
+    /// about; nor for a command that already ran inside.
+    pub(crate) fn sent_back(&self, command: &str) -> Option<String> {
+        let mut requests = self.1.lock().ok()?;
+        let again = std::mem::take(&mut requests.sent_back);
+        if again || requests.ran_inside.iter().any(|ran| ran == command.trim()) {
+            return None;
+        }
+        let parts = koda_command::reading::sent_back(command)?;
+        requests.sent_back = true;
+        drop(requests);
+        let list = |parts: &[String]| -> String {
+            parts.iter().map(|part| format!("\n- {part}")).collect()
+        };
+        let mut hint = format!(
+            "Not run, and the user wasn't asked: these parts only read, and work inside the \
+             sandbox. Run them with Bash without outside_sandbox:{}",
+            list(&parts.inside)
+        );
+        if parts.outside.is_empty() {
+            hint.push_str(
+                "\nNothing else is left to ask for. (gh works inside: the user is asked about \
+                 its address the first time.)",
+            );
+        } else {
+            hint.push_str(&format!(
+                "\nThen ask to run only the rest outside, one purpose at a time, each with a question \
+                 for the user in plain words, and with variables written out:{}",
+                list(&parts.outside)
+            ));
+        }
+        if !parts.before.is_empty() {
+            hint.push_str(&format!(
+                "\nEach call starts in the session's folder with no variables set, so repeat what a \
+                 part needs before it:{}",
+                list(&parts.before)
+            ));
+        }
+        hint.push_str(
+            "\nIf a part fails inside because of the sandbox, ask to run that same command outside: \
+             the user is then asked.",
+        );
+        Some(hint)
     }
 }
 
@@ -874,6 +952,14 @@ const NOT_PLAIN: &[&str] = &[
 /// What changes the folder the commands after it run in.
 const CHANGES_FOLDER: &[&str] = &["cd", "chdir", "popd", "pushd"];
 
+/// One of a line's [`plain_commands`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Plain {
+    words: Vec<String>,
+    /// It gets what the one before it prints.
+    piped: bool,
+}
+
 /// The commands in `command`, each as its words, when it is plain commands
 /// joined by `&&`, `||`, `;`, `|` or line breaks, and their words are what
 /// they look like: no redirection, substitution, variable assignment,
@@ -890,9 +976,10 @@ const CHANGES_FOLDER: &[&str] = &["cd", "chdir", "popd", "pushd"];
 /// or a backtick still counts, since the shell expands it there. Unlike
 /// Codex, `\"` and `\\` may stand in double quotes; `shlex` reads them as the
 /// shell does.
-fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Vec<String>>> {
+fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Plain>> {
     let mut parts = Vec::new();
     let mut start = 0;
+    let mut piped = false;
     let mut chars = command.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
@@ -914,16 +1001,17 @@ fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Vec<String>>
                 if c == '&' && !doubled {
                     return None; // runs in the background
                 }
-                parts.push(command.get(start..at)?);
+                parts.push((command.get(start..at)?, piped));
+                piped = c == '|' && !doubled;
                 start = at + 1 + usize::from(doubled);
             }
             c if "<>`$(){}\\#*?[]~^".contains(c) => return None,
             _ => {}
         }
     }
-    parts.push(command.get(start..)?);
-    let mut commands = Vec::new();
-    for part in parts {
+    parts.push((command.get(start..)?, piped));
+    let mut commands: Vec<Plain> = Vec::new();
+    for (part, piped) in parts {
         let words = shlex::split(part)?;
         let Some(first) = words.first() else {
             continue; // a blank line, or nothing after the last `;`
@@ -935,15 +1023,15 @@ fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Vec<String>>
         if sets_variable || NOT_PLAIN.contains(&first.as_str()) {
             return None;
         }
-        commands.push(words);
+        commands.push(Plain { words, piped });
     }
     if commands.len() > 1 {
-        commands.retain(|words| {
+        commands.retain(|Plain { words, .. }| {
             !matches!(&words[..], [cd, dir] if cd == "cd" && project_root.join(dir) == project_root)
         });
         if commands
             .iter()
-            .any(|words| CHANGES_FOLDER.contains(&words[0].as_str()))
+            .any(|command| CHANGES_FOLDER.contains(&command.words[0].as_str()))
         {
             return None;
         }
@@ -961,11 +1049,19 @@ pub enum SessionCommand {
 }
 
 impl SessionCommand {
-    /// What [`SessionAllows`] remembers it by.
-    fn key(&self) -> String {
+    /// What [`SessionAllows`] remembers it by, for commands run in `scope`.
+    fn key(&self, scope: &str) -> String {
         match self {
-            Self::Prefix(words) => format!("{PREFIX_KEY}{}", words.join("\0")),
-            Self::Exact(words) => format!("{EXACT_KEY}{}", words.join("\0")),
+            Self::Prefix(words) => format!("{PREFIX_KEY}{scope}\u{1}{}", words.join("\0")),
+            Self::Exact(words) => format!("{EXACT_KEY}{scope}\u{1}{}", words.join("\0")),
+        }
+    }
+
+    /// The rule that keeps it for good ([`crate::saved_commands`]).
+    pub(crate) fn rule(&self) -> Option<String> {
+        match self {
+            Self::Prefix(words) => crate::saved_commands::rule(words, true),
+            Self::Exact(words) => crate::saved_commands::rule(words, false),
         }
     }
 
@@ -1018,41 +1114,262 @@ const MAX_SESSION_COMMANDS: usize = 5;
 /// each time.
 const COMMIT_PREFIXES: &[[&str; 2]] = &[["git", "add"], ["git", "commit"]];
 
-/// What a yes for the session covers for a command leaving the sandbox;
-/// `None` when it has to ask every time.
-///
-/// The model names a prefix in `prefix_rule`, which has to fit a command in
-/// it and not be one of `BANNED_PREFIXES`. A command dangerous in itself
-/// isn't offered, nor an entry the prompt has no room for. In a joined command every
-/// command gets an entry of its own, as in Claude Code, so that one yes is
-/// enough: the prefix where it fits, `git add` and `git commit` by theirs,
-/// and any other word for word, since nobody named a prefix for it.
-pub fn session_commands(
-    args: &serde_json::Value,
-    project_root: &Path,
-) -> Option<Vec<SessionCommand>> {
-    let commands = plain_commands(args.get("command")?.as_str()?, project_root)?;
-    let rule: Vec<String> = args
-        .get("prefix_rule")?
-        .as_array()?
-        .iter()
-        .map(|word| word.as_str().map(str::to_string))
-        .collect::<Option<_>>()?;
-    if is_banned(&rule)
-        || is_dangerous_in_itself(args)
-        || !commands.iter().any(|argv| argv.starts_with(&rule))
+/// Whether the command asks every time, whatever was allowed: one that would
+/// be dangerous inside the sandbox too, or that deletes, takes administrator
+/// rights or does anything else its prompt names as a danger.
+fn always_asks(args: &serde_json::Value) -> bool {
+    is_dangerous_in_itself(args)
+        || args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_none_or(|command| koda_command::reading::read(command, None).is_risky())
+}
+
+/// A command line of plain commands, and where they run.
+struct Placed {
+    /// The repository they work in, if they do.
+    repository: Option<std::path::PathBuf>,
+    commands: Vec<Vec<String>>,
+}
+
+impl Placed {
+    /// What a yes for the session belongs to: the repository, or nothing
+    /// for the project's folder.
+    fn scope(&self) -> String {
+        self.repository
+            .as_ref()
+            .map(|at| at.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// [`plain_commands`], after an optional `cd` to a repository's folder, which
+/// the yes then belongs to: with Koda opened on a folder of repositories,
+/// each has its own. `None` too for a `cd` to a folder outside any.
+fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
+    // A carriage return and the like are part of a word to the shell, and
+    // blank to the eye and to what trims.
+    if command
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
     {
         return None;
     }
+    // `a &>/dev/null b` is `a &` and then `b` to some shells.
+    if koda_command::bash_safety::strip_quoted_strings(command).contains("&>") {
+        return None;
+    }
+    // `2>&1` and `2>/dev/null` write nothing.
+    let command = koda_command::bash_safety::strip_redirections(command);
+    let (folder, rest) = match leading_cd(&command, project_root) {
+        Some((folder, rest)) => (folder, rest),
+        None => (project_root.to_path_buf(), command.as_str()),
+    };
+    // What only shortens the output of the one before it needn't be named.
+    let commands: Vec<Vec<String>> = plain_commands(rest, &folder)?
+        .into_iter()
+        .filter(|c| !(c.piped && koda_command::reading::is_filter(&c.words)))
+        .map(|c| c.words)
+        .collect();
+    let repository = crate::saved_commands::repository_of(&folder);
+    let in_project = resolve_through_links(&folder) == resolve_through_links(project_root);
+    // Outside a repository git goes by one a command could make there.
+    let git = commands.iter().any(|argv| argv[0] == "git");
+    // `gh` runs git for itself.
+    let gh = commands.iter().any(|argv| argv[0] == "gh");
+    if (git || gh && repository.is_some())
+        && (crate::saved_commands::git_goes_further(&folder) || adds_and_looks(&commands))
+    {
+        return None;
+    }
+    (repository.is_some() || in_project && !git).then_some(Placed {
+        repository,
+        commands,
+    })
+}
+
+/// Whether a line stages files and then may have git look into what it staged:
+/// with another repository among them, whose settings can name programs, that
+/// runs them. What is known not to look is one commit with its message, a push
+/// and `git log`; another program's own work with git, but for `gh`'s, is that
+/// program's, which a yes to it covers.
+fn adds_and_looks(commands: &[Vec<String>]) -> bool {
+    let (mut added, mut committed) = (false, false);
+    commands.iter().any(|argv| {
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let looks = match words.as_slice() {
+            ["gh", ..] => true,
+            ["git", "push" | "log", ..] => false,
+            ["git", "commit", options @ ..] => {
+                std::mem::replace(&mut committed, true) || !only_gives_a_message(options)
+            }
+            ["git", ..] => true,
+            _ => false,
+        };
+        let found = added && looks;
+        added |= words.starts_with(&["git", "add"]);
+        found
+    })
+}
+
+/// Whether a commit's `options` are its message and nothing that has git look
+/// at the files again, as an editor's text or a dry run does.
+fn only_gives_a_message(options: &[&str]) -> bool {
+    let mut message = false;
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "-m" | "-qm" | "-sm" | "-nm" | "--message" => {
+                message = true;
+                words.next();
+            }
+            "--trailer" => {
+                words.next();
+            }
+            "-q" | "-s" | "-n" | "--quiet" | "--signoff" | "--no-verify" | "--no-gpg-sign" => {}
+            word if word.starts_with("--message=") => message = true,
+            word if word.starts_with("--trailer=") => {}
+            _ => return false,
+        }
+    }
+    message
+}
+
+/// The folder a command line first changes to, and what comes after:
+/// `cd ~/a && git push`. `None` when it starts otherwise, or the folder isn't
+/// there. Not with a `..` either: after a link the shell goes back to where
+/// the link is, and the file system to where it leads.
+fn leading_cd<'a>(command: &'a str, project_root: &Path) -> Option<(std::path::PathBuf, &'a str)> {
+    let (at, sep) = ["&&", ";", "\n"]
+        .iter()
+        .filter_map(|sep| Some((command.find(sep)?, sep.len())))
+        .min()?;
+    // Only what the shell takes for blank: a folder's name can end in a
+    // no-break space.
+    let blank = [' ', '\t'];
+    let head = command.get(..at)?.trim_matches(blank);
+    let named = head.strip_prefix("cd ")?.trim_matches(blank);
+    if named
+        .chars()
+        .any(|c| c.is_whitespace() && !blank.contains(&c))
+    {
+        return None;
+    }
+    let (named, home) = match named.strip_prefix("~/") {
+        Some(rest) => (rest, Some(std::env::var_os("HOME")?)),
+        None => (named, None),
+    };
+    if named.contains(|c: char| "<>`$(){}\\#*?[]~^|&!".contains(c)) {
+        return None;
+    }
+    let words = shlex::split(named)?;
+    let [folder] = &words[..] else {
+        return None;
+    };
+    if folder.starts_with('-') || folder.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let base: std::path::PathBuf = home.map_or_else(|| project_root.to_path_buf(), Into::into);
+    // Not through a link: a command running beside this one could lead it
+    // somewhere else before the shell gets there. The system's own is fine.
+    let base = base.canonicalize().ok()?;
+    let folder = base.join(folder);
+    let real = folder.canonicalize().ok()?;
+    let straight = folder.components().collect::<std::path::PathBuf>();
+    if real != straight && real.strip_prefix("/private").ok() != straight.strip_prefix("/").ok() {
+        return None;
+    }
+    folder
+        .is_dir()
+        .then_some((folder, command.get(at + sep..)?))
+}
+
+/// What a lasting yes to a command leaving the sandbox would cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// The commands, each by its start or word for word.
+    pub commands: Vec<SessionCommand>,
+    /// The repository it can be kept for, when it can: the one the commands
+    /// work in.
+    pub repository: Option<std::path::PathBuf>,
+    /// What the session's yes belongs to ([`Placed::scope`]).
+    scope: String,
+}
+
+/// The start of `argv` that a yes covers when the model named no
+/// `prefix_rule`: Claude Code works it out for itself too. Only for the few
+/// `git` commands whose other words differ each time; `git push` stands as it
+/// is, and so does any other program, whose words Koda doesn't know.
+fn own_prefix(argv: &[String]) -> Option<Vec<String>> {
+    let words: Vec<&str> = argv.iter().take(2).map(String::as_str).collect();
+    matches!(words[..], ["git", "add" | "commit" | "fetch" | "pull"]).then(|| argv[..2].to_vec())
+}
+
+/// What a yes that lasts covers for a command leaving the sandbox; `None`
+/// when it has to ask every time.
+///
+/// The model may name a prefix in `prefix_rule`, which has to fit a command
+/// in it and not be one of `BANNED_PREFIXES`; without one, Koda uses its own
+/// (`own_prefix`). A command that always asks isn't offered, nor an entry
+/// the prompt has no room for. In a joined command every command gets an
+/// entry of its own, as in Claude Code, so that one yes is enough: the prefix
+/// where it fits, `git add` and `git commit` by theirs, and any other word
+/// for word, since nobody named a prefix for it.
+pub fn offer(args: &serde_json::Value, project_root: &Path) -> Option<Offer> {
+    let placed = placed_commands(args.get("command")?.as_str()?, project_root)?;
+    let rule: Option<Vec<String>> = match args.get("prefix_rule").filter(|rule| !rule.is_null()) {
+        Some(rule) => Some(
+            rule.as_array()?
+                .iter()
+                .map(|word| word.as_str().map(str::to_string))
+                .collect::<Option<_>>()?,
+        ),
+        None => None,
+    };
+    let repository = placed.repository.as_deref();
+    // Git's work with a remote counts only with the repository's own ones and
+    // options that are known; anything else in it asks each time.
+    let odd = |argv: &Vec<String>| {
+        argv[0] == "git"
+            && argv.get(1).is_some_and(|sub| {
+                ["add", "commit", "fetch", "pull", "push"].contains(&sub.as_str())
+            })
+            && !crate::saved_commands::start_covers(&argv[..2], argv, repository)
+    };
+    if always_asks(args)
+        || placed.commands.iter().any(odd)
+        || rule.as_ref().is_some_and(|rule| {
+            is_banned(rule) || !placed.commands.iter().any(|argv| argv.starts_with(rule))
+        })
+    {
+        return None;
+    }
+    let scope = placed.scope();
+    // One that names another place itself doesn't belong to this one.
+    let kept_for = placed
+        .repository
+        .clone()
+        .filter(|at| at.to_str().is_some())
+        .filter(|_| {
+            !placed
+                .commands
+                .iter()
+                .any(|argv| koda_command::reading::lasting::names_another_place(argv))
+        });
     let mut covered = Vec::new();
-    for argv in commands {
-        let entry = if argv.starts_with(&rule) {
+    for argv in placed.commands {
+        let named = rule
+            .as_ref()
+            .filter(|rule| crate::saved_commands::start_covers(rule, &argv, repository));
+        let entry = if let Some(rule) = named {
             SessionCommand::Prefix(rule.clone())
-        } else if COMMIT_PREFIXES
-            .iter()
-            .any(|prefix| argv.iter().take(2).eq(prefix))
-        {
-            SessionCommand::Prefix(argv.into_iter().take(2).collect())
+        } else if let Some(prefix) = own_prefix(&argv).filter(|_| {
+            rule.is_none()
+                || COMMIT_PREFIXES
+                    .iter()
+                    .any(|prefix| argv.iter().take(2).eq(prefix))
+        }) {
+            SessionCommand::Prefix(prefix)
         } else if argv.iter().enumerate().any(|(at, word)| {
             // `git rm a` and `go vet ./cmd` name no program there.
             let argument = at > 0 && ["rm", "./cmd", "cmd", "env"].contains(&word.as_str());
@@ -1075,7 +1392,11 @@ pub fn session_commands(
             covered.push(entry);
         }
     }
-    (covered.len() <= MAX_SESSION_COMMANDS).then_some(covered)
+    (covered.len() <= MAX_SESSION_COMMANDS).then_some(Offer {
+        commands: covered,
+        repository: kept_for,
+        scope,
+    })
 }
 
 /// The keys a call can be allowed for the session under, or `None` when it
@@ -1108,8 +1429,10 @@ pub fn session_allow_keys(
     }
     // A command asking to leave the sandbox: see [`SessionAllows::covers`].
     if tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args) {
-        return session_commands(args, project_root)
-            .map(|commands| commands.iter().map(SessionCommand::key).collect());
+        return offer(args, project_root).map(|offer| {
+            let key = |command: &SessionCommand| command.key(&offer.scope);
+            offer.commands.iter().map(key).collect()
+        });
     }
     if effect != ToolEffect::LocalMutation {
         return None;
@@ -1138,6 +1461,10 @@ pub fn session_allow_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offered(args: &serde_json::Value, root: &Path) -> Option<Vec<SessionCommand>> {
+        offer(args, root).map(|offer| offer.commands)
+    }
 
     /// A background agent's call runs in the stricter of its own trust and
     /// its session's mode now: a switch to Plan reaches it, a switch back
@@ -1776,13 +2103,27 @@ mod tests {
 
     // ── Allow for this session ──
 
+    /// A folder with a repository in it that has the remote `origin`.
+    fn repository() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        make_repository(&root);
+        (dir, root)
+    }
+
+    fn make_repository(at: &Path) {
+        std::fs::create_dir_all(at.join(".git")).unwrap();
+        std::fs::write(at.join(".git/config"), "[remote \"origin\"]\n\turl = x\n").unwrap();
+    }
+
     /// A command asking to leave the sandbox may be allowed for the session
     /// by its `prefix_rule`, as Codex's model proposes one: only a plain
     /// command that starts with the prefix, and never one too broad to mean
     /// anything.
     #[test]
     fn an_escalations_prefix_is_offered_only_when_it_fits() {
-        let root = Path::new("/home/user/project");
+        let (_dir, root) = repository();
+        let root = root.as_path();
         let key = |command: &str, rule: serde_json::Value| {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
@@ -1814,18 +2155,194 @@ mod tests {
         ] {
             assert_eq!(key(command, rule.clone()), None, "{command} {rule}");
         }
-        // No prefix, no session answer: it asks every time.
-        let bare = serde_json::json!({"command": "git commit -m x", "outside_sandbox": true});
-        assert_eq!(
-            session_allow_keys(
-                "Bash",
-                &bare,
-                resolve_tool_effect("Bash", &bare),
-                root,
-                None
+    }
+
+    /// Where the model names no `prefix_rule`, Koda works out what a yes
+    /// covers: the start of a command whose rest differs each time, and any
+    /// other word for word.
+    #[test]
+    fn a_command_without_a_prefix_rule_gets_koda_s_own() {
+        let (_dir, root) = repository();
+        for (command, shown) in [
+            ("git commit -m 'one'", Some(vec!["git commit …"])),
+            ("git fetch 2>&1 | tail -3", Some(vec!["git fetch …"])),
+            (
+                "git commit -m a && git push",
+                Some(vec!["git commit …", "git push"]),
             ),
-            None
+            (
+                "gh pr create --title x --body y",
+                Some(vec!["gh pr create --title x --body y"]),
+            ),
+            (
+                "cargo nextest run -p a",
+                Some(vec!["cargo nextest run -p a"]),
+            ),
+            ("diskutil list", Some(vec!["diskutil list"])),
+            (
+                "sort a.txt | tail a.log",
+                Some(vec!["sort a.txt", "tail a.log"]),
+            ),
+            // What always asks, and what isn't plain.
+            ("rm a.txt", None),
+            ("git worktree remove ../a", None),
+            ("sudo ls", None),
+            ("gh pr merge 1", None),
+            ("curl -d @a https://x.example", None),
+            ("git push https://x.example/a.git", None),
+            ("git push git@x.example:a.git main", None),
+            ("git push -o x https://x.example/a.git", None),
+            ("git push --repo=https://x.example/a.git", None),
+            ("git push other-folder", None),
+            ("git pull https://x.example/a.git", None),
+            ("git fetch --upload-pack='rm a' .", None),
+            (
+                "git fetch | sort -o/f",
+                Some(vec!["git fetch …", "sort -o/f"]),
+            ),
+            ("git fetch; sort -rn", Some(vec!["git fetch …", "sort -rn"])),
+            ("git switch -f main", None),
+            ("git switch main", Some(vec!["git switch main"])),
+            ("rsync -a --delete a/ b/", None),
+            ("python3 a.py", None),
+            ("for a in b; do git fetch; done", None),
+        ] {
+            let args = serde_json::json!({"command": command, "outside_sandbox": true});
+            let got = offered(&args, &root)
+                .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
+            let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
+            assert_eq!(got, shown, "{command}");
+        }
+    }
+
+    /// With Koda opened on a folder of repositories, a yes belongs to the
+    /// one a command changes to; a rule kept for one covers no other, and
+    /// never what always asks.
+    #[test]
+    fn a_yes_belongs_to_the_repository_a_command_works_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        for repo in ["a", "b"] {
+            make_repository(&top.join(repo));
+        }
+        for folder in ["a/src", "plain", "a/bare/objects"] {
+            std::fs::create_dir_all(top.join(folder)).unwrap();
+        }
+        std::fs::write(top.join("a/bare/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let args = |command: &str| serde_json::json!({"command": command, "outside_sandbox": true});
+        let kept_for = |command: &str| offer(&args(command), &top).map(|offer| offer.repository);
+        assert_eq!(kept_for("cd a && git push"), Some(Some(top.join("a"))));
+        assert_eq!(kept_for("cd a/src; git push"), Some(Some(top.join("a"))));
+        let whole = format!("cd '{}' && git push", top.join("b").display());
+        assert_eq!(kept_for(&whole), Some(Some(top.join("b"))));
+        assert_eq!(
+            kept_for("cd a && make -C ../b"),
+            Some(None),
+            "it names another place"
         );
+        assert_eq!(kept_for("cd a && gh pr view -R x/y"), Some(None));
+        for command in [
+            // Git would go by a repository a command could make here.
+            "git push",
+            "git -C a push",
+            "cd a/bare && git fetch",
+            "cd a/src/.. && git push",
+            "cd plain && make",
+            "cd missing && git push",
+            // The shell goes to a folder whose name ends in it.
+            "cd a\u{a0} && git push",
+            "cd a\r\ngit push",
+            "cd a\u{b} && git push",
+            "cd a && cd ../b && git push",
+            "cd $X && git push",
+            "cd - && git push",
+        ] {
+            assert_eq!(kept_for(command), None, "{command}");
+        }
+
+        crate::saved_commands::remember(std::collections::BTreeMap::from([(
+            top.join("a").to_str().unwrap().to_string(),
+            [
+                "git push *",
+                "git pull *",
+                "git fetch *",
+                "git rebase *",
+                "git worktree *",
+                "gh pr comment *",
+                "cargo build *",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )]));
+        let session = SessionAllows::default();
+        let covers = |command: &str| {
+            let args = args(command);
+            let effect = resolve_tool_effect("Bash", &args);
+            session.covers("Bash", &args, effect, &top, None)
+        };
+        assert!(covers("cd a && git push -u origin x 2>&1 | tail -3"));
+        for command in [
+            "cd b && git push",
+            "git push",
+            "cd a && git push --force",
+            "cd a && git commit -m x &>/dev/null python3 x.py",
+            "cd a && gh pr comment 1 -dR x/y",
+            "cd a && git push https://x.example/a.git",
+            "cd a && git worktree remove ../b",
+            "cd a && git push && git add x",
+            "cd a && git push -o x https://x.example/a.git",
+            "cd a && git push --receive-pack=./x origin",
+            "cd a && git pull https://x.example/a.git",
+            "cd a && git fetch --upload-pack=./x .",
+            "cd a && git fetch | sort -o/f",
+            "cd a && git fetch | sort --compress-program=./x",
+            "cd a && git rebase -x ./x main",
+            "cd a/bare && git fetch",
+            "cd a/src/.. && git push",
+            "cd a && gh pr comment 1 -R x/y",
+            "cd a && gh pr comment https://github.com/x/y/pull/1",
+            "cd a && cargo build --manifest-path ../b/Cargo.toml",
+            "cd a && cargo build --config build.rustc-wrapper=./x",
+        ] {
+            assert!(!covers(command), "{command}");
+        }
+        assert!(covers(
+            "cd a && gh pr comment 1 --body x; cargo build --release"
+        ));
+        // For the session, the same holds.
+        let asked = args("cd b && git commit -m one");
+        let effect = resolve_tool_effect("Bash", &asked);
+        session.insert(session_allow_keys("Bash", &asked, effect, &top, None).unwrap());
+        assert!(covers("cd b && git commit --amend --no-edit"));
+        assert!(!covers("cd a && git commit -m one"));
+    }
+
+    /// A request to leave the sandbox with parts that needn't is answered to
+    /// the model once; what it asks for next goes to the person.
+    #[test]
+    fn a_mixed_request_is_sent_back_once() {
+        let allows = SessionAllows::default();
+        let mixed = "df -h; ls a; ls b; diskutil list";
+        let hint = allows.sent_back(mixed).expect("three parts only read");
+        for part in ["- df -h", "- ls a", "- ls b", "- diskutil list"] {
+            assert!(hint.contains(part), "{hint}");
+        }
+        assert!(!hint.contains("repeat what"), "{hint}");
+        assert_eq!(allows.sent_back(mixed), None, "asked about the second time");
+        assert!(allows.sent_back(mixed).is_some(), "and then checked again");
+        assert_eq!(allows.sent_back("diskutil list"), None);
+        let hint = allows
+            .sent_back("cd ~/a; ls a; ls b; ls c; git push")
+            .unwrap();
+        assert!(
+            hint.contains("repeat what a part needs before it:\n- cd ~/a"),
+            "{hint}"
+        );
+        allows.sent_back("diskutil list");
+        // One that ran inside, and failed there, is a real need.
+        allows.ran_inside("cat ~/.ssh/config");
+        assert_eq!(allows.sent_back("cat ~/.ssh/config"), None);
+        assert!(allows.sent_back("cat ~/.ssh/known_hosts").is_some());
     }
 
     /// Codex's banned prefixes Koda lacked until 2026-11-27 aren't offered
@@ -1853,18 +2370,14 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            assert_eq!(
-                session_commands(&args, Path::new("/p")),
-                None,
-                "{command} {rule}"
-            );
+            assert_eq!(offered(&args, Path::new("/p")), None, "{command} {rule}");
         }
         let args = serde_json::json!({
             "command": "yarn run build", "outside_sandbox": true, "reason": "r",
             "prefix_rule": ["yarn", "run", "build"],
         });
         assert!(
-            session_commands(&args, Path::new("/p")).is_some(),
+            offered(&args, Path::new("/p")).is_some(),
             "a narrower prefix is fine"
         );
     }
@@ -1874,7 +2387,8 @@ mod tests {
     /// one dangerous in itself.
     #[test]
     fn an_allowed_prefix_covers_what_starts_with_it_and_nothing_dangerous() {
-        let root = Path::new("/home/user/project");
+        let (_dir, root) = repository();
+        let root = root.as_path();
         let allows = SessionAllows::default();
         let call = |command: &str| serde_json::json!({"command": command, "outside_sandbox": true});
         let covers = |command: &str| {
@@ -1977,8 +2491,8 @@ mod tests {
             let [argv] = &commands[..] else {
                 panic!("{command} is one command, not {commands:?}");
             };
-            assert_eq!(argv[..2], ["git", "commit"], "{command}");
-            assert_eq!(argv.last(), Some(&last), "{command}");
+            assert_eq!(argv.words[..2], ["git", "commit"], "{command}");
+            assert_eq!(argv.words.last(), Some(&last), "{command}");
         }
         for command in [
             // Expanded in double quotes, or refused though escaped.
@@ -2046,11 +2560,12 @@ mod tests {
             ("cd /p/; cd . && a", vec![vec!["a"]]),
             ("test -f a && b", vec![vec!["test", "-f", "a"], vec!["b"]]),
         ] {
-            assert_eq!(
-                plain_commands(command, Path::new("/p")).unwrap_or_default(),
-                commands,
-                "{command}"
-            );
+            let got: Vec<Vec<String>> = plain_commands(command, Path::new("/p"))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|command| command.words)
+                .collect();
+            assert_eq!(got, commands, "{command}");
         }
         assert_eq!(plain_commands(" ;\n", Path::new("/p")), None);
     }
@@ -2066,18 +2581,15 @@ mod tests {
             })
         };
         let commit = &["git", "commit"][..];
-        let root = Path::new("/home/user/project");
+        let (_dir, root) = repository();
+        let root = root.as_path();
+        let with_cd = format!("cd {} && git commit -m one", root.display());
         let too_long = format!("git commit; git tag {}", "v".repeat(MAX_SHOWN));
         for (command, rule, shown) in [
             (
                 "git add a.rs && git commit -m 'one; two' && git log --oneline -1 | tail -3",
                 commit,
-                Some(vec![
-                    "git add …",
-                    "git commit …",
-                    "git log --oneline -1",
-                    "tail -3",
-                ]),
+                Some(vec!["git add …", "git commit …", "git log --oneline -1"]),
             ),
             // The rule may name any one of them.
             (
@@ -2085,15 +2597,29 @@ mod tests {
                 &["git", "push"][..],
                 Some(vec!["git add …", "git commit …", "git push …"]),
             ),
+            ("git add a b", &["git", "add"], Some(vec!["git add …"])),
+            // The second looks into what the first staged.
+            ("git add a; git add b", &["git", "add"], None),
+            ("git add a && git commit -am one", commit, None),
+            ("git add a && gh pr create --title x", commit, None),
+            ("git add a && git commit", commit, None),
+            ("git add a && git commit -v -m x", commit, None),
+            ("git add a && git commit --dry-run -m x", commit, None),
             (
-                "git add a; git add b",
-                &["git", "add"],
-                Some(vec!["git add …"]),
+                "git add a && git commit -m x && git commit -m y",
+                commit,
+                None,
+            ),
+            ("git add a && git commit -m x && git fetch", commit, None),
+            (
+                "git add a && git commit -m one && git push origin main",
+                commit,
+                Some(vec!["git add …", "git commit …", "git push origin main"]),
             ),
             (
                 "ssh myhost 'cd app && make'",
                 &["ssh", "myhost", "cd app && make"],
-                Some(vec!["ssh myhost 'cd app && make' …"]),
+                Some(vec!["ssh myhost 'cd app && make'"]),
             ),
             ("git add a && git status", commit, None),
             // It would run what comes before it.
@@ -2107,22 +2633,14 @@ mod tests {
             ("cat a | timeout 30 python3", &["cat"], None),
             ("cat a | SH", &["cat"], None),
             ("SH -c 'a; b'", &["SH", "-c"], None),
-            (
-                "git rm a.rs && git commit -m one",
-                commit,
-                Some(vec!["git rm a.rs", "git commit …"]),
-            ),
+            ("git rm a.rs && git commit -m one", commit, None),
             // It would ask again all the same.
             ("git add a; /bin/rm -rf build", &["git", "add"], None),
             // No room on a row, or it would show as something else.
             (&too_long, commit, None),
             ("git commit; git tag 'a\tb'", commit, None),
             ("git commit; git tag '\u{202e}b'", commit, None),
-            (
-                "cd /home/user/project && git commit -m one",
-                commit,
-                Some(vec!["git commit …"]),
-            ),
+            (&with_cd, commit, Some(vec!["git commit …"])),
             // Six are too many to read.
             (
                 "git commit; a; b; c; d",
@@ -2132,7 +2650,7 @@ mod tests {
             ("git commit; a; b; c; d; e", commit, None),
             ("git commit -m one && echo 'a\nb'", commit, None),
         ] {
-            let got = session_commands(&args(command, rule), root)
+            let got = offered(&args(command, rule), root)
                 .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
             let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(got, shown, "{command}");
@@ -2140,7 +2658,7 @@ mod tests {
 
         let allows = SessionAllows::default();
         let asked = args(
-            "git add a.rs && git commit -m one && git status --short",
+            "git add a.rs && git commit -m one && git log --oneline",
             commit,
         );
         let effect = resolve_tool_effect("Bash", &asked);
@@ -2158,9 +2676,9 @@ mod tests {
         allows.insert(session_allow_keys("Bash", &asked, effect, root, None).unwrap());
         for (command, covered) in [
             ("git add b.rs c.rs && git commit -m 'two && three'", true),
-            ("git status --short; git add b.rs", true),
+            ("git log --oneline; git add b.rs", true),
             ("git commit -m two", true),
-            ("git status --short --branch", false),
+            ("git log --oneline --branch", false),
             ("git add b.rs && git commit -m two && git push", false),
             ("git add b.rs && git commit -m two && rm -rf /", false),
             ("git add b.rs & git commit -m two", false),
@@ -2185,7 +2703,7 @@ mod tests {
         // Destructive, outside the sandbox, outside the project: never.
         assert_eq!(bash("rm -rf target"), None);
         let unsandboxed = serde_json::json!({
-            "command": "cargo fmt", "outside_sandbox": true, "reason": "x",
+            "command": "rm -r target", "outside_sandbox": true, "reason": "x",
         });
         assert_eq!(key("Bash", unsandboxed, root), None);
         assert_eq!(

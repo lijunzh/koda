@@ -66,9 +66,13 @@ const SANDBOX_ON_REQUEST: &str = "\n## The sandbox\n\n\
      DNS or host resolution, registry or index access, a dependency download), run it \
      again at once with Bash, outside_sandbox=true and a reason: the user is asked to \
      approve it. For a command you'll run again, add a prefix_rule such as \
-     [\"cargo\", \"build\"], so the user can allow it for the session. Don't ask in a \
-     message first, and don't leave the sandbox for anything it allows. In plan mode \
-     leaving it is refused.\n";
+     [\"cargo\", \"build\"], so the user can allow it for good. Don't ask in a \
+     message first. In plan mode leaving it is refused.\n\n\
+     The user reads each request before answering, so ask for as little as you can. Run \
+     what works inside the sandbox in calls of its own, first: reading files and \
+     sizes, git status and log, and gh, whose address the user is asked about once. Ask only for the rest, one purpose at a time, as plain commands with \
+     the paths written out, not a script with loops and variables. The question and \
+     reason are what the user goes by: say plainly what changes, above all a delete.\n";
 
 /// [`SANDBOX_ON_REQUEST`] where no one can approve (`koda exec`): Codex's
 /// `never` text.

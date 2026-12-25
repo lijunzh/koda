@@ -623,6 +623,12 @@ pub struct SandboxToml {
     /// `[sandbox.network]`: which hosts sandboxed commands reach.
     #[serde(default, skip_serializing_if = "SandboxNetworkToml::is_empty")]
     pub network: SandboxNetworkToml,
+    /// `[sandbox.commands]`: a repository's folder to the commands that
+    /// leave the sandbox there without asking, each word for word
+    /// (`git push`) or, ending in ` *`, by its start (`git commit *`).
+    /// Claude Code keeps such rules in the project, Codex in a rules file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, Vec<String>>,
 }
 
 /// `[sandbox.network]`, as Codex's permission profiles' `network` table.

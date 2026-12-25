@@ -103,7 +103,9 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
 /// case-sensitive: `python` misses Homebrew's `Python`. Linux's sandbox
 /// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
-    " ps, top, pgrep and pkill can't run in the sandbox; lsof can, but it leaves out \
+    " diskutil, docker and orb can't reach what they need in the sandbox, and can hang \
+     there: ask to run them outside at once. \
+     ps, top, pgrep and pkill can't run in it; lsof can, but it leaves out \
      other users' processes, such as root's: \
      lsof -nP -iTCP:PORT -sTCP:LISTEN shows which process has a port, and \
      lsof -a -c '/REGEX/i' -d cwd finds processes by program name and shows \
@@ -184,14 +186,21 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "outside_sandbox": {
                     "type": "boolean",
                     "description": "Run this one command outside the sandbox (default: false). \
-                        The user must approve it, every time and in every mode. Only for a \
-                        command the user needs that the sandbox blocks."
+                        The user must approve it, every time and in every mode. Only for what \
+                        the sandbox blocks: run everything else in calls of its own, inside, \
+                        without asking."
+                },
+                "question": {
+                    "type": "string",
+                    "description": "With outside_sandbox: the one short question the user \
+                        answers, in plain words and without command names, e.g. \"Push the \
+                        commit to GitHub?\". Name a delete or sudo."
                 },
                 "reason": {
                     "type": "string",
-                    "description": "With outside_sandbox: what the command does and why it needs \
-                        to leave the sandbox, shown to the user when they approve it, e.g. \
-                        \"Push the commit to origin over SSH, which the sandbox blocks\"."
+                    "description": "With outside_sandbox: in one sentence, why it is needed \
+                        and has to leave the sandbox, shown under the question, e.g. \"The \
+                        push goes over SSH, which the sandbox blocks\"."
                 },
                 "prefix_rule": {
                     "type": "array",

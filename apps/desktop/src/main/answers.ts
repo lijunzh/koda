@@ -1,6 +1,6 @@
 // Answers to the server's requests, which the page asks for and the main
 // process sends only when they fit the request: an approval's yes or no
-// (and "for the session" or a network host's rule for good only when the
+// (and "for the session", "for the repository" or a network host's rule for good only when the
 // request offered it), a question's
 // answer, the loop cap's choice, an MCP server's form. The server takes an
 // answer from any client, so an answer that doesn't fit is refused here.
@@ -10,7 +10,7 @@ export interface OpenRequest {
   params: Record<string, unknown>;
 }
 
-const DECISIONS = new Set(['accept', 'acceptForSession', 'decline', 'cancel']);
+const DECISIONS = new Set(['accept', 'acceptForSession', 'acceptForRepository', 'decline', 'cancel']);
 const LOOP_CAP = new Set(['continue50', 'continue200', 'stop']);
 const ELICITATION = new Set(['accept', 'decline', 'cancel']);
 
@@ -24,6 +24,7 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
       if (typeof d === 'string') {
         if (!DECISIONS.has(d)) return `not a decision: ${d}`;
         if (d === 'acceptForSession' && !request.params.allowForSession) return 'this request has no "for the session"';
+        if (d === 'acceptForRepository' && typeof request.params.repository !== 'string') return 'this request has no "for the repository"';
         return null;
       }
       const shaped = (d ?? {}) as {

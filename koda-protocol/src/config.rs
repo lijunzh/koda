@@ -210,6 +210,11 @@ pub struct SandboxConfigValue {
     /// `[sandbox.network]`: which hosts sandboxed commands reach.
     #[serde(default, skip_serializing_if = "SandboxNetworkConfigValue::is_empty")]
     pub network: SandboxNetworkConfigValue,
+    /// `[sandbox.commands]`: a repository's folder to the commands that
+    /// leave the sandbox there without asking: `git push`, or
+    /// `git commit *` for every command that starts so.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, Vec<String>>,
 }
 
 /// `[sandbox.network]`, as Codex's permission profiles' `network` table.

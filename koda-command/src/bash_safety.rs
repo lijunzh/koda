@@ -91,7 +91,7 @@ fn flag_matches(t: &str, flag: &str) -> bool {
 /// any prefix of it (`--force-w` is `--force-with-lease`), with or without
 /// `=value`. An ambiguous prefix is refused by the command, so counting it
 /// costs nothing.
-fn long_option_is(t: &str, full: &str) -> bool {
+pub(crate) fn long_option_is(t: &str, full: &str) -> bool {
     let name = t.split_once('=').map_or(t, |(name, _)| name);
     full.starts_with("--") && name.starts_with("--") && name.len() > 2 && full.starts_with(name)
 }
@@ -224,7 +224,7 @@ fn gh_api_writes(args: &[String]) -> bool {
 }
 
 /// A command's last path component: `/bin/rm` is `rm`, as Codex matches it.
-fn basename(word: &str) -> &str {
+pub(crate) fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
@@ -237,7 +237,7 @@ fn is_shell(word: &str) -> bool {
 /// options left out (`git -C dir -c k=v push` is `git push`), so a check
 /// names the command once. For gh, its repository option goes wherever it
 /// is: `gh pr -R o/r merge 12` is `gh pr merge 12`.
-fn normalised(tokens: &[String]) -> Vec<String> {
+pub(crate) fn normalised(tokens: &[String]) -> Vec<String> {
     let Some(first) = tokens.first() else {
         return Vec::new();
     };
@@ -351,6 +351,8 @@ const WRAPPERS: &[(&str, &[&str])] = &[
     ("caffeinate", &["-t", "-w"]),
     // `busybox rm -rf x` runs its `rm` applet.
     ("busybox", &[]),
+    // `arch -x86_64 rm -rf x`; without a command it prints the processor.
+    ("arch", &["-arch", "-d", "-e"]),
     (
         "xargs",
         &[
@@ -361,7 +363,7 @@ const WRAPPERS: &[(&str, &[&str])] = &[
 
 /// The command inside any wrappers: `env X=1 nohup rm -f a` → `rm -f a`.
 /// An `env -S` stays: its command is one string (see [`env_split_string`]).
-fn unwrap_wrappers(tokens: &[String]) -> &[String] {
+pub(crate) fn unwrap_wrappers(tokens: &[String]) -> &[String] {
     let mut rest = tokens;
     for _ in 0..8 {
         let Some(first) = rest.first() else { break };
@@ -399,7 +401,7 @@ fn unwrap_wrappers(tokens: &[String]) -> &[String] {
 
 /// The command line `env -S` splits and runs, with the words after it:
 /// `env -S 'rm -rf a'` → `rm -rf a`. `None` for an `env` without `-S`.
-fn env_split_string(tokens: &[String]) -> Option<String> {
+pub(crate) fn env_split_string(tokens: &[String]) -> Option<String> {
     if basename(tokens.first()?) != "env" {
         return None;
     }
@@ -434,7 +436,7 @@ fn env_split_string(tokens: &[String]) -> Option<String> {
 
 /// The script a shell runs with `-c`: `bash -lc 'rm -f a'` → `rm -f a`. It
 /// is the first word after the options: `bash -c -- 'rm -f a'` too.
-fn shell_script(tokens: &[String]) -> Option<&str> {
+pub(crate) fn shell_script(tokens: &[String]) -> Option<&str> {
     if !is_shell(tokens.first()?) {
         return None;
     }
@@ -465,7 +467,7 @@ fn shell_script(tokens: &[String]) -> Option<&str> {
 
 /// The command `watch` runs, which it hands to `sh -c` as one line:
 /// `watch -n 1 'rm -f a'` → `rm -f a`.
-fn watch_script(tokens: &[String]) -> Option<String> {
+pub(crate) fn watch_script(tokens: &[String]) -> Option<String> {
     let mut i = 1;
     while let Some(t) = tokens.get(i) {
         if t == "--" {
@@ -488,7 +490,7 @@ fn watch_script(tokens: &[String]) -> Option<String> {
 /// The command `script` records: its `-c` script (util-linux, `script -c
 /// 'rm -f a'`), or the words after the log file (BSD and macOS, `script -q
 /// /dev/null rm -f a`).
-fn script_command(tokens: &[String]) -> Option<String> {
+pub(crate) fn script_command(tokens: &[String]) -> Option<String> {
     let mut i = 1;
     while let Some(t) = tokens.get(i) {
         if t == "-c"
@@ -519,15 +521,17 @@ fn script_command(tokens: &[String]) -> Option<String> {
 }
 
 /// The commands `find` runs: each `-exec … ;` (or `+`), `-execdir`, `-ok`,
-/// `-okdir`.
-fn find_exec_commands(tokens: &[String]) -> Vec<&[String]> {
-    if tokens.first().map(String::as_str) != Some("find") {
-        return Vec::new();
-    }
+/// `-okdir`; and those of `fd`: `-x`, `-X`.
+pub(crate) fn find_exec_commands(tokens: &[String]) -> Vec<&[String]> {
+    let options: &[&str] = match tokens.first().map(|t| basename(t)) {
+        Some("find") => &["-exec", "-execdir", "-ok", "-okdir"],
+        Some("fd" | "fdfind") => &["-x", "-X", "--exec", "--exec-batch"],
+        _ => return Vec::new(),
+    };
     let mut out = Vec::new();
     let mut i = 1;
     while i < tokens.len() {
-        if ["-exec", "-execdir", "-ok", "-okdir"].contains(&tokens[i].as_str()) {
+        if options.contains(&tokens[i].as_str()) {
             let start = i + 1;
             let end = tokens[start..]
                 .iter()
@@ -692,6 +696,7 @@ fn defines_recursive_function(unquoted: &str) -> bool {
 /// assert_eq!(classify_bash_command("git -C . push --force"), ToolEffect::Destructive);
 /// ```
 pub fn classify_bash_command(command: &str) -> ToolEffect {
+    let command = without_continuations(command);
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return ToolEffect::LocalMutation;
@@ -837,7 +842,7 @@ fn feeds_a_shell(command: &str) -> bool {
 /// The commands in the substitutions of an unquoted heredoc body: `$(…)`
 /// and backticks run there, while quotes are plain characters. `None` when
 /// one isn't closed.
-fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
+pub(crate) fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = body.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -864,7 +869,7 @@ fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
 
 /// The word a substitution is replaced by before the rest of the command is
 /// classified. Not a command anyone runs, so it never matches an allowlist.
-const SUBSTITUTION: &str = "__koda_substitution__";
+pub(crate) const SUBSTITUTION: &str = "__koda_substitution__";
 
 /// Shells and interpreters: given a substitution, they run what it produces
 /// (`bash <(curl …)`, `source <(…)`, `sh -c "$(…)"`), which the classifier
@@ -879,7 +884,7 @@ const RUNS_ITS_INPUT: &[&str] = &[
 /// [`SUBSTITUTION`], and the commands inside them. Single quotes protect
 /// their contents, as in the shell; double quotes don't stop `$(` or a
 /// backtick. `None` when one isn't closed, so the caller fails closed.
-fn split_substitutions(command: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn split_substitutions(command: &str) -> Option<(String, Vec<String>)> {
     let chars: Vec<char> = command.chars().collect();
     let mut outer = String::with_capacity(command.len());
     let mut inner = Vec::new();
@@ -959,11 +964,13 @@ fn arithmetic_close(chars: &[char], start: usize) -> Option<usize> {
     (matching_paren(chars, start + 2)? + 1 == close).then_some(close)
 }
 
-/// Index of the `)` closing the `(` at `open`, past nested parentheses and
-/// quoted text; `None` if it never closes.
+/// Index of the `)` closing the `(` at `open`, past nested parentheses,
+/// quoted text and heredocs; `None` if it never closes.
 fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
+    // The heredocs whose bodies start at the next line.
+    let mut heredocs: Vec<(String, bool)> = Vec::new();
     let mut i = open;
     while i < chars.len() {
         let c = chars[i];
@@ -972,6 +979,22 @@ fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '<') if chars.get(i + 1) == Some(&'<') => {
+                if chars.get(i + 2) == Some(&'<') {
+                    i += 2; // `<<<` hands over a word
+                } else {
+                    let rest = chars.iter().skip(i + 2).take(200);
+                    let rest: Vec<(usize, char)> = rest.copied().enumerate().collect();
+                    let named = heredoc_delimiter(&rest);
+                    heredocs.extend(named.map(|(word, strip_tabs, _)| (word, strip_tabs)));
+                    i += 1;
+                }
+            }
+            (None, '\n') if !heredocs.is_empty() => {
+                for (word, strip_tabs) in heredocs.drain(..) {
+                    i = heredoc_end(chars, i, &word, strip_tabs).unwrap_or(i);
+                }
+            }
             (None, '(') => depth += 1,
             (None, ')') => {
                 depth -= 1;
@@ -986,10 +1009,33 @@ fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
     None
 }
 
+/// The end of the line that closes a heredoc whose body starts after the line
+/// break at `at`; `None` when no line does.
+fn heredoc_end(chars: &[char], at: usize, word: &str, strip_tabs: bool) -> Option<usize> {
+    let mut start = at + 1;
+    while start < chars.len() {
+        let end = (start..chars.len())
+            .find(|&k| chars[k] == '\n')
+            .unwrap_or(chars.len());
+        let line: String = chars[start..end].iter().collect();
+        let line = if strip_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            &line
+        };
+        if line == word {
+            // The line break after it is still to come: another body starts there.
+            return Some(end.min(chars.len() - 1));
+        }
+        start = end + 1;
+    }
+    None
+}
+
 /// Whether a segment of `outer` (substitutions already replaced) runs a
 /// substitution's output: one standing in the command position, or one
 /// handed to a shell or interpreter from [`RUNS_ITS_INPUT`].
-fn runs_substitution(outer: &str) -> bool {
+pub(crate) fn runs_substitution(outer: &str) -> bool {
     let (segments, _) = split_segments_and_heredocs(outer);
     segments.iter().any(|seg| {
         if !seg.contains(SUBSTITUTION) {
@@ -1015,7 +1061,7 @@ fn runs_substitution(outer: &str) -> bool {
 }
 
 /// Whether `word` is a variable assignment, `NAME=value`.
-fn is_assignment(word: &str) -> bool {
+pub(crate) fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
             && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -1159,6 +1205,23 @@ fn harmless_redirect_len(s: &str) -> Option<usize> {
 /// Returns `LocalMutation` on parse failure (fail-open — the user sees the
 /// prompt and can decide; we never auto-approve unparseable syntax).
 fn classify_segment(segment: &str) -> ToolEffect {
+    // Unterminated quotes, complex bash syntax, etc. → fail-open.
+    let Some(tokens) = segment_tokens(segment).filter(|tokens| !tokens.is_empty()) else {
+        return ToolEffect::LocalMutation;
+    };
+
+    // What it runs, inside wrappers, shells and `find -exec`.
+    if let Some(effect) = effect_of_tokens(&tokens) {
+        return effect;
+    }
+
+    ToolEffect::LocalMutation
+}
+
+/// The words of a segment's command, without its variables, harmless
+/// redirects, function header, brackets and `case` pattern; none for an
+/// empty one, `None` when it can't be tokenised.
+pub(crate) fn segment_tokens(segment: &str) -> Option<Vec<String>> {
     let seg = decode_ansi_c(segment.trim());
     let seg = strip_env_vars(&seg);
     let seg = strip_redirections(&seg);
@@ -1171,32 +1234,91 @@ fn classify_segment(segment: &str) -> ToolEffect {
         .trim_start_matches(['(', '{'])
         .trim();
     let mut seg = case_arm(seg).trim();
-    // An escaped `\;` ends `find -exec`; only a bare one closes a group.
+    // An escaped `\;` ends `find -exec`; only a bare one closes a group. A `}`
+    // closes one only as a word: the one in `rm {a,b}` is the name's.
     while let Some(rest) = seg.strip_suffix([')', '}', ';']) {
-        if rest.ends_with('\\') {
+        let in_word = seg.ends_with('}')
+            && !(rest.is_empty() || rest.ends_with(|c: char| c.is_whitespace() || c == ';'));
+        if rest.ends_with('\\') || in_word {
             break;
         }
         seg = rest.trim_end();
     }
-    let seg = seg.to_string();
-
     if seg.is_empty() {
-        return ToolEffect::LocalMutation;
+        return Some(Vec::new());
     }
+    shlex::split(seg)
+}
 
-    // Tokenise with POSIX shlex. Returns None for unterminated quotes,
-    // complex bash syntax, etc. → fail-open.
-    let tokens = match shlex::split(&seg) {
-        Some(t) if !t.is_empty() => t,
-        _ => return ToolEffect::LocalMutation,
-    };
-
-    // What it runs, inside wrappers, shells and `find -exec`.
-    if let Some(effect) = effect_of_tokens(&tokens) {
-        return effect;
+/// `command` with each line it continues with a `\` put on one line, as the
+/// shell reads it: `a && \⏎ sudo b` starts no word before `sudo`.
+pub(crate) fn without_continuations(command: &str) -> std::borrow::Cow<'_, str> {
+    if !command.contains("\\\n") {
+        return command.into();
     }
+    let lexed = lex(command);
+    let mut out = String::with_capacity(command.len());
+    let mut chars = lexed.iter().peekable();
+    while let Some(&(_, c, kind)) = chars.next() {
+        // In single quotes and a quoted heredoc both stay.
+        let continues = c == '\\' && kind == Lex::Escaped;
+        if continues && chars.next_if(|&&(_, next, _)| next == '\n').is_some() {
+            continue;
+        }
+        out.push(c);
+        if continues && let Some(&(_, next, _)) = chars.next() {
+            out.push(next);
+        }
+    }
+    out.into()
+}
 
-    ToolEffect::LocalMutation
+/// Whether a command given as its words is one [`DANGER_CHECKS`] names.
+pub(crate) fn is_dangerous(tokens: &[String]) -> bool {
+    DANGER_CHECKS.iter().any(|check| check.matches(tokens))
+}
+
+/// A heredoc's body, taken out of its command.
+pub(crate) struct HeredocBody {
+    pub text: String,
+    /// The shell expands nothing in it.
+    pub quoted: bool,
+    /// A shell runs it: `bash <<EOF`.
+    pub to_shell: bool,
+}
+
+/// `command` without its heredocs' bodies, and the bodies.
+pub(crate) fn without_heredocs(command: &str) -> (String, Vec<HeredocBody>) {
+    let (lexed, heredocs) = lex_with_heredocs(command);
+    let rest: String = lexed
+        .iter()
+        .filter(|(_, _, kind)| *kind != Lex::Heredoc)
+        .map(|(_, c, _)| c)
+        .collect();
+    // With its body gone, a `<<EOF` left in place would take the next lines
+    // for one. One in quotes, in a `$(…)` there, still has its own.
+    let mut opens = false;
+    let plain: String = lexed
+        .iter()
+        .filter(|(_, _, kind)| *kind != Lex::Heredoc)
+        .map(|&(_, c, kind)| {
+            let second = opens && kind == Lex::Code && c == '<';
+            opens = !second && kind == Lex::Code && c == '<';
+            if second { ' ' } else { c }
+        })
+        .collect();
+    let to_shell = feeds_a_shell(&rest);
+    let bodies = heredocs
+        .into_iter()
+        .filter_map(|h| {
+            Some(HeredocBody {
+                text: command.get(h.body)?.to_string(),
+                quoted: h.quoted,
+                to_shell,
+            })
+        })
+        .collect();
+    (plain, bodies)
 }
 
 /// The command in a `case` arm: `case x in a) rm -f b` and, after `;;`,
@@ -1368,7 +1490,7 @@ fn ansi_c_escape(chars: &[char], at: usize, word: &mut String) -> usize {
 /// own and none knew about backslashes, comments or heredocs, so `it\'s` or a
 /// `don't` in a comment opened a "quote" that hid the rest of the command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lex {
+pub(crate) enum Lex {
     /// Unquoted shell syntax, including the quote characters themselves.
     Code,
     /// Inside single or double quotes.
@@ -1381,14 +1503,15 @@ enum Lex {
     Heredoc,
 }
 
-/// Characters after which an unquoted `#` starts a comment.
-const WORD_BREAKS: &str = ";|&()<> \t\r\n";
+/// Characters after which an unquoted `#` starts a comment. Not a carriage
+/// return, which is part of a word to the shell.
+const WORD_BREAKS: &str = ";|&()<> \t\n";
 
 /// Classify every character of `command` as `(byte offset, char, Lex)`.
 ///
 /// A sketch of POSIX shell tokenising, not a parser: enough to find the
 /// operators that separate commands. Unterminated quotes run to the end.
-fn lex(command: &str) -> Vec<(usize, char, Lex)> {
+pub(crate) fn lex(command: &str) -> Vec<(usize, char, Lex)> {
     lex_with_heredocs(command).0
 }
 
@@ -1405,6 +1528,14 @@ struct Heredoc {
     terminated: bool,
 }
 
+/// Whether the `$` at `at` begins a `${`: not the second of a `$$`, which is a
+/// number, and the `{` after it opens nothing.
+fn opens_parameter(chars: &[(usize, char)], at: usize) -> bool {
+    let before = chars[..at].iter().rev();
+    let dollars = before.take_while(|&&(_, c)| c == '$').count();
+    dollars % 2 == 0 && chars.get(at + 1).is_some_and(|&(_, next)| next == '{')
+}
+
 /// [`lex`], plus each heredoc's body.
 fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
     let chars: Vec<(usize, char)> = command.char_indices().collect();
@@ -1416,6 +1547,8 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
     let mut in_dq = false;
     // Inside `((…))` or `$((…))`, where `<<` is a shift, not a heredoc.
     let mut arithmetic = 0usize;
+    // Inside `${…}`, where a `#` cuts a start off (`${a%% #*}`).
+    let mut parameters = 0usize;
     // Heredocs opened on the current line: (delimiter, strip leading tabs,
     // quoted).
     let mut pending_heredocs: Vec<(String, bool, bool)> = Vec::new();
@@ -1433,12 +1566,8 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             continue;
         }
         if in_sq {
-            let kind = if c == '\'' {
-                in_sq = false;
-                Lex::Code
-            } else {
-                Lex::Quoted
-            };
+            in_sq = c != '\'';
+            let kind = if in_sq { Lex::Quoted } else { Lex::Code };
             out.push((b, c, kind));
             i += 1;
             continue;
@@ -1470,10 +1599,13 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
                 in_ansi_c = matches!(out.last(), Some((_, '$', Lex::Code)));
             }
             '"' => in_dq = true,
-            '#' if match out.last() {
-                None | Some((_, _, Lex::Heredoc)) => true,
-                Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
-            } =>
+            '$' if opens_parameter(&chars, i) => parameters += 1,
+            '}' if parameters > 0 => parameters -= 1,
+            '#' if parameters == 0
+                && match out.last() {
+                    None | Some((_, _, Lex::Heredoc)) => true,
+                    Some(&(_, prev, kind)) => kind == Lex::Code && WORD_BREAKS.contains(prev),
+                } =>
             {
                 while i < chars.len() && chars[i].1 != '\n' {
                     out.push((chars[i].0, chars[i].1, Lex::Comment));
@@ -1509,7 +1641,13 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             '<' if chars.get(i + 1).is_some_and(|&(_, n)| n == '<') => {
                 // Herestring `<<<`: step past all three so the trailing
                 // `<<` isn't read as a heredoc.
-                out.extend(chars[i..i + 3].iter().map(|&(b, c)| (b, c, Lex::Code)));
+                out.extend(
+                    chars
+                        .iter()
+                        .skip(i)
+                        .take(3)
+                        .map(|&(b, c)| (b, c, Lex::Code)),
+                );
                 i += 3;
                 continue;
             }
@@ -1740,8 +1878,8 @@ pub fn strip_env_vars(segment: &str) -> String {
 
 /// Strip common shell redirections so they don't confuse the allowlist matcher.
 ///
-/// Removes the redirects [`harmless_redirect_len`] accepts, outside quotes.
-fn strip_redirections(segment: &str) -> String {
+/// Removes the redirects that change nothing (`harmless_redirect_len`), outside quotes.
+pub fn strip_redirections(segment: &str) -> String {
     let lexed = lex(segment);
     let mut result = String::with_capacity(segment.len());
     let mut skip_to = 0;
@@ -1770,11 +1908,26 @@ fn strip_redirections(segment: &str) -> String {
 fn find_unquoted_space(s: &str) -> Option<usize> {
     let mut in_sq = false;
     let mut in_dq = false;
-    for (i, c) in s.char_indices() {
+    // Inside `${…}`: the space in `${a%% *}` is the word's.
+    let mut parameters = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match c {
+            '\\' if !in_sq => {
+                chars.next();
+            }
             '\'' if !in_dq => in_sq = !in_sq,
             '"' if !in_sq => in_dq = !in_dq,
-            ' ' | '\t' if !in_sq && !in_dq => return Some(i),
+            '$' if !in_sq => {
+                // `$$` is a number.
+                if chars.next_if(|&(_, next)| next == '$').is_none()
+                    && chars.next_if(|&(_, next)| next == '{').is_some()
+                {
+                    parameters += 1;
+                }
+            }
+            '}' if parameters > 0 && !in_sq => parameters -= 1,
+            ' ' | '\t' if !in_sq && !in_dq && parameters == 0 => return Some(i),
             _ => {}
         }
     }
@@ -2127,6 +2280,11 @@ mod tests {
         for cmd in [
             "find . -name '*.tmp' -exec rm -f {} ;",
             "find . -execdir rm -rf {} +",
+            "/usr/bin/find . -exec rm -rf {} +",
+            "fd -e log -x rm -f",
+            "fd . --exec-batch rm -rf {}",
+            "arch -x86_64 rm -rf a",
+            "arch -e A=1 rm -rf a",
             // An escaped `\;` used to stop the classifier from reading it.
             "find . -name '*.log' -exec rm -f {} \\;",
             "find . -exec ls {} \\; -exec rm -f {} \\;",
@@ -2136,6 +2294,26 @@ mod tests {
                 ToolEffect::Destructive,
                 "`{cmd}` runs a forced rm",
             );
+        }
+    }
+
+    /// A `\` at a line's end joins the lines, and a carriage return is part of
+    /// a word: neither hides what comes after.
+    #[test]
+    fn a_continued_line_hides_nothing() {
+        for cmd in [
+            "ls && \\\n  git push --force origin main",
+            "ls | \\\n  sudo tee x",
+            "ls \r#; sudo touch x",
+            "v=${line%% #*}; sudo touch x",
+            "v=${line%% #*} \\\n sudo touch x",
+            "v=${line%% #*} sudo touch x",
+            "echo $${ # \"\nsudo touch x",
+        ] {
+            assert_eq!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
+        }
+        for cmd in ["echo 'a \\\n sudo b'", "ls \\\n -la"] {
+            assert_ne!(classify_bash_command(cmd), ToolEffect::Destructive, "{cmd}");
         }
     }
 

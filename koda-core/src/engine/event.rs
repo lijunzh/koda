@@ -332,7 +332,7 @@ pub enum EngineEvent {
         detail: String,
         /// The command it would run, for a `Bash` call.
         #[serde(default)]
-        command: Option<crate::tools::ApprovalCommand>,
+        command: Option<Box<crate::tools::ApprovalCommand>>,
         /// Structured diff preview (rendered by the client).
         preview: Option<crate::preview::DiffPreview>,
         /// The classified effect that triggered confirmation.
@@ -962,6 +962,10 @@ pub enum ApprovalDecision {
     /// file. Only valid when the request had `allow_for_session`; otherwise
     /// it counts as [`ApprovalDecision::Approve`].
     ApproveForSession,
+    /// Approve, and never ask again for these commands in the repository the
+    /// request names ([`crate::saved_commands`]). Where it names none, it
+    /// counts as [`ApprovalDecision::ApproveForSession`].
+    ApproveForRepository,
     /// Reject the action (interactive: a human said no).
     Reject,
     /// Reject, and stop: the turn's own call interrupts the turn, and a
