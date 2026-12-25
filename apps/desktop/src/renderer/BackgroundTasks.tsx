@@ -518,7 +518,11 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
   return (
     <div ref={whole} data-testid="task-output">
       <p className="task-label">
-        <span>Output{read?.truncated && ' · the start is left out'}</span>
+        <span>
+          Output
+          {read?.truncated && ' · the start is left out'}
+          {read && failed && ' · may be incomplete'}
+        </span>
         {live && <span>Live</span>}
       </p>
       {read?.output ? (

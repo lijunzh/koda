@@ -81,14 +81,15 @@ describe.skipIf(!koda)('session extras', () => {
     // shows again, at its end.
     const served = pane.getByTestId('background-task').filter({ hasText: 'Serve it' });
     await served.getByRole('button', { name: /^Serve it/ }).click();
-    await served.getByText('serving').waitFor({ timeout: 30_000 });
+    const its = served.getByRole('region', { name: 'Output' });
+    await its.getByText('serving').waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Hide side panel' }).click();
     writeFileSync(path.join(project, 'stop'), '');
     await background.getByRole('button', { name: '2 finished' }).waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Side panel', exact: true }).click();
-    await served.getByText('line 200').waitFor({ timeout: 30_000 });
-    const belowIt = () => served.getByRole('region', { name: 'Output' }).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
-    await expect.poll(belowIt, { timeout: 30_000 }).toBeLessThan(2);
+    await its.getByText('line 200').waitFor({ timeout: 30_000 });
+    // At once: it is drawn and scrolled together.
+    expect(await its.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
   });
 
   it('lists a background command by name, shows its output as it comes, and stops it', async () => {
