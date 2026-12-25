@@ -69,6 +69,11 @@ Koda asks before it fetches a page, because an address can carry data out. About
 documentation sites don't ask, this manual among them. It never fetches `localhost` or a
 private address. PDFs and downloads aren't read this way; the model uses `curl` and `Read`.
 
+A web page with no text to read fails, with a note that the site may block automated requests
+or need JavaScript. One call reads up to 100,000 characters, fewer on a model with a small
+context window. A longer web page is read without the addresses of its links and images, and
+what still doesn't fit takes another call.
+
 ## Web search
 
 On a Claude model, a search uses Anthropic's own web search, billed to your account per

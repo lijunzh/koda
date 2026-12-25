@@ -1063,6 +1063,45 @@ async fn a_provider_choice_leaves_a_one_run_address_out_of_the_file() {
     assert!(!file.contains(&server.url()), "a flag was saved: {file}");
 }
 
+/// The address an agent's file names is for runs as that agent: `/model` in one
+/// lists that server's models, and leaves the address saved for the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_choice_leaves_an_agents_address_out_of_the_file() {
+    let server = scripted_model(vec![]).await;
+    let models = json!({"object": "list", "data": [{"id": "stub-local", "object": "model"}]});
+    server.mount_ok("GET", r".*/models$", models).await;
+    let home = home();
+    let folder = home.path().join(".config/koda");
+    let config = folder.join("config.toml");
+    std::fs::create_dir_all(folder.join("agents")).unwrap();
+    let agent = json!({
+        "name": "named", "system_prompt": "Help.",
+        "provider": "lm-studio", "base_url": server.url(), "model": "own-model",
+    });
+    std::fs::write(folder.join("agents/named.json"), agent.to_string()).unwrap();
+    let saved = format!("[model_providers.lm-studio]\nbase_url = \"{NO_SERVER}\"\n");
+    std::fs::write(&config, &saved).unwrap();
+    let mut tui = Tui::start_command(home.path(), &["--agent", "named"], None, IDLE_HINT);
+
+    run_command(&mut tui, "/model stub-local");
+    tui.wait_for_screen("stub-local");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let file = loop {
+        let file = std::fs::read_to_string(&config).unwrap();
+        if file.contains("model = \"stub-local\"") {
+            break file;
+        }
+        assert!(std::time::Instant::now() < deadline, "not saved: {file}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(file.contains(NO_SERVER), "the saved one is gone: {file}");
+    assert!(
+        !file.contains(&server.url()),
+        "the agent's was saved: {file}"
+    );
+    quit_and_read_session_id(&mut tui);
+}
+
 /// Flags are for one run, as Codex's are: a `--base-url` and `--model` given
 /// at startup are never written into config.toml; only `/model` and
 /// `/provider` save a choice.

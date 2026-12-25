@@ -1113,8 +1113,9 @@ async fn invoke_agent_without_agent_name_is_rejected_with_actionable_error() {
 /// A sub-agent's session stores the context of its run, as a Codex
 /// sub-agent's thread records its own: its own model and the trust it
 /// was clamped to, under the parent's `InvokeAgent` call. The session
-/// itself stores where it ran, which resuming it by its id goes back to:
-/// its history went to the default provider instead.
+/// itself stores where it ran, in which mode and at which effort, which
+/// resuming it by its id goes back to: its history went to the default
+/// provider instead, and a read-only agent's went on in Auto.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_session_stores_its_own_context() {
     let _lock = ENV_MUTEX.lock().await;
@@ -1130,6 +1131,7 @@ async fn a_sub_agent_session_stores_its_own_context() {
             "system_prompt": "You read.",
             "model": "stub",
             "model": "sub-model",
+            "reasoning_effort": "low",
             "trust": "plan"
         })
         .to_string(),
@@ -1186,6 +1188,10 @@ async fn a_sub_agent_session_stores_its_own_context() {
     assert_eq!(stored.provider, Some(provider));
     assert_eq!(stored.base_url, Some(server.url()));
     assert_eq!(stored.model.as_deref(), Some("sub-model"));
+    assert_eq!(stored.mode.as_deref(), Some("plan"));
+    let effort = koda_state::session_store::EFFORT_KEY;
+    let effort = env.db.get_metadata(&child, effort).await.unwrap();
+    assert_eq!(effort.as_deref(), Some("low"));
 }
 
 /// Two sub-agents from one batch of tool calls run at the same time, and

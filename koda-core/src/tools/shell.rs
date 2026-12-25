@@ -124,6 +124,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
             — returns immediately with the PID; read its output with WriteStdin{bg_localhost}. \
             Run a command whose result you need, such as tests, in the foreground \
             with a longer timeout instead. \
+            Waiting for something that runs elsewhere, such as a pull request's CI \
+            checks, goes in the background too, and you are told when it ends: first tell \
+            the user what is already done, such as the pull request's link. \
             Set tty=true for a program that waits for typed input (a REPL, a debugger, \
             a confirmation prompt): it runs in the background with a terminal, and \
             WriteStdin types into it. \

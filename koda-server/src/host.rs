@@ -2787,6 +2787,10 @@ impl Host {
             },
             None => (host_provider, config.model.clone()),
         };
+        let model = loaded
+            .as_ref()
+            .and_then(|loaded| crate::config_file::agents_model(loaded, config, &model_provider))
+            .unwrap_or(model);
         // As the model takes it: none for one that takes none.
         let effort = started.model_settings.reasoning_effort.and_then(|chosen| {
             koda_core::model_effort::sent(&model_provider, &model, Some(&chosen))

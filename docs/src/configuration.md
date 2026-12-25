@@ -11,7 +11,8 @@ The first of these that sets something wins:
 1. **A flag,** such as `--model` or `--mode`
 2. **`-c key=value`,** for one run
 3. **The agent's file,** if you run as an [agent](./agents.md). But its `model` and `provider`
-   give way to a `model_provider` in `config.toml`
+   give way to a `model_provider` in `config.toml`, unless that is the agent's own provider
+   and its file names a `base_url`: the agent then runs there, on its own `model`
 4. **`config.toml`**
 5. **Koda's defaults**
 
