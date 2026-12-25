@@ -105,7 +105,8 @@ export function labelOf(comments: readonly Comment[], text: string): string {
   return [...comments.map((c) => c.note), text].filter((t) => t.trim()).join(' · ');
 }
 
-const WHERE = /^\S.*:\d+(-\d+)?$/;
+/** The line over a quote that says where it is from; Changes' comments can be on a removed line. */
+const WHERE = /^\S.*:\d+(-\d+)?( \(removed line\))?$/;
 
 /** Whether a paragraph is a quote: every line starts with ">", after its file and lines if it has them. */
 function isQuote(paragraph: string): boolean {
