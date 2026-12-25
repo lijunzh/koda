@@ -67,6 +67,27 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
     await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
     expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Use spaces.\n');
 
+    // Taken away without its question, the text is kept. The file changed
+    // meanwhile, with other line endings: said first, then replaced in those.
+    await text.fill('Kept.\n');
+    await page.keyboard.press('Meta+n');
+    await expect.poll(() => window.count()).toBe(0);
+    writeFileSync(path.join(project, 'AGENTS.md'), 'Another hand.\r\n');
+    await page.getByRole('navigation').getByRole('button', { name: /^Hello/ }).first().click();
+    await row.click();
+    await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Kept.\n');
+    await window.getByRole('status').filter({ hasText: 'changed on disk' }).waitFor();
+    await save.click();
+    await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
+    expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Kept.\r\n');
+    // Cleared but there still: nothing to draft.
+    await text.fill('');
+    expect(await window.getByRole('button', { name: 'Draft for me' }).count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await window.getByRole('button', { name: 'Discard' }).click();
+    await row.click();
+    await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Kept.\n');
+
     await window.getByRole('button', { name: 'Personal instructions' }).click();
     const own = page.getByRole('dialog', { name: 'Personal instructions' });
     await own.getByText('Created when you save').waitFor();
@@ -82,7 +103,7 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
     await box.fill('/memory');
     await box.press('Escape');
     await box.press('Enter');
-    await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Use spaces.\n');
+    await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Kept.\n');
   });
 
   it('drafts the instructions when the folder has none, with the TUI\'s /init words', async () => {

@@ -318,7 +318,7 @@ export function SessionView({
     if (!opened || running) return;
     let live = true;
     window.koda.instructions({ sessionId: selected.id, scope: 'folder' }).then(
-      ({ file, text, readOnly }) => live && setFoundFile(text?.trim() || readOnly ? file : null),
+      ({ file, text, readOnly }) => live && setFoundFile(text !== null || readOnly ? file : null),
       () => {},
     );
     return () => {
@@ -686,7 +686,7 @@ export function SessionView({
       {instructionsOpen && folder && (
         <InstructionsDialog
           sessionId={selected.id}
-          folder={folderName(folder)}
+          folder={folder}
           onDraft={draftInstructions}
           onSaved={() => setInstructionsSaved((n) => n + 1)}
           onClose={() => setInstructionsOpen(false)}

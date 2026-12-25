@@ -242,9 +242,9 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
   };
   useEscape(() => void send({ answer: '' }));
   // Cmd+Enter takes the marked one, from the same places Esc skips.
-  useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey), () => answer(options[marked]?.label ?? other.trim()));
+  useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat, () => answer(options[marked]?.label ?? other.trim()));
   const pressed = (e: KeyboardEvent) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element))) return -1;
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element))) return -1;
     return options.findIndex((_, i) => letter(i) === e.key.toUpperCase());
   };
   const picked = useRef(-1);
@@ -259,7 +259,8 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
             className="choice"
             aria-current={marked === i ? 'true' : undefined}
             onFocus={() => setMarked(i)}
-            onClick={() => answer(option.label)}
+            // Not a double click's second: the next question may be under the pointer by then.
+            onClick={(e) => e.detail <= 1 && answer(option.label)}
           >
             <span className="choice-letter" aria-hidden>
               {letter(i)}

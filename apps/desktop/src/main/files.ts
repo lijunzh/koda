@@ -4,7 +4,7 @@
 // session and a path inside its folder, which it checks after following
 // links, so the page can't reach a file outside the folder the session
 // works in.
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { folderFor, type FolderDeps } from './folders';
 
@@ -50,6 +50,8 @@ export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'di
   // A file being made: its folder must be inside.
   const resolved = await real(full).catch(async (e) => {
     if (mustExist) throw e;
+    // A link to nothing: a write would follow it and make the file it names.
+    if (await lstat(full).then(() => true, () => false)) throw new Error('refused: a link whose file is missing');
     return path.join(await real(path.dirname(full)), path.basename(full));
   });
   if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('refused: the path leads out of the folder');

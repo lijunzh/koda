@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A command alone in its row goes by what it did,** such as "Run the full test suite", in place of "Ran 1 command". The session's folder shows under the prompt box.
 - **For clients of `koda serve`:** the `options` of `item/tool/requestUserInput` are objects with a `label` and a `description`, as Codex's are. They were strings.
 
+### Security
+
+- **The desktop app no longer saves through a link whose file is missing.** A link in the session's folder could name a file outside it, which a save in Files then made.
+
 ## [0.9.11] - 2026-12-25
 
 ### Added

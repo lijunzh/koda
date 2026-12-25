@@ -227,6 +227,24 @@ describe.skipIf(!koda)('requests', () => {
     expect(model!.bodies().at(-1)).toContain('red (Recommended)');
   });
 
+  it("doesn't take a double click for the next question's answer", async () => {
+    const ask = (question: string) => ({ tool: 'AskUser', args: { question, options: ['red', 'blue'] } });
+    const { page } = await turn([ask('First?'), ask('Second?'), { text: 'Done.' }], 'Paint it');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    const at = (await card.getByRole('button', { name: 'blue' }).boundingBox())!;
+    const [x, y] = [at.x + 40, at.y + at.height / 2];
+    await page.mouse.click(x, y);
+    await card.filter({ hasText: 'Second?' }).waitFor({ timeout: 30_000 });
+    // The double click's second press, on what is there now.
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(500);
+    expect(await card.textContent()).toContain('Second?');
+    await card.getByRole('button', { name: 'red' }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
+  });
+
   it('takes an answer typed in its place, and a letter only outside a text box', async () => {
     const question = { tool: 'AskUser', args: { question: 'Which color?', options: ['red', 'blue'] } };
     const { page } = await turn([question, { ...question }, { text: 'Done.' }], 'Paint it');

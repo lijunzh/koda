@@ -67,8 +67,8 @@ to the session's model. **Settings > Conversation** turns them off, as
 
 A card marked **Needs your input** appears above the prompt box when Koda needs an
 approval, asks a question, reaches its step limit, or an MCP server wants something.
-A question's choices each say what they mean; click one to answer, or type your own
-under **Something else**. The one Koda recommends comes first and is marked, so ⌘↵
+A question's choices each say what they mean. Click one to answer, or press its letter
+while the keyboard isn't in a text box, or type your own under **Something else**. The one Koda recommends comes first and is marked, so ⌘↵
 takes it, and Esc skips the question. Esc on an approval stops the turn. A sub-agent's
 approval is refused alone.
 

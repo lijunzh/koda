@@ -1,7 +1,7 @@
 // What the user has seen of each session: the dot in the list and the "New"
 // line in the conversation (`seen.ts`).
 import { describe, expect, it } from 'vitest';
-import { firstNewRow, repliedSince, SeenStore } from '../src/renderer/seen';
+import { firstNewRow, lastSeen, repliedSince, SeenStore } from '../src/renderer/seen';
 import type { ListedSession } from '../src/renderer/sessions';
 import type { TurnView } from '../src/renderer/transcript';
 
@@ -65,6 +65,19 @@ describe('the dot on a session', () => {
     expect([...after.unreadNow()]).toEqual(['c']);
   });
 
+  it('forgets that a session ran when the list says it no longer does', () => {
+    let now = 100;
+    const store = new SeenStore(storage(), () => now);
+    store.hear([status('a', 'active')]);
+    // It ended while the connection was away, and was looked at since.
+    now = 200;
+    store.hearList([row('a', 150)]);
+    store.setViewing(['a']);
+    store.setViewing([]);
+    store.hear([status('a', 'notLoaded')]);
+    expect([...store.unreadNow()]).toEqual([]);
+  });
+
   it('starts afresh from storage it cannot read', () => {
     for (const text of ['{', '[]', '{"a":null}', '{"a":{"at":"x"}}']) {
       expect(new SeenStore({ getItem: () => text, setItem: () => {} }).itemOf('a'), text).toBeNull();
@@ -85,6 +98,14 @@ describe('the "New" line', () => {
     expect(repliedSince([turns[0], turn('t2', [user('u2'), ran('c1'), ran('c2')])], 'c1')).toBe(false);
     expect(repliedSince(turns, 'm2')).toBe(false);
     expect(repliedSince(turns, 'gone')).toBe(false);
+  });
+
+  it('takes a reply still being written as not seen', () => {
+    const half = { type: 'agentMessage', id: 'm3', text: 'Half' };
+    const running = { ...turn('t3', [user('u3'), ran('c3'), half]), status: 'inProgress' } as TurnView;
+    expect(lastSeen([...turns, running])).toBe('c3');
+    expect(lastSeen(turns)).toBe('m2');
+    expect(lastSeen([])).toBeNull();
   });
 
   it('goes above the first row that is all new', () => {

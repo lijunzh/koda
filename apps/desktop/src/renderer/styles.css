@@ -3747,6 +3747,10 @@ button.link {
 .foot-left {
   margin-right: auto;
 }
+.foot-left .menu-anchor,
+.foot-right .menu-anchor {
+  min-width: 0;
+}
 .foot-left .menu-button {
   display: inline-flex;
   align-items: center;
@@ -3758,10 +3762,18 @@ button.link {
   text-overflow: ellipsis;
   max-width: 200px;
 }
-.foot-right {
-  flex: none;
+.foot-right .menu-button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A narrow pane, as in split view, keeps the model, the mode and the meter. */
+@container (max-width: 420px) {
+  .foot-left {
+    display: none;
+  }
 }
 .context-meter {
+  flex: none;
   position: relative;
   display: inline-flex;
 }

@@ -42,29 +42,33 @@ function scopeOf(sent: unknown): Scope {
   return scope;
 }
 
-/** Where `name` is, links followed; null when it isn't there. */
+/** Where `name` is, links followed; null when there is no such file. */
 async function find(deps: InstructionsDeps, sent: unknown, scope: Scope, name: string): Promise<string | null> {
+  let full: string;
   try {
-    if (scope === 'personal') return await (deps.realpath ?? realpath)(path.join(deps.configDir ?? configDir(), name));
-    return (await inside(deps, { ...(sent as object), path: name }, 'path', true)).full;
+    full =
+      scope === 'personal'
+        ? await (deps.realpath ?? realpath)(path.join(deps.configDir ?? configDir(), name))
+        : (await inside(deps, { ...(sent as object), path: name }, 'path', true)).full;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
+  const { isFile } = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean };
+  return isFile ? full : null;
 }
 
-/** The instruction file Koda reads there; a blank one, which Koda passes over, only when it is all there is. */
+/** The instruction file Koda reads there: the first there is, a blank one too, which hides those after it. */
 export async function readInstructions(deps: InstructionsDeps, sent: unknown): Promise<Instructions> {
   const scope = scopeOf(sent);
-  let blank: Instructions | null = null;
   for (const name of NAMES[scope]) {
     const full = await find(deps, sent, scope, name);
     if (full === null) continue;
     const { text, readOnly } = await readText(deps, full, name);
-    if (text.trim() || readOnly) return { file: name, text, readOnly };
-    blank ??= { file: name, text, readOnly };
+    // Bytes that aren't UTF-8 read as this, and a save would write that in their place.
+    return { file: name, text, readOnly: readOnly ?? (text.includes('\uFFFD') ? 'binary' : null) };
   }
-  return blank ?? { file: NEW_FILE, text: null, readOnly: null };
+  return { file: NEW_FILE, text: null, readOnly: null };
 }
 
 /**

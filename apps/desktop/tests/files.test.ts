@@ -61,7 +61,10 @@ describe('files in the session folder', () => {
   });
 
   it('refuses a path out of the folder, by .. or by a link', async () => {
-    const { deps } = setup();
+    const { deps, folder, written } = setup();
+    symlinkSync(path.join(folder, '..', 'missing.txt'), path.join(folder, 'dangling.txt'));
+    await expect(writeFileIn(deps, { sessionId: 's', path: 'dangling.txt', text: 'x' })).rejects.toThrow(/refused/);
+    expect(written).toEqual([]);
     expect(() => relative('../secret.txt')).toThrow(/refused/);
     expect(() => relative('/etc/passwd')).toThrow(/refused/);
     await expect(readFileIn(deps, { sessionId: 's', path: 'src/../../secret.txt' })).rejects.toThrow(/refused/);

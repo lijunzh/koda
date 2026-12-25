@@ -94,6 +94,7 @@ export class SeenStore {
         this.active.add(session.id);
         continue;
       }
+      this.active.delete(session.id);
       const seen = this.seen.get(session.id);
       if (seen && session.updatedAt > seen.at + SLACK_SECS && !this.isSeen(session.id)) fresh.push(session.id);
     }
@@ -120,6 +121,11 @@ export class SeenStore {
       }
     }
     this.setUnread(unread);
+  }
+
+  /** Whether the window has the keyboard. */
+  isLooking(): boolean {
+    return this.looking;
   }
 
   private isSeen(id: string) {
@@ -186,6 +192,14 @@ export function useLooking() {
 
 const itemsOf = (turns: readonly TurnView[]) => turns.flatMap((turn) => turn.items);
 
+/** The last item there was to see; a reply still being written isn't seen yet. */
+export function lastSeen(turns: readonly TurnView[]): string | null {
+  const written = turns.flatMap((turn) =>
+    turn.items.filter((item) => item.type !== 'agentMessage' || item.completedAtMs || turn.status !== 'inProgress'),
+  );
+  return written.at(-1)?.id ?? null;
+}
+
 /** Whether a reply came after item `seen`. */
 export function repliedSince(turns: readonly TurnView[], seen: string): boolean {
   const items = itemsOf(turns);
@@ -236,13 +250,13 @@ export function useNewSince(id: string, turns: readonly TurnView[] | null): stri
   const leave = useCallback(() => {
     if (!here.current) return;
     here.current = false;
-    const last = itemsOf(latest.current ?? []).at(-1);
-    if (last) seenStore().sawItem(id, last.id);
+    const last = lastSeen(latest.current ?? []);
+    if (last) seenStore().sawItem(id, last);
   }, [id]);
   const loaded = turns !== null;
   useEffect(() => {
     if (!loaded) return;
-    arrive();
+    if (seenStore().isLooking()) arrive();
     window.addEventListener('focus', arrive);
     window.addEventListener('blur', leave);
     window.addEventListener('pagehide', leave);
@@ -253,5 +267,5 @@ export function useNewSince(id: string, turns: readonly TurnView[] | null): stri
       leave();
     };
   }, [loaded, arrive, leave]);
-  return mark && turns && turns.length <= mark.turns ? mark.item : null;
+  return mark && turns && turns.length === mark.turns ? mark.item : null;
 }
