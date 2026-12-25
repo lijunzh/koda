@@ -224,7 +224,7 @@ fn gh_api_writes(args: &[String]) -> bool {
 }
 
 /// A command's last path component: `/bin/rm` is `rm`, as Codex matches it.
-fn basename(word: &str) -> &str {
+pub(crate) fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
@@ -237,7 +237,7 @@ fn is_shell(word: &str) -> bool {
 /// options left out (`git -C dir -c k=v push` is `git push`), so a check
 /// names the command once. For gh, its repository option goes wherever it
 /// is: `gh pr -R o/r merge 12` is `gh pr merge 12`.
-fn normalised(tokens: &[String]) -> Vec<String> {
+pub(crate) fn normalised(tokens: &[String]) -> Vec<String> {
     let Some(first) = tokens.first() else {
         return Vec::new();
     };
@@ -361,7 +361,7 @@ const WRAPPERS: &[(&str, &[&str])] = &[
 
 /// The command inside any wrappers: `env X=1 nohup rm -f a` → `rm -f a`.
 /// An `env -S` stays: its command is one string (see [`env_split_string`]).
-fn unwrap_wrappers(tokens: &[String]) -> &[String] {
+pub(crate) fn unwrap_wrappers(tokens: &[String]) -> &[String] {
     let mut rest = tokens;
     for _ in 0..8 {
         let Some(first) = rest.first() else { break };
@@ -399,7 +399,7 @@ fn unwrap_wrappers(tokens: &[String]) -> &[String] {
 
 /// The command line `env -S` splits and runs, with the words after it:
 /// `env -S 'rm -rf a'` → `rm -rf a`. `None` for an `env` without `-S`.
-fn env_split_string(tokens: &[String]) -> Option<String> {
+pub(crate) fn env_split_string(tokens: &[String]) -> Option<String> {
     if basename(tokens.first()?) != "env" {
         return None;
     }
@@ -434,7 +434,7 @@ fn env_split_string(tokens: &[String]) -> Option<String> {
 
 /// The script a shell runs with `-c`: `bash -lc 'rm -f a'` → `rm -f a`. It
 /// is the first word after the options: `bash -c -- 'rm -f a'` too.
-fn shell_script(tokens: &[String]) -> Option<&str> {
+pub(crate) fn shell_script(tokens: &[String]) -> Option<&str> {
     if !is_shell(tokens.first()?) {
         return None;
     }
@@ -465,7 +465,7 @@ fn shell_script(tokens: &[String]) -> Option<&str> {
 
 /// The command `watch` runs, which it hands to `sh -c` as one line:
 /// `watch -n 1 'rm -f a'` → `rm -f a`.
-fn watch_script(tokens: &[String]) -> Option<String> {
+pub(crate) fn watch_script(tokens: &[String]) -> Option<String> {
     let mut i = 1;
     while let Some(t) = tokens.get(i) {
         if t == "--" {
@@ -488,7 +488,7 @@ fn watch_script(tokens: &[String]) -> Option<String> {
 /// The command `script` records: its `-c` script (util-linux, `script -c
 /// 'rm -f a'`), or the words after the log file (BSD and macOS, `script -q
 /// /dev/null rm -f a`).
-fn script_command(tokens: &[String]) -> Option<String> {
+pub(crate) fn script_command(tokens: &[String]) -> Option<String> {
     let mut i = 1;
     while let Some(t) = tokens.get(i) {
         if t == "-c"
@@ -520,7 +520,7 @@ fn script_command(tokens: &[String]) -> Option<String> {
 
 /// The commands `find` runs: each `-exec … ;` (or `+`), `-execdir`, `-ok`,
 /// `-okdir`.
-fn find_exec_commands(tokens: &[String]) -> Vec<&[String]> {
+pub(crate) fn find_exec_commands(tokens: &[String]) -> Vec<&[String]> {
     if tokens.first().map(String::as_str) != Some("find") {
         return Vec::new();
     }
@@ -837,7 +837,7 @@ fn feeds_a_shell(command: &str) -> bool {
 /// The commands in the substitutions of an unquoted heredoc body: `$(…)`
 /// and backticks run there, while quotes are plain characters. `None` when
 /// one isn't closed.
-fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
+pub(crate) fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = body.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -864,7 +864,7 @@ fn heredoc_substitutions(body: &str) -> Option<Vec<String>> {
 
 /// The word a substitution is replaced by before the rest of the command is
 /// classified. Not a command anyone runs, so it never matches an allowlist.
-const SUBSTITUTION: &str = "__koda_substitution__";
+pub(crate) const SUBSTITUTION: &str = "__koda_substitution__";
 
 /// Shells and interpreters: given a substitution, they run what it produces
 /// (`bash <(curl …)`, `source <(…)`, `sh -c "$(…)"`), which the classifier
@@ -879,7 +879,7 @@ const RUNS_ITS_INPUT: &[&str] = &[
 /// [`SUBSTITUTION`], and the commands inside them. Single quotes protect
 /// their contents, as in the shell; double quotes don't stop `$(` or a
 /// backtick. `None` when one isn't closed, so the caller fails closed.
-fn split_substitutions(command: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn split_substitutions(command: &str) -> Option<(String, Vec<String>)> {
     let chars: Vec<char> = command.chars().collect();
     let mut outer = String::with_capacity(command.len());
     let mut inner = Vec::new();
@@ -989,7 +989,7 @@ fn matching_paren(chars: &[char], open: usize) -> Option<usize> {
 /// Whether a segment of `outer` (substitutions already replaced) runs a
 /// substitution's output: one standing in the command position, or one
 /// handed to a shell or interpreter from [`RUNS_ITS_INPUT`].
-fn runs_substitution(outer: &str) -> bool {
+pub(crate) fn runs_substitution(outer: &str) -> bool {
     let (segments, _) = split_segments_and_heredocs(outer);
     segments.iter().any(|seg| {
         if !seg.contains(SUBSTITUTION) {
@@ -1015,7 +1015,7 @@ fn runs_substitution(outer: &str) -> bool {
 }
 
 /// Whether `word` is a variable assignment, `NAME=value`.
-fn is_assignment(word: &str) -> bool {
+pub(crate) fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
             && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -1159,6 +1159,23 @@ fn harmless_redirect_len(s: &str) -> Option<usize> {
 /// Returns `LocalMutation` on parse failure (fail-open — the user sees the
 /// prompt and can decide; we never auto-approve unparseable syntax).
 fn classify_segment(segment: &str) -> ToolEffect {
+    // Unterminated quotes, complex bash syntax, etc. → fail-open.
+    let Some(tokens) = segment_tokens(segment).filter(|tokens| !tokens.is_empty()) else {
+        return ToolEffect::LocalMutation;
+    };
+
+    // What it runs, inside wrappers, shells and `find -exec`.
+    if let Some(effect) = effect_of_tokens(&tokens) {
+        return effect;
+    }
+
+    ToolEffect::LocalMutation
+}
+
+/// The words of a segment's command, without its variables, harmless
+/// redirects, function header, brackets and `case` pattern; none for an
+/// empty one, `None` when it can't be tokenised.
+pub(crate) fn segment_tokens(segment: &str) -> Option<Vec<String>> {
     let seg = decode_ansi_c(segment.trim());
     let seg = strip_env_vars(&seg);
     let seg = strip_redirections(&seg);
@@ -1178,25 +1195,48 @@ fn classify_segment(segment: &str) -> ToolEffect {
         }
         seg = rest.trim_end();
     }
-    let seg = seg.to_string();
-
     if seg.is_empty() {
-        return ToolEffect::LocalMutation;
+        return Some(Vec::new());
     }
+    shlex::split(seg)
+}
 
-    // Tokenise with POSIX shlex. Returns None for unterminated quotes,
-    // complex bash syntax, etc. → fail-open.
-    let tokens = match shlex::split(&seg) {
-        Some(t) if !t.is_empty() => t,
-        _ => return ToolEffect::LocalMutation,
-    };
+/// Whether a command given as its words is one [`DANGER_CHECKS`] names.
+pub(crate) fn is_dangerous(tokens: &[String]) -> bool {
+    DANGER_CHECKS.iter().any(|check| check.matches(tokens))
+}
 
-    // What it runs, inside wrappers, shells and `find -exec`.
-    if let Some(effect) = effect_of_tokens(&tokens) {
-        return effect;
-    }
+/// A heredoc's body, taken out of its command.
+pub(crate) struct HeredocBody {
+    pub text: String,
+    /// The shell expands nothing in it.
+    pub quoted: bool,
+    /// A shell runs it: `bash <<EOF`.
+    pub to_shell: bool,
+}
 
-    ToolEffect::LocalMutation
+/// `command` without its heredocs' bodies, and the bodies.
+pub(crate) fn without_heredocs(command: &str) -> (String, Vec<HeredocBody>) {
+    let (lexed, heredocs) = lex_with_heredocs(command);
+    let rest: String = lexed
+        .iter()
+        .filter(|(_, _, kind)| *kind != Lex::Heredoc)
+        .map(|(_, c, _)| c)
+        .collect();
+    let to_shell = feeds_a_shell(&rest);
+    let bodies = heredocs
+        .into_iter()
+        .filter_map(|h| {
+            Some(HeredocBody {
+                text: command.get(h.body)?.to_string(),
+                quoted: h.quoted,
+                to_shell,
+            })
+        })
+        .collect();
+    // With its body gone, a `<<EOF` left in place would take the next
+    // lines for one.
+    (rest.replace("<<", "< "), bodies)
 }
 
 /// The command in a `case` arm: `case x in a) rm -f b` and, after `;;`,
@@ -1368,7 +1408,7 @@ fn ansi_c_escape(chars: &[char], at: usize, word: &mut String) -> usize {
 /// own and none knew about backslashes, comments or heredocs, so `it\'s` or a
 /// `don't` in a comment opened a "quote" that hid the rest of the command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lex {
+pub(crate) enum Lex {
     /// Unquoted shell syntax, including the quote characters themselves.
     Code,
     /// Inside single or double quotes.
@@ -1388,7 +1428,7 @@ const WORD_BREAKS: &str = ";|&()<> \t\r\n";
 ///
 /// A sketch of POSIX shell tokenising, not a parser: enough to find the
 /// operators that separate commands. Unterminated quotes run to the end.
-fn lex(command: &str) -> Vec<(usize, char, Lex)> {
+pub(crate) fn lex(command: &str) -> Vec<(usize, char, Lex)> {
     lex_with_heredocs(command).0
 }
 

@@ -6,6 +6,8 @@
 //!   token with `shlex`, heredocs and command substitutions included.
 //! - [`scratch_path`]: the temp and cache directories outside the project
 //!   that file tools may write.
+//! - [`reading`]: what a command deletes, sends or can't be seen to do, for
+//!   an approval prompt.
 //! - [`parse_command`]: what a command does, in words a person reads
 //!   (Codex's `parse_command`), for clients to show.
 //!
@@ -20,6 +22,8 @@
 pub mod bash_safety;
 /// What a command does, in words: reads a file, lists, searches.
 pub mod parse_command;
+/// What a command does, for the person asked to approve it.
+pub mod reading;
 /// Temp and cache directories outside the project.
 pub mod scratch_path;
 
