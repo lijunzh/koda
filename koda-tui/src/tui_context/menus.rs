@@ -344,7 +344,7 @@ impl TuiContext {
 
     /// Where to reach `provider`: the address the session runs with when
     /// it's the session's provider (`--base-url`, or one saved earlier),
-    /// else the one `config.toml` gives it, else the provider's default.
+    /// else the one the config gives it, else the provider's default.
     /// Always taking the default listed and switched to the default port's
     /// server, not the one the user pointed Koda at, and removed the saved
     /// address, since [`super::settings::save_choice`] saves no default.
