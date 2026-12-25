@@ -114,6 +114,8 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
   const editable = found !== null && found.readOnly === null;
   const shownScope = useRef(scope);
   shownScope.current = scope;
+  const inTheBox = useRef(text);
+  inTheBox.current = text;
   /** Go on with `go`, asking first when there is text it would lose. */
   const leave = (go: () => void) => (changed ? setLeaving({ go }) : go());
   const save = () => {
@@ -128,10 +130,10 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
         if (!saved) {
           // What it says now is what the next save replaces.
           const now = await window.koda.instructions({ sessionId, scope });
-          const kept = unsavedOver(of, now.text);
+          unsavedOver(of, now.text);
           if (shownScope.current !== scope) return;
           setFound(now);
-          if (!kept) setBase(now.text);
+          if (inBox(now.text) === inTheBox.current) setBase(now.text);
           // The warning is where the question was.
           setLeaving(null);
           return;
@@ -251,7 +253,10 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
               <span className="meta" role="status">
                 {stale ? changedOnDisk(found.file) : status}
               </span>
-              <button className="primary" disabled={!editable || !changed || saving} onClick={save}>
+              <button className="primary" disabled={!editable || !changed || saving}
+                // Not a double click's second: the first may have been refused, with a warning to read.
+                onClick={(e) => e.detail <= 1 && save()}
+              >
                 Save
               </button>
             </>
