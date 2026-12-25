@@ -6,7 +6,7 @@
 import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { type FilesDeps, inside, type OpenedFile, readText, saveText } from './files';
+import { type FilesDeps, inside, type OpenedFile, readText, refuseDangling, saveText } from './files';
 
 export type Scope = 'folder' | 'personal';
 
@@ -83,10 +83,9 @@ export async function writeInstructions(deps: InstructionsDeps, sent: unknown): 
   if (typeof text !== 'string') throw new Error('refused: a file is saved as text');
   if (base !== null && typeof base !== 'string') throw new Error('refused: the text the edits were made against is text');
   const there = await find(deps, sent, scope, file);
-  const full =
-    there ??
-    (scope === 'personal'
-      ? path.join(deps.configDir ?? configDir(), file)
-      : (await inside(deps, { ...(sent as object), path: file }, 'path', false)).full);
+  if (there !== null) return saveText(deps, there, text, base);
+  if (scope === 'folder') return saveText(deps, (await inside(deps, { ...(sent as object), path: file }, 'path', false)).full, text, base);
+  const full = path.join(deps.configDir ?? configDir(), file);
+  await refuseDangling(full);
   return saveText(deps, full, text, base);
 }

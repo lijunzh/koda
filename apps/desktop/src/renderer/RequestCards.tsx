@@ -245,10 +245,16 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
   useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat, () => answer(options[marked]?.label ?? other.trim()));
   const pressed = (e: KeyboardEvent) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element))) return -1;
-    return options.findIndex((_, i) => letter(i) === e.key.toUpperCase());
+    const at = e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) - 65 : -1;
+    // The last letter is "Something else": there is none without choices.
+    return options.length > 0 && at <= options.length ? at : -1;
   };
   const picked = useRef(-1);
-  useCardKey((e) => (picked.current = pressed(e)) >= 0, () => answer(options[picked.current].label));
+  const box = useRef<HTMLInputElement>(null);
+  useCardKey((e) => (picked.current = pressed(e)) >= 0, () => {
+    if (picked.current < options.length) answer(options[picked.current].label);
+    else box.current?.focus();
+  });
   return (
     <div className="question">
       <div className="question-text">{params.question}</div>
@@ -278,6 +284,7 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
             </span>
           )}
           <input
+            ref={box}
             aria-label="Your answer"
             placeholder={options.length ? 'Something else' : 'Type your answer'}
             value={other}

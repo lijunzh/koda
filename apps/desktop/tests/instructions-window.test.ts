@@ -79,6 +79,9 @@ describe('the Instructions window', () => {
     const { root, folder, deps } = setup();
     symlinkSync(path.join(root, 'outside.md'), path.join(folder, 'AGENTS.md'));
     await expect(writeInstructions(deps, { ...here, file: 'AGENTS.md', text: 'x', base: null })).rejects.toThrow(/refused/);
+    const { configDir } = deps;
+    symlinkSync(path.join(root, 'outside.md'), path.join(configDir!, 'AGENTS.md'));
+    await expect(writeInstructions(deps, { ...mine, file: 'AGENTS.md', text: 'x', base: null })).rejects.toThrow(/refused/);
     expect(existsSync(path.join(root, 'outside.md'))).toBe(false);
   });
 

@@ -76,7 +76,17 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
     await page.getByRole('navigation').getByRole('button', { name: /^Hello/ }).first().click();
     await row.click();
     await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Kept.\n');
-    await window.getByRole('status').filter({ hasText: 'changed on disk' }).waitFor();
+    const warning = window.getByRole('status').filter({ hasText: 'changed on disk' });
+    await warning.waitFor();
+    // Typing doesn't put that away, nor does leaving again.
+    await text.fill('Kept!\n');
+    await page.keyboard.press('Meta+n');
+    await expect.poll(() => window.count()).toBe(0);
+    await page.getByRole('navigation').getByRole('button', { name: /^Hello/ }).first().click();
+    await row.click();
+    await expect.poll(() => text.inputValue(), { timeout: 30_000 }).toBe('Kept!\n');
+    await warning.waitFor();
+    await text.fill('Kept.\n');
     await save.click();
     await window.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
     expect(readFileSync(path.join(project, 'AGENTS.md'), 'utf8')).toBe('Kept.\r\n');
@@ -111,9 +121,12 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
     const row = page.getByTestId('env-instructions');
     await expect.poll(() => row.textContent()).toBe('InstructionsAdd');
     await row.click();
+    // A stray space isn't text to keep over what the model writes.
+    await page.getByRole('dialog').getByRole('textbox').fill(' ');
     await page.getByRole('button', { name: 'Draft for me' }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Drafted.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByRole('dialog').count()).toBe(0);
+    expect(await page.evaluate(() => localStorage.getItem('koda.instructions'))).toBe('{}');
     expect(JSON.stringify(model!.bodies().at(-1))).toContain('Create an AGENTS.md file at the root of this project');
   });
 });

@@ -3766,7 +3766,7 @@ button.link {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A narrow pane, as in split view, keeps the model, the mode and the meter. */
+/* A narrow pane, as in split view, keeps its room for the model, the mode and the meter. */
 @container (max-width: 420px) {
   .foot-left {
     display: none;
@@ -3916,6 +3916,7 @@ button.link {
 }
 .choice-text {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .choice-description {
   display: block;

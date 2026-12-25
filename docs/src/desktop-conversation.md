@@ -21,7 +21,7 @@ to it, and Stop or Esc ends the turn. A message the turn didn't get to comes bac
 box. ⌘↵ queues a message for after the turn, which is the way to send one with files, an
 image or a skill; ↑ in the empty box brings its text back.
 
-Under the box are the session's folder, its **model** with its effort, and its
+Under the box are the session's folder (where the pane is wide enough), its **model** with its effort, and its
 **mode**. A session keeps its provider, so another provider's model opens a new
 session. Switching to Auto asks once to confirm.
 
@@ -124,7 +124,8 @@ background: click a task to open it in the side panel.
 **Instructions,** in that panel, opens the folder's
 [instruction file](./memory.md) in a window to edit. Where there is none,
 **Draft for me** has Koda write one from the folder's files. **Personal instructions**
-there are your own, for every folder.
+there are your own, for every folder. Text you haven't saved is still there when you
+open the window again.
 
 A pull request that Koda opens on github.com with `gh pr create` is at the top of the
 Changes card, with the state of its checks. Click it to open it in your browser. Its title and checks are read with

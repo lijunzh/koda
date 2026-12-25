@@ -261,6 +261,10 @@ describe.skipIf(!koda)('requests', () => {
     expect(model!.bodies().at(-1)).toContain('blue-green');
     // Asked again: with the keyboard on the card, B is the second choice.
     await expect.poll(() => card.getByRole('textbox', { name: 'Your answer' }).inputValue(), { timeout: 30_000 }).toBe('');
+    // C is the box to type in.
+    await card.getByRole('button', { name: 'red' }).focus();
+    await page.keyboard.press('c');
+    expect(await card.getByRole('textbox', { name: 'Your answer' }).evaluate((el) => el === document.activeElement)).toBe(true);
     await card.getByRole('button', { name: 'red' }).focus();
     await page.keyboard.press('b');
     await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });

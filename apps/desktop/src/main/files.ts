@@ -39,6 +39,11 @@ export function relative(rel: unknown): string {
   return normal === '.' ? '' : normal;
 }
 
+/** Refuse to make a file at `full`, which can't be resolved, when a link is there: the write would follow it and make the file it names. */
+export async function refuseDangling(full: string): Promise<void> {
+  if (await lstat(full).then(() => true, () => false)) throw new Error('refused: a link whose file is missing');
+}
+
 /** The absolute path of `rel` in the session's folder, after following links; refused outside it. */
 export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const s = sent as Record<string, unknown> | null;
@@ -50,8 +55,7 @@ export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'di
   // A file being made: its folder must be inside.
   const resolved = await real(full).catch(async (e) => {
     if (mustExist) throw e;
-    // A link to nothing: a write would follow it and make the file it names.
-    if (await lstat(full).then(() => true, () => false)) throw new Error('refused: a link whose file is missing');
+    await refuseDangling(full);
     return path.join(await real(path.dirname(full)), path.basename(full));
   });
   if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('refused: the path leads out of the folder');

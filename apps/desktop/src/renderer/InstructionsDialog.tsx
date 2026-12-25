@@ -52,7 +52,7 @@ function keepUnsaved(of: string, unsaved: Unsaved | null) {
 /** The file's text as the box holds it: a text box has no `\r\n`. */
 const inBox = (text: string | null) => (text ?? '').replaceAll('\r\n', '\n');
 
-const changedOnDisk = (file: string) => `${file} changed on disk since you wrote this. Save again to replace what it says now.`;
+const changedOnDisk = (file: string) => `${file} changed on disk since you wrote this. Saving replaces what it says now.`;
 
 const message = (e: Error) => e.message.replace(/^.*refused: /, '');
 
@@ -60,6 +60,8 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
   const [scope, setScope] = useState<Scope>('folder');
   const [found, setFound] = useState<Awaited<ReturnType<typeof window.koda.instructions>> | null>(null);
   const [text, setText] = useState('');
+  /** What the file said when the text in the box was begun. */
+  const [base, setBase] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   /** What to do once the unsaved text is let go. */
   const [leaving, setLeaving] = useState<{ go(): void } | null>(null);
@@ -77,7 +79,8 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
         setFound(file);
         const kept = unsavedTexts()[of];
         setText(kept?.text ?? inBox(file.text));
-        if (kept && kept.base !== file.text) setStatus(changedOnDisk(file.file));
+        setBase(kept ? kept.base : file.text);
+        if (kept) setStatus("Your text from before is back. It isn't saved yet.");
       },
       (e: Error) => live && setStatus(message(e)),
     );
@@ -88,41 +91,54 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
   useEffect(() => dialog.current?.focus(), []);
 
   const changed = found !== null && text !== inBox(found.text);
+  // Said for as long as it is so: a save would undo what someone else wrote.
+  const stale = changed && base !== found.text;
   const edit = (next: string) => {
+    if (!found) return;
     setText(next);
     setStatus(null);
-    if (found) keepUnsaved(of, next === inBox(found.text) ? null : { text: next, base: found.text });
+    const asFile = next === inBox(found.text);
+    if (asFile) setBase(found.text);
+    keepUnsaved(of, asFile ? null : { text: next, base });
   };
+  const editable = found !== null && found.readOnly === null;
+  const shownScope = useRef(scope);
+  shownScope.current = scope;
   /** Go on with `go`, asking first when there is text it would lose. */
   const leave = (go: () => void) => (changed ? setLeaving({ go }) : go());
   const save = () => {
-    if (!found || !changed || saving) return;
+    if (!editable || !changed || saving) return;
     setSaving(true);
-    // The file keeps the line endings it has.
-    const next = found.text?.includes('\r\n') ? text.replaceAll('\n', '\r\n') : text;
+    // A file written with `\r\n` throughout keeps it.
+    const crlf = found.text?.includes('\n') && !/(^|[^\r])\n/.test(found.text);
+    const next = crlf ? text.replaceAll('\n', '\r\n') : text;
     window.koda
       .saveInstructions({ sessionId, scope, file: found.file, text: next, base: found.text })
       .then(async (saved) => {
         if (!saved) {
           // What it says now is what the next save replaces.
           const now = await window.koda.instructions({ sessionId, scope });
-          setFound(now);
-          setStatus(changedOnDisk(now.file));
+          if (shownScope.current === scope) setFound(now);
           return;
         }
-        keepUnsaved(of, null);
+        // Typed while it was being written: that isn't saved yet.
+        const kept = unsavedTexts()[of];
+        keepUnsaved(of, kept && kept.text !== text ? { text: kept.text, base: next } : null);
+        onSaved();
+        if (shownScope.current !== scope) return;
         setFound({ ...found, text: next });
+        setBase(next);
         setLeaving(null);
         setStatus('Saved. Koda reads it from its next turn.');
-        onSaved();
       })
       .catch((e: Error) => setStatus(message(e)))
       .finally(() => setSaving(false));
   };
   const draft = () => {
     const refused = onDraft();
-    if (refused) setStatus(refused);
-    else onClose();
+    if (refused) return setStatus(refused);
+    keepUnsaved(of, null);
+    onClose();
   };
 
   // On the window: a button that goes, or is disabled, once pressed leaves
@@ -145,7 +161,6 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
   });
 
   const title = scope === 'folder' ? `Instructions for ${folderName(folder)}` : 'Personal instructions';
-  const editable = found !== null && found.readOnly === null;
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && leave(onClose)}>
       <div
@@ -205,6 +220,7 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
                 onClick={() => {
                   keepUnsaved(of, null);
                   setText(inBox(found?.text ?? null));
+                  setBase(found?.text ?? null);
                   setLeaving(null);
                   leaving.go();
                 }}
@@ -215,7 +231,7 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
           ) : (
             <>
               <span className="meta" role="status">
-                {status}
+                {stale ? changedOnDisk(found.file) : status}
               </span>
               <button className="primary" disabled={!editable || !changed || saving} onClick={save}>
                 Save
