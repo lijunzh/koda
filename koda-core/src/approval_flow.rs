@@ -283,7 +283,7 @@ pub(crate) async fn request_approval(
         tool_call_id: tool_call_id.to_string(),
         tool_name: tool_name.to_string(),
         detail: detail.to_string(),
-        command,
+        command: command.map(Box::new),
         preview,
         effect,
         allow_for_session,

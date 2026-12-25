@@ -938,7 +938,7 @@ impl EventProjector {
                     network_approval_context: None,
                     proposed_network_policy_amendments: Vec::new(),
                 },
-                command,
+                command.map(|command| *command),
             ),
         }));
     }
@@ -2170,7 +2170,8 @@ mod tests {
                             "Bash",
                             &json!({"command": "rm -rf build", "reason": "stale"}),
                             std::path::Path::new("/work/app"),
-                        ),
+                        )
+                        .map(Box::new),
                         preview: None,
                         effect: koda_core::tools::ToolEffect::Destructive,
                         allow_for_session: false,
@@ -2228,7 +2229,8 @@ mod tests {
                         "prefix_rule": ["git", "commit"],
                     }),
                     std::path::Path::new("/work"),
-                ),
+                )
+                .map(Box::new),
                 preview: None,
                 effect: koda_core::tools::ToolEffect::Destructive,
                 allow_for_session,

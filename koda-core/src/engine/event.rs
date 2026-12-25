@@ -332,7 +332,7 @@ pub enum EngineEvent {
         detail: String,
         /// The command it would run, for a `Bash` call.
         #[serde(default)]
-        command: Option<crate::tools::ApprovalCommand>,
+        command: Option<Box<crate::tools::ApprovalCommand>>,
         /// Structured diff preview (rendered by the client).
         preview: Option<crate::preview::DiffPreview>,
         /// The classified effect that triggered confirmation.

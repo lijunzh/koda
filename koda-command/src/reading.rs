@@ -1046,9 +1046,8 @@ fn system_program(name: &str, args: &[String]) -> Option<Act> {
             _ => does(F::Disks, vec![format!("diskutil {sub}")]),
         },
         "tmutil" => match sub {
-            "listlocalsnapshots" | "listbackups" | "status" | "destinationinfo" => {
-                Act::ReadsOutside
-            }
+            "listlocalsnapshots" => Act::Reads,
+            "listbackups" | "status" | "destinationinfo" => Act::ReadsOutside,
             "delete" | "deletelocalsnapshots" | "thinlocalsnapshots" => {
                 does(F::Deletes, vec!["Time Machine snapshots".into()])
             }

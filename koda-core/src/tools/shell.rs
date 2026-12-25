@@ -103,7 +103,9 @@ const LOCALHOST: (&str, &str, &str) = if cfg!(any(target_os = "macos", target_os
 /// case-sensitive: `python` misses Homebrew's `Python`. Linux's sandbox
 /// runs `ps`, but for one in a container that masks `/proc`.
 const FIND_PROCESSES: &str = if cfg!(target_os = "macos") {
-    " ps, top, pgrep and pkill can't run in the sandbox; lsof can, but it leaves out \
+    " diskutil, docker and orb can't reach what they need in the sandbox, and can hang \
+     there: ask to run them outside at once. \
+     ps, top, pgrep and pkill can't run in it; lsof can, but it leaves out \
      other users' processes, such as root's: \
      lsof -nP -iTCP:PORT -sTCP:LISTEN shows which process has a port, and \
      lsof -a -c '/REGEX/i' -d cwd finds processes by program name and shows \

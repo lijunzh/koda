@@ -441,7 +441,8 @@ fn with_nobody_to_ask_koda_answers_by_its_policy() {
             "Bash",
             &serde_json::json!({"command": "git push", "outside_sandbox": true}),
             std::path::Path::new("/work"),
-        );
+        )
+        .map(Box::new);
     }
     sink.emit(asks_out);
     sink.emit(EngineEvent::AskUserRequest {

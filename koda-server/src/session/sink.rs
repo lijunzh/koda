@@ -929,7 +929,7 @@ impl HostSink {
                 tool_name: request.tool_name,
                 detail: request.detail,
                 // The policy reads whether it asks to leave the sandbox.
-                command: request.command,
+                command: request.command.map(Box::new),
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,
