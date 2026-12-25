@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`Read` refuses `offset` and `limit` from Claude models too.** 0.9.7 checked for them only once a reply was complete, and a Claude model's reads mostly run before that: the model still got the file from its first line.
+
 ## [0.9.7] - 2026-12-24
 
 ### Added

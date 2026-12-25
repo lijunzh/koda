@@ -954,7 +954,8 @@ fn context_too_small_message(limit: usize, needed: usize) -> String {
 /// With `watch_repetition`, a reply whose text or reasoning starts repeating
 /// itself is stopped there ([`ReplyRepetition`]). `mode` gives the mode a
 /// call let through now runs in, read again for each call. `offered` is the
-/// request's tools: a call to any other waits for [`run_tools`] to refuse it.
+/// request's tools: a call to any other waits for [`run_tools`] to refuse it,
+/// as does one that isn't valid.
 #[allow(clippy::too_many_arguments)]
 async fn collect_stream(
     rx: &mut mpsc::Receiver<StreamChunk>,
@@ -1134,7 +1135,7 @@ impl StreamCollector {
     }
 
     /// A single tool call finished streaming (Anthropic content_block_stop).
-    /// If it's offered, read-only and auto-approved, execute it now while
+    /// If it's offered, valid, read-only and auto-approved, execute it now while
     /// subsequent tool calls are still being streamed.
     async fn on_tool_call_ready(
         &mut self,
@@ -1172,6 +1173,15 @@ impl StreamCollector {
             && is_auto_approved
             && crate::tool_dispatch::is_offered(&tc.function_name, offered)
             && !crate::tool_dispatch::handled_by_dispatch(&tc.function_name)
+            // Refused by the normal dispatch, which tells the model why.
+            && crate::tools::validate::validate_with_registry(
+                tools,
+                &tc.function_name,
+                &args,
+                project_root,
+            )
+            .await
+            .is_none()
         {
             // Execute eagerly — read-only tools are fast (10–50ms),
             // the channel buffers incoming chunks while we run.

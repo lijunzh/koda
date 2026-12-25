@@ -95,7 +95,7 @@ async fn validate_tool_call_in(
 /// start of the file instead of the lines the model asked for (#2193).
 fn validate_read(args: &serde_json::Value) -> Option<String> {
     for wrong in ["offset", "limit"] {
-        if args.get(wrong).is_some() {
+        if args.get(wrong).is_some_and(|value| !value.is_null()) {
             return Some(format!(
                 "Unknown argument '{wrong}' for Read. Read takes 'file_path', \
                  'start_line' (the first line to show, 1-based) and 'num_lines' \
@@ -117,6 +117,8 @@ fn validate_read(args: &serde_json::Value) -> Option<String> {
 ///   * `tool_dispatch::execute_tools_sequential` (sequential arm,
 ///     validates before approval prompting so we don't bother the
 ///     user with doomed prompts)
+///
+/// `inference` asks too, before it runs a call while the reply streams.
 ///
 /// A sub-agent runs the same loop, so its calls go through these too.
 /// `project_root` is taken explicitly because a sub-agent validates
