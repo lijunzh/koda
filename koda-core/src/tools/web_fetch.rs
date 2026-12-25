@@ -26,7 +26,7 @@
 //! - Approval: a preapproved documentation site is read-only; any other
 //!   site is a remote action, which asks in Plan, and in Auto unless a
 //!   search returned its address or the user typed it
-//!   ([`super::known_addresses`]).
+//!   ([`crate::tools::known_addresses`]).
 
 use crate::providers::ToolDefinition;
 use crate::providers::error::{ProviderError, ProviderErrorKind};
