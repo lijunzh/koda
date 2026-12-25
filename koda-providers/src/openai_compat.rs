@@ -84,6 +84,10 @@ pub struct OpenAiCompatProvider {
     default_max_tokens: Option<u32>,
 }
 
+/// How long a server gets to list its models when a session opens, only to
+/// learn a context window that most servers don't give there.
+const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The reply cap for a local server, which reports none: Claude Code's and
 /// qwen-code's default for a model they don't know. Without one, a reply
 /// that never ends runs until the user stops it. No reply in a passing Koda
@@ -1017,9 +1021,13 @@ impl OpenAiCompatProvider {
     /// Query vLLM for the context window it was started with
     /// (`--max-model-len`, else the model's own), from its model list. oMLX
     /// gives the same field.
+    ///
+    /// Every server that gave no window yet is asked, a company's too, and a
+    /// session waits for the answer: hence [`MODEL_LIST_TIMEOUT`].
     async fn query_vllm_capabilities(&self, model: &str) -> Result<super::ModelCapabilities> {
         let resp = self
             .with_key(self.client.get(format!("{}/models", self.base_url)))
+            .timeout(MODEL_LIST_TIMEOUT)
             .send()
             .await?;
 
@@ -1146,7 +1154,7 @@ fn vllm_max_model_len(body: &serde_json::Value, model: &str) -> Option<usize> {
 fn is_embedding_model(id: &str) -> bool {
     id.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word.starts_with("embed"))
+        .any(|word| word.starts_with("embed") && !word.starts_with("embedded"))
 }
 
 /// Convert OpenAI usage response to our TokenUsage, extracting reasoning and
@@ -1851,6 +1859,7 @@ mod tests {
             "qwen3.8-flash-next",
             "LiquidAI/LFM3-1.7B-GGUF:Q4_K_M",
             "gpt-4o",
+            "embedded-coder-7b",
         ] {
             assert!(!is_embedding_model(id), "{id}");
         }

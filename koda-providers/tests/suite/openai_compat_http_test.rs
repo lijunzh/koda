@@ -15,8 +15,9 @@
 use koda_providers::openai_compat::OpenAiCompatProvider;
 use koda_providers::{ChatMessage, LlmProvider, StreamChunk};
 use koda_providers::{ModelSettings, ProviderType};
-use koda_test_utils::network::FakeLlmServer;
+use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// Minimal, well-formed `chat/completions` response body.
 fn ok_chat_body() -> Value {
@@ -319,4 +320,24 @@ async fn non_streamed_reasoning_is_returned_and_replayed() {
     let reqs = server.received_requests().await;
     let second: Value = serde_json::from_slice(&reqs[1].body).unwrap();
     assert_eq!(second["messages"][1]["reasoning"], "because");
+}
+
+/// A model list that doesn't come holds a session's start for seconds, not
+/// for as long as a reply may take.
+#[tokio::test]
+async fn a_model_list_that_never_comes_leaves_the_window_unknown() {
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("GET", r"^(/v1)?/models$", |_| {
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"id": "m", "max_model_len": 40_000}]}))
+                .set_delay(Duration::from_secs(120))
+        })
+        .await;
+    let provider = OpenAiCompatProvider::new(&server.url(), None);
+    let caps = tokio::time::timeout(Duration::from_secs(30), provider.model_capabilities("m"))
+        .await
+        .expect("the list has a time limit")
+        .unwrap();
+    assert_eq!(caps.context_window, None);
 }
