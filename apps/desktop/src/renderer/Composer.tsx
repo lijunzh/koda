@@ -19,7 +19,7 @@ import { type Command, commandOf, type MenuItem, notHere, skillParts } from './c
 import { type Draft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
 import { stopTurn } from './stop';
-import { statusLine, type TurnView, workedFor } from './transcript';
+import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
 
 interface Props {
   sessionId: string;
@@ -32,6 +32,8 @@ interface Props {
   failed?: boolean;
   /** What the server waits on the user for, if anything: the status line says so. */
   waiting: string | null;
+  /** What it waits for is asked before a call runs, not by one that runs. */
+  beforeCall: boolean;
   /** The controls under the box: the model and the mode. */
   foot?: ReactNode;
   /** The box's name, for a second one on screen (the side chat's). */
@@ -95,6 +97,7 @@ export function Composer({
   ready,
   failed,
   waiting,
+  beforeCall,
   foot,
   label,
   placeholder,
@@ -142,6 +145,12 @@ export function Composer({
   // When Esc was pressed on the empty box, for a second to open the rewind list.
   const escAt = useRef<number | null>(null);
   const now = useClock(running !== undefined);
+  // A command that needed an approval has the start of its call: its time counts from the answer.
+  const answeredAt = useRef(0);
+  useEffect(() => {
+    if (beforeCall) answeredAt.current = Date.now();
+  }, [beforeCall, now]);
+  const commandStarted = running && !waiting ? commandStartedAt(running) : null;
   const attach = useAttachments({ sessionId }, box, {
     attachments: draft.attachments,
     mentions: draft.mentions,
@@ -329,8 +338,16 @@ export function Composer({
           <span className="spinner" aria-hidden>
             ✻
           </span>{' '}
-          {waiting ? waitingLabel(waiting) : statusLine(running)}
-          {running.startedAt ? <span className="meta"> {workedFor(Math.max(0, now - running.startedAt * 1000))}</span> : null}
+          <span className="doing">{waiting ? waitingLabel(waiting) : statusLine(running)}</span>
+          {commandStarted !== null && (
+            <span data-testid="command-time"> · {workedFor(Math.max(0, now - Math.max(commandStarted, answeredAt.current)))}</span>
+          )}
+          {running.startedAt ? (
+            <span className="turn-time">
+              {commandStarted !== null && 'turn '}
+              {workedFor(Math.max(0, now - running.startedAt * 1000))}
+            </span>
+          ) : null}
         </div>
       )}
       {queued.length > 0 && (

@@ -5,7 +5,7 @@
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
 import { Requests } from './RequestCards';
-import type { Pending } from './requests';
+import { asksBeforeCall, type Pending } from './requests';
 import type { SideChat } from './sideChat';
 import { runningTurn, type TurnView, type View } from './transcript';
 
@@ -43,6 +43,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           ready={Boolean(chat.id)}
           failed={Boolean(chat.error) && !chat.id}
           waiting={requests[0]?.method ?? null}
+          beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
           label="Side chat prompt"
           placeholder="Ask a quick question"
           prepare={chat.prepare}

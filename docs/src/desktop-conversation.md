@@ -114,6 +114,10 @@ branch, how full the context is and with what, the changes, and what runs in the
 background: click a task to open it in the side panel. **Compact session** and the
 auto-compact limit are on its Context card.
 
+A pull request that Koda opens on github.com with `gh pr create` is at the top of the
+Changes card, with the state of its checks. Click it to open it in your browser. Its title and checks are read with
+the [GitHub CLI](https://cli.github.com), `gh`, so that has to be installed and signed in.
+
 ### What the Browser keeps
 
 **Keep cookies,** in its **⋯** menu and in Settings:

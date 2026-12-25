@@ -18,6 +18,9 @@
 //!   command; the client refuses it when no turn is running. With several,
 //!   the connection is refused without asking, since stopping one of them
 //!   would be a guess.
+//! - **While it asks,** the command's time limit stands still
+//!   (`CallRegistration::asking`), as in Codex, whose elicitations pause
+//!   command timeouts (`core/src/elicitation.rs`).
 //!
 //! With nobody to ask (a headless run), the host is refused and the
 //! command goes on without it.
@@ -90,6 +93,24 @@ struct ActiveCall {
     /// command is stopped. [`Self::refused`] says which host.
     stop: CancellationToken,
     refused: Mutex<Option<String>>,
+    /// How many questions are open for it.
+    asking: watch::Sender<usize>,
+}
+
+/// One of a command's questions, open while this is held.
+struct Asking<'a>(&'a ActiveCall);
+
+impl<'a> Asking<'a> {
+    fn of(call: &'a ActiveCall) -> Self {
+        call.asking.send_modify(|open| *open += 1);
+        Self(call)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.asking.send_modify(|open| *open -= 1);
+    }
 }
 
 /// The session's answers about hosts off the allow-list, and the commands
@@ -131,6 +152,12 @@ pub struct CallRegistration {
 }
 
 impl CallRegistration {
+    /// How many questions are open for the command: while there are any, it
+    /// waits for the user, and its time limit for them.
+    pub fn asking(&self) -> watch::Receiver<usize> {
+        self.call.asking.subscribe()
+    }
+
     /// Run the command's `work` until it ends or the user refuses a host it
     /// reached for, which stops it. A refusal decides the result however
     /// the command ended: `Err` with what to tell the model.
@@ -203,6 +230,7 @@ impl NetworkApprovals {
             ended: CancellationToken::new(),
             stop: CancellationToken::new(),
             refused: Mutex::new(None),
+            asking: watch::Sender::new(0),
         });
         if let Ok(mut calls) = self.calls.lock() {
             calls.insert(id, Arc::clone(&call));
@@ -251,6 +279,9 @@ impl NetworkApprovals {
             port,
             protocol,
         };
+        // Open until a no has stopped the command, so its time can't run out
+        // between the two.
+        let _asking = owner.map(|call| Asking::of(call));
         let question = approver.approve_network(request);
         // A command that ends (finished, or its turn stopped) takes its
         // question with it; an answer already given is kept, so "for the
@@ -552,12 +583,15 @@ mod tests {
         // The command ends once it has been asked about, not after a guess
         // at how long asking takes.
         silent.asked.notified().await;
+        let open = call.asking();
+        assert_eq!(*open.borrow(), 1, "its time limit waits for the answer");
         drop(call);
         let allowed = tokio::time::timeout(std::time::Duration::from_secs(5), asking)
             .await
             .expect("the question ended with the command")
             .unwrap();
         assert!(!allowed);
+        assert_eq!(*open.borrow(), 0);
     }
 
     /// A refusal by policy (a headless run) isn't a person's no: the

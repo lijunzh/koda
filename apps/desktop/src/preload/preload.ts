@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('koda', {
   pickFolder: () => ipcRenderer.invoke('koda:pickFolder'),
   /** What the session's working tree changes against the closest commit a remote has. */
   workingTreeDiff: (target: { sessionId: string }) => ipcRenderer.invoke('koda:workingTreeDiff', target),
+  /** A pull request's title, state and checks, by its address on github.com. */
+  pullRequest: (url: string) => ipcRenderer.invoke('koda:pullRequest', url),
   /** Ask the user for files to attach in the system's dialog; resolves with them, none if they cancelled. */
   pickFiles: () => ipcRenderer.invoke('koda:pickFiles'),
   /**

@@ -173,7 +173,7 @@ pub(crate) struct Parent<'a> {
     pub approver: Option<std::sync::Arc<dyn crate::approval_flow::Approver>>,
     /// The session's proxies and what they ask, which a sub-agent's
     /// commands go through as the parent's do.
-    pub network: Network,
+    pub network: Inherited,
     /// The session's notes vault: a sub-agent's edits there ask as the
     /// main agent's do.
     pub notes_vault: Option<std::path::PathBuf>,
@@ -181,31 +181,36 @@ pub(crate) struct Parent<'a> {
     pub mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
 
-/// The session's egress proxies and the questions they ask, and the web
-/// addresses that don't.
+/// What a sub-agent's commands have from the session's: its egress proxies and
+/// the questions they ask, the web addresses that don't, and the time limit for
+/// background commands.
 #[derive(Clone)]
-pub(crate) struct Network {
+pub(crate) struct Inherited {
     pub proxy_port: Option<u16>,
     pub socks5_port: Option<u16>,
     pub approvals: std::sync::Arc<crate::network_approval::NetworkApprovals>,
     pub known_addresses: crate::tools::known_addresses::KnownAddresses,
+    /// The session's time limit for background commands, if it has one.
+    pub time_limit: Option<std::time::Duration>,
 }
 
-impl Network {
+impl Inherited {
     pub(crate) fn of(tools: &ToolRegistry) -> Self {
         Self {
             proxy_port: tools.proxy_port(),
             socks5_port: tools.socks5_port(),
             approvals: tools.network_approvals(),
             known_addresses: tools.known_addresses().clone(),
+            time_limit: tools.bg_registry.time_limit(),
         }
     }
 
-    /// Route `tools`' commands through these proxies, and share the known
-    /// addresses with it.
+    /// Route `tools`' commands through these proxies, share the known
+    /// addresses with it, and give it the limit.
     fn attach(self, tools: ToolRegistry) -> ToolRegistry {
         tools.set_proxy_port(self.proxy_port);
         tools.set_socks5_port(self.socks5_port);
+        tools.bg_registry.set_time_limit(self.time_limit);
         tools
             .with_network_approvals(self.approvals)
             .with_known_addresses(self.known_addresses)
@@ -231,7 +236,7 @@ impl<'a> Parent<'a> {
             web_search_budget: turn.tools.web_search_budget(),
             caller_spawner: tx.caller_spawner,
             approver: turn.tools.approver(),
-            network: Network::of(turn.tools),
+            network: Inherited::of(turn.tools),
             notes_vault: turn.tools.notes_vault(),
             mcp: turn.tools.mcp_manager(),
         }
@@ -409,7 +414,7 @@ pub(crate) async fn prepare(
     sub_agent_cache: &crate::sub_agent_cache::SubAgentCache,
     parent_sandbox_policy: &koda_sandbox::SandboxPolicy,
     web_search_budget: std::sync::Arc<crate::tools::web_search::WebSearchBudget>,
-    network: Network,
+    network: Inherited,
     parent_cache: Option<crate::tools::FileReadCache>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
     cancel: &CancellationToken,
@@ -849,7 +854,7 @@ async fn provision_workspace(
 struct ToolWiring<'a> {
     parent_sandbox_policy: &'a koda_sandbox::SandboxPolicy,
     web_search_budget: std::sync::Arc<crate::tools::web_search::WebSearchBudget>,
-    network: Network,
+    network: Inherited,
     parent_cache: Option<crate::tools::FileReadCache>,
     notes_vault: Option<std::path::PathBuf>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
@@ -1516,7 +1521,7 @@ pub(crate) async fn run_reviewer(
         sub_agent_cache,
         &policy,
         parent_tools.web_search_budget(),
-        Network::of(parent_tools),
+        Inherited::of(parent_tools),
         Some(parent_tools.file_read_cache()),
         parent_tools.mcp_manager(),
         &cancel,
@@ -1920,7 +1925,7 @@ fn spawn_run(
     let policy = turn.tools.policy_in(mode).into_owned();
     let table = std::sync::Arc::downgrade(agents);
     let approver = turn.tools.approver();
-    let network = Network::of(turn.tools);
+    let network = Inherited::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
     let mcp = turn.tools.mcp_manager();
     let session_sink = turn.tools.session_sink();
@@ -2392,7 +2397,7 @@ mod error_chain_format_tests {
 
 #[cfg(test)]
 mod network_tests {
-    use super::Network;
+    use super::Inherited;
     use crate::tools::ToolRegistry;
 
     /// A sub-agent's commands go through the session's proxies, and its
@@ -2406,7 +2411,7 @@ mod network_tests {
         parent.set_proxy_port(Some(4001));
         parent.set_socks5_port(Some(4002));
         let child =
-            Network::of(&parent).attach(ToolRegistry::new(dir.path().to_path_buf(), 100_000));
+            Inherited::of(&parent).attach(ToolRegistry::new(dir.path().to_path_buf(), 100_000));
         assert_eq!(child.proxy_port(), Some(4001));
         assert_eq!(child.socks5_port(), Some(4002));
         assert!(std::sync::Arc::ptr_eq(
@@ -2415,6 +2420,19 @@ mod network_tests {
         ));
         child.known_addresses().add_links(["https://example.com/a"]);
         assert!(parent.known_addresses().contains("https://example.com/a"));
+    }
+
+    /// A command that a sub-agent waits for can't hold up a session nobody
+    /// attends.
+    #[test]
+    fn a_sub_agents_background_commands_have_the_sessions_time_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = ToolRegistry::new(dir.path().to_path_buf(), 100_000);
+        let limit = Some(std::time::Duration::from_secs(600));
+        parent.bg_registry.set_time_limit(limit);
+        let child =
+            Inherited::of(&parent).attach(ToolRegistry::new(dir.path().to_path_buf(), 100_000));
+        assert_eq!(child.bg_registry.time_limit(), limit);
     }
 }
 

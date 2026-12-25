@@ -811,6 +811,12 @@ textarea {
   font-size: 13px;
   margin-bottom: 6px;
 }
+.working .doing {
+  color: var(--text);
+}
+.turn-time {
+  margin-left: 8px;
+}
 /* Prompts queued for after the turn (⌘↩), as Claude Code's: grey, each removable */
 .queued {
   list-style: none;
@@ -2975,6 +2981,57 @@ button.link {
 .card-task-text .meta {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+/* The pull requests the session opened, over the changed files */
+.card-prs {
+  margin-bottom: 8px;
+}
+.card-pr {
+  box-sizing: border-box;
+  color: inherit;
+  text-decoration: none;
+}
+.card-pr:hover {
+  background: var(--raised);
+}
+.card-pr .card-task-text {
+  padding-right: 0;
+}
+.card-pr-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+.card-pr-icon.open {
+  color: var(--green);
+}
+.card-pr-icon.merged {
+  color: var(--purple);
+}
+.card-pr-icon.closed {
+  color: var(--danger);
+}
+.card-pr-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.card-pr .meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.card-pr-mark {
+  display: inline-flex;
+}
+.card-pr-mark.passed {
+  color: var(--green);
+}
+.card-pr .meta .card-task-spinner {
+  width: 11px;
+  height: 11px;
 }
 .card-task-stop {
   position: absolute;

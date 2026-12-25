@@ -145,8 +145,14 @@ impl BgOutput {
         self.changed.notify_waiters();
     }
 
+    /// Append what the command printed and the model has already been given,
+    /// in the result of the call it was started by: `WriteStdin` leaves it out.
+    pub fn push_seen(&self, bytes: &[u8]) {
+        self.state.lock().unwrap().all.push(bytes);
+    }
+
     /// One end has closed.
-    fn end(&self) {
+    pub fn end(&self) {
         let mut state = self.state.lock().unwrap();
         state.open = state.open.saturating_sub(1);
         drop(state);
@@ -182,6 +188,26 @@ impl BgOutput {
                 output.end();
             })?;
         Ok(())
+    }
+
+    /// [`Self::drain`] for a pipe the runtime already reads: a foreground
+    /// command's, once it goes on in the background.
+    pub fn drain_pipe(
+        self: &Arc<Self>,
+        mut pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    ) {
+        use tokio::io::AsyncReadExt as _;
+        let output = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => output.push(&buf[..n]),
+                }
+            }
+            output.end();
+        });
     }
 
     /// Take the output not yet read, without waiting.
@@ -365,7 +391,7 @@ mod tests {
         assert!(output.tail(MAX_OUTPUT_BYTES * 4).1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pipe_is_drained_until_it_closes() {
         let (reader, mut writer) = std::io::pipe().unwrap();
         let output = BgOutput::new(1);

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A pull request that Koda opens with `gh pr create` on github.com is in the desktop app's Activity panel,** at the top of the Changes card, with whether its checks run, passed or failed. A click opens it on GitHub. It needs the GitHub CLI, `gh`, signed in, for the title and the checks.
+- **The desktop app says what a running command does, and for how long it has run,** above the prompt box, in place of "Running a command".
+
+### Changed
+
+- **A command that reaches its time limit goes on in the background.** It was killed, and what it had done was lost. Koda goes on, and the model is told when the command ends.
+
+### Fixed
+
+- **A command that prints something other than UTF-8 no longer fails for it.** The bytes that aren't text show as `�`.
+
 ## [0.9.10] - 2026-12-25
 
 ### Added

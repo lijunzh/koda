@@ -16,7 +16,7 @@ import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
 import { PlanPane } from './PlanPane';
 import { Requests } from './RequestCards';
-import type { Pending } from './requests';
+import { asksBeforeCall, type Pending } from './requests';
 import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
@@ -764,6 +764,7 @@ export function SessionView({
               ready={Boolean(session)}
               failed={Boolean(selected.error) && !session}
               waiting={requests[0]?.method ?? null}
+              beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               folder={folder}
               commands={COMMANDS}
               onCommand={runCommand}

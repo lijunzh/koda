@@ -1,12 +1,13 @@
 //! Shell command execution tool (Bash).
 //!
-//! Runs commands as child processes with timeout protection.
+//! Runs commands as child processes, each call waiting for one a limited time.
 //! Output line cap is set by `OutputCaps` (context-scaled).
 //!
 //! ## Parameters
 //!
 //! - **`command`** (required) — The shell command to execute
-//! - **`timeout`** (optional, default 120, at most 600) — Timeout in seconds
+//! - **`timeout`** (optional, default 120, at most 600) — Seconds the call
+//!   waits; a command still running then moves to the background
 //! - **`background`** (optional, default false) — Run in background, return PID
 //!
 //! ## Background mode
@@ -18,6 +19,9 @@
 //! them, and the model reads them with `WriteStdin` and no chars, as Codex's
 //! `write_stdin` polls a session. There is no log file: one in a folder the
 //! sandbox can write could be swapped for a link to a file of Koda's.
+//!
+//! A foreground command that reaches its timeout isn't killed: it moves to the
+//! background and goes on there, as in Claude Code (`move_to_background`).
 //!
 //! ## Safety
 //!
@@ -41,7 +45,7 @@ use koda_sandbox::process_group::{self, ProcessGroup};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 /// Claude Code's defaults: two minutes, and at most ten for a foreground command.
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -70,10 +74,10 @@ pub struct ShellOutput {
     /// Full untruncated output for DB storage / RecallContext retrieval.
     /// `None` for background commands (no output to capture).
     pub full_output: Option<String>,
-    /// The command exited zero, or was started in the background.
+    /// The command exited zero, or runs in the background.
     pub success: bool,
     /// The command's exit code, once it has exited: `None` in the
-    /// background or after a timeout.
+    /// background, moved there by its timeout included.
     pub exit_code: Option<i32>,
 }
 
@@ -156,7 +160,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds (default: 120, max: 600). A command that needs longer belongs in the background. With background=true it's ignored, except in a session with a time limit for background commands (`koda exec`), where it sets how long the command may run (max: 7200)."
+                    "description": "Timeout in seconds (default: 120, max: 600). A command still running then moves to the background and goes on there. One that needs longer than the max belongs in the background from the start. With background=true it's ignored, except in a session with a time limit for background commands (`koda exec`), where it sets how long the command may run (max: 7200)."
                 },
                 "background": {
                     "type": "boolean",
@@ -173,9 +177,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 },
                 "description": {
                     "type": "string",
-                    "description": "With background or tty: what the command does, in a few words \
-                        in active voice, e.g. \"Run the test suite\". Koda's desktop app lists the \
-                        command by it."
+                    "description": "What the command does, in a few words in active voice, e.g. \
+                        \"Run the test suite\". Koda's desktop app shows the command by it while \
+                        it runs, in the background too."
                 },
                 "outside_sandbox": {
                     "type": "boolean",
@@ -205,7 +209,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
     }]
 }
 
-/// Execute a shell command with timeout, output capping, and optional streaming.
+/// Execute a shell command, with output capping and optional streaming, and
+/// wait for it as long as its timeout: past that it goes on in the background.
 ///
 /// When `sink` is provided, each line of stdout/stderr is emitted as a
 /// `ToolOutputLine` event as it arrives — giving the TUI a live terminal feel.
@@ -245,6 +250,9 @@ pub async fn run_shell_command(
     // the command behind Claude Code's `grep` and `find`, while every
     // message names the model's own command.
     shell_search: bool,
+    // Questions about a host open for this command
+    // ([`ToolExecCtx::asking`]): its time stands still meanwhile.
+    asking: Option<tokio::sync::watch::Receiver<usize>>,
 ) -> Result<ShellOutput> {
     let command = args["command"]
         .as_str()
@@ -290,11 +298,11 @@ pub async fn run_shell_command(
         if let Some(description) = background_description(args) {
             bg.set_description(pid, description);
         }
-        note_background_limit(bg, pid, args["timeout"].as_u64(), &mut msg);
+        note_background_limit(bg, pid, args["timeout"].as_u64(), caller_spawner, &mut msg);
         if let Some(output) = terminal {
             let output = output.read(FIRST_OUTPUT_WAIT).await;
             let status = settled_status(bg, pid, output.closed).await;
-            msg.push_str(&terminal_report(&output, status));
+            msg.push_str(&terminal_report(&output, status, None));
         }
         return Ok(ShellOutput {
             summary: msg,
@@ -329,23 +337,14 @@ pub async fn run_shell_command(
     // this call. The command mustn't carry on with nobody watching it.
     let mut group = ProcessGroup::of(&child);
 
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let mut captured = Captured::default();
-    let sink_info = sink.map(|(s, id)| (s, id.to_string()));
-    let result = read_until_exit(
-        &mut child,
-        stdout,
-        stderr,
-        &mut captured,
-        max_lines,
-        &sink_info,
-        timeout_secs,
-    )
-    .await;
+    let started = std::time::Instant::now();
+    let mut streams = Streams::of(&mut child, max_lines);
+    let time_up = time_up(std::time::Duration::from_secs(timeout_secs), asking);
+    let result = read_until_exit(&mut child, &mut streams, sink, time_up).await;
 
     match result {
-        Ok(Ok(status)) => {
+        Ok(Some(status)) => {
+            let mut captured = streams.captured();
             let left_running = adopt_left_running(&mut group, bg, command, caller_spawner).await;
             let exit_code = status.code().unwrap_or(-1);
 
@@ -357,8 +356,21 @@ pub async fn run_shell_command(
                 policy,
             ))
         }
-        Ok(Err(e)) => Err(e),
-        Err(_) => Ok(kill_timed_out(&mut group, &mut child, timeout_secs, args, command).await),
+        Err(e) => Err(e),
+        Ok(None) => Ok(move_to_background(
+            child,
+            group,
+            streams,
+            bg,
+            Moved {
+                command,
+                args,
+                timeout_secs,
+                caller_spawner,
+                ran: started.elapsed(),
+            },
+            policy,
+        )),
     }
 }
 
@@ -383,27 +395,123 @@ fn annotate_sandbox_denials(
     }
 }
 
-/// Stop a command that ran past its timeout, and say so.
-async fn kill_timed_out(
-    group: &mut ProcessGroup,
-    child: &mut tokio::process::Child,
+/// The call whose command reached its timeout.
+struct Moved<'a> {
+    command: &'a str,
+    args: &'a Value,
     timeout_secs: u64,
-    args: &Value,
-    command: &str,
+    caller_spawner: Option<u32>,
+    /// How long it ran, its waits for the user included.
+    ran: std::time::Duration,
+}
+
+/// Leave a command that reached its timeout running in the background, as
+/// Claude Code does, and say so: killing it would throw away what it had done.
+/// From here on it is a background command like any other. The model is told
+/// when it exits, and `koda exec` and a goal wait for it. The result has what
+/// it printed so far, and `WriteStdin` reads what comes after.
+///
+/// On Linux later commands can't connect to a server it runs, as they can to
+/// one started with `background`: its network namespace has no socket to
+/// reach it by ([`loopback_socket`]).
+fn move_to_background(
+    child: tokio::process::Child,
+    mut group: ProcessGroup,
+    mut streams: Streams,
+    bg: &BgRegistry,
+    call: Moved<'_>,
+    policy: &koda_sandbox::SandboxPolicy,
 ) -> ShellOutput {
-    // Timeout — kill the command and all it started.
-    group.kill();
-    let _ = child.kill().await;
-    let msg = timeout_message(timeout_secs, args["timeout"].as_u64(), command);
+    let captured = streams.captured();
+    let output = streams.drain();
+    // It hasn't been reaped, so the group is still ours and has its leader.
+    let pid = group.leader().unwrap_or_default();
+    bg.insert_moved(
+        pid,
+        call.command.to_string(),
+        child,
+        call.caller_spawner,
+        call.ran,
+        output,
+    );
+    // Only now: until the registry has it, a dropped call takes it along.
+    group.release();
+    if let Some(description) = background_description(call.args) {
+        bg.set_description(pid, description);
+    }
+
+    let asked = call.args["timeout"].as_u64();
+    let mut msg = moved_message(call.timeout_secs, asked, pid, call.caller_spawner);
+    if let Some(default) = bg.time_limit() {
+        let limit = moved_limit(default, asked, call.timeout_secs);
+        bg.set_limit(pid, limit);
+        msg.push_str(&format!(
+            "\nTime limit: {} from now, then Koda stops it{}.",
+            duration_words(limit),
+            told(call.caller_spawner)
+        ));
+    }
+    let mut full = msg.clone();
+    if captured.stdout_lines.is_empty() && captured.stderr_lines.is_empty() {
+        msg.push_str("\n\nIt has printed no whole line so far.");
+    } else {
+        msg.push_str("\n\nIts output so far:");
+        msg.push_str(&output_sections(
+            &captured.stdout_lines,
+            &captured.stderr_lines,
+            captured.uncaptured,
+        ));
+    }
+    full.push_str(&full_sections(
+        &captured.stdout_lines,
+        &captured.stderr_lines,
+    ));
     ShellOutput {
-        summary: msg.clone(),
-        full_output: Some(msg),
-        success: false,
+        summary: msg,
+        full_output: Some(cap_full_output(full, max_full_output(policy))),
+        success: true,
         exit_code: None,
     }
 }
 
-/// How long a foreground command may run.
+/// How long a command moved to the background may go on there, in a session
+/// with a time limit: `default`, or what is left of a longer timeout the
+/// model asked for, as in Claude Code.
+fn moved_limit(
+    default: std::time::Duration,
+    asked: Option<u64>,
+    timeout_secs: u64,
+) -> std::time::Duration {
+    let left = asked.unwrap_or(0).saturating_sub(timeout_secs);
+    default
+        .max(std::time::Duration::from_secs(left))
+        .min(MAX_BACKGROUND_LIMIT)
+}
+
+/// Ends once `limit` has passed, not counting the time a question is open
+/// (`asking` is over 0): the command waits for the user then, and moving it
+/// away from its question would leave nobody to answer for it. Codex pauses a
+/// command's timeout for as long, too.
+async fn time_up(limit: std::time::Duration, asking: Option<tokio::sync::watch::Receiver<usize>>) {
+    let Some(mut asking) = asking else {
+        return tokio::time::sleep(limit).await;
+    };
+    let mut left = limit;
+    loop {
+        // An error is the registration gone: nothing more is asked.
+        let _ = asking.wait_for(|open| *open == 0).await;
+        let from = tokio::time::Instant::now();
+        tokio::select! {
+            // A question that opens as the time runs out is asked.
+            biased;
+            Ok(_) = asking.wait_for(|open| *open > 0) => {}
+            () = tokio::time::sleep(left) => return,
+        }
+        left = left.saturating_sub(from.elapsed());
+    }
+}
+
+/// How long a call waits for a foreground command.
 fn foreground_timeout_secs(args: &Value, policy: &koda_sandbox::SandboxPolicy) -> u64 {
     // Phase 5 PR-3 of #934: timeout precedence is
     //   1. explicit `timeout` arg (model-supplied per-call)
@@ -437,9 +545,24 @@ async fn background_egress(
     }
 }
 
+/// Only the main session's model is told when a command is stopped at its
+/// limit; a sub-agent reads it with `WriteStdin`.
+fn told(caller_spawner: Option<u32>) -> &'static str {
+    match caller_spawner {
+        None => " and tells you",
+        Some(_) => "",
+    }
+}
+
 /// Tell the model what limit a background command runs under: a time limit
 /// when nobody attends the session, or that its `timeout` was ignored.
-fn note_background_limit(bg: &BgRegistry, pid: u32, asked: Option<u64>, msg: &mut String) {
+fn note_background_limit(
+    bg: &BgRegistry,
+    pid: u32,
+    asked: Option<u64>,
+    caller_spawner: Option<u32>,
+    msg: &mut String,
+) {
     match bg.time_limit() {
         // Nobody attends the session: the command gets a time limit, as
         // Claude Code's do in `claude -p`.
@@ -449,9 +572,10 @@ fn note_background_limit(bg: &BgRegistry, pid: u32, asked: Option<u64>, msg: &mu
                 .min(MAX_BACKGROUND_LIMIT);
             bg.set_limit(pid, limit);
             msg.push_str(&format!(
-                "\nTime limit: {}, then Koda stops it and tells you. Pass a longer \
+                "\nTime limit: {}, then Koda stops it{}. Pass a longer \
                  `timeout` (in seconds, at most {}) with `background` if it needs more.",
                 duration_words(limit),
+                told(caller_spawner),
                 duration_words(MAX_BACKGROUND_LIMIT),
             ));
         }
@@ -495,51 +619,49 @@ struct Captured {
     uncaptured: usize,
 }
 
-/// Read the command's stdout and stderr until it exits, within `timeout_secs`.
+/// Read the command's stdout and stderr until it exits: its status, or `None`
+/// when it is still running once `time_up` ends.
 async fn read_until_exit(
     child: &mut tokio::process::Child,
-    stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
-    captured: &mut Captured,
-    max_lines: usize,
-    sink_info: &Option<(&dyn EngineSink, String)>,
-    timeout_secs: u64,
-) -> Result<Result<std::process::ExitStatus>, tokio::time::error::Elapsed> {
+    streams: &mut Streams,
+    sink: Option<(&dyn EngineSink, &str)>,
+    time_up: impl std::future::Future<Output = ()>,
+) -> Result<Option<std::process::ExitStatus>> {
     // Read stdout and stderr concurrently, streaming lines as they arrive.
-    // Lines are always streamed to the TUI, but collection into Vec stops
-    // once max_lines or MAX_COLLECT_BYTES is reached (OOM protection).
     // One deadline for both: a command can close its output and keep running.
     // The call ends when the shell does, not when its pipes close: a process
     // it started with `&` may hold them open for as long as it runs (Codex
     // likewise returns from a command that's still going).
-    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-        let reading = read_streams(
-            stdout,
-            stderr,
-            &mut captured.stdout_lines,
-            &mut captured.stderr_lines,
-            max_lines,
-            &mut captured.uncaptured,
-            sink_info,
-        );
-        tokio::pin!(reading);
-        tokio::select! {
-            read = &mut reading => {
-                read.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;
-                child.wait().await.map_err(|e| anyhow::anyhow!("wait: {e}"))
-            }
-            status = child.wait() => {
-                let status = status.map_err(|e| anyhow::anyhow!("wait: {e}"))?;
-                // Output still in the pipes arrives within the grace; past it,
-                // whatever holds them open is left running.
-                if let Ok(read) = tokio::time::timeout(PIPE_GRACE, &mut reading).await {
+    let exit = tokio::select! {
+        // An exit that is there as the time runs out counts.
+        biased;
+        read = async {
+            tokio::select! {
+                read = streams.read(sink) => {
                     read.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;
+                    child.wait().await.map_err(|e| anyhow::anyhow!("wait: {e}"))
                 }
-                Ok(status)
+                status = child.wait() => status.map_err(|e| anyhow::anyhow!("wait: {e}")),
             }
-        }
-    })
-    .await
+        } => Some(read),
+        // Outside tokio's budget for a task: a command that prints without end
+        // spends it on every pass, and the timer would never be looked at.
+        () = tokio::task::unconstrained(time_up) => None,
+    };
+    let status = match exit {
+        Some(status) => status?,
+        // One that exited as the time ran out has a result to give.
+        None => match child.try_wait().map_err(|e| anyhow::anyhow!("wait: {e}"))? {
+            Some(status) => status,
+            None => return Ok(None),
+        },
+    };
+    // Output still in the pipes arrives within the grace; past it, whatever
+    // holds them open is left running.
+    if let Ok(read) = tokio::time::timeout(PIPE_GRACE, streams.read(sink)).await {
+        read.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;
+    }
+    Ok(Some(status))
 }
 
 /// Processes the command left running in its group are Koda's now, as in
@@ -584,12 +706,12 @@ fn foreground_output(
     // into format_full_output. `None` keeps the historical 2 MB
     // default so today's behavior is byte-identical until a
     // future PR populates `policy.limits.max_output_bytes`.
-    let max_bytes = policy
-        .limits
-        .max_output_bytes
-        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
-        .unwrap_or(DEFAULT_MAX_FULL_OUTPUT_BYTES);
-    let full = format_full_output(exit_code, stdout_lines, stderr_lines, max_bytes);
+    let full = format_full_output(
+        exit_code,
+        stdout_lines,
+        stderr_lines,
+        max_full_output(policy),
+    );
 
     ShellOutput {
         summary,
@@ -597,6 +719,15 @@ fn foreground_output(
         success: exit_code == 0,
         exit_code: Some(exit_code),
     }
+}
+
+/// The most of a command's output that is stored.
+fn max_full_output(policy: &koda_sandbox::SandboxPolicy) -> usize {
+    policy
+        .limits
+        .max_output_bytes
+        .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+        .unwrap_or(DEFAULT_MAX_FULL_OUTPUT_BYTES)
 }
 
 /// How long a foreground call keeps reading after its shell has exited: output
@@ -637,18 +768,45 @@ fn left_running_note(group: u32) -> String {
     )
 }
 
-/// What a foreground command that ran out of time reports. A `timeout` over
-/// [`MAX_TIMEOUT_SECS`] was cut to it, so the model learns that, and where a
-/// longer command goes.
-fn timeout_message(timeout_secs: u64, asked: Option<u64>, command: &str) -> String {
-    match asked {
-        Some(asked) if asked > MAX_TIMEOUT_SECS => format!(
-            "Command timed out after {timeout_secs}s, the most a foreground command gets \
-             ({asked}s was asked for). Run it with background=true and read its output \
-             with WriteStdin instead: {command}"
-        ),
-        _ => format!("Command timed out after {timeout_secs}s: {command}"),
-    }
+/// What a call says of its command once its time ran out, first in Claude
+/// Code's words. A `timeout` over [`MAX_TIMEOUT_SECS`] was cut to it, so the
+/// model learns that. A sub-agent isn't told of an exit, and its commands
+/// stop when it ends, so it waits for the command itself.
+fn moved_message(
+    timeout_secs: u64,
+    asked: Option<u64>,
+    pid: u32,
+    caller_spawner: Option<u32>,
+) -> String {
+    let most = match asked {
+        Some(asked) if asked > MAX_TIMEOUT_SECS => {
+            format!(" (the most a foreground command gets; {asked}s was asked for)")
+        }
+        _ => String::new(),
+    };
+    let next = if caller_spawner.is_none() {
+        "You'll be told when it exits, with its exit code and last lines: don't poll it to wait \
+         for it. Until then it hasn't finished, whatever its output shows, so don't start it \
+         again, or a step that needs its result."
+            .to_string()
+    } else {
+        format!(
+            "If you need its result, wait for it with WriteStdin{{pid: {pid}, yield_time_ms: \
+             300000}}, again if need be, or without that tool look in on it with Bash{{command: \
+             \"kill -0 {pid}\"}}: it is stopped when you finish. Don't start it again."
+        )
+    };
+    let unreachable = if cfg!(target_os = "linux") {
+        "\nLater commands can't connect to a server it runs: start one with background=true for that."
+    } else {
+        ""
+    };
+    format!(
+        "Command did not complete within its {timeout_secs}s timeout{most} and was moved to the \
+         background, where it goes on.\n  PID:     {pid}\n{next}\n\
+         What it prints from now on:  WriteStdin{{pid: {pid}}}\n\
+         To stop:  Bash{{command: \"kill {pid}\"}}{unreachable}"
+    )
 }
 
 /// Lines past the capture cap each stream still keeps from its end: a long
@@ -692,88 +850,153 @@ impl Tail {
     }
 }
 
-/// Read stdout and stderr concurrently, collecting lines and optionally streaming them.
+/// One of a foreground command's pipes.
+struct Stream {
+    /// `None` once the command closed it.
+    pipe: Option<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
+    /// The line being read. It is kept here, not in the read, so a read that
+    /// is cut off (by the other pipe, or the timeout) loses nothing.
+    line: Vec<u8>,
+    lines: Vec<String>,
+    tail: Tail,
+}
+
+impl Stream {
+    fn new(pipe: impl AsyncRead + Send + Unpin + 'static) -> Self {
+        Self {
+            pipe: Some(BufReader::new(Box::new(pipe))),
+            line: Vec::new(),
+            lines: Vec::new(),
+            tail: Tail::default(),
+        }
+    }
+
+    /// Read to the end of a line. Whether the pipe has more to give; never
+    /// returns once it is closed.
+    async fn next(&mut self) -> std::io::Result<bool> {
+        match &mut self.pipe {
+            Some(pipe) => Ok(pipe.read_until(b'\n', &mut self.line).await? > 0),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// A foreground command's output as it is read: collected as lines for the
+/// call's result, and kept as it came for the background, should the command
+/// go on there.
 ///
-/// Lines are always streamed to the TUI sink (if present), but collection into
-/// the Vecs is gated by two caps:
+/// Lines are always streamed to the sink (if there is one), but collecting
+/// them stops at two caps:
 ///   - `max_lines` — total stdout + stderr lines collected
 ///   - `MAX_COLLECT_BYTES` — total bytes collected (OOM protection)
 ///
 /// Past either cap, each stream keeps its last [`CAPTURE_TAIL_LINES`] in a
-/// rolling window, appended after a marker once the command ends, so the end
+/// rolling window, appended after a marker once the call ends, so the end
 /// of a long output isn't lost along with its middle. The lines that fall
 /// out of the window are counted in `uncaptured` so the summary can say so.
-async fn read_streams(
-    stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
-    stdout_lines: &mut Vec<String>,
-    stderr_lines: &mut Vec<String>,
+struct Streams {
+    stdout: Stream,
+    stderr: Stream,
     max_lines: usize,
-    uncaptured: &mut usize,
-    sink_info: &Option<(&dyn EngineSink, String)>,
-) -> std::io::Result<()> {
-    let mut stdout_reader = BufReader::new(stdout).lines();
-    let mut stderr_reader = BufReader::new(stderr).lines();
+    collected_lines: usize,
+    collected_bytes: usize,
+    output: Arc<BgOutput>,
+}
 
-    let mut stdout_done = false;
-    let mut stderr_done = false;
-    let mut collected_bytes: usize = 0;
-    let mut collected_lines: usize = 0;
-    let mut stdout_tail = Tail::default();
-    let mut stderr_tail = Tail::default();
-
-    while !stdout_done || !stderr_done {
-        tokio::select! {
-            line = stdout_reader.next_line(), if !stdout_done => {
-                match line? {
-                    Some(l) => {
-                        if let Some((sink, id)) = sink_info {
-                            sink.emit(EngineEvent::ToolOutputLine {
-                                id: id.clone(),
-                                line: l.clone(),
-                                is_stderr: false,
-                            });
-                        }
-                        if collected_lines < max_lines
-                            && collected_bytes < MAX_COLLECT_BYTES
-                        {
-                            collected_bytes += l.len();
-                            collected_lines += 1;
-                            stdout_lines.push(l);
-                        } else {
-                            stdout_tail.keep(l);
-                        }
-                    }
-                    None => stdout_done = true,
-                }
-            }
-            line = stderr_reader.next_line(), if !stderr_done => {
-                match line? {
-                    Some(l) => {
-                        if let Some((sink, id)) = sink_info {
-                            sink.emit(EngineEvent::ToolOutputLine {
-                                id: id.clone(),
-                                line: l.clone(),
-                                is_stderr: true,
-                            });
-                        }
-                        if collected_lines < max_lines
-                            && collected_bytes < MAX_COLLECT_BYTES
-                        {
-                            collected_bytes += l.len();
-                            collected_lines += 1;
-                            stderr_lines.push(l);
-                        } else {
-                            stderr_tail.keep(l);
-                        }
-                    }
-                    None => stderr_done = true,
-                }
-            }
+impl Streams {
+    fn of(child: &mut tokio::process::Child, max_lines: usize) -> Self {
+        Self {
+            stdout: Stream::new(child.stdout.take().unwrap()),
+            stderr: Stream::new(child.stderr.take().unwrap()),
+            max_lines,
+            collected_lines: 0,
+            collected_bytes: 0,
+            output: BgOutput::new(2),
         }
     }
-    *uncaptured += stdout_tail.finish(stdout_lines) + stderr_tail.finish(stderr_lines);
-    Ok(())
+
+    /// Read until both pipes are closed. A read that was cut off goes on
+    /// where it was.
+    async fn read(&mut self, sink: Option<(&dyn EngineSink, &str)>) -> std::io::Result<()> {
+        while self.stdout.pipe.is_some() || self.stderr.pipe.is_some() {
+            let (more, is_stderr) = tokio::select! {
+                more = self.stdout.next() => (more?, false),
+                more = self.stderr.next() => (more?, true),
+            };
+            self.take_line(is_stderr, sink);
+            if !more {
+                let stream = if is_stderr {
+                    &mut self.stderr
+                } else {
+                    &mut self.stdout
+                };
+                stream.pipe = None;
+                self.output.end();
+            }
+        }
+        Ok(())
+    }
+
+    /// Collect and stream the line just read; the last may have no line end.
+    fn take_line(&mut self, is_stderr: bool, sink: Option<(&dyn EngineSink, &str)>) {
+        let stream = if is_stderr {
+            &mut self.stderr
+        } else {
+            &mut self.stdout
+        };
+        if stream.line.is_empty() {
+            return;
+        }
+        self.output.push_seen(&stream.line);
+        let raw = stream.line.strip_suffix(b"\n").unwrap_or(&stream.line);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let line = String::from_utf8_lossy(raw).into_owned();
+        stream.line.clear();
+        if let Some((sink, id)) = sink {
+            sink.emit(EngineEvent::ToolOutputLine {
+                id: id.to_string(),
+                line: line.clone(),
+                is_stderr,
+            });
+        }
+        if self.collected_lines < self.max_lines && self.collected_bytes < MAX_COLLECT_BYTES {
+            self.collected_bytes += line.len();
+            self.collected_lines += 1;
+            stream.lines.push(line);
+        } else {
+            stream.tail.keep(line);
+        }
+    }
+
+    /// What was collected so far, for the call's result.
+    fn captured(&mut self) -> Captured {
+        let take = |stream: &mut Stream| {
+            let mut lines = std::mem::take(&mut stream.lines);
+            let dropped = std::mem::take(&mut stream.tail).finish(&mut lines);
+            (lines, dropped)
+        };
+        let (stdout_lines, stdout_dropped) = take(&mut self.stdout);
+        let (stderr_lines, stderr_dropped) = take(&mut self.stderr);
+        Captured {
+            stdout_lines,
+            stderr_lines,
+            uncaptured: stdout_dropped + stderr_dropped,
+        }
+    }
+
+    /// Go on reading for a command that goes on in the background: what comes
+    /// from here on, a line it was in the middle of included, is new to the
+    /// model. The two pipes are read apart, as they come, so what is printed
+    /// to both at once can mix within a line.
+    fn drain(self) -> Arc<BgOutput> {
+        for stream in [self.stdout, self.stderr] {
+            if let Some(pipe) = stream.pipe {
+                self.output.push(&stream.line);
+                self.output.drain_pipe(pipe);
+            }
+        }
+        self.output
+    }
 }
 
 /// What the model says a background command does, on one line: the name a
@@ -1125,6 +1348,8 @@ pub(crate) async fn settled_status(
 pub(crate) fn terminal_report(
     output: &crate::tools::bg_output::Output,
     status: Option<crate::tools::bg_process::BgProcessStatus>,
+    // [`BgRegistry::ending`], where there is one.
+    ending: Option<&str>,
 ) -> String {
     use crate::tools::bg_process::BgProcessStatus;
     let text = output.text();
@@ -1135,6 +1360,9 @@ pub(crate) fn terminal_report(
     } else {
         out.push_str("Output:\n");
         out.push_str(&head_and_tail(&lines, SUMMARY_MAX_BYTES));
+    }
+    if let Some(ending) = ending {
+        return out + &format!("\n\n[{ending}]");
     }
     out.push_str(match status {
         Some(BgProcessStatus::Running) if !output.closed => "\n\n[still running]",
@@ -1482,6 +1710,10 @@ fn signal_own_background(
         let member_gone = pid != entry.pid && !koda_sandbox::process_group::process_alive(pid);
         let gone = match entry.status {
             BgProcessStatus::Running if member_gone => Some("exited".to_string()),
+            // A moved command that has exited, whatever it left running.
+            BgProcessStatus::Running if pid == entry.pid && matches!(kill, PlainKill::Check(_)) => {
+                bg.ending(pid)
+            }
             BgProcessStatus::Running => None,
             BgProcessStatus::Exited { code: Some(code) } => {
                 Some(format!("exited with code {code}"))
@@ -1543,11 +1775,18 @@ fn format_summary(
     stderr_lines: &[String],
     uncaptured: usize,
 ) -> String {
-    let mut out = format!(
-        "Exit code: {exit_code} | stdout: {} lines | stderr: {} lines",
+    format!(
+        "Exit code: {exit_code} | stdout: {} lines | stderr: {} lines{}",
         stdout_lines.len(),
         stderr_lines.len(),
-    );
+        output_sections(stdout_lines, stderr_lines, uncaptured)
+    )
+}
+
+/// What a command printed, within the model's budget: a warning when some is
+/// left out, then a section for each stream that has something.
+fn output_sections(stdout_lines: &[String], stderr_lines: &[String], uncaptured: usize) -> String {
+    let mut out = String::new();
 
     let stdout_bytes = lines_cost(stdout_lines);
     let stderr_bytes = lines_cost(stderr_lines);
@@ -1743,7 +1982,14 @@ fn format_full_output(
     stderr_lines: &[String],
     max_bytes: usize,
 ) -> String {
-    let mut out = format!("Exit code: {exit_code}\n");
+    let sections = full_sections(stdout_lines, stderr_lines);
+    let full = format!("Exit code: {exit_code}\n{sections}");
+    cap_full_output(full, max_bytes)
+}
+
+/// Everything collected of what a command printed, a section for each stream.
+fn full_sections(stdout_lines: &[String], stderr_lines: &[String]) -> String {
+    let mut out = String::new();
     if !stdout_lines.is_empty() {
         out.push_str("\n--- stdout ---\n");
         out.push_str(&stdout_lines.join("\n"));
@@ -1752,7 +1998,11 @@ fn format_full_output(
         out.push_str("\n\n--- stderr ---\n");
         out.push_str(&stderr_lines.join("\n"));
     }
+    out
+}
 
+/// Cut `out` to `max_bytes`, saying so.
+fn cap_full_output(mut out: String, max_bytes: usize) -> String {
     // Hard cap to prevent DB bloat from pathological commands. Cap is
     // policy-controlled (see `max_bytes` doc above); the message names
     // the actual byte count so a future per-trust-mode override is
@@ -1943,6 +2193,7 @@ impl Tool for BashTool {
             ctx.socks5_port,
             ctx.caller_spawner,
             ctx.shell_search,
+            ctx.asking.clone(),
         )
         .await
         {
@@ -2021,33 +2272,95 @@ mod tests {
         BgRegistry::new()
     }
 
-    #[tokio::test]
-    async fn shell_timeout_returns_timeout_message() {
+    /// Its output so far is in the result, its exit is handed out like any
+    /// background command's, and a line the move cut in two is whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_past_its_timeout_goes_on_in_the_background() {
         let tmp = tempfile::tempdir().unwrap();
-        let args = serde_json::json!({"command": "sleep 5", "timeout": 1});
-        let result = run_shell_command(
-            tmp.path(),
-            &args,
-            256,
-            &bg(),
-            None,
-            &crate::trust::TrustMode::Auto,
-            &koda_sandbox::SandboxPolicy::strict_default(),
-            None,
-            None,
-            None,
-            false,
-        )
-        .await
-        .unwrap();
+        let registry = bg();
+        let command = "echo before; printf par; until [ -e go ]; do sleep 0.05; done; echo tial; \
+                       until [ -e end ]; do sleep 0.05; done; echo after >&2; exit 3";
+        let args = serde_json::json!({
+            // Room for a busy machine to start the shell.
+            "command": command, "timeout": 5, "description": "Wait for go"
+        });
+        let result = run_with(tmp.path(), &registry, args).await;
+        assert!(result.success, "{}", result.summary);
+        assert_eq!(result.exit_code, None);
         assert!(
-            result.summary.contains("timed out"),
-            "Expected timeout message, got: {}",
+            result.summary.starts_with(
+                "Command did not complete within its 5s timeout and was moved to the background"
+            ),
+            "{}",
+            result.summary
+        );
+        assert!(result.summary.ends_with("\nbefore"), "{}", result.summary);
+
+        assert!(registry.any_running(), "a session waits for it");
+        let listed = registry.snapshot().remove(0);
+        assert_eq!(listed.description.as_deref(), Some("Wait for go"));
+        assert!(listed.age.as_secs() >= 5, "counted from its start");
+        assert!(result.summary.contains(&format!("PID:     {}", listed.pid)));
+
+        std::fs::write(tmp.path().join("go"), "").unwrap();
+        // Two pipes, read apart: the line on the other waits for this one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !registry.transcript(listed.pid).unwrap().contains("tial") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "it isn't read any more"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        std::fs::write(tmp.path().join("end"), "").unwrap();
+        let exit = first_exit(&registry).await;
+        assert_eq!(exit.code, Some(3));
+        assert_eq!(exit.last_lines.unwrap(), "before\npartial\nafter");
+        let (output, _) = registry.output_as_caller(listed.pid, None).unwrap();
+        let unread = output.take().text();
+        assert!(
+            !unread.contains("before"),
+            "in the result already: {unread}"
+        );
+        assert!(unread.contains("partial"), "{unread}");
+    }
+
+    /// The first exit the registry hands out.
+    async fn first_exit(registry: &BgRegistry) -> crate::tools::bg_process::BgExit {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some(exit) = registry.take_exits().pop() {
+                return exit;
+            }
+            assert!(std::time::Instant::now() < deadline, "it never exited");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn output_that_is_not_utf8_is_shown_as_far_as_it_is_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({ "command": "printf 'a\\377b\\n'; echo next" });
+        let result = run_in(tmp.path(), &args).await.unwrap();
+        assert!(
+            result.summary.ends_with("a\u{fffd}b\nnext"),
+            "{}",
             result.summary
         );
     }
 
-    #[tokio::test]
+    /// A line on one pipe is whole though the other had lines meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_printed_in_two_parts_is_one_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let command = "printf par; for i in 1 2 3; do echo $i >&2; sleep 0.1; done; echo tial";
+        let args = serde_json::json!({ "command": command });
+        let result = run_in(tmp.path(), &args).await.unwrap();
+        assert!(result.summary.ends_with("\npartial"), "{}", result.summary);
+        assert!(result.summary.contains("\n1\n2\n3\n"), "{}", result.summary);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_respects_custom_timeout_parameter() {
         let tmp = tempfile::tempdir().unwrap();
         let args = serde_json::json!({"command": "echo hello", "timeout": 5});
@@ -2063,6 +2376,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2073,7 +2387,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_default_timeout_is_applied_when_not_specified() {
         let tmp = tempfile::tempdir().unwrap();
         let args = serde_json::json!({"command": "echo world"});
@@ -2089,6 +2403,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2110,7 +2425,7 @@ mod tests {
     /// Generates ~10KB of stdout under a 1KB cap and asserts the
     /// stored full_output respects the cap + carries the policy-aware
     /// truncation marker.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_shell_command_honors_policy_max_output_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         // ~10KB of output: yes printed 1000 times of a 10-char string.
@@ -2132,6 +2447,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .expect("shell command must succeed");
@@ -2166,11 +2482,12 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropping_a_foreground_call_kills_all_it_started() {
         let tmp = tempfile::tempdir().unwrap();
         // The shell's next line, and a job it forked.
@@ -2185,19 +2502,62 @@ mod tests {
         assert!(!tmp.path().join("forked").exists());
     }
 
-    #[tokio::test]
-    async fn a_timeout_kills_all_the_command_started() {
+    /// What a moved command started is in its group, so the session's end
+    /// stops it all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_command_stops_with_all_it_started() {
         let tmp = tempfile::tempdir().unwrap();
-        let command = "(sleep 2; touch forked) & sleep 30";
+        let registry = bg();
+        let command = "(until [ -e go ]; do sleep 0.05; done; touch forked) & sleep 300";
         let args = serde_json::json!({ "command": command, "timeout": 1 });
-        let result = run_in(tmp.path(), &args).await.unwrap();
-        assert!(!result.success, "{}", result.summary);
-
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        run_with(tmp.path(), &registry, args).await;
+        let pid = registry.snapshot()[0].pid;
+        assert!(koda_sandbox::process_group::group_alive(pid));
+        assert_eq!(registry.kill_all(), 1);
+        while koda_sandbox::process_group::group_alive(pid) {
+            registry.reap();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        std::fs::write(tmp.path().join("go"), "").unwrap();
         assert!(!tmp.path().join("forked").exists());
     }
 
-    #[tokio::test]
+    /// In a session nobody attends, so `koda exec` isn't held by it forever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_moved_command_gets_the_sessions_time_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = bg();
+        let limit = std::time::Duration::from_secs(2);
+        registry.set_time_limit(Some(limit));
+        let args = serde_json::json!({ "command": "sleep 300", "timeout": 1 });
+        let moved = run_with(tmp.path(), &registry, args).await;
+        assert!(
+            moved.summary.contains("Time limit: 2s from now"),
+            "{}",
+            moved.summary
+        );
+        assert_eq!(first_exit(&registry).await.limit, Some(limit));
+    }
+
+    /// Output that is always there to read doesn't keep the call from its
+    /// limit. The registry goes with the test, and the command with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_timeout_holds_while_a_command_prints_without_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({ "command": "yes", "timeout": 1 });
+        let call = run_in(tmp.path(), &args);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), call)
+            .await
+            .expect("the call outlived its timeout")
+            .unwrap();
+        assert!(
+            result.summary.contains("was moved to the background"),
+            "{}",
+            result.summary
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_timeout_holds_after_a_command_closes_its_output() {
         let tmp = tempfile::tempdir().unwrap();
         // 300 s against a 30 s bound: starting the sandboxed shell and the
@@ -2210,8 +2570,11 @@ mod tests {
             .await
             .expect("the call outlived its timeout")
             .unwrap();
-        assert!(!result.success, "{}", result.summary);
-        assert!(result.summary.contains("timed out"), "{}", result.summary);
+        assert!(
+            result.summary.contains("was moved to the background"),
+            "{}",
+            result.summary
+        );
     }
 
     /// Run `args` against `registry`, the session's background registry.
@@ -2232,6 +2595,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap()
@@ -2388,7 +2752,7 @@ mod tests {
 
     /// What a finished command left running is Koda's, as in Codex: it keeps
     /// running, the result says so, and it shows as a background process.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_finished_command_hands_its_background_jobs_to_koda() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2425,7 +2789,7 @@ mod tests {
     }
 
     /// Koda's background processes stop with the session, taken-over ones too.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn left_running_jobs_stop_when_the_session_ends() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2453,7 +2817,7 @@ mod tests {
     /// A job that keeps the call's output pipe open doesn't hold the call
     /// until its timeout: the call ends when its shell does. `kill -0` and
     /// `kill` then work on the job ([`job_pid`]), without asking.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_job_holding_the_pipe_doesnt_hold_the_call() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2507,7 +2871,7 @@ mod tests {
     /// `server & echo $!` run with background=true: the shell Koda started
     /// exits at once, but the server is in its group, so the entry stays
     /// running and the server ([`job_pid`]) is Koda's to check.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_background_shell_that_exits_keeps_its_jobs_koda_s() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2562,7 +2926,7 @@ mod tests {
 
     /// A `kill` of Koda's own process inside a longer command gets the hint;
     /// a plain kill, a PID that isn't Koda's, or a PID Koda can't read don't.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_chained_kill_of_koda_s_process_gets_the_hint() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2653,7 +3017,7 @@ mod tests {
     /// A stop that comes just after a command has ended, while Koda looks
     /// whether it left something running, ends what it left. Nobody had it
     /// then, and it outlived the session and Koda.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_as_a_command_ends_takes_the_job_it_left() {
         let mut cmd = tokio::process::Command::new("sh");
         cmd.args(["-c", "sleep 600 & true"])
@@ -2683,7 +3047,7 @@ mod tests {
 
     /// A pipeline whose upstream dies a moment after the shell isn't "left
     /// running".
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pipeline_that_finishes_leaves_nothing_behind() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2702,7 +3066,7 @@ mod tests {
         assert!(registry.snapshot().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_reading_stdin_sees_end_of_file() {
         let tmp = tempfile::tempdir().unwrap();
         let args = serde_json::json!({ "command": "cat; echo done" });
@@ -2711,7 +3075,7 @@ mod tests {
         assert!(result.full_output.unwrap().contains("done"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_spawn_returns_pid() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2728,6 +3092,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2778,6 +3143,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2832,7 +3198,7 @@ mod tests {
     /// `spawner` field) rather than driving CancelTask, because the
     /// scoping check is what this PR fixes — the cancel mechanics are
     /// already covered by `bg_process::tests::kill_as_caller_*`.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_spawn_tags_entry_with_caller_spawner() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
@@ -2849,6 +3215,7 @@ mod tests {
             None,
             Some(42), // sub-agent invocation id
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2863,7 +3230,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_false_runs_synchronously() {
         let tmp = tempfile::tempdir().unwrap();
         let args = serde_json::json!({"command": "echo sync", "background": false});
@@ -2879,6 +3246,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -3008,7 +3376,7 @@ mod tests {
 
     /// Past the capture cap the end of the output is kept too: a long test
     /// run's result line was what the model never saw.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_long_output_keeps_its_last_lines() {
         let tmp = tempfile::tempdir().unwrap();
         let out = run_shell_command(
@@ -3023,6 +3391,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -3185,7 +3554,7 @@ mod tests {
         assert_eq!(so.full_output.unwrap(), "full output here");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collection_keeps_the_first_lines_and_the_last_past_the_cap() {
         let tmp = tempfile::tempdir().unwrap();
         // 500 lines, collection capped at 10: the first 10, a marker for the
@@ -3205,6 +3574,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -3226,13 +3596,62 @@ mod tests {
     /// A timeout cut to the ceiling says so; one within it doesn't.
     #[test]
     fn a_cut_timeout_says_so() {
-        let cut = timeout_message(MAX_TIMEOUT_SECS, Some(900), "cargo test");
-        assert!(cut.contains("600s, the most a foreground command gets (900s was asked for)"));
-        assert!(cut.contains("background=true"));
-        assert_eq!(
-            timeout_message(30, Some(30), "sleep 99"),
-            "Command timed out after 30s: sleep 99"
+        let cut = moved_message(MAX_TIMEOUT_SECS, Some(900), 7, None);
+        assert!(cut.contains("within its 600s timeout"), "{cut}");
+        assert!(cut.contains("900s was asked for"), "{cut}");
+        let within = moved_message(30, Some(30), 7, None);
+        assert!(!within.contains("asked for"), "{within}");
+    }
+
+    /// Only the main session's model is told of an exit; a sub-agent has to
+    /// wait for it.
+    #[test]
+    fn a_sub_agent_is_told_to_wait_for_a_moved_command() {
+        let main = moved_message(120, None, 7, None);
+        assert!(main.contains("You'll be told when it exits"), "{main}");
+        let sub_agent = moved_message(120, None, 7, Some(1));
+        assert!(!sub_agent.contains("told when it exits"), "{sub_agent}");
+        assert!(
+            sub_agent.contains("wait for it with WriteStdin{pid: 7"),
+            "{sub_agent}"
         );
+    }
+
+    /// A limit that ran out while the user was asked would take the command
+    /// from its question.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_stands_still_while_the_user_is_asked() {
+        use std::time::Duration;
+        let asking = tokio::sync::watch::Sender::new(0);
+        let start = tokio::time::Instant::now();
+        let limit = tokio::spawn(time_up(Duration::from_secs(120), Some(asking.subscribe())));
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        asking.send_replace(1);
+        tokio::time::sleep(Duration::from_secs(3_600)).await;
+        assert!(!limit.is_finished());
+        asking.send_replace(0);
+        limit.await.unwrap();
+        assert_eq!(start.elapsed().as_secs(), 3_720);
+    }
+
+    #[test]
+    fn a_moved_command_gets_the_limit_or_what_is_left_of_its_timeout() {
+        let limit = |asked| {
+            moved_limit(
+                std::time::Duration::from_secs(1800),
+                asked,
+                MAX_TIMEOUT_SECS,
+            )
+            .as_secs()
+        };
+        for (asked, expected) in [
+            (None, 1800),
+            (Some(900), 1800),
+            (Some(3600), 3000),
+            (Some(100_000), MAX_BACKGROUND_LIMIT.as_secs()),
+        ] {
+            assert_eq!(limit(asked), expected, "asked for {asked:?}");
+        }
     }
 
     #[test]
@@ -3318,7 +3737,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn streaming_emits_lines_to_sink() {
         use std::sync::{Arc, Mutex};
 
@@ -3355,6 +3774,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -3446,7 +3866,7 @@ mod tests {
     /// so it reaches what the user's own shell would, with the environment
     /// still scrubbed; the same command in the sandbox gets the proxy
     /// variables.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn outside_sandbox_runs_without_the_proxy() {
         use serde_json::json;
         let project = tempfile::tempdir().unwrap();
@@ -3468,6 +3888,7 @@ mod tests {
                     Some(31416),
                     None,
                     false,
+ None,
                 )
                 .await
                 .unwrap()
@@ -3512,6 +3933,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap()
@@ -3798,6 +4220,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -3817,6 +4240,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap()
@@ -3904,7 +4328,7 @@ mod tests {
     /// itself. A sub-agent asks in the main session, as Codex's child
     /// inherits its parent's approval policy.
     #[cfg(target_os = "macos")]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_way_out_is_offered_only_where_someone_can_approve_it() {
         use crate::engine::EngineSink;
         struct Nobody;
@@ -3941,6 +4365,7 @@ mod tests {
                     None,
                     caller,
                     false,
+                    None,
                 )
                 .await
                 .unwrap();

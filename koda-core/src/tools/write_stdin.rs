@@ -43,6 +43,9 @@ fn chars(args: &Value) -> &str {
     args.get("chars").and_then(Value::as_str).unwrap_or("")
 }
 
+/// How often a read looks whether its command has ended, while it waits.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+
 /// How long to wait for output: what was asked, within Codex's bounds for a
 /// write or a poll, or the least of them by default.
 fn wait_for(args: &Value) -> Duration {
@@ -169,7 +172,16 @@ impl Tool for WriteStdinTool {
                  Bash{{tty: true}} to type into it"
             ));
         }
-        output.wait(wait_for(args)).await;
+        // In steps: a command can end with its output still held open, and a
+        // time limit stops it only when the registry looks.
+        let deadline = tokio::time::Instant::now() + wait_for(args);
+        while ctx.bg_registry.ending(pid).is_none() && !output.closed() {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            output.wait(left.min(LOOK_AGAIN)).await;
+        }
         let closed = output.closed();
         let status = crate::tools::shell::settled_status(ctx.bg_registry, pid, closed).await;
         // Taken last: a call that a stop cuts off leaves it to the next.
@@ -177,7 +189,12 @@ impl Tool for WriteStdinTool {
             closed,
             ..output.take()
         };
-        out.push_str(&crate::tools::shell::terminal_report(&output, status));
+        let ending = ctx.bg_registry.ending(pid);
+        out.push_str(&crate::tools::shell::terminal_report(
+            &output,
+            status,
+            ending.as_deref(),
+        ));
         ToolResult {
             output: out,
             success: true,
@@ -232,6 +249,41 @@ mod tests {
         assert_eq!(
             wait_for(&json!({"pid": 1, "yield_time_ms": 900_000})),
             Duration::from_millis(300_000)
+        );
+    }
+
+    /// A sub-agent isn't told of an exit, so its read says how a moved command
+    /// ended, though what it left running holds its output open.
+    #[tokio::test]
+    async fn a_read_ends_with_a_moved_command_that_left_a_process_running() {
+        let tools = crate::tools::ToolRegistry::new(std::env::temp_dir(), 100_000);
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", "sleep 600 & exit 4"]);
+        koda_sandbox::process_group::isolate(&mut command);
+        let child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        let bg = &tools.bg_registry;
+        let output = crate::tools::bg_output::BgOutput::new(1);
+        let ran = Duration::from_secs(1);
+        bg.insert_moved(pid, "serve & test".into(), child, None, ran, output);
+
+        let args = json!({ "pid": pid, "yield_time_ms": 300_000 }).to_string();
+        let read = tools.execute("WriteStdin", &args, None, None);
+        let read = tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .expect("the read waited for the process left running");
+        assert!(
+            read.output.contains("[exited with code 4"),
+            "{}",
+            read.output
+        );
+        // So does a check, for a sub-agent that has only Bash.
+        let args = json!({ "command": format!("kill -0 {pid}") }).to_string();
+        let check = tools.execute("Bash", &args, None, None).await;
+        assert!(
+            check.output.contains("is not running (exited with code 4"),
+            "{}",
+            check.output
         );
     }
 

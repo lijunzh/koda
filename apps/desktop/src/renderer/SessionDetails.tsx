@@ -15,6 +15,7 @@ import { environmentRows, type EnvironmentRow } from './environment';
 import { BranchIcon, ChevronDownIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { folderName } from './sessions';
+import { PullRequests } from './PullRequests';
 import type { TranscriptState } from './transcript';
 
 interface Props {
@@ -169,6 +170,7 @@ export function SessionDetails({
             {treeLabel(working.tree)}
           </p>
         )}
+        <PullRequests sessionId={sessionId} transcript={transcript} />
         {changed.length === 0 ? (
           <p className="meta">{working.tree ? 'No changes.' : 'No file changes yet.'}</p>
         ) : (

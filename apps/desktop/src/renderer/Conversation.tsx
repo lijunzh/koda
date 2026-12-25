@@ -19,6 +19,7 @@ import {
   type TranscriptState,
   turnRows,
   type View,
+  movedAfter,
   workedFor,
 } from './transcript';
 
@@ -342,6 +343,7 @@ function ToolRow({
         {ms !== null && ms >= 1000 && <span className="meta"> · {workedFor(ms)}</span>}
         {failed && exitCode !== null && exitCode !== 0 && <span className="failed"> · exit {exitCode}</span>}
         {call.status === 'declined' && <span className="failed"> · declined</span>}
+        {movedAfter(call) !== null && <span className="meta"> · moved to the background</span>}
       </div>
       {call.progress && call.status === 'inProgress' && <div className="meta">{call.progress}</div>}
       {row.children.length > 0 && call.status !== 'inProgress' && (
