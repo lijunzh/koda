@@ -682,7 +682,15 @@ async fn start_session(
     background: Option<&Background>,
     is_fork: bool,
 ) -> Result<String> {
+    // As for any session: opened later by its id, it goes on there, and its
+    // history to no other provider. Before a fork copies any in.
+    let store_model = async |sid: &str| {
+        let provider = sub_config.provider_type.to_string();
+        db.set_session_model(sid, &provider, &sub_config.base_url, &sub_config.model)
+            .await
+    };
     let sub_session = if let Some(sid) = resume_session {
+        store_model(&sid).await?;
         sid
     } else {
         let sid = db
@@ -696,6 +704,7 @@ async fn start_session(
                 },
             )
             .await?;
+        store_model(&sid).await?;
         db.set_metadata(
             &sid,
             koda_state::session_store::PARENT_SESSION_KEY,

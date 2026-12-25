@@ -35,11 +35,16 @@ pub async fn resolve_target(client: &InProcessClient, resume: &Resume) -> anyhow
 /// by update time; one where nothing was ever sent (a TUI opened and
 /// closed) doesn't count. On a tie, the newer one: `sessions` is newest
 /// first.
+///
+/// Unlike `codex exec resume --last`, a sub-agent's session doesn't count
+/// either: one that ended after its parent's reply was taken for the
+/// conversation, with its own instructions, model and provider. Its id
+/// still opens it.
 fn last(sessions: Vec<Session>) -> Option<String> {
     sessions
         .into_iter()
         .enumerate()
-        .filter(|(_, s)| !s.preview.is_empty())
+        .filter(|(_, s)| !s.preview.is_empty() && s.source != Some(SessionSourceKind::SubAgent))
         .max_by_key(|(at, s)| (s.updated_at, std::cmp::Reverse(*at)))
         .map(|(_, s)| s.id)
 }
@@ -158,16 +163,20 @@ mod tests {
     const B: &str = "28545bbb-0000-4000-8000-000000000002";
 
     #[test]
-    fn last_is_the_latest_activity_and_skips_empty_sessions() {
-        let session = |id: &str, updated_at: i64, preview: &str| {
+    fn last_is_the_latest_activity_and_skips_empty_sessions_and_sub_agents() {
+        let from = |source: &str, id: &str, updated_at: i64, preview: &str| {
             serde_json::from_value::<Session>(serde_json::json!({
                 "id": id, "preview": preview, "createdAt": 0, "updatedAt": updated_at,
+                "source": source,
             }))
             .unwrap()
         };
+        let session =
+            |id: &str, updated_at: i64, preview: &str| from("exec", id, updated_at, preview);
         // Newest first, as `session/list` gives them.
         let sessions = vec![
             session("empty", 9, ""),
+            from("subAgent", "sub-agent", 8, "find it"),
             session("newer", 5, "hi"),
             session("busier", 7, "hi"),
             session("older", 7, "hi"),

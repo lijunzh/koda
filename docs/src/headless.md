@@ -119,6 +119,8 @@ koda exec fork a3f8bc "try the other approach"    # in a copy; the original stay
 koda exec fork a3f8bc                             # only copy, and print the copy's ID
 ```
 
+`--last` skips sub-agents' sessions; their ID opens them.
+
 A resumed run keeps the session's provider, model, effort and mode. `--model` and
 `--mode` change them from then on. `mode` in `config.toml` is for new sessions, so
 a scheduled `resume` that must only look needs `--mode plan`.
