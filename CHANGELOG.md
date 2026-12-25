@@ -6,10 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-24
+
 ### Fixed
 
+- **Koda tells the provider by the host of an address given without one,** and with it whose key it sends there. `--base-url https://api.minimax.io/v1`, MiniMax's own address, counted as an OpenAI server and got your OpenAI key, if you had one; so did `https://api.together.ai/v1`, Together's current one. A provider's name anywhere in the address counted, too, so `https://api.relax.ai` got the key for `x.ai`. The same went for `/provider <address>`, and for an agent file with a `base_url` and no `provider`. Any other address still counts as OpenAI and gets your OpenAI key: name its provider with `--provider`, or for one Koda doesn't offer, one it is like, such as `llama-cpp`, which sends `KODA_API_KEY`. If you used such an address without its provider:
+  1. Update Koda and close its windows. `/new` in an open one keeps the address.
+  2. In `config.toml`, remove `model_provider`, `model` and that `base_url`, which `/provider` and `/model` saved. It is under the provider whose key was sent: `[model_providers.openai]`, or `[model_providers.grok]` for an address with `x.ai` in it.
+  3. Don't open a session started that way: opening it sends the key again. After step 5, `koda fork <id> --provider minimax` goes on in a copy. Give the ID, or its first characters: a session picked from the list keeps its old provider.
+  4. Replace the key that was sent, unless it was that provider's own.
+  5. For MiniMax or Together, `/provider minimax` or `/provider together` asks for its key. Remove it from `OPENAI_API_KEY` if you had it there.
 - **`Read` refuses `offset` and `limit` from Claude models too.** 0.9.7 checked for them only once a reply was complete, and a Claude model's reads mostly run before that: the model still got the file from its first line.
-- **`/provider` says which address it uses when that isn't the provider's usual one.** Since 0.9.7 it goes to the address you saved. To go back to the usual one, remove its `base_url` from `config.toml`, or for OpenAI type `/provider https://api.openai.com/v1`.
+- **`/provider` says which address it uses when that isn't the provider's usual one.** Since 0.9.7 it goes to the address you saved. To go back to the usual one, remove its `base_url` from `config.toml` and start Koda again, or for OpenAI type `/provider https://api.openai.com/v1`.
 - **A server that is slow to list its models no longer holds up a session's start.** Since 0.9.7 Koda asks every OpenAI-compatible server for its list as a session opens, to learn a context window, and waited for it as long as for a reply. It now waits five seconds.
 - **A chat model with `embedded` in its name is offered again.** 0.9.7 took it for an embedding model.
 

@@ -18,8 +18,8 @@
 //! 3. (Optional) Add a name alias in `from_name()` if the
 //!    provider has common alternate spellings (e.g. `claude` →
 //!    `Anthropic`).
-//! 4. (Optional) Add a URL fingerprint in `from_url()` if
-//!    the provider's base URL is auto-detectable.
+//! 4. Add its host to `from_url()`, or its key isn't the one sent to its
+//!    address when that is given alone.
 //! 5. Add a row to `koda-core/tests/suite/snapshot_test.rs` so the
 //!    metadata gets pinned by regression test.
 //!
@@ -269,48 +269,57 @@ impl ProviderType {
 
     /// The provider whose server is at `url`: by its host, or by its port on
     /// this machine. Any other address is a server that speaks OpenAI's API.
+    ///
+    /// The provider's key goes to that server, so the host has to be the
+    /// provider's domain or a name under it: `relax.ai` isn't `x.ai`, and a
+    /// provider's name in the path says nothing.
     pub fn from_url(url: &str) -> Self {
-        let url = url.to_lowercase();
-        if url.contains("anthropic.com") {
-            Self::Anthropic
-        } else if url.contains("localhost:11434") || url.contains("127.0.0.1:11434") {
-            Self::Ollama
-        } else if url.contains("localhost:8000") || url.contains("127.0.0.1:8000") {
-            Self::Vllm
-        // llama.cpp's port, and the one its older versions took.
-        } else if [
-            "localhost:9931",
-            "127.0.0.1:9931",
-            "localhost:8080",
-            "127.0.0.1:8080",
-        ]
-        .iter()
-        .any(|host| url.contains(host))
+        // As the request reads it, `https:/host` included. An address may come
+        // without its scheme (`localhost:1234/v1`): then it has no host yet.
+        let parse = |url: &str| reqwest::Url::parse(url).ok().filter(|u| u.has_host());
+        let url = url.trim();
+        let Some(url) = parse(url).or_else(|| parse(&format!("http://{url}"))) else {
+            return Self::OpenAI;
+        };
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let host = host.trim_end_matches('.');
+        let under = |domain: &str| {
+            host.strip_suffix(domain)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        };
+        let address = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        if under("localhost")
+            || host == "localhost.localdomain"
+            || address.is_ok_and(|ip| ip.is_loopback())
         {
-            Self::LlamaCpp
-        } else if url.contains("localhost") || url.contains("127.0.0.1") {
-            Self::LMStudio
-        } else if url.contains("generativelanguage.googleapis.com") {
-            Self::Gemini
-        } else if url.contains("groq.com") {
-            Self::Groq
-        } else if url.contains("x.ai") {
-            Self::Grok
-        } else if url.contains("deepseek.com") {
-            Self::DeepSeek
-        } else if url.contains("mistral.ai") {
-            Self::Mistral
-        } else if url.contains("minimax.chat") || url.contains("minimaxi.com") {
-            Self::MiniMax
-        } else if url.contains("openrouter.ai") {
-            Self::OpenRouter
-        } else if url.contains("together.xyz") {
-            Self::Together
-        } else if url.contains("fireworks.ai") {
-            Self::Fireworks
-        } else {
-            Self::OpenAI
+            return match url.port() {
+                Some(11434) => Self::Ollama,
+                Some(8000) => Self::Vllm,
+                // llama.cpp's port, and the one its older versions took.
+                Some(9931 | 8080) => Self::LlamaCpp,
+                _ => Self::LMStudio,
+            };
         }
+        [
+            (Self::Anthropic, "anthropic.com"),
+            (Self::Gemini, "generativelanguage.googleapis.com"),
+            (Self::Groq, "groq.com"),
+            (Self::Grok, "x.ai"),
+            (Self::DeepSeek, "deepseek.com"),
+            (Self::Mistral, "mistral.ai"),
+            // Its international host, its Chinese one and the one before.
+            (Self::MiniMax, "minimax.io"),
+            (Self::MiniMax, "minimaxi.com"),
+            (Self::MiniMax, "minimax.chat"),
+            (Self::OpenRouter, "openrouter.ai"),
+            // The host its documentation gives now, and the one before.
+            (Self::Together, "together.ai"),
+            (Self::Together, "together.xyz"),
+            (Self::Fireworks, "fireworks.ai"),
+        ]
+        .into_iter()
+        .find(|(_, domain)| under(domain))
+        .map_or(Self::OpenAI, |(provider, _)| provider)
     }
 }
 
@@ -437,6 +446,45 @@ mod tests {
             let on_this_machine = provider.default_base_url().starts_with("http://localhost:");
             assert_eq!(provider.is_local(), on_this_machine, "{provider}");
             assert_eq!(provider.runs_locally(None), on_this_machine, "{provider}");
+        }
+    }
+
+    /// An address given without its provider is known by its host, which
+    /// decides whose key is sent there. A provider's own address has to name
+    /// that provider: MiniMax's was taken for OpenAI's and got its key.
+    #[test]
+    fn a_provider_is_known_by_the_host_of_its_address() {
+        for provider in ProviderType::OFFERED {
+            let url = provider.default_base_url();
+            assert_eq!(ProviderType::from_url(url), provider, "{url}");
+        }
+        for (url, provider) in [
+            ("https://api.minimaxi.com/v1", ProviderType::MiniMax),
+            ("https://api.minimax.chat/v1", ProviderType::MiniMax),
+            ("https://api.together.ai/v1", ProviderType::Together),
+            ("https://us-api.together.ai/v1", ProviderType::Together),
+            ("https://X.AI./v1", ProviderType::Grok),
+            ("https:/api.x.ai/v1", ProviderType::Grok),
+            ("http://127.0.0.1:11434", ProviderType::Ollama),
+            ("http://127.0.0.1:9931/v1", ProviderType::LlamaCpp),
+            ("http://localhost:8080/v1", ProviderType::LlamaCpp),
+            ("http://127.0.0.1:8080/v1", ProviderType::LlamaCpp),
+            ("http://127.0.0.1:8085/v1", ProviderType::LMStudio),
+            ("http://localhost", ProviderType::LMStudio),
+            ("http://localhost.localdomain:1234", ProviderType::LMStudio),
+            ("http://[::1]:11434", ProviderType::Ollama),
+            ("localhost:8000/v1", ProviderType::Vllm),
+            // Not that provider's host, so not its key.
+            ("https://api.relax.ai/v1", ProviderType::OpenAI),
+            ("https://notgroq.com/v1", ProviderType::OpenAI),
+            ("http://localhost.example.com:1234", ProviderType::OpenAI),
+            ("https://deepseek.com.example.net", ProviderType::OpenAI),
+            ("https://example.com/anthropic.com", ProviderType::OpenAI),
+            ("https://example.com/localhost:11434", ProviderType::OpenAI),
+            ("https://x.ai@example.com/v1", ProviderType::OpenAI),
+            ("not an address", ProviderType::OpenAI),
+        ] {
+            assert_eq!(ProviderType::from_url(url), provider, "{url}");
         }
     }
 

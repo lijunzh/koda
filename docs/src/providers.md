@@ -37,8 +37,8 @@ The address alone is enough for a server on your own machine, where Koda goes by
 Koda doesn't know counts as OpenAI, and gets your OpenAI key.
 
 In the TUI, `/provider llama-cpp` asks for the address and remembers it; clear it to go back to the
-usual one. For a provider that takes a key, set another address by hand, as here, and
-remove its `base_url` to go back:
+usual one. For a provider that takes a key, set another address by hand, as here. To go
+back, remove its `base_url` and start Koda again:
 
 ```toml
 model_provider = "llama-cpp"

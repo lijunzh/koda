@@ -2651,7 +2651,8 @@ async fn models_and_providers_are_listed() {
     let raw = serde_json::to_string(&providers).unwrap();
     assert!(!raw.contains("sk-"), "a key leaked: {raw}");
 
-    // An endpoint alone names its provider, as `koda --base-url` does. The
+    // An endpoint alone names its provider, as `koda --base-url` does: not the
+    // host's, LM Studio, but OpenAI for a host Koda doesn't know. The
     // `.invalid` name never resolves, so nothing is reached.
     let by_address = koda
         .client
@@ -2663,7 +2664,7 @@ async fn models_and_providers_are_listed() {
         .await
         .unwrap()
         .session;
-    assert_eq!(by_address.model_provider.as_deref(), Some("deepseek"));
+    assert_eq!(by_address.model_provider.as_deref(), Some("openai"));
     koda.client.shutdown().await;
 }
 
