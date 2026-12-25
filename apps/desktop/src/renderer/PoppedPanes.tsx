@@ -22,7 +22,7 @@ function KeptPane({ sessionId, kind, window }: { sessionId: string; kind: PaneKi
       onDock={() => updatePanel(sessionId, (p) => ({ ...p, side: dockedPane(p.side, kind) }))}
       actions={actions}
     >
-      {kind === 'terminal' ? <TerminalPane sessionId={sessionId} onActions={setActions} /> : <FilesPane sessionId={sessionId} />}
+      {kind === 'terminal' ? <TerminalPane sessionId={sessionId} onActions={setActions} /> : <FilesPane sessionId={sessionId} comments />}
     </PoppedOut>
   );
 }

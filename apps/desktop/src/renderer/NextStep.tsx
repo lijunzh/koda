@@ -5,6 +5,7 @@
 // with its close button.
 import { useEffect, useRef, useState } from 'react';
 import { call } from './bridge';
+import { draftOf } from './drafts';
 import { CloseIcon } from './Icons';
 import type { NextStep } from './transcript';
 
@@ -33,15 +34,15 @@ export function NextStepBox({ sessionId, step, onClose }: Props) {
   };
 
   // Cmd+Enter takes the recommended answer, from this session's column, while
-  // its prompt box is empty: with text there, the text is what goes.
+  // its prompt box is empty: with text or comments there, they are what goes.
   const first = step.answers[0];
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
+      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.isComposing || e.repeat) return;
       const column = box.current?.closest('.conversation-column');
       const target = e.target as HTMLElement | null;
       if (!column || !target || !column.contains(target)) return;
-      if (target instanceof HTMLTextAreaElement && target.value.trim()) return;
+      if (target instanceof HTMLTextAreaElement && (target.value.trim() || draftOf(sessionId).comments.length)) return;
       if (target instanceof HTMLInputElement) return;
       e.preventDefault();
       e.stopPropagation();

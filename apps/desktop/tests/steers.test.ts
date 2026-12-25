@@ -29,8 +29,8 @@ describe('steers', () => {
 
   it('gives back, oldest first, what a stopped or failed turn never took', () => {
     const sent = [steer('a', 'one'), steer('b', 'two'), steer('c', 'three')];
-    expect(settle(sent, [turn('t1', 'interrupted', [taken(['a'])])])).toEqual({ waiting: [], dropped: ['two', 'three'] });
-    expect(settle(sent, [turn('t1', 'failed')])).toEqual({ waiting: [], dropped: ['one', 'two', 'three'] });
+    expect(settle(sent, [turn('t1', 'interrupted', [taken(['a'])])])).toEqual({ waiting: [], dropped: [sent[1], sent[2]] });
+    expect(settle(sent, [turn('t1', 'failed')])).toEqual({ waiting: [], dropped: sent });
   });
 
   it("keeps a steer whose turn the transcript doesn't show", () => {

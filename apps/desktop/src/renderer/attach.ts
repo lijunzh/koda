@@ -5,6 +5,7 @@
 // model as one, a text file as Read returns it, a folder as its listing).
 import type { UserInput } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from './bridge';
+import { promptParts } from './comments';
 
 export type { Attachment, FoundFile };
 
@@ -44,8 +45,7 @@ function stillMentioned(text: string, relative: string): boolean {
  * without asking.
  */
 export function inputFor(text: string, attachments: readonly Attachment[], mentions: readonly Mentioned[]): UserInput[] {
-  const input: UserInput[] = [];
-  if (text) input.push({ type: 'text', text, typed: true });
+  const input = promptParts(text);
   const seen = new Set<string>();
   for (const mention of mentions) {
     if (seen.has(mention.path) || !stillMentioned(text, mention.relative)) continue;

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Comment on Koda's words in the desktop app:** select part of a reply, or lines of a file in Files, and write what you think. Comments wait in the prompt box and go together with your next message.
 - **The desktop app marks what came while you were elsewhere:** a dot on the session in the list, and a "New" line in its conversation.
 - **Instructions open in a window of the desktop app,** to edit and save, with your personal instructions for every folder a click away. `/memory` opens it too.
 - **The Activity panel lists the session's MCP servers,** those that failed or need a sign-in first.

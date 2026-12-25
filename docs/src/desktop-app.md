@@ -101,7 +101,7 @@ sessions, in the TUI too. The rest of Koda's settings are in
 | ⇧⌘Y | Show or hide the Changes pane's file list |
 | ⌥ click | Open a session in split view |
 | ⌘⌃W | Take the session out of split view |
-| ⌘↵ | Send review comments; submit an answer |
+| ⌘↵ | Send comments; submit an answer |
 
 ## Updates and the server
 
